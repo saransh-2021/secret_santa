@@ -71,19 +71,18 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
     for documented_var in (
         "APP_ENV=test",
         "OUTLOOK_MODE=none",
-        "SMTP_SEND_ENABLED=false",
         "GITHUB_TOKEN=",
         "GITHUB_GIST_ID_TEST=",
         "GITHUB_GIST_ID_LIVE=",
-        "GIST_FLUSH_INTERVAL_SECONDS=180",
         "MASTER_ENCRYPTION_KEY=",
         "ADMIN_SECRET_PATH=",
-        "ADMIN_PIN_HASH=",
+        "ADMIN_PIN=",
         "ADMIN_MFA_SECRET=",
         "ADMIN_SESSION_SECRET=",
     ):
         assert documented_var in env_example_text
     assert "LOCAL_GIST_PATH" not in env_example_text
+    assert "SMTP_" not in env_example_text
 
     readme_path = PROJECT_ROOT / "README.md"
     deploy_path = PROJECT_ROOT / "DEPLOY.md"
@@ -152,7 +151,6 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
         admin_pin=SecretStr(admin_pin),
         admin_mfa_secret=SecretStr(mfa_secret),
         admin_session_secret=SecretStr("s" * 48),
-        smtp_send_enabled=False,
     )
 
     invite_dir = tmp_path / "invites"
@@ -165,7 +163,7 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
     )
     assert init_res.participant_count == 12
     assert init_res.drafted_count == 12
-    assert init_res.sent_count == 0
+    assert init_res.outlook_count == 0
 
     # Extract Base62 PINs from drafted .eml files
     pins_by_email: dict[str, str] = {}
@@ -235,12 +233,11 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
         unrevealed_excel_path=unrevealed_xlsx,
         output_dir=fallback_dir,
         settings=settings,
-        send_smtp=False,
         pbkdf2_iterations=1_000,
         repository=gist_sim.make_repo(master_key="m" * 48),
     )
     assert fb_res.drafted_count == 5
-    assert fb_res.sent_count == 0
+    assert fb_res.outlook_count == 0
 
     for eml_path in sorted(fallback_dir.glob("*.eml")):
         parsed = BytesParser(policy=policy.default).parsebytes(eml_path.read_bytes())
@@ -297,7 +294,8 @@ def test_render_web_app_has_zero_mail_capabilities_for_admin_or_participants() -
     """Ensure FastAPI web routes and Render config expose zero email sending to admin or users."""
     blueprint = yaml.safe_load((PROJECT_ROOT / "render.yaml").read_text(encoding="utf-8"))
     env_vars = {item["key"]: item for item in blueprint["services"][0]["envVars"]}
-    assert env_vars.get("SMTP_SEND_ENABLED", {}).get("value") == "false"
+    assert all(not key.startswith("SMTP_") for key in env_vars)
+    assert "OUTLOOK_MODE" not in env_vars
 
     web_python_files = [
         PROJECT_ROOT / "app" / "main.py",
@@ -307,8 +305,8 @@ def test_render_web_app_has_zero_mail_capabilities_for_admin_or_participants() -
     for web_file in web_python_files:
         text = web_file.read_text(encoding="utf-8")
         assert "mailer" not in text
-        assert "aiosmtplib" not in text
-        assert "send_messages_via_smtp" not in text
+        assert "win32com" not in text
+        assert "dispatch_messages_via_outlook" not in text
 
 
 async def test_live_uvicorn_server_socket_health_smoke() -> None:

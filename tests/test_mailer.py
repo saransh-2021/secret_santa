@@ -27,7 +27,6 @@ from app.services.mailer import (
     build_direct_reveal_email,
     build_invite_pin_email,
     dispatch_messages_via_outlook,
-    send_messages_via_smtp,
 )
 from app.settings import AppSettings
 from cli import run_init_draw, run_send_unrevealed
@@ -156,7 +155,6 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
         github_gist_id_test=gist_sim.gist_id,
         master_encryption_key=SecretStr(master_key),
         deterministic_seed=2026,
-        smtp_send_enabled=False,
     )
 
     summary = await run_init_draw(
@@ -164,7 +162,6 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
         output_dir=invite_dir,
         settings=settings,
         force_reinitialize=False,
-        send_smtp=False,
         pbkdf2_iterations=1_000,
         repository=cli_repo,
     )
@@ -173,13 +170,15 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
     eml_files = sorted(invite_dir.glob("*.eml"))
     assert len(eml_files) == 4
     assert summary.drafted_count == 4
-    assert summary.sent_count == 0
+    assert summary.outlook_count == 0
 
     # Extract each participant's PIN from their .eml plain text and ensure zero stdout leakage
     import re
 
     for eml_path in eml_files:
         parsed = BytesParser(policy=policy.default).parsebytes(eml_path.read_bytes())
+        assert parsed["From"] is None
+        assert parsed["X-Unsent"] == "1"
         plain_part = parsed.get_body(preferencelist=("plain",))
         assert plain_part is not None
         pin_match = re.search(
@@ -197,7 +196,6 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
             output_dir=invite_dir,
             settings=settings,
             force_reinitialize=False,
-            send_smtp=False,
             pbkdf2_iterations=1_000,
             repository=gist_sim.make_repo(master_key=master_key),
         )
@@ -222,7 +220,6 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
         unrevealed_excel_path=unrevealed_xlsx,
         output_dir=fallback_dir,
         settings=settings,
-        send_smtp=False,
         pbkdf2_iterations=1_000,
         repository=gist_sim.make_repo(master_key=master_key),
     )
@@ -240,80 +237,6 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
     assert status_by_id["p_002"] == ParticipantStatus.REVEALED
     assert status_by_id["p_003"] == ParticipantStatus.FALLBACK_SENT
     assert status_by_id["p_004"] == ParticipantStatus.FALLBACK_SENT
-
-
-async def test_local_cli_smtp_sending_works_and_render_runtime_blocks_mail(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Local CLI sends participant mails via SMTP, while RENDER=true hard-blocks all SMTP sends."""
-    from email.message import EmailMessage
-
-    excel_path = _write_team_excel(tmp_path / "team_smtp.xlsx")
-    invite_dir = tmp_path / "smtp_invites"
-    gist_sim = MockGistBackend()
-
-    dispatched: list[EmailMessage] = []
-
-    async def fake_smtp_sender(msg: EmailMessage, _cfg: AppSettings) -> None:
-        dispatched.append(msg)
-
-    # When SMTP_SEND_ENABLED=true locally, run_init_draw automatically sends to participants
-    settings = AppSettings(
-        app_env=AppEnv.TEST,
-        github_gist_id_test=gist_sim.gist_id,
-        master_encryption_key=SecretStr("m" * 40),
-        deterministic_seed=101,
-        smtp_send_enabled=True,
-        smtp_host="smtp.example.com",
-        smtp_port=587,
-        test_safe_recipient_override="sandbox-inbox@example.com",
-    )
-
-    res = await run_init_draw(
-        excel_path=excel_path,
-        output_dir=invite_dir,
-        settings=settings,
-        pbkdf2_iterations=1_000,
-        repository=gist_sim.make_repo(master_key="m" * 40),
-        smtp_sender_fn=fake_smtp_sender,
-    )
-    assert res.drafted_count == 4
-    assert res.sent_count == 4
-    assert len(dispatched) == 4
-    # Transmitted SMTP messages must NOT carry X-Unsent, whereas saved .eml drafts retain X-Unsent=1
-    assert all(m["X-Unsent"] is None for m in dispatched)
-    assert all(m["To"] == "sandbox-inbox@example.com" for m in dispatched)
-    saved_eml = BytesParser(policy=policy.default).parsebytes(
-        next(invite_dir.glob("*.eml")).read_bytes()
-    )
-    assert saved_eml["X-Unsent"] == "1"
-
-    # Passing draft_only=True suppresses SMTP even when SMTP_SEND_ENABLED=true
-    dispatched.clear()
-    res_draft_only = await run_init_draw(
-        excel_path=excel_path,
-        output_dir=tmp_path / "draft_only_invites",
-        settings=settings,
-        force_reinitialize=True,
-        draft_only=True,
-        pbkdf2_iterations=1_000,
-        repository=gist_sim.make_repo(master_key="m" * 40),
-        smtp_sender_fn=fake_smtp_sender,
-    )
-    assert res_draft_only.sent_count == 0
-    assert len(dispatched) == 0
-
-    # On Render (RENDER=true), mail sending is strictly forbidden even if called directly
-    monkeypatch.setenv("RENDER", "true")
-    sample_msg = build_invite_pin_email(
-        giver_name="johndoe",
-        giver_email="johndoe@example.com",
-        pin="AbCdEf12",
-        settings=settings,
-    )
-    with pytest.raises(RuntimeError, match="Render"):
-        await send_messages_via_smtp([sample_msg], settings, sender_fn=fake_smtp_sender)
 
 
 async def test_eml_double_click_plus_desktop_outlook_drafts_and_send_modes(

@@ -74,7 +74,7 @@ def test_constants_single_source_of_truth() -> None:
 def test_default_settings_use_safe_test_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify default environment is TEST with SMTP sending disabled by default."""
+    """Verify default environment is TEST with Outlook automation set to none by default."""
     monkeypatch.chdir(tmp_path)
     settings = AppSettings(
         github_gist_id_test="gist_test_123",
@@ -83,7 +83,6 @@ def test_default_settings_use_safe_test_environment(
     assert settings.is_test is True
     assert settings.is_live is False
     assert settings.active_gist_id == "gist_test_123"
-    assert settings.smtp_send_enabled is False
     assert settings.outlook_mode == OutlookMode.NONE
     assert settings.gist_flush_interval_seconds == 180.0
     assert settings.admin_secret_path == "/reveal_yourself/admin/superuser"
@@ -164,7 +163,6 @@ def test_secrets_never_leak_in_repr_or_str(tmp_path: Path, monkeypatch: pytest.M
     raw_pin = "AdminPinSecret888"
     raw_mfa = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
     raw_session = "session_signing_secret_value_0123456789"
-    raw_smtp_pw = "smtp_secret_password_999"
 
     settings = AppSettings(
         github_token=SecretStr(raw_token),
@@ -172,9 +170,8 @@ def test_secrets_never_leak_in_repr_or_str(tmp_path: Path, monkeypatch: pytest.M
         admin_pin=SecretStr(raw_pin),
         admin_mfa_secret=SecretStr(raw_mfa),
         admin_session_secret=SecretStr(raw_session),
-        smtp_password=SecretStr(raw_smtp_pw),
     )
 
     rendered = f"{settings!r} {settings!s}"
-    for secret in (raw_token, raw_master, raw_pin, raw_mfa, raw_session, raw_smtp_pw):
+    for secret in (raw_token, raw_master, raw_pin, raw_mfa, raw_session):
         assert secret not in rendered

@@ -106,7 +106,7 @@ If a few participants have not unwrapped their match online as the dispatch date
 
 ## Part 2: Deploying the Web Portal on Render
 
-The hosted Render web service runs **only** the zero-knowledge web portal (`GET /`, `POST /reveal`, `GET /health`, and your hidden `ADMIN_SECRET_PATH`). Email sending is hard-disabled on Render (`SMTP_SEND_ENABLED=false`).
+The hosted Render web service runs **only** the zero-knowledge web portal (`GET /`, `POST /reveal`, `GET /health`, and your hidden `ADMIN_SECRET_PATH`) — it contains zero email-sending routes or credentials.
 
 ### 2.1 Push `secret_santa_app` to Your Private GitHub Repository
 
@@ -115,8 +115,7 @@ Inside `secret_santa_app/` (which uses repo-local Git configuration only — `.e
 ```powershell
 cd "secret_santa_app"
 git status
-git remote add origin https://github.com/<your-org-or-user>/<your-private-repo>.git
-git push -u origin master
+git push -u origin main
 ```
 
 ---
@@ -141,7 +140,6 @@ In Render -> **Service -> Environment**, set these variables:
 | :--- | :--- |
 | `PYTHON_VERSION` | `3.12.7` |
 | `APP_ENV` | `live` *(or `test` while rehearsing against `GITHUB_GIST_ID_TEST`)* |
-| `SMTP_SEND_ENABLED` | `false` |
 | `GITHUB_TOKEN` | Your fine-grained GitHub token (`Gists: Read and write`) |
 | `GITHUB_GIST_ID_LIVE` | Your live Secret GitHub Gist ID |
 | `GITHUB_GIST_ID_TEST` | *(Optional)* Your test Secret GitHub Gist ID |

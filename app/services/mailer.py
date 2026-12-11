@@ -1,4 +1,4 @@
-"""Branded crimson-and-cream HTML .eml drafter and optional fail-safe async SMTP sender."""
+"""Branded crimson-and-cream .eml drafter and Desktop Classic Outlook COM automation."""
 
 from __future__ import annotations
 
@@ -6,21 +6,19 @@ import asyncio
 import importlib
 import os
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable, Sequence
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
 from pathlib import Path
 from typing import Protocol
 
-import aiosmtplib
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from app.constants import (
     BRAND_CREAM,
     BRAND_CRIMSON,
     BRAND_FOREST,
-    HTTP_READ_TIMEOUT,
     OUTLOOK_OL_MAIL_ITEM,
     OutlookMode,
 )
@@ -84,7 +82,6 @@ def build_invite_pin_email(
     subject_prefix = "[TEST] " if settings.is_test else ""
     msg = EmailMessage()
     msg["Subject"] = f"{subject_prefix}{settings.event_title} — Your Private Reveal PIN"
-    msg["From"] = settings.smtp_sender_email
     msg["To"] = _resolve_target_recipient(giver_email, settings)
     msg["X-Unsent"] = "1"
     msg.set_content(plain_body)
@@ -136,7 +133,6 @@ def build_direct_reveal_email(
     subject_prefix = "[TEST] " if settings.is_test else ""
     msg = EmailMessage()
     msg["Subject"] = f"{subject_prefix}{settings.event_title} — Your Secret Santa Match"
-    msg["From"] = settings.smtp_sender_email
     msg["To"] = _resolve_target_recipient(giver_email, settings)
     msg["X-Unsent"] = "1"
     msg.set_content("\n".join(lines))
@@ -195,65 +191,9 @@ async def draft_direct_reveal_eml_files(
     return written
 
 
-SmtpSenderCallable = Callable[[EmailMessage, AppSettings], Awaitable[None]]
-
-
 def _is_render_runtime() -> bool:
     """Return True when running inside the hosted Render web platform."""
     return os.environ.get("RENDER", "").strip().lower() in {"1", "true", "yes"}
-
-
-def _clone_without_unsent_header(message: EmailMessage) -> EmailMessage:
-    """Return a clean copy of message without X-Unsent so SMTP mail arrives normally."""
-    parsed = BytesParser(policy=policy.default).parsebytes(message.as_bytes())
-    if not isinstance(parsed, EmailMessage):
-        msg = "Parsed message is not an EmailMessage instance."
-        raise TypeError(msg)
-    if "X-Unsent" in parsed:
-        del parsed["X-Unsent"]
-    return parsed
-
-
-async def _default_smtp_send(message: EmailMessage, settings: AppSettings) -> None:
-    use_implicit_tls = settings.smtp_use_tls and settings.smtp_port == 465
-    use_start_tls = settings.smtp_use_tls and settings.smtp_port != 465
-    await aiosmtplib.send(
-        message,
-        hostname=settings.smtp_host,
-        port=settings.smtp_port,
-        username=settings.smtp_username or None,
-        password=settings.smtp_password.get_secret_value() or None,
-        use_tls=use_implicit_tls,
-        start_tls=use_start_tls,
-        timeout=HTTP_READ_TIMEOUT,
-    )
-
-
-async def send_messages_via_smtp(
-    messages: Sequence[EmailMessage],
-    settings: AppSettings,
-    *,
-    force_enable: bool = False,
-    sender_fn: SmtpSenderCallable | None = None,
-) -> int:
-    """Send participant emails via local CLI SMTP while hard-blocking Render web runtimes."""
-    if _is_render_runtime():
-        msg = "Email sending is strictly disabled on the Render platform; run cli.py locally."
-        raise RuntimeError(msg)
-    if not (settings.smtp_send_enabled or force_enable):
-        msg = "SMTP sending is disabled (set SMTP_SEND_ENABLED=true or pass --send-smtp)."
-        raise RuntimeError(msg)
-    if not settings.smtp_host.strip() and sender_fn is None:
-        msg = "SMTP_HOST must be configured in .env when sending participant emails."
-        raise RuntimeError(msg)
-
-    dispatch = sender_fn or _default_smtp_send
-    sent = 0
-    for email_msg in messages:
-        clean_copy = _clone_without_unsent_header(email_msg)
-        await dispatch(clean_copy, settings)
-        sent += 1
-    return sent
 
 
 class OutlookMailItemProtocol(Protocol):

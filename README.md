@@ -18,7 +18,7 @@ A zero-knowledge Secret Santa gift-exchange platform built with **FastAPI (SSR)*
    - Repeating `POST /reveal` 1 time or 100 times recomputes `match_commitment_hash` (`hmac.compare_digest`) and is mathematically guaranteed to show the exact same recipient.
    - Participant reveals update in-memory state in `<1 ms` and batch-sync to GitHub Gist every **3 minutes** (`GIST_FLUSH_INTERVAL_SECONDS=180`), with immediate zero-loss flush on server shutdown (`SIGTERM`) and on Admin Dashboard / `.xlsx` download requests.
 4. **Strict Separation of Mail & Web Runtime**:
-   - **Local Organizer CLI (`cli.py`)**: Generates double-clickable `.eml` files (`X-Unsent: 1`), automates Desktop Classic Outlook (`--outlook-drafts` or `--outlook-send`, MFA-friendly with zero passwords in `.env`), or sends via async SMTP (`--send-smtp`).
+   - **Local Organizer CLI (`cli.py`)**: Generates double-clickable `.eml` files (`X-Unsent: 1`) and automates Desktop Classic Outlook (`--outlook-drafts` or `--outlook-send`, MFA-friendly with zero passwords in `.env`).
    - **Hosted Render Web Portal (`app/`)**: Has **zero** email-sending endpoints or dependencies for either participants or admins.
 5. **Stealth Admin Portal (`PIN` + `TOTP MFA`)**:
    - Mounted only at `ADMIN_SECRET_PATH` (all obvious paths such as `/admin`, `/login`, `/docs` return `404`).
@@ -52,7 +52,7 @@ secret_santa_app/
 │   ├── services/
 │   │   ├── excel_io.py          # Input .xlsx reader, template builder & unrevealed exporter
 │   │   ├── matcher.py           # Single-loop Hamiltonian matcher & ZK proof verifier
-│   │   └── mailer.py            # Crimson/cream .eml drafter, Desktop Outlook COM & SMTP
+│   │   └── mailer.py            # Crimson/cream .eml drafter & Desktop Outlook COM
 │   ├── routes/
 │   │   ├── public.py            # GET /, POST /reveal, GET /health
 │   │   └── admin.py             # Hidden <ADMIN_SECRET_PATH> dashboard & .xlsx download
@@ -96,8 +96,7 @@ Single worksheet with these exact 6 column headers in Row 1:
 | `DISPATCH_DATE_LABEL` | Target gift dispatch date text shown in timelines (e.g., `Dec 15th`) |
 | `REVEAL_DATE_LABEL` | Final celebration reveal date text shown in timelines (e.g., `Dec 22nd`) |
 | `PORTAL_BASE_URL` | Public Render URL embedded inside invite emails |
-| `OUTLOOK_MODE` | Local CLI Desktop Outlook mode: `none`, `drafts`, or `send` |
-| `SMTP_SEND_ENABLED` | `false` by default (always `false` on Render); optional local SMTP toggle |
+| `OUTLOOK_MODE` | Local CLI Desktop Outlook mode: `none` (`.eml` only), `drafts`, or `send` |
 | `TEST_SAFE_RECIPIENT_OVERRIDE` | In `APP_ENV=test`, redirects all participant emails to one safe test inbox |
 
 ---

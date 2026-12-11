@@ -74,14 +74,7 @@ class AppSettings(BaseSettings):
     # Optional deterministic seed (strictly TEST only)
     deterministic_seed: int | None = Field(default=None)
 
-    # Optional SMTP & Desktop Outlook settings (local CLI only; never used on Render)
-    smtp_send_enabled: bool = Field(default=False)
-    smtp_host: str = Field(default="")
-    smtp_port: int = Field(default=587)
-    smtp_username: str = Field(default="")
-    smtp_password: SecretStr = Field(default=SecretStr(""))
-    smtp_sender_email: str = Field(default="secretsanta@example.com")
-    smtp_use_tls: bool = Field(default=True)
+    # Local CLI Desktop Outlook settings (never used on Render)
     outlook_mode: OutlookMode = Field(default=OutlookMode.NONE)
     test_safe_recipient_override: str = Field(default="")
 
