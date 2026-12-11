@@ -108,7 +108,8 @@ async def test_health_and_index_security_headers_and_zero_spoilers(tmp_path: Pat
         assert "janedoe" in html
         assert "alexroe" in html
         assert "TEST ENVIRONMENT" in html
-        # Ensure delivery addresses / phones are never leaked on GET /
+        # Ensure emails / delivery addresses / phones are never leaked on GET /
+        assert "johndoe@example.com" not in html
         assert "101 Maple Street" not in html
         assert "9876543210" not in html
 
@@ -307,11 +308,14 @@ async def test_ssr_ui_unwrap_animation_optional_hints_and_xss_escaping(tmp_path:
         assert 'id="ribbonBow"' in html_xss
         assert 'id="confettiBurst"' in html_xss
         assert 'id="copyAddressBtn"' in html_xss
+        assert 'id="recipientEmailText"' in html_xss
+        assert "johndoe@example.com" in html_xss
+        assert "9876543210" in html_xss
         assert "Interests (Helpful hint — not restrictive!)" in html_xss
         assert "Please Avoid (if any)" in html_xss
         assert "Consistent Match Verified" in html_xss
 
-        # p_001 gifts p_002 (whose interests and please_avoid are empty -> optional boxes omitted)
+        # p_001 gifts p_002 (empty interests & please_avoid -> omitted; Name/Email/Addr/Phone shown)
         resp_clean = await client.post(
             "/reveal",
             data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]},
@@ -320,5 +324,7 @@ async def test_ssr_ui_unwrap_animation_optional_hints_and_xss_escaping(tmp_path:
         html_clean = resp_clean.text
         assert 'id="interestsSection"' not in html_clean
         assert 'id="pleaseAvoidSection"' not in html_clean
+        assert "janedoe" in html_clean
+        assert "janedoe@example.com" in html_clean
         assert "202 Plain Avenue" in html_clean
         assert "9876543211" in html_clean

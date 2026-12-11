@@ -56,11 +56,13 @@ def test_base62_pin_and_full_210k_dual_lock_uniform_ciphertext() -> None:
 
     short_payload = RecipientPayload(
         name="Jo",
+        email="jo@example.com",
         address="1 A St",
         phone="9876543210",
     )
     long_payload = RecipientPayload(
         name="Participant With A Much Longer Display Name",
+        email="longer.participant.name@example.com",
         address="742 Evergreen Terrace, Apartment 12B, Building North-West, Pin 560001",
         phone="+91 98765-43210",
         interests="Mechanical keyboards, fountain pens, sci-fi novels, specialty coffee",
@@ -120,6 +122,7 @@ def test_commitment_hash_constant_time_verification() -> None:
     """Verify SHA-256 commitment hash matches exact canonical specification."""
     payload = RecipientPayload(
         name="johndoe",
+        email="johndoe@example.com",
         address="101 Oak St",
         phone="9876543210",
         interests="Chess",

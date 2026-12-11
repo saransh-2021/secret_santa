@@ -11,7 +11,7 @@ A zero-knowledge Secret Santa gift-exchange platform built with **FastAPI (SSR)*
    - Zero self-matches (`A -> A`) and zero 2-person mutual swaps (`A <-> B` when `N > 2`).
    - Verified before any write by an in-memory **Pre-Flight Zero-Knowledge Self-Test** that test-decrypts every participant PIN lock and fallback lock and verifies every commitment hash.
 2. **Triple-Layer Encryption (Zero Plaintext in GitHub Gist)**:
-   - **Participant Lock (`user_encrypted_blob`)**: Uniform `512`-byte padded JSON (`Name`, `Interests`, `Please Avoid`, `Address`, `Phone Number`) encrypted with each participant's random Base62 PIN via `PBKDF2-HMAC-SHA256` (`210,000` iterations) + `AES-256-GCM` bound to `draw_id:giver_id`.
+   - **Participant Lock (`user_encrypted_blob`)**: Uniform `512`-byte padded JSON (`Name`, `Email-id`, `Address`, `Phone Number` always shown + `Interests` and `Please Avoid` shown when provided) encrypted with each participant's random Base62 PIN via `PBKDF2-HMAC-SHA256` (`210,000` iterations) + `AES-256-GCM` bound to `draw_id:giver_id`.
    - **Fallback Lock (`fallback_encrypted_blob`)**: Identical uniform `512`-byte payload encrypted with `MASTER_ENCRYPTION_KEY` for targeted unrevealed fallback emails.
    - **Full Outer Gist Envelope**: The entire `DrawManifest` JSON stored inside `secret_santa_manifest.json` on GitHub Gist is encrypted with `MASTER_ENCRYPTION_KEY` (`AES-256-GCM`), exposing zero plaintext names, emails, or statuses in the Gist.
 3. **Immutable Reveals & 3-Minute Write-Behind Gist Batching**:

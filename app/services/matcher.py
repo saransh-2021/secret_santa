@@ -141,8 +141,8 @@ def run_preflight_zk_self_test(
         msg = "Entry count or PIN count does not match participant count."
         raise ZeroKnowledgeProofError(msg)
 
-    name_to_giver_id = {p.name: p.giver_id for p in participants}
-    if len(name_to_giver_id) != total:
+    participant_by_name = {p.name: p for p in participants}
+    if len(participant_by_name) != total:
         msg = "Participant display names must be unique for bijection verification."
         raise ZeroKnowledgeProofError(msg)
 
@@ -212,12 +212,19 @@ def run_preflight_zk_self_test(
             msg = f"Commitment hash verification failed for giver '{entry.giver_id}'."
             raise ZeroKnowledgeProofError(msg)
 
-        recipient_id = name_to_giver_id.get(user_payload.name)
-        if recipient_id is None:
+        matched_participant = participant_by_name.get(user_payload.name)
+        if matched_participant is None:
             msg = "Decrypted recipient does not correspond to a registered participant."
             raise ZeroKnowledgeProofError(msg)
+        if (
+            user_payload.email != matched_participant.email
+            or user_payload.address != matched_participant.address
+            or user_payload.phone != matched_participant.phone
+        ):
+            msg = "Decrypted recipient mandatory contact fields do not match input record."
+            raise ZeroKnowledgeProofError(msg)
 
-        decrypted_id_pairs.append((entry.giver_id, recipient_id))
+        decrypted_id_pairs.append((entry.giver_id, matched_participant.giver_id))
 
     bijection, zero_self, zero_mutual, single_cycle, cycle_len = verify_pairing_invariants(
         decrypted_id_pairs
@@ -273,6 +280,7 @@ def generate_verified_draw(
 
         payload = RecipientPayload(
             name=recipient.name,
+            email=recipient.email,
             address=recipient.address,
             phone=recipient.phone,
             interests=recipient.interests,

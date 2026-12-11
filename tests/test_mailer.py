@@ -95,10 +95,11 @@ def test_invite_email_theme_content_and_xss_autoescaping() -> None:
 
 
 def test_direct_reveal_email_renders_optional_hints_and_escapes_xss() -> None:
-    """Direct reveal email shows recipient card, optional hints, and escapes XSS strings."""
+    """Direct reveal email shows Name, Email, Address, Phone always + optional hints iff present."""
     settings = AppSettings(app_env=AppEnv.TEST)
     payload_with_hints = RecipientPayload(
         name="janedoe",
+        email="janedoe@example.com",
         address="202 Pine Street <img src=x onerror=alert(1)>",
         phone="9876543211",
         interests="Watercolor painting",
@@ -114,15 +115,17 @@ def test_direct_reveal_email_renders_optional_hints_and_escapes_xss() -> None:
     assert BRAND_CRIMSON in html
     assert BRAND_CREAM in html
     assert "janedoe" in html
+    assert "janedoe@example.com" in html
     assert "Watercolor painting" in html
     assert "Candles" in html
     assert "9876543211" in html
     assert "<img src=x" not in html
     assert "&lt;img src=x" in html
 
-    # When optional fields are empty, still renders cleanly
+    # When optional fields are empty, Name + Email + Address + Phone render; optional boxes omitted
     payload_minimal = RecipientPayload(
         name="alexroe",
+        email="alexroe@example.com",
         address="303 Cedar Lane",
         phone="9876543212",
     )
@@ -134,7 +137,11 @@ def test_direct_reveal_email_renders_optional_hints_and_escapes_xss() -> None:
     )
     html_min = _extract_html_body(msg_min.as_bytes())
     assert "alexroe" in html_min
+    assert "alexroe@example.com" in html_min
     assert "303 Cedar Lane" in html_min
+    assert "9876543212" in html_min
+    assert "Interests (Helpful hint" not in html_min
+    assert "Please Avoid (Optional note)" not in html_min
 
 
 async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(

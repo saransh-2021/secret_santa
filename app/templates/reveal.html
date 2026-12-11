@@ -191,6 +191,11 @@
       {% endif %}
 
       <div class="detail-section">
+        <div class="detail-label">&#9993; Email-id</div>
+        <div class="detail-value" id="recipientEmailText">{{ recipient.email }}</div>
+      </div>
+
+      <div class="detail-section">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
           <div class="detail-label">&#127968; Delivery Address</div>
           <button type="button" id="copyAddressBtn" class="btn-secondary">Copy Address</button>

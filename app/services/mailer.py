@@ -122,6 +122,7 @@ def build_direct_reveal_email(
         lines.append(f"Please Avoid: {recipient.please_avoid}")
     lines.extend(
         [
+            f"Email-id: {recipient.email}",
             f"Delivery Address: {recipient.address}",
             f"Phone Number: {recipient.phone}",
             "",

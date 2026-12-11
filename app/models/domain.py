@@ -32,6 +32,7 @@ class RecipientPayload(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     name: str
+    email: str
     address: str
     phone: str
     interests: str = ""
@@ -41,6 +42,7 @@ class RecipientPayload(BaseModel):
         """Return deterministic canonical JSON representation for commitment hashing."""
         payload_dict = {
             "address": self.address,
+            "email": self.email,
             "interests": self.interests,
             "name": self.name,
             "phone": self.phone,
