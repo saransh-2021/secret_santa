@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ event_title }} — Your Secret Santa Match Details</title>
+</head>
+<body style="margin:0;padding:24px;background-color:#2b1114;font-family:'Segoe UI',Arial,Helvetica,sans-serif;color:#2c1d1a;">
+  {% if is_test %}
+  <div style="max-width:620px;margin:0 auto 12px auto;background:#f59e0b;color:#1c1917;padding:8px 14px;border-radius:8px;font-weight:bold;text-align:center;font-size:13px;letter-spacing:0.6px;">
+    TEST ENVIRONMENT — SANDBOX DRAW (NOT LIVE)
+  </div>
+  {% endif %}
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:620px;margin:0 auto;background-color:{{ brand_cream }};border-radius:16px;overflow:hidden;border:2px solid #e6d5b8;">
+    <tr>
+      <td style="background-color:{{ brand_crimson }};padding:28px 24px;text-align:center;color:#ffffff;">
+        <div style="font-size:36px;line-height:1;">&#127876; &#127873; &#129323;</div>
+        <h1 style="margin:10px 0 4px 0;font-size:26px;letter-spacing:0.5px;">{{ event_title }}</h1>
+        <p style="margin:0;font-size:14px;color:#fde8e8;">Your Secret Santa Assignment &amp; Delivery Card</p>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:28px 26px;">
+        <p style="margin:0 0 14px 0;font-size:16px;">Hi <strong>{{ giver_name }}</strong>,</p>
+        <p style="margin:0 0 20px 0;font-size:15px;line-height:1.55;">
+          Here are the sealed details for the teammate you are gifting in <strong>{{ event_title }}</strong>!
+        </p>
+
+        <div style="background:#ffffff;border:2px solid {{ brand_crimson }};border-radius:12px;padding:20px;margin:0 0 22px 0;">
+          <div style="font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#7a5a52;">You Are Secret Santa For</div>
+          <div style="font-size:26px;font-weight:bold;color:{{ brand_forest }};margin:6px 0 16px 0;">&#127873; {{ recipient.name }}</div>
+
+          {% if recipient.interests %}
+          <div style="margin-bottom:12px;padding:10px 12px;background:#fdf8ee;border-radius:8px;">
+            <div style="font-size:12px;font-weight:bold;color:#8a5a19;text-transform:uppercase;">&#10024; Interests (Helpful hint — not restrictive!)</div>
+            <div style="font-size:14px;margin-top:4px;white-space:pre-line;">{{ recipient.interests }}</div>
+          </div>
+          {% endif %}
+
+          {% if recipient.please_avoid %}
+          <div style="margin-bottom:12px;padding:10px 12px;background:#fef2f2;border-radius:8px;">
+            <div style="font-size:12px;font-weight:bold;color:{{ brand_crimson }};text-transform:uppercase;">&#128683; Please Avoid (Optional note)</div>
+            <div style="font-size:14px;margin-top:4px;white-space:pre-line;">{{ recipient.please_avoid }}</div>
+          </div>
+          {% endif %}
+
+          <div style="margin-bottom:12px;">
+            <div style="font-size:12px;font-weight:bold;color:#6b5b53;text-transform:uppercase;">&#127968; Delivery Address</div>
+            <div style="font-size:15px;margin-top:4px;white-space:pre-line;">{{ recipient.address }}</div>
+          </div>
+
+          <div>
+            <div style="font-size:12px;font-weight:bold;color:#6b5b53;text-transform:uppercase;">&#128222; Phone Number</div>
+            <div style="font-size:15px;margin-top:4px;">{{ recipient.phone }}</div>
+          </div>
+        </div>
+
+        <div style="background:#f4ead3;border-left:4px solid {{ brand_crimson }};border-radius:8px;padding:14px 16px;margin:0 0 16px 0;">
+          <div style="font-weight:bold;font-size:14px;color:{{ brand_crimson }};margin-bottom:6px;">&#127873; Gift Guidelines</div>
+          <ul style="margin:0;padding-left:18px;font-size:14px;line-height:1.6;">
+            <li>Recommended Gift Budget: <strong>{{ budget_label }}</strong></li>
+            <li>Interests are friendly inspiration only — feel free to surprise them!</li>
+          </ul>
+        </div>
+
+        <div style="background:#eaf4ee;border-left:4px solid {{ brand_forest }};border-radius:8px;padding:14px 16px;">
+          <div style="font-weight:bold;font-size:14px;color:{{ brand_forest }};margin-bottom:6px;">&#128197; Deadlines</div>
+          <ul style="margin:0;padding-left:18px;font-size:14px;line-height:1.6;">
+            <li>Gift Dispatch Target: <strong>{{ dispatch_date_label }}</strong></li>
+            <li>Big Team Reveal: <strong>{{ reveal_date_label }}</strong></li>
+          </ul>
+        </div>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

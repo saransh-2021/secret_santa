@@ -1,0 +1,182 @@
+"""Cryptographic primitives: Base62 PINs, PBKDF2-SHA256 + AES-256-GCM dual locks, commitments."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import os
+import random
+import secrets
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
+from app.constants import (
+    AES_KEY_BYTES,
+    AES_NONCE_BYTES,
+    BASE62_ALPHABET,
+    BASE62_PIN_LENGTH,
+    COMMITMENT_SALT_BYTES,
+    KDF_SALT_BYTES,
+    PBKDF2_ITERATIONS,
+    UNIFORM_PAYLOAD_BYTES,
+)
+from app.models.domain import EncryptedBlob, RecipientPayload
+
+
+class CryptoDecryptionError(ValueError):
+    """Raised when PIN/key decryption or GCM tag verification fails."""
+
+
+class PayloadPaddingError(ValueError):
+    """Raised when a recipient payload exceeds or violates uniform byte padding."""
+
+
+def generate_base62_pin(
+    *,
+    length: int = BASE62_PIN_LENGTH,
+    rng: random.Random | secrets.SystemRandom | None = None,
+) -> str:
+    """Generate a high-entropy Base62 PIN of uniform character length."""
+    if length < 6:
+        msg = "Base62 PIN length must be at least 6 characters."
+        raise ValueError(msg)
+    generator = rng if rng is not None else secrets.SystemRandom()
+    return "".join(generator.choice(BASE62_ALPHABET) for _ in range(length))
+
+
+def generate_commitment_salt_hex() -> str:
+    """Generate a fresh random 16-byte hex salt for match commitment hashing."""
+    return os.urandom(COMMITMENT_SALT_BYTES).hex()
+
+
+def build_entry_aad(draw_id: str, giver_id: str) -> bytes:
+    """Construct AEAD associated data binding a ciphertext strictly to draw_id and giver_id."""
+    return f"{draw_id}:{giver_id}".encode()
+
+
+def pad_uniform_bytes(raw: bytes, *, target_len: int = UNIFORM_PAYLOAD_BYTES) -> bytes:
+    """Pad UTF-8 JSON bytes with a 2-byte big-endian length header to uniform target_len."""
+    max_body = target_len - 2
+    if len(raw) == 0 or len(raw) > max_body:
+        msg = f"Recipient JSON byte length ({len(raw)}) must be between 1 and {max_body} bytes."
+        raise PayloadPaddingError(msg)
+    header = len(raw).to_bytes(2, byteorder="big")
+    padding_len = max_body - len(raw)
+    return header + raw + (b"\x00" * padding_len)
+
+
+def unpad_uniform_bytes(padded: bytes, *, target_len: int = UNIFORM_PAYLOAD_BYTES) -> bytes:
+    """Validate and remove uniform byte padding."""
+    if len(padded) != target_len or target_len < 3:
+        msg = "Decrypted buffer length does not match uniform payload specification."
+        raise PayloadPaddingError(msg)
+    body_len = int.from_bytes(padded[:2], byteorder="big")
+    max_body = target_len - 2
+    if body_len <= 0 or body_len > max_body:
+        msg = "Decrypted payload length prefix is out of bounds."
+        raise PayloadPaddingError(msg)
+    body = padded[2 : 2 + body_len]
+    trailing = padded[2 + body_len :]
+    if any(b != 0 for b in trailing):
+        msg = "Non-zero bytes detected in uniform padding trailer."
+        raise PayloadPaddingError(msg)
+    return body
+
+
+def derive_aes_key(
+    secret: str,
+    salt: bytes,
+    *,
+    iterations: int = PBKDF2_ITERATIONS,
+) -> bytes:
+    """Derive a 256-bit AES key from secret + salt via PBKDF2-HMAC-SHA256."""
+    if not secret:
+        msg = "Encryption/decryption secret must not be empty."
+        raise CryptoDecryptionError(msg)
+    kdf = PBKDF2HMAC(
+        algorithm=hashes.SHA256(),
+        length=AES_KEY_BYTES,
+        salt=salt,
+        iterations=iterations,
+    )
+    return kdf.derive(secret.encode("utf-8"))
+
+
+def encrypt_recipient_payload(
+    payload: RecipientPayload,
+    secret: str,
+    *,
+    iterations: int = PBKDF2_ITERATIONS,
+    associated_data: bytes | None = None,
+) -> EncryptedBlob:
+    """Encrypt RecipientPayload with unique random salt/nonce and uniform 512-byte padding."""
+    salt = os.urandom(KDF_SALT_BYTES)
+    nonce = os.urandom(AES_NONCE_BYTES)
+    key = derive_aes_key(secret, salt, iterations=iterations)
+
+    canonical_bytes = payload.to_canonical_json().encode("utf-8")
+    padded = pad_uniform_bytes(canonical_bytes, target_len=UNIFORM_PAYLOAD_BYTES)
+    ciphertext = AESGCM(key).encrypt(nonce, padded, associated_data)
+
+    return EncryptedBlob(
+        salt_hex=salt.hex(),
+        nonce_hex=nonce.hex(),
+        ciphertext_hex=ciphertext.hex(),
+    )
+
+
+def decrypt_recipient_payload(
+    blob: EncryptedBlob,
+    secret: str,
+    *,
+    iterations: int = PBKDF2_ITERATIONS,
+    associated_data: bytes | None = None,
+) -> RecipientPayload:
+    """Authenticate and decrypt EncryptedBlob into RecipientPayload, failing closed on errors."""
+    try:
+        salt = bytes.fromhex(blob.salt_hex)
+        nonce = bytes.fromhex(blob.nonce_hex)
+        ciphertext = bytes.fromhex(blob.ciphertext_hex)
+        if len(salt) != KDF_SALT_BYTES or len(nonce) != AES_NONCE_BYTES:
+            msg = "Invalid salt or nonce length."
+            raise CryptoDecryptionError(msg)
+        key = derive_aes_key(secret, salt, iterations=iterations)
+        padded = AESGCM(key).decrypt(nonce, ciphertext, associated_data)
+        raw_json = unpad_uniform_bytes(padded, target_len=UNIFORM_PAYLOAD_BYTES).decode("utf-8")
+        return RecipientPayload.model_validate_json(raw_json)
+    except (InvalidTag, ValueError, PayloadPaddingError, CryptoDecryptionError) as exc:
+        msg = "Authentication or decryption failed for the supplied credentials."
+        raise CryptoDecryptionError(msg) from exc
+
+
+def compute_match_commitment_hash(
+    *,
+    draw_id: str,
+    giver_id: str,
+    payload: RecipientPayload,
+    salt_hex: str,
+) -> str:
+    """Compute SHA256(draw_id + ':' + giver_id + ':' + canonical_recipient_json + ':' + salt)."""
+    preimage = f"{draw_id}:{giver_id}:{payload.to_canonical_json()}:{salt_hex}"
+    return hashlib.sha256(preimage.encode("utf-8")).hexdigest()
+
+
+def verify_match_commitment_hash(
+    *,
+    expected_hash: str,
+    draw_id: str,
+    giver_id: str,
+    payload: RecipientPayload,
+    salt_hex: str,
+) -> bool:
+    """Recompute and verify match_commitment_hash using constant-time hmac.compare_digest."""
+    recomputed = compute_match_commitment_hash(
+        draw_id=draw_id,
+        giver_id=giver_id,
+        payload=payload,
+        salt_hex=salt_hex,
+    )
+    return hmac.compare_digest(recomputed, expected_hash)

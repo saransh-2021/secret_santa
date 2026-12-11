@@ -1,0 +1,313 @@
+"""TDD tests for Excel input/export parsing, normalization, and formula-injection sanitization."""
+
+from __future__ import annotations
+
+from io import BytesIO
+from pathlib import Path
+
+import openpyxl
+import pytest
+
+from app.constants import (
+    EXPECTED_INPUT_HEADERS,
+    MAX_EXCEL_FILE_BYTES,
+    UNREVEALED_EXPORT_HEADERS,
+    AppEnv,
+    ParticipantStatus,
+)
+from app.models.domain import (
+    DrawManifest,
+    EncryptedBlob,
+    EncryptedEntry,
+    ProofReport,
+    compute_manifest_hash,
+)
+from app.security.sanitize import (
+    neutralize_formula_prefix,
+    normalize_phone_number,
+    validate_and_normalize_email,
+)
+from app.services.excel_io import (
+    ExcelValidationError,
+    export_unrevealed_excel_bytes,
+    generate_sample_template_bytes,
+    read_participants_excel,
+    read_unrevealed_excel,
+)
+
+
+def _write_workbook(
+    path: Path,
+    headers: tuple[str, ...],
+    rows: list[list[object]],
+    sheet_name: str = "Participants",
+) -> Path:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.title = sheet_name
+    ws.append(list(headers))
+    for row in rows:
+        ws.append(row)
+    wb.save(path)
+    wb.close()
+    return path
+
+
+def test_phone_normalization_handles_int_float_and_rejects_formulas() -> None:
+    """Normalize integer, float .0, and spaced phone numbers while rejecting non-phone payloads."""
+    assert normalize_phone_number(9876543210) == "9876543210"
+    assert normalize_phone_number(9876543210.0) == "9876543210"
+    assert normalize_phone_number("  9876543210.0  ") == "9876543210"
+    assert normalize_phone_number("+91 98765-43210") == "+91 98765-43210"
+
+    for invalid in ("", "123", "=CMD|' /C calc'!A0", "+SUM(A1:A2)", "abc-def-ghij"):
+        with pytest.raises(ValueError):
+            normalize_phone_number(invalid)
+
+
+def test_email_validation_blocks_crlf_and_malformed_addresses() -> None:
+    """Normalize valid emails to lowercase and reject header injection or malformed strings."""
+    assert validate_and_normalize_email("  JohnDoe@Example.COM ") == "johndoe@example.com"
+    for bad in (
+        "",
+        "not-an-email",
+        "johndoe@example.com\r\nBcc:evil@example.com",
+        "johndoe@example.com\nSubject:injected",
+        "john doe@example.com",
+    ):
+        with pytest.raises(ValueError):
+            validate_and_normalize_email(bad)
+
+
+def test_formula_neutralization_handles_all_dangerous_prefixes() -> None:
+    """Neutralize =, +, -, @, tab, and CR prefixes on untrusted spreadsheet strings."""
+    for payload in (
+        "=CMD|' /C calc'!A0",
+        "+SUM(1,2)",
+        "-2+3",
+        "@SUM(A1:A5)",
+        "\t=1+1",
+        "\r=1+1",
+    ):
+        safe = neutralize_formula_prefix(payload)
+        assert safe.startswith("'")
+        assert not safe.startswith(("=", "+", "-", "@", "\t", "\r"))
+
+    assert neutralize_formula_prefix("Books and coffee") == "Books and coffee"
+    assert neutralize_formula_prefix("'=already_escaped") == "'=already_escaped"
+
+
+def test_read_participants_excel_parses_optional_hints_and_ignores_trailing_blanks(
+    tmp_path: Path,
+) -> None:
+    """Parse valid sheet with optional fields, float phones, and 25 trailing blank rows."""
+    rows: list[list[object]] = [
+        [
+            "johndoe",
+            "Sci-fi books, dark chocolate",
+            "101 Oak Street, Floor 2",
+            9876543210.0,
+            "johndoe@example.com",
+            "Perfumes",
+        ],
+        [
+            "janedoe",
+            None,
+            "202 Pine Avenue, Apt 4B",
+            9123456780,
+            "janedoe@example.com",
+            None,
+        ],
+        [
+            "alexroe",
+            "Board games",
+            "303 Cedar Lane",
+            " 9988776655.0 ",
+            "alexroe@example.com",
+            "",
+        ],
+    ]
+    # Append 25 trailing blank formatted rows (Name and Email-id both blank)
+    rows.extend([[None, None, None, None, None, None] for _ in range(20)])
+    rows.extend([["   ", "  ", "", None, "   ", None] for _ in range(5)])
+
+    xlsx_path = _write_workbook(tmp_path / "team.xlsx", EXPECTED_INPUT_HEADERS, rows)
+    participants = read_participants_excel(xlsx_path)
+
+    assert len(participants) == 3
+    by_email = {p.email: p for p in participants}
+    assert by_email["johndoe@example.com"].phone == "9876543210"
+    assert by_email["johndoe@example.com"].interests == "Sci-fi books, dark chocolate"
+    assert by_email["johndoe@example.com"].please_avoid == "Perfumes"
+
+    assert by_email["janedoe@example.com"].phone == "9123456780"
+    assert by_email["janedoe@example.com"].interests == ""
+    assert by_email["janedoe@example.com"].please_avoid == ""
+
+    assert by_email["alexroe@example.com"].phone == "9988776655"
+
+
+def test_read_participants_excel_fails_fast_with_row_level_errors(tmp_path: Path) -> None:
+    """Missing required fields and duplicates report exact 1-based Excel row numbers."""
+    rows: list[list[object]] = [
+        ["johndoe", "", "101 Oak St", 9876543210, "johndoe@example.com", ""],
+        ["janedoe", "", "", 9876543211, "janedoe@example.com", ""],  # Row 3 missing Address
+        ["alexroe", "", "303 Cedar", None, "alexroe@example.com", ""],  # Row 4 missing Phone
+        ["JOHNDOE", "", "404 Birch", 9876543213, "other@example.com", ""],  # Row 5 duplicate Name
+        ["samroe", "", "505 Elm", 9876543214, "johndoe@example.com", ""],  # Row 6 duplicate Email
+        ["patroe", "", "606 Maple", 9876543215, None, ""],  # Row 7 missing Email-id
+    ]
+    xlsx_path = _write_workbook(tmp_path / "invalid.xlsx", EXPECTED_INPUT_HEADERS, rows)
+
+    with pytest.raises(ExcelValidationError) as exc_info:
+        read_participants_excel(xlsx_path)
+
+    message = str(exc_info.value)
+    assert "Row 3" in message
+    assert "Address" in message
+    assert "Row 4" in message
+    assert "Phone Number" in message
+    assert "Row 5" in message
+    assert "Row 6" in message
+    assert "Row 7" in message
+    assert "Email-id" in message
+
+
+def test_read_participants_excel_rejects_wrong_headers_and_oversized_files(
+    tmp_path: Path,
+) -> None:
+    """Reject mismatched headers and files exceeding MAX_EXCEL_FILE_BYTES."""
+    bad_headers = ("Full Name", "Hobby", "Street", "Mobile", "Mail", "Avoid")
+    bad_path = _write_workbook(
+        tmp_path / "bad_headers.xlsx",
+        bad_headers,
+        [["johndoe", "", "Addr", 9876543210, "johndoe@example.com", ""]],
+    )
+    with pytest.raises(ExcelValidationError, match="header"):
+        read_participants_excel(bad_path)
+
+    huge_path = tmp_path / "huge.xlsx"
+    huge_path.write_bytes(b"0" * (MAX_EXCEL_FILE_BYTES + 1))
+    with pytest.raises(ExcelValidationError, match="size"):
+        read_participants_excel(huge_path)
+
+
+def test_formula_injection_neutralized_on_read_and_unrevealed_export(tmp_path: Path) -> None:
+    """Neutralize spreadsheet formulas both during participant import and unrevealed export."""
+    rows: list[list[object]] = [
+        [
+            "=johndoe",
+            "+Desk gadgets",
+            "@101 Evil Formula Ave",
+            9876543210,
+            "johndoe@example.com",
+            "-Sharp items",
+        ],
+        [
+            "janedoe",
+            "Tea",
+            "202 Safe Street",
+            9876543211,
+            "janedoe@example.com",
+            "",
+        ],
+    ]
+    xlsx_path = _write_workbook(tmp_path / "formulas.xlsx", EXPECTED_INPUT_HEADERS, rows)
+    participants = read_participants_excel(xlsx_path)
+    p_map = {p.email: p for p in participants}
+    p_john = p_map["johndoe@example.com"]
+    assert p_john.name.startswith("'")
+    assert p_john.interests.startswith("'")
+    assert p_john.address.startswith("'")
+    assert p_john.please_avoid.startswith("'")
+
+    # Construct manifest with a dangerous-looking giver_name to test export sanitization too
+    entries = [
+        EncryptedEntry(
+            giver_id="p_001",
+            giver_name="=EvilFormulaName",
+            giver_email="johndoe@example.com",
+            user_encrypted_blob=EncryptedBlob(
+                salt_hex="11" * 16, nonce_hex="22" * 12, ciphertext_hex="33" * 32
+            ),
+            fallback_encrypted_blob=EncryptedBlob(
+                salt_hex="44" * 16, nonce_hex="55" * 12, ciphertext_hex="66" * 32
+            ),
+            commitment_salt_hex="77" * 16,
+            match_commitment_hash="88" * 32,
+            status=ParticipantStatus.PENDING,
+        ),
+        EncryptedEntry(
+            giver_id="p_002",
+            giver_name="janedoe",
+            giver_email="janedoe@example.com",
+            user_encrypted_blob=EncryptedBlob(
+                salt_hex="99" * 16, nonce_hex="aa" * 12, ciphertext_hex="bb" * 32
+            ),
+            fallback_encrypted_blob=EncryptedBlob(
+                salt_hex="cc" * 16, nonce_hex="dd" * 12, ciphertext_hex="ee" * 32
+            ),
+            commitment_salt_hex="ff" * 16,
+            match_commitment_hash="12" * 32,
+            status=ParticipantStatus.REVEALED,
+            reveal_count=1,
+        ),
+    ]
+    proof = ProofReport(
+        participant_count=2,
+        bijection_verified=True,
+        zero_self_matches=True,
+        zero_mutual_swaps=True,
+        single_cycle_verified=True,
+        cycle_length=2,
+        user_pin_decrypt_verified=True,
+        fallback_key_decrypt_verified=True,
+        commitment_hashes_verified=True,
+        verified_at="2026-12-11T00:00:00+00:00",
+    )
+    manifest = DrawManifest(
+        draw_id="draw-exp-1",
+        environment=AppEnv.TEST,
+        created_at="2026-12-11T00:00:00+00:00",
+        event_title="Secret Santa 2026",
+        budget_label="Rs 500/-",
+        dispatch_date_label="Dec 15th",
+        reveal_date_label="Dec 22nd",
+        proof_report=proof,
+        entries=entries,
+        manifest_hash=compute_manifest_hash(
+            draw_id="draw-exp-1",
+            environment=AppEnv.TEST,
+            created_at="2026-12-11T00:00:00+00:00",
+            entries=entries,
+        ),
+    )
+
+    exported_bytes = export_unrevealed_excel_bytes(manifest)
+    wb_exp = openpyxl.load_workbook(BytesIO(exported_bytes), data_only=False)
+    ws_exp = wb_exp.active
+    assert ws_exp is not None
+    header_vals = tuple(cell.value for cell in next(ws_exp.iter_rows(min_row=1, max_row=1)))
+    assert header_vals == UNREVEALED_EXPORT_HEADERS
+
+    name_cell = ws_exp.cell(row=2, column=2)
+    assert str(name_cell.value).startswith("'")
+    assert name_cell.data_type == "s"
+    wb_exp.close()
+
+    export_file = tmp_path / "unrevealed.xlsx"
+    export_file.write_bytes(exported_bytes)
+    imported_unrevealed = read_unrevealed_excel(export_file)
+    assert len(imported_unrevealed) == 1
+    assert imported_unrevealed[0].giver_id == "p_001"
+    assert imported_unrevealed[0].email == "johndoe@example.com"
+    assert imported_unrevealed[0].draw_id == "draw-exp-1"
+
+    template_bytes = generate_sample_template_bytes()
+    wb_tpl = openpyxl.load_workbook(BytesIO(template_bytes), read_only=True)
+    ws_tpl = wb_tpl.active
+    assert ws_tpl is not None
+    tpl_headers = tuple(next(ws_tpl.iter_rows(values_only=True)))
+    assert tpl_headers == EXPECTED_INPUT_HEADERS
+    wb_tpl.close()

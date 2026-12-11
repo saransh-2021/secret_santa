@@ -1,0 +1,303 @@
+"""Organizer CLI for draw initialization, targeted unrevealed fallback drafts, and MFA setup."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pyotp
+
+from app.constants import PBKDF2_ITERATIONS, TOTP_ISSUER_NAME, ParticipantStatus
+from app.models.domain import EncryptedEntry, RecipientPayload
+from app.repositories.gist_store import BaseManifestRepository, build_manifest_repository
+from app.security.crypto import (
+    build_entry_aad,
+    decrypt_recipient_payload,
+    verify_match_commitment_hash,
+)
+from app.services.excel_io import (
+    generate_sample_template_bytes,
+    read_participants_excel,
+    read_unrevealed_excel,
+)
+from app.services.mailer import (
+    draft_direct_reveal_eml_files,
+    draft_invite_eml_files,
+    send_messages_via_smtp,
+)
+from app.services.matcher import ZeroKnowledgeProofError, generate_verified_draw
+from app.settings import AppSettings, get_settings
+
+
+@dataclass(frozen=True)
+class InitDrawResult:
+    """Non-sensitive summary of an init-draw execution."""
+
+    draw_id: str
+    manifest_hash: str
+    participant_count: int
+    drafted_count: int
+    sent_count: int
+
+
+@dataclass(frozen=True)
+class SendUnrevealedResult:
+    """Non-sensitive summary of a targeted send-unrevealed execution."""
+
+    draw_id: str
+    drafted_count: int
+    skipped_already_revealed: int
+    sent_count: int
+
+
+async def run_init_draw(
+    *,
+    excel_path: Path,
+    output_dir: Path,
+    settings: AppSettings,
+    sheet_name: str | None = None,
+    force_reinitialize: bool = False,
+    send_smtp: bool = False,
+    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+    repository: BaseManifestRepository | None = None,
+) -> InitDrawResult:
+    """Read Excel, run single-loop matcher + ZK self-test, save manifest, and draft .emls."""
+    participants = read_participants_excel(excel_path, sheet_name=sheet_name)
+    bundle = generate_verified_draw(
+        participants,
+        settings,
+        pbkdf2_iterations=pbkdf2_iterations,
+    )
+
+    repo = repository or build_manifest_repository(settings)
+    await repo.initialize_manifest(bundle.manifest, force_reinitialize=force_reinitialize)
+
+    drafted = await draft_invite_eml_files(
+        entries=bundle.manifest.entries,
+        pins_by_giver_id=bundle.pins_by_giver_id,
+        output_dir=output_dir,
+        settings=settings,
+    )
+
+    sent_count = 0
+    if send_smtp:
+        sent_count = await send_messages_via_smtp([msg for _, msg in drafted], settings)
+
+    print(
+        f"Initialized draw '{bundle.manifest.draw_id}' ({settings.app_env.value}) "
+        f"for {len(participants)} participants | ZK Proof: PASSED | "
+        f"Drafted {len(drafted)} .eml files in '{output_dir}'."
+    )
+    return InitDrawResult(
+        draw_id=bundle.manifest.draw_id,
+        manifest_hash=bundle.manifest.manifest_hash,
+        participant_count=len(participants),
+        drafted_count=len(drafted),
+        sent_count=sent_count,
+    )
+
+
+async def run_send_unrevealed(
+    *,
+    unrevealed_excel_path: Path,
+    output_dir: Path,
+    settings: AppSettings,
+    send_smtp: bool = False,
+    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+    repository: BaseManifestRepository | None = None,
+) -> SendUnrevealedResult:
+    """Decrypt still-PENDING rows from unrevealed .xlsx and draft direct-reveal .emls."""
+    imported_rows = read_unrevealed_excel(unrevealed_excel_path)
+    repo = repository or build_manifest_repository(settings)
+    manifest = await repo.fetch_manifest()
+    if manifest is None:
+        msg = "No active DrawManifest found in repository."
+        raise RuntimeError(msg)
+
+    for row in imported_rows:
+        if row.draw_id != manifest.draw_id:
+            msg = (
+                f"Unrevealed file draw_id '{row.draw_id}' does not match active "
+                f"DrawManifest '{manifest.draw_id}'."
+            )
+            raise RuntimeError(msg)
+
+    entry_by_id = {entry.giver_id: entry for entry in manifest.entries}
+    master_key = settings.master_encryption_key.get_secret_value()
+
+    to_draft: list[tuple[EncryptedEntry, RecipientPayload]] = []
+    skipped_revealed = 0
+
+    for row in imported_rows:
+        entry = entry_by_id.get(row.giver_id)
+        if entry is None:
+            msg = f"Unknown giver_id '{row.giver_id}' in unrevealed Excel."
+            raise RuntimeError(msg)
+        if entry.status != ParticipantStatus.PENDING:
+            skipped_revealed += 1
+            continue
+
+        aad = build_entry_aad(manifest.draw_id, entry.giver_id)
+        payload = decrypt_recipient_payload(
+            entry.fallback_encrypted_blob,
+            master_key,
+            iterations=pbkdf2_iterations,
+            associated_data=aad,
+        )
+        if not verify_match_commitment_hash(
+            expected_hash=entry.match_commitment_hash,
+            draw_id=manifest.draw_id,
+            giver_id=entry.giver_id,
+            payload=payload,
+            salt_hex=entry.commitment_salt_hex,
+        ):
+            msg = f"Commitment hash mismatch for giver '{entry.giver_id}'."
+            raise ZeroKnowledgeProofError(msg)
+
+        to_draft.append((entry, payload))
+
+    drafted = await draft_direct_reveal_eml_files(
+        items=to_draft,
+        output_dir=output_dir,
+        settings=settings,
+    )
+
+    sent_count = 0
+    if send_smtp and drafted:
+        sent_count = await send_messages_via_smtp([msg for _, msg in drafted], settings)
+
+    if to_draft:
+        await repo.mark_fallback_sent(
+            giver_ids=[entry.giver_id for entry, _ in to_draft],
+            sent_at_iso=datetime.now(UTC).isoformat(),
+        )
+
+    print(
+        f"Processed unrevealed fallback for draw '{manifest.draw_id}': "
+        f"drafted={len(drafted)}, skipped_already_revealed={skipped_revealed}."
+    )
+    return SendUnrevealedResult(
+        draw_id=manifest.draw_id,
+        drafted_count=len(drafted),
+        skipped_already_revealed=skipped_revealed,
+        sent_count=sent_count,
+    )
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Zero-Knowledge Secret Santa Organizer CLI (local .eml drafting by default)."
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    init_cmd = sub.add_parser("init-draw", help="Generate single-loop draw and draft invite .emls")
+    init_cmd.add_argument("--excel", type=Path, required=True, help="Path to team .xlsx file")
+    init_cmd.add_argument("--sheet", type=str, default=None, help="Optional worksheet name")
+    init_cmd.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("drafts/invites"),
+        help="Directory for generated .eml drafts",
+    )
+    init_cmd.add_argument(
+        "--force-reinitialize",
+        action="store_true",
+        help="Explicitly replace an existing active DrawManifest",
+    )
+    init_cmd.add_argument(
+        "--send-smtp",
+        action="store_true",
+        help="Also send via SMTP (requires SMTP_SEND_ENABLED=true)",
+    )
+
+    fallback_cmd = sub.add_parser(
+        "send-unrevealed",
+        help="Draft direct reveal .emls ONLY for unrevealed participants from exported .xlsx",
+    )
+    fallback_cmd.add_argument(
+        "--unrevealed-file",
+        type=Path,
+        required=True,
+        help="Path to downloaded unrevealed .xlsx file",
+    )
+    fallback_cmd.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("drafts/unrevealed"),
+        help="Directory for generated direct-reveal .eml drafts",
+    )
+    fallback_cmd.add_argument(
+        "--send-smtp",
+        action="store_true",
+        help="Also send via SMTP (requires SMTP_SEND_ENABLED=true)",
+    )
+
+    mfa_cmd = sub.add_parser("setup-mfa", help="Generate a fresh TOTP MFA secret and URI")
+    mfa_cmd.add_argument("--account", type=str, default="organizer", help="TOTP account label")
+
+    tpl_cmd = sub.add_parser("generate-template", help="Generate a blank sample .xlsx workbook")
+    tpl_cmd.add_argument(
+        "--out",
+        type=Path,
+        default=Path("drafts/sample_participants.xlsx"),
+        help="Output path for sample template",
+    )
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entrypoint for organizer CLI operations."""
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "setup-mfa":
+        secret = pyotp.random_base32()
+        uri = pyotp.totp.TOTP(secret).provisioning_uri(
+            name=args.account,
+            issuer_name=TOTP_ISSUER_NAME,
+        )
+        print(f"Generated Base32 Secret: {secret}")
+        print(f"Provisioning URI: {uri}")
+        return 0
+
+    if args.command == "generate-template":
+        out_path: Path = args.out
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(generate_sample_template_bytes())
+        print(f"Wrote sample Excel template to '{out_path}'.")
+        return 0
+
+    settings = get_settings()
+    if args.command == "init-draw":
+        asyncio.run(
+            run_init_draw(
+                excel_path=args.excel,
+                output_dir=args.output_dir,
+                settings=settings,
+                sheet_name=args.sheet,
+                force_reinitialize=bool(args.force_reinitialize),
+                send_smtp=bool(args.send_smtp),
+            )
+        )
+        return 0
+
+    if args.command == "send-unrevealed":
+        asyncio.run(
+            run_send_unrevealed(
+                unrevealed_excel_path=args.unrevealed_file,
+                output_dir=args.output_dir,
+                settings=settings,
+                send_smtp=bool(args.send_smtp),
+            )
+        )
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

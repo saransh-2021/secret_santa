@@ -1,0 +1,265 @@
+"""TDD tests for Base62 PINs, dual-lock AES-GCM crypto, Hamiltonian matcher, and ZK self-test."""
+
+from __future__ import annotations
+
+import pytest
+from pydantic import SecretStr
+
+from app.constants import (
+    AES_NONCE_BYTES,
+    BASE62_ALPHABET,
+    BASE62_PIN_LENGTH,
+    KDF_SALT_BYTES,
+    PBKDF2_ITERATIONS,
+    UNIFORM_PAYLOAD_BYTES,
+    AppEnv,
+)
+from app.models.domain import EncryptedBlob, ParticipantInput, RecipientPayload
+from app.security.crypto import (
+    CryptoDecryptionError,
+    compute_match_commitment_hash,
+    decrypt_recipient_payload,
+    encrypt_recipient_payload,
+    generate_base62_pin,
+    verify_match_commitment_hash,
+)
+from app.services.matcher import (
+    ZeroKnowledgeProofError,
+    build_single_cycle_pairs,
+    generate_verified_draw,
+    run_preflight_zk_self_test,
+    verify_pairing_invariants,
+)
+from app.settings import AppSettings
+
+
+def _make_participants(count: int) -> list[ParticipantInput]:
+    return [
+        ParticipantInput(
+            giver_id=f"p_{i:03d}",
+            name=f"Participant {i:03d}",
+            email=f"person{i:03d}@example.com",
+            address=f"{100 + i} Evergreen Terrace, Block {i}",
+            phone=f"98765{i:05d}",
+            interests=f"Interest {i}" if i % 2 == 0 else "",
+            please_avoid=f"Avoid {i}" if i % 3 == 0 else "",
+        )
+        for i in range(1, count + 1)
+    ]
+
+
+def test_base62_pin_and_full_210k_dual_lock_uniform_ciphertext() -> None:
+    """Verify 210,000-iteration PBKDF2 + AES-GCM uniform 512-byte padding and AAD binding."""
+    pin = generate_base62_pin()
+    assert len(pin) == BASE62_PIN_LENGTH
+    assert all(ch in BASE62_ALPHABET for ch in pin)
+
+    short_payload = RecipientPayload(
+        name="Jo",
+        address="1 A St",
+        phone="9876543210",
+    )
+    long_payload = RecipientPayload(
+        name="Participant With A Much Longer Display Name",
+        address="742 Evergreen Terrace, Apartment 12B, Building North-West, Pin 560001",
+        phone="+91 98765-43210",
+        interests="Mechanical keyboards, fountain pens, sci-fi novels, specialty coffee",
+        please_avoid="Scented candles, mugs",
+    )
+
+    aad = b"draw-2026:p_001"
+    blob_short = encrypt_recipient_payload(
+        short_payload,
+        pin,
+        iterations=PBKDF2_ITERATIONS,
+        associated_data=aad,
+    )
+    blob_long = encrypt_recipient_payload(
+        long_payload,
+        "master-encryption-secret-key-2026-xyz",
+        iterations=PBKDF2_ITERATIONS,
+        associated_data=aad,
+    )
+
+    # Traffic-analysis resistance: both ciphertexts have identical byte length (512 + 16 GCM tag)
+    assert len(bytes.fromhex(blob_short.ciphertext_hex)) == UNIFORM_PAYLOAD_BYTES + 16
+    assert len(bytes.fromhex(blob_long.ciphertext_hex)) == UNIFORM_PAYLOAD_BYTES + 16
+    assert len(bytes.fromhex(blob_short.salt_hex)) == KDF_SALT_BYTES
+    assert len(bytes.fromhex(blob_short.nonce_hex)) == AES_NONCE_BYTES
+    assert blob_short.salt_hex != blob_long.salt_hex
+    assert blob_short.nonce_hex != blob_long.nonce_hex
+
+    assert (
+        decrypt_recipient_payload(
+            blob_short,
+            pin,
+            iterations=PBKDF2_ITERATIONS,
+            associated_data=aad,
+        )
+        == short_payload
+    )
+
+    # Wrong PIN or swapped giver AAD fails closed
+    with pytest.raises(CryptoDecryptionError):
+        decrypt_recipient_payload(
+            blob_short,
+            "WrongPin1",
+            iterations=PBKDF2_ITERATIONS,
+            associated_data=aad,
+        )
+    with pytest.raises(CryptoDecryptionError):
+        decrypt_recipient_payload(
+            blob_short,
+            pin,
+            iterations=PBKDF2_ITERATIONS,
+            associated_data=b"draw-2026:p_002",
+        )
+
+
+def test_commitment_hash_constant_time_verification() -> None:
+    """Verify SHA-256 commitment hash matches exact canonical specification."""
+    payload = RecipientPayload(
+        name="johndoe",
+        address="101 Oak St",
+        phone="9876543210",
+        interests="Chess",
+        please_avoid="Nuts",
+    )
+    digest = compute_match_commitment_hash(
+        draw_id="draw-001",
+        giver_id="p_001",
+        payload=payload,
+        salt_hex="ab" * 16,
+    )
+    assert verify_match_commitment_hash(
+        expected_hash=digest,
+        draw_id="draw-001",
+        giver_id="p_001",
+        payload=payload,
+        salt_hex="ab" * 16,
+    )
+    assert not verify_match_commitment_hash(
+        expected_hash=digest,
+        draw_id="draw-001",
+        giver_id="p_002",
+        payload=payload,
+        salt_hex="ab" * 16,
+    )
+
+
+def test_500_randomized_property_runs_satisfy_single_cycle_invariants() -> None:
+    """Property test: 500 randomized runs across N=3..35 satisfy all Hamiltonian invariants."""
+    for run_idx in range(500):
+        size = 3 + (run_idx % 33)
+        participants = _make_participants(size)
+        pairs = build_single_cycle_pairs(participants)
+        pair_ids = [(giver.giver_id, recipient.giver_id) for giver, recipient in pairs]
+
+        bijection, no_self, no_mutual, single_cycle, cycle_len = verify_pairing_invariants(pair_ids)
+        assert bijection is True
+        assert no_self is True
+        assert no_mutual is True
+        assert single_cycle is True
+        assert cycle_len == size
+
+
+def test_disjoint_subcycles_and_mutual_swaps_rejected_by_verifier() -> None:
+    """Verify two disjoint sub-cycles (e.g., 2+3=5) or self-matches fail cycle verification."""
+    # Two disjoint cycles: (p_1 <-> p_2) and (p_3 -> p_4 -> p_5 -> p_3)
+    disjoint = [
+        ("p_1", "p_2"),
+        ("p_2", "p_1"),
+        ("p_3", "p_4"),
+        ("p_4", "p_5"),
+        ("p_5", "p_3"),
+    ]
+    bijection, no_self, no_mutual, single_cycle, cycle_len = verify_pairing_invariants(disjoint)
+    assert bijection is True
+    assert no_self is True
+    assert no_mutual is False
+    assert single_cycle is False
+    assert cycle_len == 2
+
+    # Two disjoint 3-cycles (no mutual swaps, yet NOT a single Hamiltonian cycle of N=6!)
+    two_triangles = [
+        ("p_1", "p_2"),
+        ("p_2", "p_3"),
+        ("p_3", "p_1"),
+        ("p_4", "p_5"),
+        ("p_5", "p_6"),
+        ("p_6", "p_4"),
+    ]
+    bijection6, no_self6, no_mutual6, single_cycle6, cycle_len6 = verify_pairing_invariants(
+        two_triangles
+    )
+    assert bijection6 is True
+    assert no_self6 is True
+    assert no_mutual6 is True
+    assert single_cycle6 is False
+    assert cycle_len6 == 3
+
+
+def test_generate_verified_draw_and_fail_closed_preflight_self_test() -> None:
+    """End-to-end draw generation verifies dual locks, unique salts/nonces, and fail-closed test."""
+    participants = _make_participants(8)
+    master_key = "m" * 40
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        master_encryption_key=SecretStr(master_key),
+        deterministic_seed=12345,
+    )
+
+    bundle = generate_verified_draw(
+        participants,
+        settings,
+        pbkdf2_iterations=1_000,
+    )
+    assert bundle.manifest.verify_integrity() is True
+    assert bundle.manifest.proof_report.all_passed is True
+    assert bundle.manifest.proof_report.cycle_length == 8
+    assert len(bundle.pins_by_giver_id) == 8
+
+    # Ensure zero salt or nonce reuse across all user and fallback blobs
+    all_salts: set[str] = set()
+    all_nonces: set[str] = set()
+    for entry in bundle.manifest.entries:
+        all_salts.add(entry.user_encrypted_blob.salt_hex)
+        all_salts.add(entry.fallback_encrypted_blob.salt_hex)
+        all_salts.add(entry.commitment_salt_hex)
+        all_nonces.add(entry.user_encrypted_blob.nonce_hex)
+        all_nonces.add(entry.fallback_encrypted_blob.nonce_hex)
+    assert len(all_salts) == 8 * 3
+    assert len(all_nonces) == 8 * 2
+
+    # Corrupting 1 PIN or 1 fallback blob causes pre-flight ZK self-test to abort (fail-closed)
+    bad_pins = dict(bundle.pins_by_giver_id)
+    bad_pins["p_001"] = "00000000"
+    with pytest.raises(ZeroKnowledgeProofError):
+        run_preflight_zk_self_test(
+            draw_id=bundle.manifest.draw_id,
+            participants=participants,
+            entries=bundle.manifest.entries,
+            pins_by_giver_id=bad_pins,
+            master_key=master_key,
+            pbkdf2_iterations=1_000,
+        )
+
+    tampered_entries = [e.model_copy(deep=True) for e in bundle.manifest.entries]
+    tampered_entries[2] = tampered_entries[2].model_copy(
+        update={
+            "fallback_encrypted_blob": EncryptedBlob(
+                salt_hex=tampered_entries[2].fallback_encrypted_blob.salt_hex,
+                nonce_hex=tampered_entries[2].fallback_encrypted_blob.nonce_hex,
+                ciphertext_hex="00" * (UNIFORM_PAYLOAD_BYTES + 16),
+            )
+        }
+    )
+    with pytest.raises(ZeroKnowledgeProofError):
+        run_preflight_zk_self_test(
+            draw_id=bundle.manifest.draw_id,
+            participants=participants,
+            entries=tampered_entries,
+            pins_by_giver_id=bundle.pins_by_giver_id,
+            master_key=master_key,
+            pbkdf2_iterations=1_000,
+        )

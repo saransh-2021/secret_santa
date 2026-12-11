@@ -1,0 +1,346 @@
+"""Single-cycle Hamiltonian matcher and fail-closed Zero-Knowledge Proof self-test."""
+
+from __future__ import annotations
+
+import random
+import secrets
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from app.constants import MIN_PARTICIPANTS, PBKDF2_ITERATIONS
+from app.models.domain import (
+    DrawManifest,
+    EncryptedEntry,
+    ParticipantInput,
+    ProofReport,
+    RecipientPayload,
+    compute_manifest_hash,
+)
+from app.security.crypto import (
+    CryptoDecryptionError,
+    build_entry_aad,
+    compute_match_commitment_hash,
+    decrypt_recipient_payload,
+    encrypt_recipient_payload,
+    generate_base62_pin,
+    generate_commitment_salt_hex,
+    verify_match_commitment_hash,
+)
+from app.settings import AppSettings
+
+
+class SingleCyclePairingError(RuntimeError):
+    """Raised when participant inputs cannot form a valid single Hamiltonian cycle."""
+
+
+class ZeroKnowledgeProofError(RuntimeError):
+    """Raised when pre-flight zero-knowledge self-test detects any invariant failure."""
+
+
+@dataclass(frozen=True)
+class DrawGenerationBundle:
+    """Immutable output of draw generation containing the verified manifest and private PIN map."""
+
+    manifest: DrawManifest
+    pins_by_giver_id: dict[str, str]
+
+
+def verify_pairing_invariants(
+    pairs: Sequence[tuple[str, str]],
+) -> tuple[bool, bool, bool, bool, int]:
+    """Verify bijection, 0 self-matches, 0 mutual swaps (N>2), and single cycle of length N."""
+    total = len(pairs)
+    if total < MIN_PARTICIPANTS:
+        return (False, False, False, False, 0)
+
+    givers = [g for g, _ in pairs]
+    recipients = [r for _, r in pairs]
+    unique_givers = set(givers)
+    unique_recipients = set(recipients)
+
+    bijection = (
+        len(givers) == total
+        and len(recipients) == total
+        and len(unique_givers) == total
+        and len(unique_recipients) == total
+        and unique_givers == unique_recipients
+    )
+
+    zero_self = all(g != r for g, r in pairs)
+
+    mapping = dict(pairs)
+    zero_mutual = total <= 2 or all(mapping.get(r) != g for g, r in pairs)
+
+    if not bijection:
+        return (bijection, zero_self, zero_mutual, False, 0)
+
+    start_node = givers[0]
+    visited: set[str] = set()
+    current = start_node
+    for _ in range(total):
+        if current in visited:
+            break
+        visited.add(current)
+        next_node = mapping.get(current)
+        if next_node is None:
+            break
+        current = next_node
+
+    cycle_len = len(visited)
+    single_cycle = cycle_len == total and current == start_node
+    return (bijection, zero_self, zero_mutual, single_cycle, cycle_len)
+
+
+def build_single_cycle_pairs(
+    participants: Sequence[ParticipantInput],
+    *,
+    seed: int | None = None,
+    is_live: bool = False,
+) -> list[tuple[ParticipantInput, ParticipantInput]]:
+    """Arrange all N participants into a single random Hamiltonian loop."""
+    if is_live and seed is not None:
+        msg = "Deterministic seed is forbidden in LIVE mode."
+        raise ValueError(msg)
+
+    total = len(participants)
+    if total < MIN_PARTICIPANTS:
+        msg = f"At least {MIN_PARTICIPANTS} participants are required for pairing."
+        raise SingleCyclePairingError(msg)
+
+    rng: random.Random | secrets.SystemRandom = (
+        random.Random(seed) if seed is not None else secrets.SystemRandom()  # noqa: S311
+    )
+    shuffled = list(participants)
+    rng.shuffle(shuffled)
+
+    raw_pairs = [(shuffled[i], shuffled[(i + 1) % total]) for i in range(total)]
+    raw_pairs.sort(key=lambda item: item[0].giver_id)
+
+    id_pairs = [(g.giver_id, r.giver_id) for g, r in raw_pairs]
+    bijection, zero_self, zero_mutual, single_cycle, cycle_len = verify_pairing_invariants(id_pairs)
+    if not (bijection and zero_self and zero_mutual and single_cycle and cycle_len == total):
+        msg = "Generated pairing failed single-cycle Hamiltonian verification."
+        raise SingleCyclePairingError(msg)
+
+    return raw_pairs
+
+
+def run_preflight_zk_self_test(
+    *,
+    draw_id: str,
+    participants: Sequence[ParticipantInput],
+    entries: Sequence[EncryptedEntry],
+    pins_by_giver_id: dict[str, str],
+    master_key: str,
+    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+) -> ProofReport:
+    """Decrypt all user & fallback locks in memory and verify all 6 mathematical invariants."""
+    total = len(participants)
+    if len(entries) != total or len(pins_by_giver_id) != total:
+        msg = "Entry count or PIN count does not match participant count."
+        raise ZeroKnowledgeProofError(msg)
+
+    name_to_giver_id = {p.name: p.giver_id for p in participants}
+    if len(name_to_giver_id) != total:
+        msg = "Participant display names must be unique for bijection verification."
+        raise ZeroKnowledgeProofError(msg)
+
+    seen_salts: set[str] = set()
+    seen_nonces: set[str] = set()
+    decrypted_id_pairs: list[tuple[str, str]] = []
+
+    for entry in entries:
+        for salt_val in (
+            entry.user_encrypted_blob.salt_hex,
+            entry.fallback_encrypted_blob.salt_hex,
+            entry.commitment_salt_hex,
+        ):
+            if salt_val in seen_salts:
+                msg = "Cryptographic salt reuse detected during pre-flight check."
+                raise ZeroKnowledgeProofError(msg)
+            seen_salts.add(salt_val)
+
+        for nonce_val in (
+            entry.user_encrypted_blob.nonce_hex,
+            entry.fallback_encrypted_blob.nonce_hex,
+        ):
+            if nonce_val in seen_nonces:
+                msg = "AES-GCM nonce reuse detected during pre-flight check."
+                raise ZeroKnowledgeProofError(msg)
+            seen_nonces.add(nonce_val)
+
+        pin = pins_by_giver_id.get(entry.giver_id)
+        if not pin:
+            msg = f"Missing Base62 PIN for giver '{entry.giver_id}'."
+            raise ZeroKnowledgeProofError(msg)
+
+        aad = build_entry_aad(draw_id, entry.giver_id)
+        try:
+            user_payload = decrypt_recipient_payload(
+                entry.user_encrypted_blob,
+                pin,
+                iterations=pbkdf2_iterations,
+                associated_data=aad,
+            )
+        except CryptoDecryptionError as exc:
+            msg = f"User PIN lock self-test failed for giver '{entry.giver_id}'."
+            raise ZeroKnowledgeProofError(msg) from exc
+
+        try:
+            fallback_payload = decrypt_recipient_payload(
+                entry.fallback_encrypted_blob,
+                master_key,
+                iterations=pbkdf2_iterations,
+                associated_data=aad,
+            )
+        except CryptoDecryptionError as exc:
+            msg = f"Master fallback lock self-test failed for giver '{entry.giver_id}'."
+            raise ZeroKnowledgeProofError(msg) from exc
+
+        if user_payload != fallback_payload:
+            msg = f"Dual-lock payload mismatch detected for giver '{entry.giver_id}'."
+            raise ZeroKnowledgeProofError(msg)
+
+        if not verify_match_commitment_hash(
+            expected_hash=entry.match_commitment_hash,
+            draw_id=draw_id,
+            giver_id=entry.giver_id,
+            payload=user_payload,
+            salt_hex=entry.commitment_salt_hex,
+        ):
+            msg = f"Commitment hash verification failed for giver '{entry.giver_id}'."
+            raise ZeroKnowledgeProofError(msg)
+
+        recipient_id = name_to_giver_id.get(user_payload.name)
+        if recipient_id is None:
+            msg = "Decrypted recipient does not correspond to a registered participant."
+            raise ZeroKnowledgeProofError(msg)
+
+        decrypted_id_pairs.append((entry.giver_id, recipient_id))
+
+    bijection, zero_self, zero_mutual, single_cycle, cycle_len = verify_pairing_invariants(
+        decrypted_id_pairs
+    )
+    report = ProofReport(
+        participant_count=total,
+        bijection_verified=bijection,
+        zero_self_matches=zero_self,
+        zero_mutual_swaps=zero_mutual,
+        single_cycle_verified=single_cycle,
+        cycle_length=cycle_len,
+        user_pin_decrypt_verified=True,
+        fallback_key_decrypt_verified=True,
+        commitment_hashes_verified=True,
+        verified_at=datetime.now(UTC).isoformat(),
+    )
+    if not report.all_passed:
+        msg = f"Pre-flight Zero-Knowledge self-test failed invariants: {report.model_dump()}"
+        raise ZeroKnowledgeProofError(msg)
+
+    return report
+
+
+def generate_verified_draw(
+    participants: Sequence[ParticipantInput],
+    settings: AppSettings,
+    *,
+    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+) -> DrawGenerationBundle:
+    """Create a dual-encrypted single-cycle DrawManifest verified by pre-flight ZK self-test."""
+    pairs = build_single_cycle_pairs(
+        participants,
+        seed=settings.deterministic_seed,
+        is_live=settings.is_live,
+    )
+
+    now_iso = datetime.now(UTC).isoformat()
+    draw_id = f"ss-{datetime.now(UTC).strftime('%Y%m%d')}-{secrets.token_hex(6)}"
+    master_key = settings.master_encryption_key.get_secret_value()
+
+    pin_rng: random.Random | secrets.SystemRandom = (
+        random.Random(settings.deterministic_seed + 1)  # noqa: S311
+        if settings.deterministic_seed is not None and not settings.is_live
+        else secrets.SystemRandom()
+    )
+
+    entries: list[EncryptedEntry] = []
+    pins_by_giver_id: dict[str, str] = {}
+
+    for giver, recipient in pairs:
+        pin = generate_base62_pin(rng=pin_rng)
+        pins_by_giver_id[giver.giver_id] = pin
+
+        payload = RecipientPayload(
+            name=recipient.name,
+            address=recipient.address,
+            phone=recipient.phone,
+            interests=recipient.interests,
+            please_avoid=recipient.please_avoid,
+        )
+        aad = build_entry_aad(draw_id, giver.giver_id)
+
+        user_blob = encrypt_recipient_payload(
+            payload,
+            pin,
+            iterations=pbkdf2_iterations,
+            associated_data=aad,
+        )
+        fallback_blob = encrypt_recipient_payload(
+            payload,
+            master_key,
+            iterations=pbkdf2_iterations,
+            associated_data=aad,
+        )
+        commitment_salt_hex = generate_commitment_salt_hex()
+        commitment_hash = compute_match_commitment_hash(
+            draw_id=draw_id,
+            giver_id=giver.giver_id,
+            payload=payload,
+            salt_hex=commitment_salt_hex,
+        )
+
+        entries.append(
+            EncryptedEntry(
+                giver_id=giver.giver_id,
+                giver_name=giver.name,
+                giver_email=giver.email,
+                user_encrypted_blob=user_blob,
+                fallback_encrypted_blob=fallback_blob,
+                commitment_salt_hex=commitment_salt_hex,
+                match_commitment_hash=commitment_hash,
+            )
+        )
+
+    proof_report = run_preflight_zk_self_test(
+        draw_id=draw_id,
+        participants=participants,
+        entries=entries,
+        pins_by_giver_id=pins_by_giver_id,
+        master_key=master_key,
+        pbkdf2_iterations=pbkdf2_iterations,
+    )
+
+    manifest_hash = compute_manifest_hash(
+        draw_id=draw_id,
+        environment=settings.app_env,
+        created_at=now_iso,
+        entries=entries,
+    )
+    manifest = DrawManifest(
+        draw_id=draw_id,
+        environment=settings.app_env,
+        created_at=now_iso,
+        event_title=settings.event_title,
+        budget_label=settings.budget_label,
+        dispatch_date_label=settings.dispatch_date_label,
+        reveal_date_label=settings.reveal_date_label,
+        proof_report=proof_report,
+        entries=entries,
+        manifest_hash=manifest_hash,
+    )
+    if not manifest.verify_integrity():
+        msg = "Generated DrawManifest failed final integrity hash verification."
+        raise ZeroKnowledgeProofError(msg)
+
+    return DrawGenerationBundle(manifest=manifest, pins_by_giver_id=pins_by_giver_id)
