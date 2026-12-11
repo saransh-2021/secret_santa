@@ -1,0 +1,174 @@
+"""Single source of truth for all domain constants across the Secret Santa platform."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+
+class AppEnv(StrEnum):
+    """Runtime environment mode."""
+
+    TEST = "test"
+    LIVE = "live"
+
+
+class ParticipantStatus(StrEnum):
+    """Reveal lifecycle status for each participant entry."""
+
+    PENDING = "PENDING"
+    REVEALED = "REVEALED"
+    FALLBACK_SENT = "FALLBACK_SENT"
+
+
+# Spreadsheet column headers (input workbook)
+COL_NAME = "Name"
+COL_INTERESTS = "Interests"
+COL_ADDRESS = "Address"
+COL_PHONE = "Phone Number"
+COL_EMAIL = "Email-id"
+COL_PLEASE_AVOID = "Please Avoid (Optional)"
+
+EXPECTED_INPUT_HEADERS: tuple[str, ...] = (
+    COL_NAME,
+    COL_INTERESTS,
+    COL_ADDRESS,
+    COL_PHONE,
+    COL_EMAIL,
+    COL_PLEASE_AVOID,
+)
+
+REQUIRED_INPUT_HEADERS: tuple[str, ...] = (
+    COL_NAME,
+    COL_ADDRESS,
+    COL_PHONE,
+    COL_EMAIL,
+)
+
+# Spreadsheet column headers (unrevealed export/import workbook)
+EXPORT_COL_GIVER_ID = "Giver ID"
+EXPORT_COL_NAME = COL_NAME
+EXPORT_COL_EMAIL = COL_EMAIL
+EXPORT_COL_STATUS = "Status"
+EXPORT_COL_DRAW_ID = "Draw ID"
+
+UNREVEALED_EXPORT_HEADERS: tuple[str, ...] = (
+    EXPORT_COL_GIVER_ID,
+    EXPORT_COL_NAME,
+    EXPORT_COL_EMAIL,
+    EXPORT_COL_STATUS,
+    EXPORT_COL_DRAW_ID,
+)
+
+PARTICIPANTS_DEFAULT_SHEET_NAME = "Participants"
+UNREVEALED_SHEET_NAME = "Unrevealed"
+
+# Spreadsheet formula injection dangerous leading characters
+FORMULA_DANGEROUS_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
+
+# Event & festive branding defaults
+DEFAULT_EVENT_TITLE = "Secret Santa 2026"
+DEFAULT_BUDGET_LABEL = "Rs 500/-"
+DEFAULT_DISPATCH_DATE = "Dec 15th"
+DEFAULT_REVEAL_DATE = "Dec 22nd"
+DEFAULT_PORTAL_BASE_URL = "https://secret-santa.onrender.com"
+
+BRAND_CRIMSON = "#a31d24"
+BRAND_CRIMSON_DARK = "#7c1419"
+BRAND_CREAM = "#faf3e3"
+BRAND_FOREST = "#185c37"
+BRAND_GOLD = "#c89b3c"
+
+# Cryptographic parameters (PBKDF2-HMAC-SHA256 + AES-256-GCM)
+BASE62_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+BASE62_PIN_LENGTH = 8
+PBKDF2_ITERATIONS = 210_000
+AES_KEY_BYTES = 32
+AES_NONCE_BYTES = 12
+KDF_SALT_BYTES = 16
+COMMITMENT_SALT_BYTES = 16
+UNIFORM_PAYLOAD_BYTES = 512
+MIN_SECRET_LENGTH = 32
+MIN_ADMIN_PIN_LENGTH = 6
+SHA256_HEX_LENGTH = 64
+
+# Bounded input limits
+MIN_PARTICIPANTS = 2
+MAX_PARTICIPANTS = 500
+MAX_EXCEL_FILE_BYTES = 5 * 1024 * 1024
+
+# GitHub Gist storage & HTTP client settings
+GITHUB_API_BASE_URL = "https://api.github.com"
+GITHUB_API_ACCEPT_HEADER = "application/vnd.github+json"
+GITHUB_API_VERSION = "2022-11-28"
+GIST_MANIFEST_FILENAME = "secret_santa_manifest.json"
+
+HTTP_CONNECT_TIMEOUT = 5.0
+HTTP_READ_TIMEOUT = 10.0
+HTTP_WRITE_TIMEOUT = 10.0
+HTTP_POOL_TIMEOUT = 5.0
+
+GIST_MAX_RETRIES = 3
+GIST_RETRY_BASE_DELAY_SECONDS = 0.15
+
+# HTTP routes & admin sub-routes
+ROUTE_INDEX = "/"
+ROUTE_REVEAL = "/reveal"
+ROUTE_HEALTH = "/health"
+DEFAULT_ADMIN_SECRET_PATH = "/reveal_yourself/admin/superuser"  # noqa: S105
+ADMIN_SUBROUTE_LOGOUT = "/logout"
+ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED = "/download-unrevealed.xlsx"
+
+FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
+    {
+        "/",
+        "/admin",
+        "/login",
+        "/logout",
+        "/reveal",
+        "/health",
+        "/docs",
+        "/openapi.json",
+        "/redoc",
+    }
+)
+
+# Session, MFA & Rate Limiting parameters
+ADMIN_SESSION_COOKIE_NAME = "ss_admin_session"
+ADMIN_SESSION_MAX_AGE_SECONDS = 3600
+ADMIN_SESSION_SIGNER_SALT = "secret-santa-admin-session-v1"
+
+TOTP_VALID_WINDOW = 1
+TOTP_INTERVAL_SECONDS = 30
+TOTP_DIGITS = 6
+TOTP_ISSUER_NAME = "SecretSantaAdmin"
+
+REVEAL_RATE_LIMIT_MAX_ATTEMPTS = 5
+REVEAL_RATE_LIMIT_WINDOW_SECONDS = 300
+ADMIN_RATE_LIMIT_MAX_ATTEMPTS = 5
+ADMIN_RATE_LIMIT_WINDOW_SECONDS = 300
+
+# Security response headers
+HEADER_CSP = "Content-Security-Policy"
+HEADER_X_CONTENT_TYPE_OPTIONS = "X-Content-Type-Options"
+HEADER_X_FRAME_OPTIONS = "X-Frame-Options"
+HEADER_REFERRER_POLICY = "Referrer-Policy"
+HEADER_CACHE_CONTROL = "Cache-Control"
+
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "font-src 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+SECURITY_RESPONSE_HEADERS: dict[str, str] = {
+    HEADER_CSP: CONTENT_SECURITY_POLICY,
+    HEADER_X_CONTENT_TYPE_OPTIONS: "nosniff",
+    HEADER_X_FRAME_OPTIONS: "DENY",
+    HEADER_REFERRER_POLICY: "no-referrer",
+    HEADER_CACHE_CONTROL: "no-store, no-cache, must-revalidate, max-age=0",
+}

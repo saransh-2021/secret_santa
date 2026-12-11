@@ -1,0 +1,35 @@
+# Virtual environments
+.venv/
+venv/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python bytecode and tool caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Participant data, spreadsheets, and email drafts (never commit PII)
+*.xlsx
+*.xls
+*.csv
+*.eml
+
+# Local output and sandbox directories
+drafts/
+output/
+out/
+sandbox/
+.local_sandbox/
+*.local.json
