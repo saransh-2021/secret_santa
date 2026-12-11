@@ -1,0 +1,137 @@
+"""Admin authentication: constant-time PIN check, TOTP MFA with anti-replay, signed cookies."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import secrets
+import time
+from collections.abc import Callable
+
+import pyotp
+from itsdangerous import BadSignature, SignatureExpired, TimestampSigner
+
+from app.constants import (
+    ADMIN_SESSION_MAX_AGE_SECONDS,
+    ADMIN_SESSION_SIGNER_SALT,
+    SHA256_HEX_LENGTH,
+    TOTP_DIGITS,
+    TOTP_INTERVAL_SECONDS,
+    TOTP_VALID_WINDOW,
+)
+from app.settings import AppSettings
+
+
+class AdminSessionManager:
+    """Signs and validates bounded-lifetime admin session tokens via itsdangerous."""
+
+    def __init__(
+        self,
+        *,
+        secret_key: str,
+        max_age_seconds: int = ADMIN_SESSION_MAX_AGE_SECONDS,
+    ) -> None:
+        if not secret_key:
+            msg = "Admin session secret_key must not be empty."
+            raise ValueError(msg)
+        self._signer = TimestampSigner(secret_key, salt=ADMIN_SESSION_SIGNER_SALT)
+        self._max_age_seconds = max_age_seconds
+
+    def create_session_token(self) -> str:
+        """Mint a fresh timestamp-signed session token."""
+        raw_claim = f"admin:{secrets.token_hex(16)}"
+        signed: bytes = self._signer.sign(raw_claim.encode("utf-8"))
+        return signed.decode("utf-8")
+
+    def verify_session_token(self, token: str | None) -> bool:
+        """Verify token signature and age in constant time."""
+        if not token or len(token) > 256:
+            return False
+        try:
+            unsigned: bytes = self._signer.unsign(
+                token.encode("utf-8"),
+                max_age=self._max_age_seconds,
+            )
+            return unsigned.decode("utf-8").startswith("admin:")
+        except (BadSignature, SignatureExpired, UnicodeDecodeError):
+            return False
+
+
+class AdminAuthenticator:
+    """Verifies ADMIN_PIN + TOTP MFA in constant time with 30-second window anti-replay."""
+
+    def __init__(
+        self,
+        *,
+        settings: AppSettings,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._settings = settings
+        self._clock = clock
+        self._last_accepted_counter: int | None = None
+        self.sessions = AdminSessionManager(
+            secret_key=settings.admin_session_secret.get_secret_value(),
+            max_age_seconds=ADMIN_SESSION_MAX_AGE_SECONDS,
+        )
+
+    def verify_pin(self, candidate_pin: str) -> bool:
+        """Constant-time verification against ADMIN_PIN or SHA-256 ADMIN_PIN_HASH."""
+        cleaned = candidate_pin.strip()
+        if not cleaned:
+            return False
+
+        configured_hash = self._settings.admin_pin_hash.get_secret_value().strip().lower()
+        if len(configured_hash) == SHA256_HEX_LENGTH:
+            candidate_hash = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
+            return hmac.compare_digest(candidate_hash, configured_hash)
+
+        configured_pin = self._settings.admin_pin.get_secret_value().strip()
+        if not configured_pin:
+            return False
+        return hmac.compare_digest(cleaned.encode("utf-8"), configured_pin.encode("utf-8"))
+
+    def verify_totp_and_consume_window(self, candidate_code: str) -> bool:
+        """Verify 6-digit TOTP (valid_window=1) and block replay of any used/older counter."""
+        cleaned_code = candidate_code.strip().replace(" ", "")
+        if len(cleaned_code) != TOTP_DIGITS or not cleaned_code.isdigit():
+            return False
+
+        mfa_secret = self._settings.admin_mfa_secret.get_secret_value().strip().replace(" ", "")
+        if not mfa_secret:
+            return False
+
+        totp = pyotp.TOTP(mfa_secret, digits=TOTP_DIGITS, interval=TOTP_INTERVAL_SECONDS)
+        now_int = int(self._clock())
+        base_counter = now_int // TOTP_INTERVAL_SECONDS
+
+        matched_counter: int | None = None
+        for offset in range(-TOTP_VALID_WINDOW, TOTP_VALID_WINDOW + 1):
+            counter = base_counter + offset
+            if counter < 0:
+                continue
+            expected_code = totp.at(counter * TOTP_INTERVAL_SECONDS)
+            if hmac.compare_digest(expected_code, cleaned_code):
+                matched_counter = counter
+
+        if matched_counter is None:
+            return False
+
+        if (
+            self._last_accepted_counter is not None
+            and matched_counter <= self._last_accepted_counter
+        ):
+            return False
+
+        self._last_accepted_counter = matched_counter
+        return True
+
+    def authenticate(self, *, candidate_pin: str, candidate_totp: str) -> bool:
+        """Verify both PIN and TOTP in constant time, consuming TOTP counter iff valid."""
+        pin_ok = self.verify_pin(candidate_pin)
+        if not pin_ok:
+            # Perform dummy TOTP compute to equalize timing without consuming a valid TOTP counter
+            mfa_secret = self._settings.admin_mfa_secret.get_secret_value().strip()
+            if mfa_secret:
+                _ = pyotp.TOTP(mfa_secret).at(int(self._clock()))
+            return False
+        return self.verify_totp_and_consume_window(candidate_totp)

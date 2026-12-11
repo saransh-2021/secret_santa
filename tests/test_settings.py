@@ -118,7 +118,7 @@ def test_live_mode_fails_closed_when_required_secrets_missing(
         github_gist_id_live="live_gist_id_987654321",
         admin_secret_path="/vault_portal/admin/superuser",
         admin_pin=SecretStr("StrongAdminPin#99"),
-        admin_mfa_secret=SecretStr("JBSWY3DPEHPK3PXP"),
+        admin_mfa_secret=SecretStr("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"),
         admin_session_secret=SecretStr("s" * 40),
         master_encryption_key=SecretStr("m" * 40),
     )
@@ -133,7 +133,7 @@ def test_live_mode_fails_closed_when_required_secrets_missing(
             github_gist_id_live="live_gist_id_987654321",
             admin_secret_path="/vault_portal/admin/superuser",
             admin_pin=SecretStr("StrongAdminPin#99"),
-            admin_mfa_secret=SecretStr("JBSWY3DPEHPK3PXP"),
+            admin_mfa_secret=SecretStr("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"),
             admin_session_secret=SecretStr("s" * 40),
             master_encryption_key=SecretStr("m" * 40),
             deterministic_seed=42,
@@ -147,7 +147,7 @@ def test_live_mode_fails_closed_when_required_secrets_missing(
             github_gist_id_live="live_gist_id_987654321",
             admin_secret_path="/vault_portal/admin/superuser",
             admin_pin=SecretStr("StrongAdminPin#99"),
-            admin_mfa_secret=SecretStr("JBSWY3DPEHPK3PXP"),
+            admin_mfa_secret=SecretStr("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"),
             admin_session_secret=SecretStr("s" * 40),
             master_encryption_key=SecretStr("m" * 40),
             local_gist_path=tmp_path / "local.json",
@@ -160,7 +160,7 @@ def test_secrets_never_leak_in_repr_or_str(tmp_path: Path, monkeypatch: pytest.M
     raw_token = "ghp_super_secret_token_xyz"
     raw_master = "master_key_super_secret_value_0123456789"
     raw_pin = "AdminPinSecret888"
-    raw_mfa = "JBSWY3DPEHPK3PXP"
+    raw_mfa = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
     raw_session = "session_signing_secret_value_0123456789"
     raw_smtp_pw = "smtp_secret_password_999"
 

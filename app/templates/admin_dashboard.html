@@ -1,0 +1,193 @@
+{% extends "base.html" %}
+{% block title %}Admin Dashboard — {{ settings.event_title }}{% endblock %}
+
+{% block extra_head %}
+<style>
+  .shell { max-width: 920px; }
+  .stats-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+  .stat-card {
+    background: #ffffff;
+    border: 1px solid #e4d4b7;
+    border-radius: 12px;
+    padding: 14px 16px;
+    text-align: center;
+  }
+  .stat-num {
+    font-size: 28px;
+    font-weight: 800;
+    color: var(--crimson);
+  }
+  .stat-lbl {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    color: #6b584d;
+    margin-top: 4px;
+    font-weight: 700;
+  }
+  .zk-card {
+    background: #eef9f2;
+    border: 2px solid var(--forest);
+    border-radius: 14px;
+    padding: 18px 20px;
+    margin-bottom: 20px;
+  }
+  .zk-title {
+    font-size: 16px;
+    font-weight: 800;
+    color: var(--forest);
+    margin: 0 0 10px 0;
+  }
+  .zk-meta {
+    font-size: 13px;
+    line-height: 1.65;
+    color: #1f3b2c;
+    word-break: break-all;
+  }
+  .status-table-wrap {
+    overflow-x: auto;
+    background: #ffffff;
+    border-radius: 12px;
+    border: 1px solid #e4d4b7;
+  }
+  table.status-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+  }
+  table.status-table th, table.status-table td {
+    padding: 11px 13px;
+    text-align: left;
+    border-bottom: 1px solid #f1e6d0;
+  }
+  table.status-table th {
+    background: #f5ebd6;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: #5c463b;
+  }
+  .pill {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 800;
+  }
+  .pill-revealed { background: #dcfce7; color: #166534; }
+  .pill-pending { background: #fef3c7; color: #92400e; }
+  .pill-fallback { background: #dbeafe; color: #1e40af; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="festive-card">
+  <div class="festive-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;text-align:left;">
+    <div>
+      <h1 style="margin:0;font-size:24px;">&#127876; {{ settings.event_title }} — Zero-Knowledge Admin</h1>
+      <p style="margin:4px 0 0 0;">Live reveal progress &amp; cryptographic proof (zero recipient spoilers)</p>
+    </div>
+    <form method="post" action="{{ logout_url }}" style="margin:0;">
+      <button type="submit" class="btn-secondary">Sign Out</button>
+    </form>
+  </div>
+
+  <div class="festive-body">
+    {% if not manifest %}
+    <div class="info-pill">
+      <strong>No Active DrawManifest:</strong> Run <code>cli.py init-draw</code> locally to initialize a verified draw.
+    </div>
+    {% else %}
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-num">{{ total_count }}</div>
+        <div class="stat-lbl">Total Participants</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-num" style="color:var(--forest);">{{ revealed_count }}</div>
+        <div class="stat-lbl">Revealed</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-num" style="color:#b45309;">{{ pending_count }}</div>
+        <div class="stat-lbl">Pending</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-num" style="color:#1d4ed8;">{{ fallback_count }}</div>
+        <div class="stat-lbl">Fallback Sent</div>
+      </div>
+    </div>
+
+    <div class="zk-card">
+      <div class="zk-title">&#128737; Zero-Knowledge Integrity Proof — {% if integrity_ok %}VERIFIED &#10003;{% else %}ALERT{% endif %}</div>
+      <div class="zk-meta">
+        <div><strong>Draw ID:</strong> {{ manifest.draw_id }} ({{ manifest.environment.value | upper }})</div>
+        <div><strong>Manifest SHA-256:</strong> <code>{{ manifest.manifest_hash }}</code></div>
+        <div>
+          <strong>Topology:</strong> Single Hamiltonian Cycle ({{ manifest.proof_report.cycle_length }} / {{ manifest.proof_report.participant_count }} nodes)
+          &bull; Bijection: {{ "Verified" if manifest.proof_report.bijection_verified else "Failed" }}
+          &bull; 0 Self-Matches: {{ "Verified" if manifest.proof_report.zero_self_matches else "Failed" }}
+          &bull; 0 Mutual Swaps: {{ "Verified" if manifest.proof_report.zero_mutual_swaps else "Failed" }}
+        </div>
+        <div>
+          <strong>Dual-Lock &amp; Commitment Check:</strong>
+          PIN Lock={{ "OK" if manifest.proof_report.user_pin_decrypt_verified else "FAIL" }} &bull;
+          Fallback Lock={{ "OK" if manifest.proof_report.fallback_key_decrypt_verified else "FAIL" }} &bull;
+          Commitments={{ "OK" if manifest.proof_report.commitment_hashes_verified else "FAIL" }}
+        </div>
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
+      <div style="font-weight:700;font-size:16px;color:#3b261f;">Participant Reveal Status</div>
+      <a href="{{ download_url }}" class="btn-primary" style="width:auto;padding:11px 18px;font-size:14px;">
+        &#11015; Download Unrevealed List (.xlsx)
+      </a>
+    </div>
+
+    <div class="status-table-wrap">
+      <table class="status-table">
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Participant</th>
+            <th>Email-id</th>
+            <th>Status</th>
+            <th>Reveals</th>
+            <th>Last Activity (UTC)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for entry in manifest.entries %}
+          <tr>
+            <td><code>{{ entry.giver_id }}</code></td>
+            <td><strong>{{ entry.giver_name }}</strong></td>
+            <td>{{ entry.giver_email }}</td>
+            <td>
+              {% if entry.status.value == "REVEALED" %}
+              <span class="pill pill-revealed">REVEALED</span>
+              {% elif entry.status.value == "FALLBACK_SENT" %}
+              <span class="pill pill-fallback">FALLBACK_SENT</span>
+              {% else %}
+              <span class="pill pill-pending">PENDING</span>
+              {% endif %}
+            </td>
+            <td>{{ entry.reveal_count }}</td>
+            <td>{{ entry.last_revealed_at or "—" }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="festive-footer">
+    Recipient pairings remain encrypted end-to-end &bull; Feed the downloaded .xlsx into <code>cli.py send-unrevealed</code> locally
+  </div>
+</div>
+{% endblock %}

@@ -54,7 +54,7 @@ class AppSettings(BaseSettings):
     admin_secret_path: str = Field(default=DEFAULT_ADMIN_SECRET_PATH)
     admin_pin: SecretStr = Field(default=SecretStr(""))
     admin_pin_hash: SecretStr = Field(default=SecretStr(""))
-    admin_mfa_secret: SecretStr = Field(default=SecretStr("JBSWY3DPEHPK3PXP"))
+    admin_mfa_secret: SecretStr = Field(default=SecretStr("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"))
     admin_session_secret: SecretStr = Field(
         default=SecretStr("test-only-admin-session-secret-placeholder-32b")
     )
@@ -142,8 +142,11 @@ class AppSettings(BaseSettings):
                 raise ValueError(msg)
 
             mfa_val = self.admin_mfa_secret.get_secret_value().strip().replace(" ", "")
-            if len(mfa_val) < 16:
-                msg = "ADMIN_MFA_SECRET must be a valid Base32 secret of at least 16 characters."
+            if len(mfa_val) < 26:
+                msg = (
+                    "ADMIN_MFA_SECRET must be a valid >=128-bit Base32 secret "
+                    "(at least 26 characters)."
+                )
                 raise ValueError(msg)
             try:
                 padding = "=" * ((8 - len(mfa_val) % 8) % 8)
