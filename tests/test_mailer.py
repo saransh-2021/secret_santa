@@ -89,6 +89,8 @@ def test_invite_email_theme_content_and_xss_autoescaping() -> None:
     assert "Ab3Def9Z" in html
     assert "https://santa.example.com" in html
     assert "TEST ENVIRONMENT" in html
+    assert "Base62" not in html
+    assert "Base62" not in raw_bytes.decode("utf-8", errors="ignore")
     assert "<script>alert(" not in html
     assert "&lt;script&gt;" in html
     assert msg["X-Unsent"] == "1"
@@ -188,9 +190,7 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
         assert parsed["X-Unsent"] == "1"
         plain_part = parsed.get_body(preferencelist=("plain",))
         assert plain_part is not None
-        pin_match = re.search(
-            r"Your Private Base62 PIN:\s*([A-Za-z0-9]+)", plain_part.get_content()
-        )
+        pin_match = re.search(r"Your Private PIN:\s*([A-Za-z0-9]+)", plain_part.get_content())
         assert pin_match is not None
         extracted_pin = pin_match.group(1)
         assert extracted_pin not in captured.out

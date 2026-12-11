@@ -108,6 +108,7 @@ async def test_health_and_index_security_headers_and_zero_spoilers(tmp_path: Pat
         assert "janedoe" in html
         assert "alexroe" in html
         assert "TEST ENVIRONMENT" in html
+        assert "Base62" not in html
         # Ensure emails / delivery addresses / phones are never leaked on GET /
         assert "johndoe@example.com" not in html
         assert "101 Maple Street" not in html
@@ -328,3 +329,41 @@ async def test_ssr_ui_unwrap_animation_optional_hints_and_xss_escaping(tmp_path:
         assert "janedoe@example.com" in html_clean
         assert "202 Plain Avenue" in html_clean
         assert "9876543211" in html_clean
+
+
+async def test_index_immediately_opens_after_external_cli_init_draw() -> None:
+    """If GET / is opened while Gist is empty, running init-draw opens GET / on next refresh."""
+    sim = MockGistBackend()
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        github_gist_id_test=sim.gist_id,
+        master_encryption_key=SecretStr("m" * 40),
+        deterministic_seed=12,
+    )
+    server_repo = sim.make_repo(master_key="m" * 40)
+    app = create_app(settings=settings, repository=server_repo, pbkdf2_iterations=1_000)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        # 1. Server accessed BEFORE init-draw -> shows Vault Standby
+        before_resp = await client.get("/")
+        assert before_resp.status_code == 200
+        assert "Vault Standby" in before_resp.text
+
+        # 2. Separate CLI process initializes the draw in GitHub Gist
+        cli_repo = sim.make_repo(master_key="m" * 40)
+        bundle = generate_verified_draw(
+            _sample_participants(),
+            settings,
+            pbkdf2_iterations=1_000,
+        )
+        await cli_repo.initialize_manifest(bundle.manifest)
+
+        # 3. Very next browser refresh on GET / immediately displays participant login form!
+        after_resp = await client.get("/")
+        assert after_resp.status_code == 200
+        assert "Vault Standby" not in after_resp.text
+        assert "johndoe" in after_resp.text
+        assert "Base62" not in after_resp.text

@@ -175,7 +175,7 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
         to_addr = str(parsed["To"]).strip()
         plain = parsed.get_body(preferencelist=("plain",))
         assert plain is not None
-        match = re.search(r"Your Private Base62 PIN:\s*([A-Za-z0-9]+)", plain.get_content())
+        match = re.search(r"Your Private PIN:\s*([A-Za-z0-9]+)", plain.get_content())
         assert match is not None
         pins_by_email[to_addr] = match.group(1)
 

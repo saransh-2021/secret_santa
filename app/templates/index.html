@@ -6,7 +6,7 @@
   <div class="festive-header">
     <div style="font-size:44px;line-height:1;">&#127876; &#127873; &#10024;</div>
     <h1>{{ settings.event_title }}</h1>
-    <p>Select your name and enter your private Base62 PIN to unwrap your match</p>
+    <p>Select your name and enter your private PIN to unwrap your match</p>
   </div>
 
   <div class="festive-body">
@@ -30,13 +30,13 @@
         {% endfor %}
       </select>
 
-      <label for="pin">Your Private Base62 PIN</label>
+      <label for="pin">Your Private PIN</label>
       <input
         id="pin"
         name="pin"
         type="password"
         maxlength="32"
-        placeholder="Enter the Base62 PIN from your invite email"
+        placeholder="Enter the PIN from your invite email"
         required
       >
 

@@ -73,7 +73,7 @@ def build_invite_pin_email(
     plain_body = (
         f"Hi {giver_name},\n\n"
         f"Welcome to {settings.event_title}!\n"
-        f"Your Private Base62 PIN: {pin}\n"
+        f"Your Private PIN: {pin}\n"
         f"Unwrap your match at: {portal_url}\n\n"
         f"Budget: {settings.budget_label}\n"
         f"Dispatch by: {settings.dispatch_date_label} | Reveal: {settings.reveal_date_label}\n"

@@ -159,7 +159,7 @@ class BaseManifestRepository(abc.ABC):
             msg = "Stored DrawManifest failed cryptographic integrity check."
             raise ManifestImmutabilityError(msg)
         self._cached_manifest = manifest.model_copy(deep=True) if manifest is not None else None
-        self._cache_loaded = True
+        self._cache_loaded = manifest is not None
         self._dirty = False
         return self._cached_manifest
 
@@ -302,6 +302,13 @@ class BaseManifestRepository(abc.ABC):
                 except ManifestStorageError:
                     logger.warning(
                         "Periodic Gist batch flush failed transiently; retaining dirty state."
+                    )
+            else:
+                try:
+                    await self.refresh_if_clean()
+                except ManifestStorageError:
+                    logger.warning(
+                        "Periodic Gist cache refresh failed transiently; keeping cached state."
                     )
 
     async def start_background_sync(self) -> None:

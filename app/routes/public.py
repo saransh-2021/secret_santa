@@ -152,7 +152,7 @@ def build_public_router(
                     "settings": settings,
                     "participants": options,
                     "draw_ready": True,
-                    "error_message": "Please select your name and enter your Base62 PIN.",
+                    "error_message": "Please select your name and enter your PIN.",
                     "selected_giver_id": cleaned_giver,
                 },
             )

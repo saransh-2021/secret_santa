@@ -449,6 +449,43 @@ async def test_periodic_background_sync_and_dirty_retention_on_failure() -> None
         await repo.stop_background_sync()
 
 
+async def test_periodic_background_sync_refreshes_clean_cache_on_external_reinit() -> None:
+    """When clean (_dirty=False), periodic worker picks up external --force-reinitialize draws."""
+    sim = MockGistBackend(gist_id="gist_ext_reinit")
+    server_repo = GitHubGistRepository(
+        gist_id=sim.gist_id,
+        github_token="ghp_mock",
+        master_encryption_key=TEST_GIST_MASTER_KEY,
+        pbkdf2_iterations=1_000,
+        transport=httpx.MockTransport(sim.handler),
+        flush_interval_seconds=0.03,
+    )
+    await server_repo.initialize_manifest(_sample_manifest(draw_id="draw-old", count=2))
+    first = await server_repo.fetch_manifest()
+    assert first is not None and first.draw_id == "draw-old"
+
+    # External CLI replaces draw with 5 participants
+    cli_repo = sim.make_repo(master_key=TEST_GIST_MASTER_KEY)
+    await cli_repo.initialize_manifest(
+        _sample_manifest(draw_id="draw-new-5", count=5),
+        force_reinitialize=True,
+    )
+
+    await server_repo.start_background_sync()
+    try:
+        for _ in range(25):
+            current = await server_repo.fetch_manifest()
+            if current is not None and current.draw_id == "draw-new-5":
+                break
+            await asyncio.sleep(0.02)
+        refreshed = await server_repo.fetch_manifest()
+        assert refreshed is not None
+        assert refreshed.draw_id == "draw-new-5"
+        assert len(refreshed.entries) == 5
+    finally:
+        await server_repo.stop_background_sync()
+
+
 async def test_immutability_guard_detects_any_cryptographic_tampering() -> None:
     """Detect tampering of encrypted blobs, hashes, salts, nonces, or failed proof reports."""
     original = _sample_manifest()
