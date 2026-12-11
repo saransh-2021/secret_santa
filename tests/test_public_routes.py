@@ -1,0 +1,312 @@
+"""TDD tests for FastAPI SSR participant portal, rate limiting, and security headers."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import httpx
+import pytest
+from pydantic import SecretStr
+
+from app.constants import (
+    HEADER_CACHE_CONTROL,
+    HEADER_CSP,
+    HEADER_REFERRER_POLICY,
+    HEADER_X_CONTENT_TYPE_OPTIONS,
+    HEADER_X_FRAME_OPTIONS,
+    REVEAL_RATE_LIMIT_MAX_ATTEMPTS,
+    AppEnv,
+    ParticipantStatus,
+)
+from app.main import create_app
+from app.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
+from app.repositories.gist_store import (
+    LocalFileManifestRepository,
+    ManifestStorageError,
+)
+from app.security.rate_limit import SlidingWindowRateLimiter
+from app.services.matcher import DrawGenerationBundle, generate_verified_draw
+from app.settings import AppSettings
+
+
+def _sample_participants() -> list[ParticipantInput]:
+    return [
+        ParticipantInput(
+            giver_id="p_001",
+            name="johndoe",
+            email="johndoe@example.com",
+            address="101 Maple Street, Apt 3B",
+            phone="9876543210",
+            interests="Mechanical keyboards, dark roast coffee",
+            please_avoid="Scented candles",
+        ),
+        ParticipantInput(
+            giver_id="p_002",
+            name="janedoe",
+            email="janedoe@example.com",
+            address="202 Cedar Avenue, Floor 5",
+            phone="9876543211",
+            interests="Watercolor sketchbooks",
+            please_avoid="",
+        ),
+        ParticipantInput(
+            giver_id="p_003",
+            name="alexroe",
+            email="alexroe@example.com",
+            address="303 Pine Boulevard",
+            phone="9876543212",
+            interests="",
+            please_avoid="Peanuts",
+        ),
+    ]
+
+
+async def _setup_draw(
+    tmp_path: Path,
+    participants: list[ParticipantInput] | None = None,
+) -> tuple[AppSettings, LocalFileManifestRepository, DrawGenerationBundle]:
+    local_file = tmp_path / "manifest.json"
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        local_gist_path=local_file,
+        master_encryption_key=SecretStr("m" * 40),
+        deterministic_seed=99,
+    )
+    bundle = generate_verified_draw(
+        participants or _sample_participants(),
+        settings,
+        pbkdf2_iterations=1_000,
+    )
+    repo = LocalFileManifestRepository(file_path=local_file)
+    await repo.initialize_manifest(bundle.manifest)
+    return settings, repo, bundle
+
+
+async def test_health_and_index_security_headers_and_zero_spoilers(tmp_path: Path) -> None:
+    """Verify /health, /, disabled docs/admin routes, and strict HTTP security headers."""
+    settings, repo, _ = await _setup_draw(tmp_path)
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        health_resp = await client.get("/health")
+        assert health_resp.status_code == 200
+        assert health_resp.json()["status"] == "ok"
+        assert HEADER_CSP in health_resp.headers
+        assert health_resp.headers[HEADER_X_CONTENT_TYPE_OPTIONS] == "nosniff"
+        assert health_resp.headers[HEADER_X_FRAME_OPTIONS] == "DENY"
+        assert health_resp.headers[HEADER_REFERRER_POLICY] == "no-referrer"
+        assert "no-store" in health_resp.headers[HEADER_CACHE_CONTROL]
+
+        index_resp = await client.get("/")
+        assert index_resp.status_code == 200
+        html = index_resp.text
+        assert "johndoe" in html
+        assert "janedoe" in html
+        assert "alexroe" in html
+        assert "TEST ENVIRONMENT" in html
+        # Ensure delivery addresses / phones are never leaked on GET /
+        assert "101 Maple Street" not in html
+        assert "9876543210" not in html
+
+        # Obvious / unconfigured paths return 404
+        for hidden in ("/admin", "/login", "/docs", "/openapi.json"):
+            resp_404 = await client.get(hidden)
+            assert resp_404.status_code == 404
+
+
+async def test_reveal_consistency_across_multiple_visits_and_wrong_pin(tmp_path: Path) -> None:
+    """Repeating POST /reveal with valid PIN yields the exact same match and increments count."""
+    settings, repo, bundle = await _setup_draw(tmp_path)
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    pin_p1 = bundle.pins_by_giver_id["p_001"]
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        # Wrong PIN rejected with 401 and does not mark REVEALED
+        bad_resp = await client.post(
+            "/reveal",
+            data={"giver_id": "p_001", "pin": "WrongPin9"},
+        )
+        assert bad_resp.status_code == 401
+        manifest_after_bad = await repo.fetch_manifest()
+        assert manifest_after_bad is not None
+        assert manifest_after_bad.entries[0].status == ParticipantStatus.PENDING
+
+        # Valid PIN on visit 1, 2, and 3 produces identical match & increments reveal_count
+        revealed_snapshots: list[str] = []
+        for expected_count in (1, 2, 3):
+            ok_resp = await client.post(
+                "/reveal",
+                data={"giver_id": "p_001", "pin": pin_p1},
+            )
+            assert ok_resp.status_code == 200
+            assert "Consistent Match Verified" in ok_resp.text
+            revealed_snapshots.append(ok_resp.text)
+
+            updated = await repo.fetch_manifest()
+            assert updated is not None
+            assert updated.entries[0].status == ParticipantStatus.REVEALED
+            assert updated.entries[0].reveal_count == expected_count
+
+        # Verify recipient name rendered identically across all visits
+        for other_name in ("janedoe", "alexroe"):
+            if other_name in revealed_snapshots[0]:
+                assert all(other_name in snap for snap in revealed_snapshots)
+
+
+async def test_reveal_rate_limiting_blocks_brute_force(tmp_path: Path) -> None:
+    """Exceeding max failed attempts per IP/account returns HTTP 429 Too Many Requests."""
+    settings, repo, bundle = await _setup_draw(tmp_path)
+    limiter = SlidingWindowRateLimiter(
+        max_attempts=REVEAL_RATE_LIMIT_MAX_ATTEMPTS,
+        window_seconds=300,
+    )
+    app = create_app(
+        settings=settings,
+        repository=repo,
+        reveal_rate_limiter=limiter,
+        pbkdf2_iterations=1_000,
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        for _ in range(REVEAL_RATE_LIMIT_MAX_ATTEMPTS):
+            resp = await client.post(
+                "/reveal",
+                data={"giver_id": "p_001", "pin": "BadPin00"},
+            )
+            assert resp.status_code == 401
+
+        # Next attempt is immediately blocked with 429 even if PIN were valid
+        blocked_resp = await client.post(
+            "/reveal",
+            data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]},
+        )
+        assert blocked_resp.status_code == 429
+
+
+async def test_graceful_reveal_when_gist_status_write_fails_transiently(tmp_path: Path) -> None:
+    """Valid PIN + verified commitment still renders match card if Gist PATCH fails transiently."""
+    settings, base_repo, bundle = await _setup_draw(tmp_path)
+
+    class WriteFailingRepo(LocalFileManifestRepository):
+        async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
+            msg = "Simulated transient GitHub 503 outage during status write"
+            raise ManifestStorageError(msg)
+
+    failing_repo = WriteFailingRepo(file_path=tmp_path / "manifest.json")
+    _ = base_repo
+    app = create_app(settings=settings, repository=failing_repo, pbkdf2_iterations=1_000)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        resp = await client.post(
+            "/reveal",
+            data={"giver_id": "p_002", "pin": bundle.pins_by_giver_id["p_002"]},
+        )
+        assert resp.status_code == 200
+        assert "Consistent Match Verified" in resp.text
+
+
+@pytest.mark.asyncio
+async def test_tampered_commitment_hash_fails_closed_on_reveal(tmp_path: Path) -> None:
+    """If commitment hash does not match decrypted payload, POST /reveal fails closed."""
+    settings, repo, bundle = await _setup_draw(tmp_path)
+
+    class TamperedCommitmentRepo(LocalFileManifestRepository):
+        async def fetch_manifest(self) -> DrawManifest | None:
+            raw = await self._read_raw_manifest()
+            assert raw is not None
+            # Bypass manifest_hash check to simulate an in-memory mismatch on entry commitment
+            raw.entries[0].match_commitment_hash = "0" * 64
+            return raw
+
+    tampered_repo = TamperedCommitmentRepo(file_path=tmp_path / "manifest.json")
+    _ = repo
+    app = create_app(settings=settings, repository=tampered_repo, pbkdf2_iterations=1_000)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        resp = await client.post(
+            "/reveal",
+            data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]},
+        )
+        assert resp.status_code == 500
+        assert "101 Maple Street" not in resp.text
+
+
+async def test_ssr_ui_unwrap_animation_optional_hints_and_xss_escaping(tmp_path: Path) -> None:
+    """Verify snowfall, ribbon/confetti unwrap UI, optional hints, copy button, and XSS safety."""
+    xss_participants = [
+        ParticipantInput(
+            giver_id="p_001",
+            name="johndoe <script>alert('giver')</script>",
+            email="johndoe@example.com",
+            address="101 Safe Road <img src=x onerror=alert(1)>",
+            phone="9876543210",
+            interests="Chess <svg onload=alert(2)>",
+            please_avoid="Perfume <b>tag</b>",
+        ),
+        ParticipantInput(
+            giver_id="p_002",
+            name="janedoe",
+            email="janedoe@example.com",
+            address="202 Plain Avenue",
+            phone="9876543211",
+            interests="",
+            please_avoid="",
+        ),
+    ]
+    settings, repo, bundle = await _setup_draw(tmp_path, participants=xss_participants)
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        # p_002 gifts p_001 (since N=2 single cycle: p_001 <-> p_002), so p_002 sees XSS payloads
+        resp_xss = await client.post(
+            "/reveal",
+            data={"giver_id": "p_002", "pin": bundle.pins_by_giver_id["p_002"]},
+        )
+        assert resp_xss.status_code == 200
+        html_xss = resp_xss.text
+        assert "<script>alert(" not in html_xss
+        assert "<img src=x" not in html_xss
+        assert "<svg onload=" not in html_xss
+        assert "&lt;script&gt;" in html_xss
+        assert "&lt;img src=x" in html_xss
+        assert "&lt;svg onload=" in html_xss
+
+        # Festive UI elements: snowfall, ribbon bow, confetti burst, copy button, helpful hint label
+        assert 'class="snow-layer"' in html_xss
+        assert 'id="unwrapStage"' in html_xss
+        assert 'id="ribbonBow"' in html_xss
+        assert 'id="confettiBurst"' in html_xss
+        assert 'id="copyAddressBtn"' in html_xss
+        assert "Interests (Helpful hint — not restrictive!)" in html_xss
+        assert "Please Avoid (if any)" in html_xss
+        assert "Consistent Match Verified" in html_xss
+
+        # p_001 gifts p_002 (whose interests and please_avoid are empty -> optional boxes omitted)
+        resp_clean = await client.post(
+            "/reveal",
+            data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]},
+        )
+        assert resp_clean.status_code == 200
+        html_clean = resp_clean.text
+        assert 'id="interestsSection"' not in html_clean
+        assert 'id="pleaseAvoidSection"' not in html_clean
+        assert "202 Plain Avenue" in html_clean
+        assert "9876543211" in html_clean

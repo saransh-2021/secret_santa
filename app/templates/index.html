@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}{{ settings.event_title }} — Reveal Your Match{% endblock %}
+
+{% block content %}
+<div class="festive-card">
+  <div class="festive-header">
+    <div style="font-size:44px;line-height:1;">&#127876; &#127873; &#10024;</div>
+    <h1>{{ settings.event_title }}</h1>
+    <p>Select your name and enter your private Base62 PIN to unwrap your match</p>
+  </div>
+
+  <div class="festive-body">
+    {% if error_message %}
+    <div class="alert-error" role="alert">{{ error_message }}</div>
+    {% endif %}
+
+    {% if not draw_ready %}
+    <div class="info-pill">
+      <strong>Vault Standby:</strong> The Secret Santa draw is being prepared by the organizer. Please check back once your invite PIN arrives!
+    </div>
+    {% else %}
+    <form method="post" action="/reveal" autocomplete="off">
+      <label for="giver_id">Your Name</label>
+      <select id="giver_id" name="giver_id" required>
+        <option value="">-- Select your name --</option>
+        {% for person in participants %}
+        <option value="{{ person.giver_id }}" {% if person.giver_id == selected_giver_id %}selected{% endif %}>
+          {{ person.name }}
+        </option>
+        {% endfor %}
+      </select>
+
+      <label for="pin">Your Private Base62 PIN</label>
+      <input
+        id="pin"
+        name="pin"
+        type="password"
+        maxlength="32"
+        placeholder="Enter the Base62 PIN from your invite email"
+        required
+      >
+
+      <button type="submit" class="btn-primary">
+        Unwrap My Secret Santa Match &#127873;
+      </button>
+    </form>
+    {% endif %}
+
+    <div class="guidelines-grid">
+      <div class="info-pill">
+        <strong>&#127873; Budget Guideline</strong><br>
+        Recommended budget: <strong>{{ settings.budget_label }}</strong>. Interests are friendly hints only!
+      </div>
+      <div class="info-pill">
+        <strong>&#128197; Festive Timeline</strong><br>
+        Dispatch by <strong>{{ settings.dispatch_date_label }}</strong> &bull; Big Reveal on <strong>{{ settings.reveal_date_label }}</strong>
+      </div>
+    </div>
+  </div>
+
+  <div class="festive-footer">
+    Zero-Knowledge Encrypted Vault &bull; Repeat visits with your PIN always show your exact match
+  </div>
+</div>
+{% endblock %}
