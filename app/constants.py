@@ -51,9 +51,10 @@ EXPECTED_INPUT_HEADERS: tuple[str, ...] = (
 REQUIRED_INPUT_HEADERS: tuple[str, ...] = (
     COL_NAME,
     COL_ADDRESS,
-    COL_PHONE,
     COL_EMAIL,
 )
+
+DEFAULT_MISSING_PHONE_TEXT = "ask the admins for the contact number"
 
 # Spreadsheet column headers (unrevealed & reveal-day pairings export workbooks)
 EXPORT_COL_GIVER_ID = "Giver ID"

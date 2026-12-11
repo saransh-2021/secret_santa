@@ -9,6 +9,7 @@ import openpyxl
 import pytest
 
 from app.constants import (
+    DEFAULT_MISSING_PHONE_TEXT,
     EXPECTED_INPUT_HEADERS,
     MAX_EXCEL_FILE_BYTES,
     PAIRINGS_EXPORT_HEADERS,
@@ -103,7 +104,7 @@ def test_formula_neutralization_handles_all_dangerous_prefixes() -> None:
 def test_read_participants_excel_parses_optional_hints_and_ignores_trailing_blanks(
     tmp_path: Path,
 ) -> None:
-    """Parse valid sheet with optional fields, float phones, and 25 trailing blank rows."""
+    """Parse valid sheet with optional fields, missing phone fallback, and 25 trailing blanks."""
     rows: list[list[object]] = [
         [
             "johndoe",
@@ -117,7 +118,7 @@ def test_read_participants_excel_parses_optional_hints_and_ignores_trailing_blan
             "janedoe",
             None,
             "202 Pine Avenue, Apt 4B",
-            9123456780,
+            None,
             "janedoe@example.com",
             None,
         ],
@@ -129,6 +130,14 @@ def test_read_participants_excel_parses_optional_hints_and_ignores_trailing_blan
             "alexroe@example.com",
             "",
         ],
+        [
+            "samroe",
+            "Puzzles",
+            "404 Birch Road",
+            "   ",
+            "samroe@example.com",
+            "",
+        ],
     ]
     # Append 25 trailing blank formatted rows (Name and Email-id both blank)
     rows.extend([[None, None, None, None, None, None] for _ in range(20)])
@@ -137,25 +146,27 @@ def test_read_participants_excel_parses_optional_hints_and_ignores_trailing_blan
     xlsx_path = _write_workbook(tmp_path / "team.xlsx", EXPECTED_INPUT_HEADERS, rows)
     participants = read_participants_excel(xlsx_path)
 
-    assert len(participants) == 3
+    assert len(participants) == 4
     by_email = {p.email: p for p in participants}
     assert by_email["johndoe@example.com"].phone == "9876543210"
     assert by_email["johndoe@example.com"].interests == "Sci-fi books, dark chocolate"
     assert by_email["johndoe@example.com"].please_avoid == "Perfumes"
 
-    assert by_email["janedoe@example.com"].phone == "9123456780"
+    assert DEFAULT_MISSING_PHONE_TEXT == "ask the admins for the contact number"
+    assert by_email["janedoe@example.com"].phone == "ask the admins for the contact number"
     assert by_email["janedoe@example.com"].interests == ""
     assert by_email["janedoe@example.com"].please_avoid == ""
 
     assert by_email["alexroe@example.com"].phone == "9988776655"
+    assert by_email["samroe@example.com"].phone == "ask the admins for the contact number"
 
 
 def test_read_participants_excel_fails_fast_with_row_level_errors(tmp_path: Path) -> None:
-    """Missing required fields and duplicates report exact 1-based Excel row numbers."""
+    """Missing required fields, malformed phone, and duplicates report exact 1-based row numbers."""
     rows: list[list[object]] = [
         ["johndoe", "", "101 Oak St", 9876543210, "johndoe@example.com", ""],
         ["janedoe", "", "", 9876543211, "janedoe@example.com", ""],  # Row 3 missing Address
-        ["alexroe", "", "303 Cedar", None, "alexroe@example.com", ""],  # Row 4 missing Phone
+        ["alexroe", "", "303 Cedar", "123", "alexroe@example.com", ""],  # Row 4 invalid Phone
         ["JOHNDOE", "", "404 Birch", 9876543213, "other@example.com", ""],  # Row 5 duplicate Name
         ["samroe", "", "505 Elm", 9876543214, "johndoe@example.com", ""],  # Row 6 duplicate Email
         ["patroe", "", "606 Maple", 9876543215, None, ""],  # Row 7 missing Email-id

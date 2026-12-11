@@ -14,6 +14,7 @@ from app.constants import (
     COL_EMAIL,
     COL_NAME,
     COL_PHONE,
+    DEFAULT_MISSING_PHONE_TEXT,
     EXPECTED_INPUT_HEADERS,
     MAX_EXCEL_FILE_BYTES,
     MAX_PARTICIPANTS,
@@ -165,7 +166,7 @@ def read_participants_excel(
 
         phone = ""
         if _is_blank_value(raw_phone):
-            row_errors.append(f"Row {row_num}: missing required field '{COL_PHONE}'.")
+            phone = DEFAULT_MISSING_PHONE_TEXT
         else:
             try:
                 phone = normalize_phone_number(raw_phone)

@@ -28,7 +28,8 @@
 
         <div style="background:#ffffff;border:2px dashed {{ brand_crimson }};border-radius:12px;padding:18px;text-align:center;margin:0 0 22px 0;">
           <div style="font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#7a5a52;margin-bottom:6px;">Your Private PIN</div>
-          <div style="font-family:Consolas,'Courier New',monospace;font-size:28px;font-weight:bold;letter-spacing:3px;color:{{ brand_crimson }};">{{ pin }}</div>
+          <div><code id="invitePinCode" style="user-select:all;-webkit-user-select:all;-moz-user-select:all;cursor:pointer;font-family:Consolas,'Courier New',monospace;font-size:28px;font-weight:bold;color:{{ brand_crimson }};background:#fff8f6;padding:6px 14px;border-radius:8px;border:1px solid #f2d0d2;display:inline-block;">{{ pin }}</code></div>
+          <div style="margin-top:6px;font-size:11px;color:#7a5a52;">Double-click the PIN above to copy</div>
           <div style="margin-top:16px;">
             <a href="{{ portal_url }}" style="display:inline-block;background-color:{{ brand_forest }};color:#ffffff;text-decoration:none;padding:12px 26px;border-radius:8px;font-weight:bold;font-size:15px;">
               Unwrap My Secret Santa Match &#127873;

@@ -30,21 +30,23 @@ class AdminSessionManager:
         *,
         secret_key: str,
         max_age_seconds: int = ADMIN_SESSION_MAX_AGE_SECONDS,
+        boot_id: str | None = None,
     ) -> None:
         if not secret_key:
             msg = "Admin session secret_key must not be empty."
             raise ValueError(msg)
         self._signer = TimestampSigner(secret_key, salt=ADMIN_SESSION_SIGNER_SALT)
         self._max_age_seconds = max_age_seconds
+        self._boot_id = boot_id or secrets.token_hex(16)
 
     def create_session_token(self) -> str:
-        """Mint a fresh timestamp-signed session token."""
-        raw_claim = f"admin:{secrets.token_hex(16)}"
+        """Mint a fresh timestamp-signed session token bound to this server boot."""
+        raw_claim = f"admin:{self._boot_id}:{secrets.token_hex(16)}"
         signed: bytes = self._signer.sign(raw_claim.encode("utf-8"))
         return signed.decode("utf-8")
 
     def verify_session_token(self, token: str | None) -> bool:
-        """Verify token signature and age in constant time."""
+        """Verify token signature, age, and server boot instance in constant time."""
         if not token or len(token) > 256:
             return False
         try:
@@ -52,7 +54,9 @@ class AdminSessionManager:
                 token.encode("utf-8"),
                 max_age=self._max_age_seconds,
             )
-            return unsigned.decode("utf-8").startswith("admin:")
+            claim = unsigned.decode("utf-8")
+            expected_prefix = f"admin:{self._boot_id}:"
+            return hmac.compare_digest(claim[: len(expected_prefix)], expected_prefix)
         except (BadSignature, SignatureExpired, UnicodeDecodeError):
             return False
 

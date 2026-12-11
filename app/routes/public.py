@@ -25,7 +25,7 @@ from app.security.crypto import (
     decrypt_recipient_payload,
     verify_match_commitment_hash,
 )
-from app.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
+from app.security.rate_limit import SlidingWindowRateLimiter
 from app.settings import AppSettings
 
 logger = logging.getLogger(__name__)
@@ -35,10 +35,11 @@ def build_public_router(
     *,
     settings: AppSettings,
     repository: BaseManifestRepository,
-    rate_limiter: SlidingWindowRateLimiter,
+    rate_limiter: SlidingWindowRateLimiter | None = None,
     pbkdf2_iterations: int,
 ) -> APIRouter:
     """Create participant SSR router bound to repository, settings, and rate limiter."""
+    _ = rate_limiter
     router = APIRouter()
     templates = create_jinja_templates()
 
@@ -89,25 +90,6 @@ def build_public_router(
     ) -> Response:
         cleaned_giver = giver_id.strip()[:32]
         cleaned_pin = pin.strip()[:32]
-        client_ip = extract_client_ip(request)
-        ip_key = f"reveal_ip:{client_ip}"
-        acct_key = f"reveal_acct:{client_ip}:{cleaned_giver}"
-
-        if rate_limiter.is_limited(ip_key) or rate_limiter.is_limited(acct_key):
-            return templates.TemplateResponse(
-                request=request,
-                name="index.html",
-                status_code=429,
-                context={
-                    "settings": settings,
-                    "participants": [],
-                    "draw_ready": True,
-                    "error_message": (
-                        "Too many failed PIN attempts. Please wait a few minutes before retrying."
-                    ),
-                    "selected_giver_id": cleaned_giver,
-                },
-            )
 
         try:
             manifest = await repository.fetch_manifest()
@@ -162,7 +144,6 @@ def build_public_router(
             None,
         )
         if entry is None:
-            rate_limiter.record_failure(ip_key)
             return templates.TemplateResponse(
                 request=request,
                 name="index.html",
@@ -188,8 +169,6 @@ def build_public_router(
                 associated_data=aad,
             )
         except CryptoDecryptionError:
-            rate_limiter.record_failure(ip_key)
-            rate_limiter.record_failure(acct_key)
             return templates.TemplateResponse(
                 request=request,
                 name="index.html",

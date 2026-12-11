@@ -165,13 +165,77 @@ async def test_admin_pin_and_totp_mfa_auth_cookie_and_anti_replay(tmp_path: Path
             assert replay_attempt.status_code == 401
 
 
-def test_admin_session_manager_rejects_expired_or_tampered_tokens() -> None:
-    """Verify itsdangerous.TimestampSigner enforces signature integrity and max_age=3600."""
-    manager = AdminSessionManager(secret_key="k" * 48, max_age_seconds=3600)
-    token = manager.create_session_token()
-    assert manager.verify_session_token(token) is True
-    assert manager.verify_session_token(token + "tamper") is False
-    assert manager.verify_session_token("") is False
+def test_admin_session_manager_rejects_expired_tampered_or_restarted_tokens() -> None:
+    """Verify TimestampSigner enforces integrity, max_age=3600, and server restart."""
+    manager_boot_1 = AdminSessionManager(secret_key="k" * 48, max_age_seconds=3600)
+    token = manager_boot_1.create_session_token()
+    assert manager_boot_1.verify_session_token(token) is True
+    assert manager_boot_1.verify_session_token(token + "tamper") is False
+    assert manager_boot_1.verify_session_token("") is False
+
+    # Simulated server restart / redeploy creates a new AdminSessionManager -> old token rejected
+    manager_boot_2 = AdminSessionManager(secret_key="k" * 48, max_age_seconds=3600)
+    assert manager_boot_2.verify_session_token(token) is False
+
+
+async def test_admin_session_persists_on_reload_but_invalidates_on_server_restart(
+    tmp_path: Path,
+) -> None:
+    """Reloading the admin page keeps session active, but restarting the app asks for PIN again."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    fixed_ts = 1_765_460_000.0
+    auth_boot_1 = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
+    app1 = create_app(
+        settings=settings,
+        repository=repo,
+        admin_authenticator=auth_boot_1,
+        pbkdf2_iterations=1_000,
+    )
+    totp_code = pyotp.TOTP(TEST_MFA_SECRET).at(int(fixed_ts))
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app1),
+        base_url="http://testserver",
+    ) as client:
+        login_resp = await client.post(
+            TEST_SECRET_PATH,
+            data={"admin_pin": TEST_ADMIN_PIN, "totp_code": totp_code},
+            follow_redirects=True,
+        )
+        assert login_resp.status_code == 200
+        assert "Download Unrevealed List" in login_resp.text
+        session_cookie = client.cookies.get(ADMIN_SESSION_COOKIE_NAME)
+        assert session_cookie is not None
+
+        # Page reload 1 & 2 on the same server instance stay authenticated without asking for PIN
+        for _ in range(2):
+            reload_resp = await client.get(TEST_SECRET_PATH)
+            assert reload_resp.status_code == 200
+            assert "Download Unrevealed List" in reload_resp.text
+            assert 'name="admin_pin"' not in reload_resp.text
+
+    # Simulate server restart / Render redeploy (new create_app() instance with same .env settings)
+    app2 = create_app(
+        settings=settings,
+        repository=repo,
+        pbkdf2_iterations=1_000,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app2),
+        base_url="http://testserver",
+        cookies={ADMIN_SESSION_COOKIE_NAME: session_cookie},
+    ) as client_after_restart:
+        after_restart_resp = await client_after_restart.get(TEST_SECRET_PATH)
+        assert after_restart_resp.status_code == 200
+        # Must ask for Admin PIN + TOTP again instead of showing dashboard!
+        assert 'name="admin_pin"' in after_restart_resp.text
+        assert 'name="totp_code"' in after_restart_resp.text
+        assert "Download Unrevealed List" not in after_restart_resp.text
+
+        dl_after_restart = await client_after_restart.get(
+            f"{TEST_SECRET_PATH}/download-unrevealed.xlsx",
+        )
+        assert dl_after_restart.status_code == 401
 
 
 async def test_admin_login_rate_limiting_blocks_brute_force(tmp_path: Path) -> None:

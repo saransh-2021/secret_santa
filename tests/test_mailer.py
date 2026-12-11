@@ -91,6 +91,10 @@ def test_invite_email_theme_content_and_xss_autoescaping() -> None:
     assert "TEST ENVIRONMENT" in html
     assert "Base62" not in html
     assert "Base62" not in raw_bytes.decode("utf-8", errors="ignore")
+    assert 'id="invitePinCode"' in html
+    assert "user-select:all" in html
+    assert ">Ab3Def9Z<" in html
+    assert "Double-click the PIN above to copy" in html
     assert "<script>alert(" not in html
     assert "&lt;script&gt;" in html
     assert msg["X-Unsent"] == "1"

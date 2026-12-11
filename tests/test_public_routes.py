@@ -24,7 +24,6 @@ from app.repositories.gist_store import (
     GitHubGistRepository,
     ManifestStorageError,
 )
-from app.security.rate_limit import SlidingWindowRateLimiter
 from app.services.matcher import DrawGenerationBundle, generate_verified_draw
 from app.settings import AppSettings
 from tests.conftest import MockGistBackend
@@ -162,17 +161,14 @@ async def test_reveal_consistency_across_multiple_visits_and_wrong_pin(tmp_path:
                 assert all(other_name in snap for snap in revealed_snapshots)
 
 
-async def test_reveal_rate_limiting_blocks_brute_force(tmp_path: Path) -> None:
-    """Exceeding max failed attempts per IP/account returns HTTP 429 Too Many Requests."""
+async def test_reveal_wrong_pins_never_lock_out_other_participants(
+    tmp_path: Path,
+) -> None:
+    """Repeated wrong PINs on /reveal never lock out the participant or friends on the same IP."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
-    limiter = SlidingWindowRateLimiter(
-        max_attempts=REVEAL_RATE_LIMIT_MAX_ATTEMPTS,
-        window_seconds=300,
-    )
     app = create_app(
         settings=settings,
         repository=repo,
-        reveal_rate_limiter=limiter,
         pbkdf2_iterations=1_000,
     )
 
@@ -180,19 +176,35 @@ async def test_reveal_rate_limiting_blocks_brute_force(tmp_path: Path) -> None:
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
     ) as client:
-        for _ in range(REVEAL_RATE_LIMIT_MAX_ATTEMPTS):
+        # Enter 10 wrong PINs (more than REVEAL_RATE_LIMIT_MAX_ATTEMPTS) from the same IP
+        assert REVEAL_RATE_LIMIT_MAX_ATTEMPTS < 10
+        for _ in range(10):
             resp = await client.post(
                 "/reveal",
                 data={"giver_id": "p_001", "pin": "BadPin00"},
             )
             assert resp.status_code == 401
+            assert "That PIN is not correct. Please check the private invite sent to you." in (
+                resp.text
+            )
+            # Participant dropdown remains populated
+            assert "johndoe" in resp.text
+            assert "janedoe" in resp.text
 
-        # Next attempt is immediately blocked with 429 even if PIN were valid
-        blocked_resp = await client.post(
+        # Friend (p_002) and original user (p_001) on the same IP can still reveal immediately!
+        friend_resp = await client.post(
+            "/reveal",
+            data={"giver_id": "p_002", "pin": bundle.pins_by_giver_id["p_002"]},
+        )
+        assert friend_resp.status_code == 200
+        assert "Consistent Match Verified" in friend_resp.text
+
+        user_resp = await client.post(
             "/reveal",
             data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]},
         )
-        assert blocked_resp.status_code == 429
+        assert user_resp.status_code == 200
+        assert "Consistent Match Verified" in user_resp.text
 
 
 async def test_graceful_reveal_when_gist_status_write_fails_transiently(tmp_path: Path) -> None:
