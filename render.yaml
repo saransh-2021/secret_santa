@@ -12,6 +12,8 @@ services:
         value: "3.12.7"
       - key: APP_ENV
         value: "live"
+      - key: REVEAL_DAY_PAIRINGS_ENABLED
+        value: "false"
       - key: GITHUB_TOKEN
         sync: false
       - key: GITHUB_GIST_ID_LIVE

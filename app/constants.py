@@ -55,9 +55,11 @@ REQUIRED_INPUT_HEADERS: tuple[str, ...] = (
     COL_EMAIL,
 )
 
-# Spreadsheet column headers (unrevealed export/import workbook)
+# Spreadsheet column headers (unrevealed & reveal-day pairings export workbooks)
 EXPORT_COL_GIVER_ID = "Giver ID"
 EXPORT_COL_NAME = COL_NAME
+EXPORT_COL_SANTA_NAME = "Secret Santa (Giver)"
+EXPORT_COL_RECIPIENT_NAME = "Gifted To (Recipient)"
 EXPORT_COL_EMAIL = COL_EMAIL
 EXPORT_COL_STATUS = "Status"
 EXPORT_COL_DRAW_ID = "Draw ID"
@@ -70,8 +72,18 @@ UNREVEALED_EXPORT_HEADERS: tuple[str, ...] = (
     EXPORT_COL_DRAW_ID,
 )
 
+PAIRINGS_EXPORT_HEADERS: tuple[str, ...] = (
+    EXPORT_COL_GIVER_ID,
+    EXPORT_COL_SANTA_NAME,
+    EXPORT_COL_EMAIL,
+    EXPORT_COL_RECIPIENT_NAME,
+    EXPORT_COL_STATUS,
+    EXPORT_COL_DRAW_ID,
+)
+
 PARTICIPANTS_DEFAULT_SHEET_NAME = "Participants"
 UNREVEALED_SHEET_NAME = "Unrevealed"
+PAIRINGS_SHEET_NAME = "Pairings"
 
 # Spreadsheet formula injection dangerous leading characters
 FORMULA_DANGEROUS_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
@@ -131,6 +143,7 @@ ROUTE_HEALTH = "/health"
 DEFAULT_ADMIN_SECRET_PATH = "/reveal_yourself/admin/superuser"  # noqa: S105
 ADMIN_SUBROUTE_LOGOUT = "/logout"
 ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED = "/download-unrevealed.xlsx"
+ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS = "/download-pairings.xlsx"
 
 FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
     {

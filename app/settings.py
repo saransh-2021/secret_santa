@@ -63,6 +63,7 @@ class AppSettings(BaseSettings):
     admin_session_secret: SecretStr = Field(
         default=SecretStr("test-only-admin-session-secret-placeholder-32b")
     )
+    reveal_day_pairings_enabled: bool = Field(default=False)
 
     # Event metadata & portal link
     event_title: str = Field(default=DEFAULT_EVENT_TITLE)

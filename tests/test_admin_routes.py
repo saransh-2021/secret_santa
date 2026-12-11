@@ -377,3 +377,105 @@ async def test_lifespan_shutdown_and_admin_routes_flush_batched_reveals(tmp_path
     # Exiting lifespan context (shutdown) flushes remaining dirty state (PATCH #3 -> zero loss!)
     assert patch_calls == 3
     assert gist_repo.is_dirty is False
+
+
+async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
+    tmp_path: Path,
+) -> None:
+    """REVEAL_DAY_PAIRINGS_ENABLED=false hides pairings/403; true enables table + .xlsx export."""
+    from io import BytesIO
+
+    import openpyxl
+
+    from app.constants import PAIRINGS_EXPORT_HEADERS
+    from app.services.matcher import verify_pairing_invariants
+
+    settings_off, repo, _ = await _build_admin_env(tmp_path)
+    assert settings_off.reveal_day_pairings_enabled is False
+
+    fixed_ts = 1_765_450_000.0
+    auth_off = AdminAuthenticator(settings=settings_off, clock=lambda: fixed_ts)
+    app_off = create_app(
+        settings=settings_off,
+        repository=repo,
+        admin_authenticator=auth_off,
+        pbkdf2_iterations=1_000,
+    )
+    pairings_dl_url = f"{TEST_SECRET_PATH}/download-pairings.xlsx"
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_off),
+        base_url="http://testserver",
+    ) as client_off:
+        # Unauthenticated request returns 401
+        assert (await client_off.get(pairings_dl_url)).status_code == 401
+
+        totp_code = pyotp.TOTP(TEST_MFA_SECRET).at(int(fixed_ts))
+        dash_off = await client_off.post(
+            TEST_SECRET_PATH,
+            data={"admin_pin": TEST_ADMIN_PIN, "totp_code": totp_code},
+            follow_redirects=True,
+        )
+        assert dash_off.status_code == 200
+        assert "Download Pairings (.xlsx)" not in dash_off.text
+        assert "Gifted To (Recipient)" not in dash_off.text
+
+        # Authenticated request when feature flag is False returns 403 Forbidden
+        blocked_pairings = await client_off.get(pairings_dl_url)
+        assert blocked_pairings.status_code == 403
+
+    # Now enable REVEAL_DAY_PAIRINGS_ENABLED=true for Reveal Day game!
+    settings_on = settings_off.model_copy(update={"reveal_day_pairings_enabled": True})
+    next_ts = fixed_ts + 60.0
+    auth_on = AdminAuthenticator(settings=settings_on, clock=lambda: next_ts)
+    app_on = create_app(
+        settings=settings_on,
+        repository=repo,
+        admin_authenticator=auth_on,
+        pbkdf2_iterations=1_000,
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_on),
+        base_url="http://testserver",
+    ) as client_on:
+        assert (await client_on.get(pairings_dl_url)).status_code == 401
+
+        totp_on = pyotp.TOTP(TEST_MFA_SECRET).at(int(next_ts))
+        dash_on = await client_on.post(
+            TEST_SECRET_PATH,
+            data={"admin_pin": TEST_ADMIN_PIN, "totp_code": totp_on},
+            follow_redirects=True,
+        )
+        assert dash_on.status_code == 200
+        assert "Reveal Day Mode Active" in dash_on.text
+        assert "Gifted To (Recipient)" in dash_on.text
+        assert "Download Pairings (.xlsx)" in dash_on.text
+        # Still zero private home address or phone leaks on the game screen
+        assert "101 Secret Recipient Lane" not in dash_on.text
+        assert "9876543210" not in dash_on.text
+
+        dl_pairings = await client_on.get(pairings_dl_url)
+        assert dl_pairings.status_code == 200
+        assert (
+            dl_pairings.headers["content-type"]
+            == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+
+        wb = openpyxl.load_workbook(BytesIO(dl_pairings.content), read_only=True)
+        ws = wb.active
+        assert ws is not None
+        rows = list(ws.iter_rows(values_only=True))
+        wb.close()
+
+        assert tuple(rows[0]) == PAIRINGS_EXPORT_HEADERS
+        assert len(rows[1:]) == 3
+        pair_tuples = [(str(r[1]), str(r[3])) for r in rows[1:]]
+        bijection, no_self, no_mutual, single_cycle, cycle_len = verify_pairing_invariants(
+            pair_tuples
+        )
+        assert bijection is True
+        assert no_self is True
+        assert no_mutual is True
+        assert single_cycle is True
+        assert cycle_len == 3

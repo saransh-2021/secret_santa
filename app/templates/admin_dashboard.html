@@ -142,11 +142,30 @@
       </div>
     </div>
 
+    {% if settings.reveal_day_pairings_enabled %}
+    <div style="background:#fffbeb;border:2px solid var(--gold);border-radius:14px;padding:14px 18px;margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+      <div>
+        <strong style="color:#92400e;">&#127881; Reveal Day Mode Active — Full Pairings Unlocked</strong>
+        <div style="font-size:13px;color:#78350f;margin-top:2px;">
+          Who-gifted-whom pairings are visible below and downloadable as Excel (home addresses &amp; phones remain hidden).
+        </div>
+      </div>
+      <button type="button" id="togglePairingsBtn" class="btn-secondary">Hide Recipients on Screen</button>
+    </div>
+    {% endif %}
+
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
       <div style="font-weight:700;font-size:16px;color:#3b261f;">Participant Reveal Status</div>
-      <a href="{{ download_url }}" class="btn-primary" style="width:auto;padding:11px 18px;font-size:14px;">
-        &#11015; Download Unrevealed List (.xlsx)
-      </a>
+      <div style="display:flex;flex-wrap:wrap;gap:10px;">
+        {% if settings.reveal_day_pairings_enabled %}
+        <a href="{{ pairings_download_url }}" class="btn-primary" style="width:auto;padding:11px 18px;font-size:14px;background:var(--crimson);">
+          &#127873; Download Pairings (.xlsx)
+        </a>
+        {% endif %}
+        <a href="{{ download_url }}" class="btn-primary" style="width:auto;padding:11px 18px;font-size:14px;">
+          &#11015; Download Unrevealed List (.xlsx)
+        </a>
+      </div>
     </div>
 
     <div class="status-table-wrap">
@@ -156,6 +175,9 @@
             <th>ID</th>
             <th>Participant</th>
             <th>Email-id</th>
+            {% if settings.reveal_day_pairings_enabled %}
+            <th class="pairing-col">Gifted To (Recipient)</th>
+            {% endif %}
             <th>Status</th>
             <th>Reveals</th>
             <th>Last Activity (UTC)</th>
@@ -167,6 +189,9 @@
             <td><code>{{ entry.giver_id }}</code></td>
             <td><strong>{{ entry.giver_name }}</strong></td>
             <td>{{ entry.giver_email }}</td>
+            {% if settings.reveal_day_pairings_enabled %}
+            <td class="pairing-col"><strong style="color:var(--forest);">&#127873; {{ pairings_by_giver_id.get(entry.giver_id, "—") }}</strong></td>
+            {% endif %}
             <td>
               {% if entry.status.value == "REVEALED" %}
               <span class="pill pill-revealed">REVEALED</span>
@@ -190,4 +215,22 @@
     Recipient pairings remain encrypted end-to-end &bull; Feed the downloaded .xlsx into <code>cli.py send-unrevealed</code> locally
   </div>
 </div>
+
+{% if settings.reveal_day_pairings_enabled %}
+<script>
+  (function () {
+    var btn = document.getElementById("togglePairingsBtn");
+    if (!btn) return;
+    var hidden = false;
+    btn.addEventListener("click", function () {
+      hidden = !hidden;
+      var cells = document.querySelectorAll(".pairing-col");
+      for (var i = 0; i < cells.length; i++) {
+        cells[i].style.display = hidden ? "none" : "";
+      }
+      btn.textContent = hidden ? "Show Recipients on Screen" : "Hide Recipients on Screen";
+    });
+  })();
+</script>
+{% endif %}
 {% endblock %}

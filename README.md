@@ -91,6 +91,7 @@ Single worksheet with these exact 6 column headers in Row 1:
 | `ADMIN_PIN` / `ADMIN_PIN_HASH` | Organizer PIN (`>= 6` chars) or its 64-char SHA-256 hex digest |
 | `ADMIN_MFA_SECRET` | 32-char Base32 TOTP secret generated via `cli.py setup-mfa` |
 | `ADMIN_SESSION_SECRET` | `>= 32`-char random secret used to sign admin session cookies |
+| `REVEAL_DAY_PAIRINGS_ENABLED` | `false` by default (zero-knowledge admin view); set to `true` on Reveal Day so admin can view & download full `Santa -> Recipient` pairings (`.xlsx`) for the game |
 | `EVENT_TITLE` | Display heading shown on web pages and email banners (e.g., `Secret Santa 2026`) |
 | `BUDGET_LABEL` | Gift budget text shown in guidelines cards and emails (e.g., `Rs 500/-`) |
 | `DISPATCH_DATE_LABEL` | Target gift dispatch date text shown in timelines (e.g., `Dec 15th`) |

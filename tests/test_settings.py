@@ -84,6 +84,7 @@ def test_default_settings_use_safe_test_environment(
     assert settings.is_live is False
     assert settings.active_gist_id == "gist_test_123"
     assert settings.outlook_mode == OutlookMode.NONE
+    assert settings.reveal_day_pairings_enabled is False
     assert settings.gist_flush_interval_seconds == 180.0
     assert settings.admin_secret_path == "/reveal_yourself/admin/superuser"
 

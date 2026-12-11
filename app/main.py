@@ -85,6 +85,7 @@ def create_app(
             repository=active_repo,
             authenticator=active_authenticator,
             rate_limiter=active_admin_limiter,
+            pbkdf2_iterations=pbkdf2_iterations,
         )
     )
     return app

@@ -11,6 +11,7 @@ import pytest
 from app.constants import (
     EXPECTED_INPUT_HEADERS,
     MAX_EXCEL_FILE_BYTES,
+    PAIRINGS_EXPORT_HEADERS,
     UNREVEALED_EXPORT_HEADERS,
     AppEnv,
     ParticipantStatus,
@@ -29,6 +30,7 @@ from app.security.sanitize import (
 )
 from app.services.excel_io import (
     ExcelValidationError,
+    export_pairings_excel_bytes,
     export_unrevealed_excel_bytes,
     generate_sample_template_bytes,
     read_participants_excel,
@@ -311,3 +313,21 @@ def test_formula_injection_neutralized_on_read_and_unrevealed_export(tmp_path: P
     tpl_headers = tuple(next(ws_tpl.iter_rows(values_only=True)))
     assert tpl_headers == EXPECTED_INPUT_HEADERS
     wb_tpl.close()
+
+    # Verify Reveal Day pairings Excel exporter neutralizes formulas on both Santa & Recipient
+    pairings_bytes = export_pairings_excel_bytes(
+        manifest,
+        {"p_001": "+DangerousRecipient", "p_002": "=EvilFormulaName"},
+    )
+    wb_pair = openpyxl.load_workbook(BytesIO(pairings_bytes), data_only=False)
+    ws_pair = wb_pair.active
+    assert ws_pair is not None
+    pair_headers = tuple(cell.value for cell in next(ws_pair.iter_rows(min_row=1, max_row=1)))
+    assert pair_headers == PAIRINGS_EXPORT_HEADERS
+    santa_cell = ws_pair.cell(row=2, column=2)
+    recip_cell = ws_pair.cell(row=2, column=4)
+    assert str(santa_cell.value).startswith("'")
+    assert str(recip_cell.value).startswith("'")
+    assert santa_cell.data_type == "s"
+    assert recip_cell.data_type == "s"
+    wb_pair.close()

@@ -71,6 +71,7 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
     for documented_var in (
         "APP_ENV=test",
         "OUTLOOK_MODE=none",
+        "REVEAL_DAY_PAIRINGS_ENABLED=false",
         "GITHUB_TOKEN=",
         "GITHUB_GIST_ID_TEST=",
         "GITHUB_GIST_ID_LIVE=",

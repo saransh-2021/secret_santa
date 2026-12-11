@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from io import BytesIO
 from pathlib import Path
 
@@ -17,6 +18,8 @@ from app.constants import (
     MAX_EXCEL_FILE_BYTES,
     MAX_PARTICIPANTS,
     MIN_PARTICIPANTS,
+    PAIRINGS_EXPORT_HEADERS,
+    PAIRINGS_SHEET_NAME,
     PARTICIPANTS_DEFAULT_SHEET_NAME,
     UNREVEALED_EXPORT_HEADERS,
     UNREVEALED_SHEET_NAME,
@@ -302,6 +305,41 @@ def export_unrevealed_excel_bytes(
                 ),
             )
             row_idx += 1
+
+    buffer = BytesIO()
+    wb.save(buffer)
+    wb.close()
+    return buffer.getvalue()
+
+
+def export_pairings_excel_bytes(
+    manifest: DrawManifest,
+    pairings_by_giver_id: Mapping[str, str],
+) -> bytes:
+    """Export full Santa -> Recipient pairings (.xlsx) for the Reveal Day game."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    if ws is None:
+        ws = wb.create_sheet(title=PAIRINGS_SHEET_NAME)
+    else:
+        ws.title = PAIRINGS_SHEET_NAME
+
+    _write_safe_string_row(ws, 1, PAIRINGS_EXPORT_HEADERS)
+
+    for row_idx, entry in enumerate(manifest.entries, start=2):
+        recipient_name = pairings_by_giver_id.get(entry.giver_id, "")
+        _write_safe_string_row(
+            ws,
+            row_idx,
+            (
+                entry.giver_id,
+                entry.giver_name,
+                entry.giver_email,
+                recipient_name,
+                entry.status.value,
+                manifest.draw_id,
+            ),
+        )
 
     buffer = BytesIO()
     wb.save(buffer)

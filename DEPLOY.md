@@ -23,12 +23,20 @@ This guide has two parts:
 3. Copy **only** the 32-character string after `Generated Base32 Secret:`:
    - Paste it into `ADMIN_MFA_SECRET=` in `.env`.
    - Add it to Microsoft/Google Authenticator (**Other account -> Enter code manually**).
-4. Create `.env` from `.env.example` and fill in:
+4. Generate `MASTER_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, and `ADMIN_PIN_HASH` in one command (prompts invisibly for your chosen Admin PIN so it never stays in terminal history):
+   ```powershell
+   & "..\.venv\Scripts\python.exe" -c "import secrets, hashlib, getpass; pin = getpass.getpass('Admin PIN: ').strip(); print('MASTER_ENCRYPTION_KEY=' + secrets.token_urlsafe(32)); print('ADMIN_SESSION_SECRET=' + secrets.token_urlsafe(32)); print('ADMIN_PIN_HASH=' + hashlib.sha256(pin.encode()).hexdigest())"
+   ```
+   *(Or non-interactively with a placeholder you replace locally:)*
+   ```powershell
+   & "..\.venv\Scripts\python.exe" -c "import secrets, hashlib; pin = 'YOUR_CHOSEN_ADMIN_PIN'; print('MASTER_ENCRYPTION_KEY=' + secrets.token_urlsafe(32)); print('ADMIN_SESSION_SECRET=' + secrets.token_urlsafe(32)); print('ADMIN_PIN_HASH=' + hashlib.sha256(pin.encode()).hexdigest())"
+   ```
+5. Create `.env` from `.env.example` and fill in:
    - `APP_ENV=test` (for rehearsal) or `APP_ENV=live` (for the real draw).
    - `GITHUB_TOKEN=<fine-grained PAT with Gists: Read and write>`.
    - `GITHUB_GIST_ID_TEST=<test gist id>` and `GITHUB_GIST_ID_LIVE=<live gist id>` (only the ID hash from the end of the Gist URL, each initialized with any dummy file on GitHub).
-   - `MASTER_ENCRYPTION_KEY=<at least 32 random characters>` (**save this — Render needs the exact same value** to decrypt the Gist envelope).
-   - `ADMIN_SECRET_PATH`, `ADMIN_PIN`, `ADMIN_SESSION_SECRET`, and `PORTAL_BASE_URL`.
+   - `MASTER_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, and `ADMIN_PIN_HASH` from Step 4 (**save `MASTER_ENCRYPTION_KEY` — Render needs the exact same value** to decrypt the Gist envelope; leave `ADMIN_PIN=` blank when using `ADMIN_PIN_HASH`).
+   - `ADMIN_SECRET_PATH` and `PORTAL_BASE_URL`.
    - Optional during `APP_ENV=test`: set `TEST_SAFE_RECIPIENT_OVERRIDE=johndoe@example.com` so every test email is routed only to your own inbox.
 
 ---
@@ -149,6 +157,7 @@ In Render -> **Service -> Environment**, set these variables:
 | `ADMIN_PIN` *(or `ADMIN_PIN_HASH`)* | Your Admin PIN (`>= 6` chars) or its 64-char SHA-256 hex hash |
 | `ADMIN_MFA_SECRET` | Your 32-char Base32 Authenticator secret |
 | `ADMIN_SESSION_SECRET` | Any random `>= 32`-char secret string |
+| `REVEAL_DAY_PAIRINGS_ENABLED` | `false` *(flip to `true` on Reveal Day to view & download `Santa -> Recipient` `.xlsx` pairings in the Admin Dashboard)* |
 | `EVENT_TITLE` | `Secret Santa 2026` *(or your custom event title)* |
 | `BUDGET_LABEL` | `Rs 500/-` *(or your custom budget)* |
 | `DISPATCH_DATE_LABEL` | `Dec 15th` *(or your custom dispatch target)* |

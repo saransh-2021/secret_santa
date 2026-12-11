@@ -12,16 +12,27 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from app.constants import (
     ADMIN_SESSION_COOKIE_NAME,
     ADMIN_SESSION_MAX_AGE_SECONDS,
+    ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS,
     ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
     ADMIN_SUBROUTE_LOGOUT,
+    PBKDF2_ITERATIONS,
     ParticipantStatus,
 )
 from app.models.domain import DrawManifest
 from app.repositories.gist_store import BaseManifestRepository, ManifestStorageError
 from app.routes.templating import create_jinja_templates
+from app.security.crypto import (
+    CryptoDecryptionError,
+    build_entry_aad,
+    decrypt_recipient_payload,
+    verify_match_commitment_hash,
+)
 from app.security.mfa import AdminAuthenticator
 from app.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
-from app.services.excel_io import export_unrevealed_excel_bytes
+from app.services.excel_io import (
+    export_pairings_excel_bytes,
+    export_unrevealed_excel_bytes,
+)
 from app.settings import AppSettings
 
 logger = logging.getLogger(__name__)
@@ -35,12 +46,48 @@ def build_admin_router(
     repository: BaseManifestRepository,
     authenticator: AdminAuthenticator,
     rate_limiter: SlidingWindowRateLimiter,
+    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> APIRouter:
     """Create stealth admin router mounted at settings.admin_secret_path."""
     router = APIRouter(prefix=settings.admin_secret_path)
     templates = create_jinja_templates()
     download_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED}"
+    pairings_download_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS}"
     logout_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_LOGOUT}"
+    cached_pairings: dict[str, dict[str, str]] = {}
+
+    def _decrypt_pairings_sync(manifest: DrawManifest) -> dict[str, str]:
+        master_key = settings.master_encryption_key.get_secret_value()
+        resolved: dict[str, str] = {}
+        for entry in manifest.entries:
+            aad = build_entry_aad(manifest.draw_id, entry.giver_id)
+            payload = decrypt_recipient_payload(
+                entry.fallback_encrypted_blob,
+                master_key,
+                iterations=pbkdf2_iterations,
+                associated_data=aad,
+            )
+            if not verify_match_commitment_hash(
+                expected_hash=entry.match_commitment_hash,
+                draw_id=manifest.draw_id,
+                giver_id=entry.giver_id,
+                payload=payload,
+                salt_hex=entry.commitment_salt_hex,
+            ):
+                msg = f"Commitment verification failed for giver '{entry.giver_id}'."
+                raise CryptoDecryptionError(msg)
+            resolved[entry.giver_id] = payload.name
+        return resolved
+
+    async def _resolve_pairings(manifest: DrawManifest) -> dict[str, str]:
+        existing = cached_pairings.get(manifest.manifest_hash)
+        if existing is not None:
+            return existing
+        decrypted = await asyncio.to_thread(_decrypt_pairings_sync, manifest)
+        if len(cached_pairings) >= 4:
+            cached_pairings.clear()
+        cached_pairings[manifest.manifest_hash] = decrypted
+        return decrypted
 
     def _is_authenticated(request: Request) -> bool:
         cookie_val = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
@@ -86,6 +133,9 @@ def build_admin_router(
             else 0
         )
         integrity_ok = manifest.verify_integrity() if manifest else False
+        pairings_by_giver_id: dict[str, str] = {}
+        if manifest is not None and settings.reveal_day_pairings_enabled:
+            pairings_by_giver_id = await _resolve_pairings(manifest)
 
         return templates.TemplateResponse(
             request=request,
@@ -99,7 +149,9 @@ def build_admin_router(
                 "pending_count": pending_count,
                 "fallback_count": fallback_count,
                 "integrity_ok": integrity_ok,
+                "pairings_by_giver_id": pairings_by_giver_id,
                 "download_url": download_url,
+                "pairings_download_url": pairings_download_url,
                 "logout_url": logout_url,
             },
         )
@@ -163,6 +215,36 @@ def build_admin_router(
         xlsx_bytes = await asyncio.to_thread(export_unrevealed_excel_bytes, manifest)
         safe_draw = _SAFE_DRAW_RE.sub("_", manifest.draw_id)[:48]
         filename = f"unrevealed_{safe_draw}.xlsx"
+        return Response(
+            content=xlsx_bytes,
+            media_type=_XLSX_MEDIA_TYPE,
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+            },
+        )
+
+    @router.get(ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS)
+    async def download_pairings_xlsx(request: Request) -> Response:
+        if not _is_authenticated(request):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        if not settings.reveal_day_pairings_enabled:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Reveal day pairings feature flag is disabled"},
+            )
+
+        manifest = await _sync_and_get_live_manifest()
+        if manifest is None:
+            return JSONResponse(status_code=404, content={"detail": "No active draw manifest"})
+
+        pairings_by_giver_id = await _resolve_pairings(manifest)
+        xlsx_bytes = await asyncio.to_thread(
+            export_pairings_excel_bytes,
+            manifest,
+            pairings_by_giver_id,
+        )
+        safe_draw = _SAFE_DRAW_RE.sub("_", manifest.draw_id)[:48]
+        filename = f"pairings_{safe_draw}.xlsx"
         return Response(
             content=xlsx_bytes,
             media_type=_XLSX_MEDIA_TYPE,
