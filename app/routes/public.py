@@ -7,9 +7,15 @@ import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Form, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
-from app.constants import ROUTE_HEALTH, ROUTE_INDEX, ROUTE_REVEAL
+from app.constants import (
+    PING_RESPONSE_TEXT,
+    ROUTE_HEALTH,
+    ROUTE_INDEX,
+    ROUTE_PING,
+    ROUTE_REVEAL,
+)
 from app.models.domain import DrawManifest, EncryptedEntry
 from app.repositories.gist_store import BaseManifestRepository, ManifestStorageError
 from app.routes.templating import create_jinja_templates
@@ -40,6 +46,10 @@ def build_public_router(
         if manifest is None:
             return []
         return [{"giver_id": e.giver_id, "name": e.giver_name} for e in manifest.entries]
+
+    @router.get(ROUTE_PING, response_class=PlainTextResponse)
+    async def keep_alive_ping() -> PlainTextResponse:
+        return PlainTextResponse(content=PING_RESPONSE_TEXT, status_code=200)
 
     @router.get(ROUTE_HEALTH)
     async def health_check() -> JSONResponse:

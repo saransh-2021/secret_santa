@@ -157,6 +157,7 @@ In Render -> **Service -> Environment**, set these variables:
 | `ADMIN_PIN` *(or `ADMIN_PIN_HASH`)* | Your Admin PIN (`>= 6` chars) or its 64-char SHA-256 hex hash |
 | `ADMIN_MFA_SECRET` | Your 32-char Base32 Authenticator secret |
 | `ADMIN_SESSION_SECRET` | Any random `>= 32`-char secret string |
+| `APP_URL` | `https://<your-service>.onrender.com` *(self-ping keep-alive every 10 min to `/ping` so Render never sleeps; also auto-detects `RENDER_EXTERNAL_URL`)* |
 | `REVEAL_DAY_PAIRINGS_ENABLED` | `false` *(flip to `true` on Reveal Day to view & download `Santa -> Recipient` `.xlsx` pairings in the Admin Dashboard)* |
 | `EVENT_TITLE` | `Secret Santa 2026` *(or your custom event title)* |
 | `BUDGET_LABEL` | `Rs 500/-` *(or your custom budget)* |

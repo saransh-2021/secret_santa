@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import os
 from functools import lru_cache
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -21,6 +22,8 @@ from app.constants import (
     GITHUB_API_BASE_URL,
     MIN_ADMIN_PIN_LENGTH,
     MIN_SECRET_LENGTH,
+    RENDER_EXTERNAL_URL_ENV,
+    SELF_PING_INTERVAL_SECONDS,
     SHA256_HEX_LENGTH,
     AppEnv,
     OutlookMode,
@@ -65,12 +68,17 @@ class AppSettings(BaseSettings):
     )
     reveal_day_pairings_enabled: bool = Field(default=False)
 
-    # Event metadata & portal link
+    # Event metadata, portal link & Render keep-alive self-ping
     event_title: str = Field(default=DEFAULT_EVENT_TITLE)
     budget_label: str = Field(default=DEFAULT_BUDGET_LABEL)
     dispatch_date_label: str = Field(default=DEFAULT_DISPATCH_DATE)
     reveal_date_label: str = Field(default=DEFAULT_REVEAL_DATE)
     portal_base_url: str = Field(default=DEFAULT_PORTAL_BASE_URL)
+    app_url: str = Field(default="")
+    self_ping_interval_seconds: float = Field(
+        default=SELF_PING_INTERVAL_SECONDS,
+        gt=0.0,
+    )
 
     # Optional deterministic seed (strictly TEST only)
     deterministic_seed: int | None = Field(default=None)
@@ -168,6 +176,14 @@ class AppSettings(BaseSettings):
     def active_gist_id(self) -> str:
         """Return the active GitHub Gist ID for the configured environment."""
         return self.github_gist_id_live if self.is_live else self.github_gist_id_test
+
+    @property
+    def effective_self_ping_base_url(self) -> str:
+        """Return explicit APP_URL if set, falling back to Render's RENDER_EXTERNAL_URL."""
+        explicit = self.app_url.strip()
+        if explicit:
+            return explicit
+        return os.environ.get(RENDER_EXTERNAL_URL_ENV, "").strip()
 
 
 @lru_cache(maxsize=1)

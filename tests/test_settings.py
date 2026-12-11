@@ -132,7 +132,6 @@ def test_live_mode_fails_closed_when_required_secrets_missing(
         app_env=AppEnv.LIVE,
         github_token=SecretStr("ghp_valid_token_placeholder_value_123456"),
         github_gist_id_live="live_gist_id_987654321",
-        admin_secret_path="/vault_portal/admin/superuser",
         admin_pin=SecretStr("StrongAdminPin#99"),
         admin_mfa_secret=SecretStr("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"),
         admin_session_secret=SecretStr("s" * 40),
@@ -140,6 +139,8 @@ def test_live_mode_fails_closed_when_required_secrets_missing(
     )
     assert live_settings.is_live is True
     assert live_settings.active_gist_id == "live_gist_id_987654321"
+    assert live_settings.admin_secret_path == "/reveal_yourself/admin/superuser"
+    assert live_settings.app_url == ""
 
     # Deterministic seed forbidden in LIVE
     with pytest.raises(ValidationError):

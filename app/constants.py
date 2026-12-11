@@ -135,11 +135,15 @@ HTTP_POOL_TIMEOUT = 5.0
 GIST_MAX_RETRIES = 3
 GIST_RETRY_BASE_DELAY_SECONDS = 0.15
 GIST_BATCH_FLUSH_INTERVAL_SECONDS = 180.0
+SELF_PING_INTERVAL_SECONDS = 600.0
+RENDER_EXTERNAL_URL_ENV = "RENDER_EXTERNAL_URL"
 
 # HTTP routes & admin sub-routes
 ROUTE_INDEX = "/"
 ROUTE_REVEAL = "/reveal"
 ROUTE_HEALTH = "/health"
+ROUTE_PING = "/ping"
+PING_RESPONSE_TEXT = "pong"
 DEFAULT_ADMIN_SECRET_PATH = "/reveal_yourself/admin/superuser"  # noqa: S105
 ADMIN_SUBROUTE_LOGOUT = "/logout"
 ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED = "/download-unrevealed.xlsx"
@@ -153,6 +157,7 @@ FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
         "/logout",
         "/reveal",
         "/health",
+        "/ping",
         "/docs",
         "/openapi.json",
         "/redoc",

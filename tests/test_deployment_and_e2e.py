@@ -58,13 +58,15 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
         "GITHUB_TOKEN",
         "GITHUB_GIST_ID_LIVE",
         "MASTER_ENCRYPTION_KEY",
-        "ADMIN_SECRET_PATH",
         "ADMIN_PIN_HASH",
         "ADMIN_MFA_SECRET",
         "ADMIN_SESSION_SECRET",
     ):
         assert secret_key in env_vars
         assert env_vars[secret_key].get("sync") is False
+    # ADMIN_SECRET_PATH and APP_URL stay optional so initial Blueprint deploy never blocks on them
+    assert "APP_URL" not in env_vars
+    assert "ADMIN_SECRET_PATH" not in env_vars
 
     # Validate .env.example documents safe defaults without real secrets
     env_example_text = env_example_path.read_text(encoding="utf-8")

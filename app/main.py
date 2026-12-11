@@ -20,6 +20,7 @@ from app.routes.admin import build_admin_router
 from app.routes.public import build_public_router
 from app.security.mfa import AdminAuthenticator
 from app.security.rate_limit import SlidingWindowRateLimiter
+from app.services.keep_alive import SelfPingKeepAliveService
 from app.settings import AppSettings, get_settings
 
 
@@ -30,6 +31,7 @@ def create_app(
     reveal_rate_limiter: SlidingWindowRateLimiter | None = None,
     admin_rate_limiter: SlidingWindowRateLimiter | None = None,
     admin_authenticator: AdminAuthenticator | None = None,
+    keep_alive_service: SelfPingKeepAliveService | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> FastAPI:
     """Create and configure the FastAPI SSR application."""
@@ -44,13 +46,18 @@ def create_app(
         window_seconds=ADMIN_RATE_LIMIT_WINDOW_SECONDS,
     )
     active_authenticator = admin_authenticator or AdminAuthenticator(settings=active_settings)
+    active_keep_alive = keep_alive_service or SelfPingKeepAliveService.from_settings(
+        active_settings
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await active_repo.start_background_sync()
+        await active_keep_alive.start()
         try:
             yield
         finally:
+            await active_keep_alive.stop()
             await active_repo.stop_background_sync()
 
     app = FastAPI(

@@ -20,11 +20,12 @@ services:
         sync: false
       - key: MASTER_ENCRYPTION_KEY
         sync: false
-      - key: ADMIN_SECRET_PATH
-        sync: false
       - key: ADMIN_PIN_HASH
         sync: false
       - key: ADMIN_MFA_SECRET
         sync: false
       - key: ADMIN_SESSION_SECRET
         sync: false
+      # Optional (can be set anytime later in Render -> Environment):
+      # - ADMIN_SECRET_PATH (defaults to built-in stealth path if omitted)
+      # - APP_URL (self-ping auto-uses Render's RENDER_EXTERNAL_URL if omitted)

@@ -1,0 +1,152 @@
+"""TDD tests for GET /ping and the 10-minute Render keep-alive self-ping service."""
+
+from __future__ import annotations
+
+import asyncio
+
+import httpx
+import pytest
+
+from app.constants import (
+    PING_RESPONSE_TEXT,
+    ROUTE_PING,
+    SELF_PING_INTERVAL_SECONDS,
+    AppEnv,
+)
+from app.main import create_app
+from app.services.keep_alive import (
+    SelfPingKeepAliveService,
+    resolve_validated_ping_url,
+)
+from app.settings import AppSettings
+from tests.conftest import MockGistBackend
+
+
+def test_ping_constants_and_url_validation_anti_ssrf() -> None:
+    """Validate APP_URL protocol/credential checks and canonical /ping target normalization."""
+    assert ROUTE_PING == "/ping"
+    assert PING_RESPONSE_TEXT == "pong"
+    assert SELF_PING_INTERVAL_SECONDS == 600.0
+
+    # Empty URL disables self-ping cleanly (local dev)
+    assert resolve_validated_ping_url("") is None
+    assert resolve_validated_ping_url("   ") is None
+
+    # Valid URLs normalize path/query/trailing slashes strictly to <origin>/ping
+    assert (
+        resolve_validated_ping_url("https://secret-santa-portal.onrender.com/")
+        == "https://secret-santa-portal.onrender.com/ping"
+    )
+    assert (
+        resolve_validated_ping_url("https://secret-santa-portal.onrender.com/some/extra?x=1")
+        == "https://secret-santa-portal.onrender.com/ping"
+    )
+    assert (
+        resolve_validated_ping_url("http://127.0.0.1:8000", require_https=False)
+        == "http://127.0.0.1:8000/ping"
+    )
+
+    # LIVE mode requires https://
+    assert (
+        resolve_validated_ping_url("http://secret-santa.onrender.com", require_https=True) is None
+    )
+
+    # Invalid schemes, missing hosts, or embedded credentials fail closed (return None)
+    for invalid_url in (
+        "ftp://secret-santa.onrender.com",
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "not-a-url",
+        "https://",
+        "https://user:secretpass@secret-santa.onrender.com",
+    ):
+        assert resolve_validated_ping_url(invalid_url) is None
+
+
+async def test_public_ping_endpoint_returns_pong_and_forbids_admin_collision() -> None:
+    """GET /ping returns 200 'pong' with security headers, and ADMIN_SECRET_PATH rejects /ping."""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        AppSettings(admin_secret_path="/ping")
+
+    sim = MockGistBackend()
+    settings = AppSettings(app_env=AppEnv.TEST, github_gist_id_test=sim.gist_id)
+    app = create_app(settings=settings, repository=sim.make_repo())
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        resp = await client.get("/ping")
+        assert resp.status_code == 200
+        assert resp.text == "pong"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+        # GET /ping must never touch GitHub Gist
+        assert sim.get_calls == 0
+        assert sim.patch_calls == 0
+
+
+async def test_self_ping_service_disabled_when_app_url_unset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When neither APP_URL nor RENDER_EXTERNAL_URL is set, no background task is spawned."""
+    monkeypatch.delenv("RENDER_EXTERNAL_URL", raising=False)
+    settings = AppSettings(app_env=AppEnv.TEST, github_gist_id_test="gist_1", app_url="")
+    service = SelfPingKeepAliveService.from_settings(settings)
+    assert service.ping_url is None
+
+    await service.start()
+    try:
+        assert service.is_running is False
+    finally:
+        await service.stop()
+
+
+async def test_self_ping_periodic_loop_render_fallback_and_fault_tolerance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Periodic worker pings <RENDER_EXTERNAL_URL>/ping, survives errors, and stops cleanly."""
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://santa-render-auto.onrender.com")
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        github_gist_id_test="gist_auto",
+        app_url="",
+        self_ping_interval_seconds=0.03,
+    )
+
+    ping_hits: list[str] = []
+    fail_first = True
+
+    def mock_ping_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal fail_first
+        ping_hits.append(str(request.url))
+        if fail_first:
+            fail_first = False
+            raise httpx.ConnectError("Simulated transient network hiccup")
+        return httpx.Response(200, text="pong")
+
+    service = SelfPingKeepAliveService.from_settings(
+        settings,
+        transport=httpx.MockTransport(mock_ping_handler),
+    )
+    assert service.ping_url == "https://santa-render-auto.onrender.com/ping"
+
+    sim = MockGistBackend()
+    app = create_app(
+        settings=settings,
+        repository=sim.make_repo(),
+        keep_alive_service=service,
+    )
+
+    async with app.router.lifespan_context(app):
+        assert service.is_running is True
+        for _ in range(30):
+            if len(ping_hits) >= 2:
+                break
+            await asyncio.sleep(0.02)
+        assert len(ping_hits) >= 2
+        assert all(url == "https://santa-render-auto.onrender.com/ping" for url in ping_hits)
+
+    # Lifespan exit stops background task cleanly
+    assert service.is_running is False

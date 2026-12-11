@@ -97,6 +97,7 @@ Single worksheet with these exact 6 column headers in Row 1:
 | `DISPATCH_DATE_LABEL` | Target gift dispatch date text shown in timelines (e.g., `Dec 15th`) |
 | `REVEAL_DATE_LABEL` | Final celebration reveal date text shown in timelines (e.g., `Dec 22nd`) |
 | `PORTAL_BASE_URL` | Public Render URL embedded inside invite emails |
+| `APP_URL` | Self-ping keep-alive base URL (pings `<APP_URL>/ping` every 10 min so Render free tier stays awake; leave blank locally, auto-falls back to Render's `RENDER_EXTERNAL_URL`) |
 | `OUTLOOK_MODE` | Local CLI Desktop Outlook mode: `none` (`.eml` only), `drafts`, or `send` |
 | `TEST_SAFE_RECIPIENT_OVERRIDE` | In `APP_ENV=test`, redirects all participant emails to one safe test inbox |
 
