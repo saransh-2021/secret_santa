@@ -16,11 +16,11 @@ from pydantic import SecretStr
 
 from app.constants import EXPECTED_INPUT_HEADERS, AppEnv, ParticipantStatus
 from app.main import create_app, get_asgi_app
-from app.repositories.gist_store import LocalFileManifestRepository
 from app.security.mfa import AdminAuthenticator
 from app.services.matcher import verify_pairing_invariants
 from app.settings import AppSettings, get_settings
 from cli import run_init_draw, run_send_unrevealed
+from tests.conftest import MockGistBackend
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -70,10 +70,12 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
     env_example_text = env_example_path.read_text(encoding="utf-8")
     for documented_var in (
         "APP_ENV=test",
+        "OUTLOOK_MODE=none",
         "SMTP_SEND_ENABLED=false",
         "GITHUB_TOKEN=",
         "GITHUB_GIST_ID_TEST=",
         "GITHUB_GIST_ID_LIVE=",
+        "GIST_FLUSH_INTERVAL_SECONDS=180",
         "MASTER_ENCRYPTION_KEY=",
         "ADMIN_SECRET_PATH=",
         "ADMIN_PIN_HASH=",
@@ -81,15 +83,23 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
         "ADMIN_SESSION_SECRET=",
     ):
         assert documented_var in env_example_text
+    assert "LOCAL_GIST_PATH" not in env_example_text
+
+    readme_path = PROJECT_ROOT / "README.md"
+    deploy_path = PROJECT_ROOT / "DEPLOY.md"
+    assert readme_path.is_file()
+    assert deploy_path.is_file()
+    deploy_text = deploy_path.read_text(encoding="utf-8")
+    assert "## Part 1: Running the Local Organizer CLI (`cli.py`)" in deploy_text
+    assert "## Part 2: Deploying the Web Portal on Render" in deploy_text
 
 
 async def test_uvicorn_factory_entrypoint_health_smoke(
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify get_asgi_app() factory starts cleanly and serves /health 200 OK."""
     monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("LOCAL_GIST_PATH", str(tmp_path / "smoke_manifest.json"))
+    monkeypatch.setenv("GITHUB_GIST_ID_TEST", "gist_smoke_test_id")
     get_settings.cache_clear()
     try:
         asgi_app = get_asgi_app()
@@ -129,14 +139,14 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
     wb.save(excel_file)
     wb.close()
 
-    local_gist = tmp_path / "gist_e2e.json"
+    gist_sim = MockGistBackend(gist_id="gist_e2e_12")
     mfa_secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
     admin_pin = "Organizer#Secret2026"
     secret_path = "/vault_secret/admin/portal"
 
     settings = AppSettings(
         app_env=AppEnv.TEST,
-        local_gist_path=local_gist,
+        github_gist_id_test=gist_sim.gist_id,
         master_encryption_key=SecretStr("m" * 48),
         admin_secret_path=secret_path,
         admin_pin=SecretStr(admin_pin),
@@ -151,6 +161,7 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
         output_dir=invite_dir,
         settings=settings,
         pbkdf2_iterations=1_000,
+        repository=gist_sim.make_repo(master_key="m" * 48),
     )
     assert init_res.participant_count == 12
     assert init_res.drafted_count == 12
@@ -167,7 +178,7 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
         assert match is not None
         pins_by_email[to_addr] = match.group(1)
 
-    repo = LocalFileManifestRepository(file_path=local_gist)
+    repo = gist_sim.make_repo(master_key="m" * 48)
     manifest_init = await repo.fetch_manifest()
     assert manifest_init is not None
 
@@ -226,6 +237,7 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
         settings=settings,
         send_smtp=False,
         pbkdf2_iterations=1_000,
+        repository=gist_sim.make_repo(master_key="m" * 48),
     )
     assert fb_res.drafted_count == 5
     assert fb_res.sent_count == 0
@@ -251,7 +263,7 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
     assert single_cycle is True
     assert cycle_len == 12
 
-    final_manifest = await repo.fetch_manifest()
+    final_manifest = await gist_sim.make_repo(master_key="m" * 48).fetch_manifest()
     assert final_manifest is not None
     assert final_manifest.verify_integrity() is True
     assert final_manifest.entries[0].reveal_count == 10
@@ -281,18 +293,37 @@ def test_single_source_of_truth_constants_guard() -> None:
             assert literal not in source, f"Magic literal '{literal}' found in {py_file}"
 
 
-async def test_live_uvicorn_server_socket_health_smoke(tmp_path: Path) -> None:
+def test_render_web_app_has_zero_mail_capabilities_for_admin_or_participants() -> None:
+    """Ensure FastAPI web routes and Render config expose zero email sending to admin or users."""
+    blueprint = yaml.safe_load((PROJECT_ROOT / "render.yaml").read_text(encoding="utf-8"))
+    env_vars = {item["key"]: item for item in blueprint["services"][0]["envVars"]}
+    assert env_vars.get("SMTP_SEND_ENABLED", {}).get("value") == "false"
+
+    web_python_files = [
+        PROJECT_ROOT / "app" / "main.py",
+        PROJECT_ROOT / "app" / "routes" / "public.py",
+        PROJECT_ROOT / "app" / "routes" / "admin.py",
+    ]
+    for web_file in web_python_files:
+        text = web_file.read_text(encoding="utf-8")
+        assert "mailer" not in text
+        assert "aiosmtplib" not in text
+        assert "send_messages_via_smtp" not in text
+
+
+async def test_live_uvicorn_server_socket_health_smoke() -> None:
     """Boot a real uvicorn.Server on an ephemeral localhost socket and verify GET /health."""
     import asyncio
     import socket
 
     import uvicorn
 
+    sim = MockGistBackend(gist_id="gist_uvicorn_smoke")
     settings = AppSettings(
         app_env=AppEnv.TEST,
-        local_gist_path=tmp_path / "uvicorn_smoke.json",
+        github_gist_id_test=sim.gist_id,
     )
-    app = create_app(settings=settings)
+    app = create_app(settings=settings, repository=sim.make_repo())
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))

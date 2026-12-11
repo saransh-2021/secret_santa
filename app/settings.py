@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import binascii
 from functools import lru_cache
-from pathlib import Path
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -18,11 +17,13 @@ from app.constants import (
     DEFAULT_PORTAL_BASE_URL,
     DEFAULT_REVEAL_DATE,
     FORBIDDEN_ADMIN_PATHS,
+    GIST_BATCH_FLUSH_INTERVAL_SECONDS,
     GITHUB_API_BASE_URL,
     MIN_ADMIN_PIN_LENGTH,
     MIN_SECRET_LENGTH,
     SHA256_HEX_LENGTH,
     AppEnv,
+    OutlookMode,
 )
 
 
@@ -32,18 +33,22 @@ class AppSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
+        env_ignore_empty=True,
         case_sensitive=False,
         extra="ignore",
     )
 
     app_env: AppEnv = Field(default=AppEnv.TEST)
 
-    # GitHub Gist configuration
+    # GitHub Gist configuration (TEST uses GITHUB_GIST_ID_TEST; LIVE uses GITHUB_GIST_ID_LIVE)
     github_api_base_url: str = Field(default=GITHUB_API_BASE_URL)
     github_token: SecretStr = Field(default=SecretStr(""))
     github_gist_id_test: str = Field(default="")
     github_gist_id_live: str = Field(default="")
-    local_gist_path: Path | None = Field(default=None)
+    gist_flush_interval_seconds: float = Field(
+        default=GIST_BATCH_FLUSH_INTERVAL_SECONDS,
+        gt=0.0,
+    )
 
     # Cryptographic master key for organizer unrevealed fallback decryption
     master_encryption_key: SecretStr = Field(
@@ -69,7 +74,7 @@ class AppSettings(BaseSettings):
     # Optional deterministic seed (strictly TEST only)
     deterministic_seed: int | None = Field(default=None)
 
-    # Optional SMTP settings (fail-safe: disabled by default; .eml drafting is default)
+    # Optional SMTP & Desktop Outlook settings (local CLI only; never used on Render)
     smtp_send_enabled: bool = Field(default=False)
     smtp_host: str = Field(default="")
     smtp_port: int = Field(default=587)
@@ -77,6 +82,7 @@ class AppSettings(BaseSettings):
     smtp_password: SecretStr = Field(default=SecretStr(""))
     smtp_sender_email: str = Field(default="secretsanta@example.com")
     smtp_use_tls: bool = Field(default=True)
+    outlook_mode: OutlookMode = Field(default=OutlookMode.NONE)
     test_safe_recipient_override: str = Field(default="")
 
     @field_validator("admin_secret_path")
@@ -101,9 +107,6 @@ class AppSettings(BaseSettings):
         if self.app_env == AppEnv.LIVE:
             if self.deterministic_seed is not None:
                 msg = "deterministic_seed is strictly forbidden in LIVE mode."
-                raise ValueError(msg)
-            if self.local_gist_path is not None:
-                msg = "local_gist_path sandbox adapter is strictly forbidden in LIVE mode."
                 raise ValueError(msg)
             if not self.github_token.get_secret_value().strip():
                 msg = "GITHUB_TOKEN is required in LIVE mode."

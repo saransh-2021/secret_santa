@@ -21,6 +21,7 @@ from app.constants import (
     DEFAULT_DISPATCH_DATE,
     DEFAULT_REVEAL_DATE,
     EXPECTED_INPUT_HEADERS,
+    GIST_BATCH_FLUSH_INTERVAL_SECONDS,
     HTTP_CONNECT_TIMEOUT,
     HTTP_READ_TIMEOUT,
     HTTP_WRITE_TIMEOUT,
@@ -28,6 +29,7 @@ from app.constants import (
     PBKDF2_ITERATIONS,
     UNIFORM_PAYLOAD_BYTES,
     AppEnv,
+    OutlookMode,
     ParticipantStatus,
 )
 from app.settings import AppSettings
@@ -65,6 +67,8 @@ def test_constants_single_source_of_truth() -> None:
     assert HTTP_READ_TIMEOUT == 10.0
     assert HTTP_WRITE_TIMEOUT == 10.0
     assert ADMIN_SESSION_MAX_AGE_SECONDS == 3600
+    assert GIST_BATCH_FLUSH_INTERVAL_SECONDS == 180.0
+    assert [m.value for m in OutlookMode] == ["none", "drafts", "send"]
 
 
 def test_default_settings_use_safe_test_environment(
@@ -72,9 +76,7 @@ def test_default_settings_use_safe_test_environment(
 ) -> None:
     """Verify default environment is TEST with SMTP sending disabled by default."""
     monkeypatch.chdir(tmp_path)
-    local_db = tmp_path / "sandbox_gist.json"
     settings = AppSettings(
-        local_gist_path=local_db,
         github_gist_id_test="gist_test_123",
     )
     assert settings.app_env == AppEnv.TEST
@@ -82,7 +84,21 @@ def test_default_settings_use_safe_test_environment(
     assert settings.is_live is False
     assert settings.active_gist_id == "gist_test_123"
     assert settings.smtp_send_enabled is False
+    assert settings.outlook_mode == OutlookMode.NONE
+    assert settings.gist_flush_interval_seconds == 180.0
     assert settings.admin_secret_path == "/reveal_yourself/admin/superuser"
+
+
+def test_blank_env_strings_for_optional_seed_parse_as_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Blank DETERMINISTIC_SEED= in .env parses cleanly as None."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DETERMINISTIC_SEED", "")
+    monkeypatch.setenv("GITHUB_GIST_ID_TEST", "test_gist_abc")
+    settings = AppSettings()
+    assert settings.deterministic_seed is None
+    assert settings.active_gist_id == "test_gist_abc"
 
 
 def test_admin_secret_path_rejects_reserved_or_weak_paths(
@@ -137,20 +153,6 @@ def test_live_mode_fails_closed_when_required_secrets_missing(
             admin_session_secret=SecretStr("s" * 40),
             master_encryption_key=SecretStr("m" * 40),
             deterministic_seed=42,
-        )
-
-    # Local sandbox file forbidden in LIVE
-    with pytest.raises(ValidationError):
-        AppSettings(
-            app_env=AppEnv.LIVE,
-            github_token=SecretStr("ghp_valid_token_placeholder_value_123456"),
-            github_gist_id_live="live_gist_id_987654321",
-            admin_secret_path="/vault_portal/admin/superuser",
-            admin_pin=SecretStr("StrongAdminPin#99"),
-            admin_mfa_secret=SecretStr("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"),
-            admin_session_secret=SecretStr("s" * 40),
-            master_encryption_key=SecretStr("m" * 40),
-            local_gist_path=tmp_path / "local.json",
         )
 
 

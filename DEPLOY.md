@@ -1,0 +1,176 @@
+# Operations & Deployment Guide (`DEPLOY.md`)
+
+This guide has two parts:
+1. **Part 1 — Running the Local Organizer CLI (`cli.py`)** (draw generation, `.eml` files, Desktop Outlook automation, and targeted unrevealed fallback emails).
+2. **Part 2 — Deploying the Web Portal on Render** (hosting the zero-knowledge participant & hidden admin web app).
+
+---
+
+## Part 1: Running the Local Organizer CLI (`cli.py`)
+
+> **Important (PowerShell)**: Always invoke `cli.py` through the virtual environment Python interpreter (`& "..\.venv\Scripts\python.exe" cli.py ...`), not bare `cli.py`, so Windows uses the `.venv` packages instead of file-association handlers.
+
+### 1.1 One-Time Setup & Authenticator MFA
+
+1. Open PowerShell and navigate into `secret_santa_app/`:
+   ```powershell
+   cd "secret_santa_app"
+   ```
+2. Generate your 32-character Base32 MFA secret:
+   ```powershell
+   & "..\.venv\Scripts\python.exe" cli.py setup-mfa --account organizer
+   ```
+3. Copy **only** the 32-character string after `Generated Base32 Secret:`:
+   - Paste it into `ADMIN_MFA_SECRET=` in `.env`.
+   - Add it to Microsoft/Google Authenticator (**Other account -> Enter code manually**).
+4. Create `.env` from `.env.example` and fill in:
+   - `APP_ENV=test` (for rehearsal) or `APP_ENV=live` (for the real draw).
+   - `GITHUB_TOKEN=<fine-grained PAT with Gists: Read and write>`.
+   - `GITHUB_GIST_ID_TEST=<test gist id>` and `GITHUB_GIST_ID_LIVE=<live gist id>` (only the ID hash from the end of the Gist URL, each initialized with any dummy file on GitHub).
+   - `MASTER_ENCRYPTION_KEY=<at least 32 random characters>` (**save this — Render needs the exact same value** to decrypt the Gist envelope).
+   - `ADMIN_SECRET_PATH`, `ADMIN_PIN`, `ADMIN_SESSION_SECRET`, and `PORTAL_BASE_URL`.
+   - Optional during `APP_ENV=test`: set `TEST_SAFE_RECIPIENT_OVERRIDE=johndoe@example.com` so every test email is routed only to your own inbox.
+
+---
+
+### 1.2 Generate a Sample Input Sheet (Optional)
+
+```powershell
+& "..\.venv\Scripts\python.exe" cli.py generate-template --out drafts\sample_team.xlsx
+```
+
+Ensure your workbook has a sheet with exact headers:
+`Name`, `Interests`, `Address`, `Phone Number`, `Email-id`, `Please Avoid (Optional)`.
+
+---
+
+### 1.3 Initialize the Draw & Deliver Invite PINs (`init-draw`)
+
+Every `init-draw` run:
+1. Validates the Excel sheet and normalizes phone/email fields.
+2. Pairs everyone into a single closed loop and runs the **Pre-Flight Zero-Knowledge Self-Test** in memory.
+3. Encrypts the entire `DrawManifest` outer envelope with `MASTER_ENCRYPTION_KEY` and uploads it to your active GitHub Gist (`GITHUB_GIST_ID_TEST` or `GITHUB_GIST_ID_LIVE`).
+4. Always writes double-clickable `.eml` files (`X-Unsent: 1`) into `drafts\invites\`.
+
+Choose **any** of the 3 email delivery workflows below (works seamlessly with MFA-enabled corporate Desktop Classic Outlook):
+
+- **Mode A — `.eml` Files Only (Double-Click in Explorer -> Click Send in Outlook)**:
+  ```powershell
+  & "..\.venv\Scripts\python.exe" cli.py init-draw --excel "..\Secret_Santa_Teamdetails.xlsx" --sheet AIOPS --draft-only
+  ```
+- **Mode B — `.eml` Files + Populate Desktop Outlook `Drafts` Folder Automatically**:
+  *(Make sure Classic Desktop Outlook is open and signed in, then run:)*
+  ```powershell
+  & "..\.venv\Scripts\python.exe" cli.py init-draw --excel "..\Secret_Santa_Teamdetails.xlsx" --sheet AIOPS --outlook-drafts
+  ```
+  Review the crimson-and-cream cards inside your Outlook **Drafts** folder and click **Send**, or double-click any `.eml` file in `drafts\invites\`.
+- **Mode C — `.eml` Files + Auto-Send All Invite Emails via Desktop Outlook**:
+  ```powershell
+  & "..\.venv\Scripts\python.exe" cli.py init-draw --excel "..\Secret_Santa_Teamdetails.xlsx" --sheet AIOPS --outlook-send
+  ```
+
+*(Safety Lock: Re-running `init-draw` against an already-populated Gist is blocked by default so an active draw can never be overwritten accidentally. Pass `--force-reinitialize` only when intentionally replacing a draw.)*
+
+---
+
+### 1.4 Test the Web Portal Locally Before Going Live
+
+```powershell
+& "..\.venv\Scripts\python.exe" -m uvicorn app.main:get_asgi_app --factory --port 8000
+```
+
+- **Participant Portal**: `http://127.0.0.1:8000/`
+- **Health Check**: `http://127.0.0.1:8000/health`
+- **Hidden Admin Dashboard**: `http://127.0.0.1:8000<ADMIN_SECRET_PATH>` (log in with `ADMIN_PIN` + 6-digit Authenticator code).
+
+---
+
+### 1.5 Send Direct Matches Only to Unrevealed Participants (`send-unrevealed`)
+
+If a few participants have not unwrapped their match online as the dispatch date approaches:
+
+1. Open your Hidden Admin Dashboard (`https://<your-render-app>.onrender.com<ADMIN_SECRET_PATH>`).
+2. Click **Download Unrevealed List (.xlsx)** (this automatically flushes any batched in-memory reveals to GitHub Gist first so the list is 100% up-to-the-second).
+3. Run `send-unrevealed` locally with your preferred delivery flag (`--draft-only`, `--outlook-drafts`, or `--outlook-send`):
+   ```powershell
+   # Populate Desktop Outlook Drafts + write .eml files ONLY for still-PENDING participants:
+   & "..\.venv\Scripts\python.exe" cli.py send-unrevealed --unrevealed-file "$HOME\Downloads\unrevealed_<draw_id>.xlsx" --outlook-drafts
+
+   # Or auto-send immediately via Desktop Outlook:
+   & "..\.venv\Scripts\python.exe" cli.py send-unrevealed --unrevealed-file "$HOME\Downloads\unrevealed_<draw_id>.xlsx" --outlook-send
+   ```
+   - If someone revealed online a second before you ran the command, `cli.py` re-checks the live Gist state and **skips** them automatically.
+   - Everyone processed is marked `FALLBACK_SENT` in the Gist.
+
+---
+
+## Part 2: Deploying the Web Portal on Render
+
+The hosted Render web service runs **only** the zero-knowledge web portal (`GET /`, `POST /reveal`, `GET /health`, and your hidden `ADMIN_SECRET_PATH`). Email sending is hard-disabled on Render (`SMTP_SEND_ENABLED=false`).
+
+### 2.1 Push `secret_santa_app` to Your Private GitHub Repository
+
+Inside `secret_santa_app/` (which uses repo-local Git configuration only — `.env`, `*.xlsx`, `*.eml`, and `drafts/` are excluded by `.gitignore`):
+
+```powershell
+cd "secret_santa_app"
+git status
+git remote add origin https://github.com/<your-org-or-user>/<your-private-repo>.git
+git push -u origin master
+```
+
+---
+
+### 2.2 Create the Web Service on Render
+
+1. Sign in to [Render Dashboard](https://dashboard.render.com/) -> **New +** -> **Web Service** (or **Blueprint** using `render.yaml`).
+2. Connect your private GitHub repository:
+   - **Root Directory**: leave blank if `secret_santa_app/` is the repo root, or set to `secret_santa_app` if pushing from a parent folder.
+   - **Runtime**: `Python 3`
+   - **Build Command**: `pip install -r requirements.txt`
+   - **Start Command**: `uvicorn app.main:get_asgi_app --factory --host 0.0.0.0 --port $PORT`
+   - **Health Check Path**: `/health`
+
+---
+
+### 2.3 Configure Render Environment Variables
+
+In Render -> **Service -> Environment**, set these variables:
+
+| Key | Value on Render |
+| :--- | :--- |
+| `PYTHON_VERSION` | `3.12.7` |
+| `APP_ENV` | `live` *(or `test` while rehearsing against `GITHUB_GIST_ID_TEST`)* |
+| `SMTP_SEND_ENABLED` | `false` |
+| `GITHUB_TOKEN` | Your fine-grained GitHub token (`Gists: Read and write`) |
+| `GITHUB_GIST_ID_LIVE` | Your live Secret GitHub Gist ID |
+| `GITHUB_GIST_ID_TEST` | *(Optional)* Your test Secret GitHub Gist ID |
+| `GIST_FLUSH_INTERVAL_SECONDS` | `180` |
+| `MASTER_ENCRYPTION_KEY` | **Exact same** `>= 32`-char `MASTER_ENCRYPTION_KEY` used when running `cli.py init-draw` locally |
+| `ADMIN_SECRET_PATH` | Your secret path starting with `/` (e.g., `/reveal_yourself/admin/superuser`) |
+| `ADMIN_PIN` *(or `ADMIN_PIN_HASH`)* | Your Admin PIN (`>= 6` chars) or its 64-char SHA-256 hex hash |
+| `ADMIN_MFA_SECRET` | Your 32-char Base32 Authenticator secret |
+| `ADMIN_SESSION_SECRET` | Any random `>= 32`-char secret string |
+| `EVENT_TITLE` | `Secret Santa 2026` *(or your custom event title)* |
+| `BUDGET_LABEL` | `Rs 500/-` *(or your custom budget)* |
+| `DISPATCH_DATE_LABEL` | `Dec 15th` *(or your custom dispatch target)* |
+| `REVEAL_DATE_LABEL` | `Dec 22nd` *(or your custom reveal date)* |
+
+> **Generating `ADMIN_PIN_HASH` (Optional Recommended Hardening for Render)**:
+> Instead of storing plaintext `ADMIN_PIN` on Render, you can compute its SHA-256 hex digest locally and set `ADMIN_PIN_HASH` on Render:
+> ```powershell
+> & "..\.venv\Scripts\python.exe" -c "import getpass, hashlib; print(hashlib.sha256(getpass.getpass('Admin PIN: ').strip().encode()).hexdigest())"
+> ```
+
+---
+
+### 2.4 Go-Live Checklist
+
+1. Deploy on Render and verify `https://<your-service>.onrender.com/health` returns `{"status":"ok","environment":"live"}`.
+2. Verify `https://<your-service>.onrender.com/admin` returns `404`.
+3. Update your local `.env`:
+   - `APP_ENV=live`
+   - `PORTAL_BASE_URL=https://<your-service>.onrender.com`
+   - Ensure `MASTER_ENCRYPTION_KEY` in local `.env` is identical to Render's `MASTER_ENCRYPTION_KEY`.
+4. Run `init-draw` locally against your final verified Excel file (`--outlook-drafts` or `--outlook-send`) to populate `GITHUB_GIST_ID_LIVE` and send each teammate their private Base62 PIN + Render portal link.
+5. Open `https://<your-service>.onrender.com<ADMIN_SECRET_PATH>`, log in with `ADMIN_PIN` + Authenticator 6-digit code, and confirm the **Zero-Knowledge Integrity Proof** card shows `VERIFIED ✓`.

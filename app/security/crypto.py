@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import random
 import secrets
@@ -20,10 +21,12 @@ from app.constants import (
     BASE62_PIN_LENGTH,
     COMMITMENT_SALT_BYTES,
     KDF_SALT_BYTES,
+    MANIFEST_ENVELOPE_AAD,
+    MANIFEST_ENVELOPE_VERSION,
     PBKDF2_ITERATIONS,
     UNIFORM_PAYLOAD_BYTES,
 )
-from app.models.domain import EncryptedBlob, RecipientPayload
+from app.models.domain import DrawManifest, EncryptedBlob, RecipientPayload
 
 
 class CryptoDecryptionError(ValueError):
@@ -180,3 +183,78 @@ def verify_match_commitment_hash(
         salt_hex=salt_hex,
     )
     return hmac.compare_digest(recomputed, expected_hash)
+
+
+def encrypt_manifest_envelope(
+    manifest: DrawManifest,
+    master_key: str,
+    *,
+    iterations: int = PBKDF2_ITERATIONS,
+) -> str:
+    """Encrypt an entire DrawManifest JSON into an opaque AES-256-GCM outer envelope."""
+    salt = os.urandom(KDF_SALT_BYTES)
+    nonce = os.urandom(AES_NONCE_BYTES)
+    key = derive_aes_key(master_key, salt, iterations=iterations)
+
+    plaintext_bytes = json.dumps(
+        manifest.model_dump(mode="json"),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    ciphertext = AESGCM(key).encrypt(nonce, plaintext_bytes, MANIFEST_ENVELOPE_AAD)
+
+    envelope = {
+        "v": MANIFEST_ENVELOPE_VERSION,
+        "salt_hex": salt.hex(),
+        "nonce_hex": nonce.hex(),
+        "ciphertext_hex": ciphertext.hex(),
+    }
+    return json.dumps(envelope, separators=(",", ":"))
+
+
+def decrypt_manifest_envelope(
+    raw_text: str,
+    master_key: str,
+    *,
+    iterations: int = PBKDF2_ITERATIONS,
+) -> DrawManifest:
+    """Authenticate and decrypt a Gist outer envelope back into a DrawManifest."""
+    try:
+        parsed = json.loads(raw_text)
+        if not isinstance(parsed, dict):
+            msg = "Manifest envelope root must be a JSON object."
+            raise CryptoDecryptionError(msg)
+        version = parsed.get("v")
+        if (
+            not isinstance(version, int)
+            or isinstance(version, bool)
+            or (version != MANIFEST_ENVELOPE_VERSION)
+        ):
+            msg = "Unsupported manifest envelope version."
+            raise CryptoDecryptionError(msg)
+
+        salt_hex = parsed.get("salt_hex")
+        nonce_hex = parsed.get("nonce_hex")
+        ciphertext_hex = parsed.get("ciphertext_hex")
+        if (
+            not isinstance(salt_hex, str)
+            or not isinstance(nonce_hex, str)
+            or not isinstance(ciphertext_hex, str)
+        ):
+            msg = "Manifest envelope fields must be hex strings."
+            raise CryptoDecryptionError(msg)
+
+        salt = bytes.fromhex(salt_hex)
+        nonce = bytes.fromhex(nonce_hex)
+        ciphertext = bytes.fromhex(ciphertext_hex)
+        if len(salt) != KDF_SALT_BYTES or len(nonce) != AES_NONCE_BYTES:
+            msg = "Invalid salt or nonce length in manifest envelope."
+            raise CryptoDecryptionError(msg)
+
+        key = derive_aes_key(master_key, salt, iterations=iterations)
+        plaintext_bytes = AESGCM(key).decrypt(nonce, ciphertext, MANIFEST_ENVELOPE_AAD)
+        return DrawManifest.model_validate_json(plaintext_bytes.decode("utf-8"))
+    except (InvalidTag, ValueError, TypeError, CryptoDecryptionError) as exc:
+        msg = "Failed to authenticate or decrypt DrawManifest outer envelope."
+        raise CryptoDecryptionError(msg) from exc

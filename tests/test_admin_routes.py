@@ -16,11 +16,12 @@ from app.constants import (
 )
 from app.main import create_app
 from app.models.domain import ParticipantInput
-from app.repositories.gist_store import LocalFileManifestRepository
+from app.repositories.gist_store import GitHubGistRepository
 from app.security.mfa import AdminAuthenticator, AdminSessionManager
 from app.services.excel_io import read_unrevealed_excel
 from app.services.matcher import DrawGenerationBundle, generate_verified_draw
 from app.settings import AppSettings
+from tests.conftest import MockGistBackend
 
 TEST_MFA_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
 TEST_ADMIN_PIN = "SantaAdmin#2026"
@@ -60,12 +61,12 @@ def _participants() -> list[ParticipantInput]:
 
 
 async def _build_admin_env(
-    tmp_path: Path,
-) -> tuple[AppSettings, LocalFileManifestRepository, DrawGenerationBundle]:
-    local_db = tmp_path / "admin_manifest.json"
+    _tmp_path: Path,
+) -> tuple[AppSettings, GitHubGistRepository, DrawGenerationBundle]:
+    sim = MockGistBackend()
     settings = AppSettings(
         app_env=AppEnv.TEST,
-        local_gist_path=local_db,
+        github_gist_id_test=sim.gist_id,
         admin_secret_path=TEST_SECRET_PATH,
         admin_pin=SecretStr(TEST_ADMIN_PIN),
         admin_mfa_secret=SecretStr(TEST_MFA_SECRET),
@@ -74,7 +75,7 @@ async def _build_admin_env(
         deterministic_seed=777,
     )
     bundle = generate_verified_draw(_participants(), settings, pbkdf2_iterations=1_000)
-    repo = LocalFileManifestRepository(file_path=local_db)
+    repo = sim.make_repo(master_key="m" * 48)
     await repo.initialize_manifest(bundle.manifest)
     return settings, repo, bundle
 
@@ -267,3 +268,112 @@ async def test_admin_dashboard_zk_proof_zero_spoilers_and_xlsx_download(tmp_path
         assert logout_resp.status_code == 303
         after_logout = await client.get(download_url)
         assert after_logout.status_code == 401
+
+
+async def test_lifespan_shutdown_and_admin_routes_flush_batched_reveals(tmp_path: Path) -> None:
+    """Lifespan exit, Admin Dashboard, and .xlsx download all flush dirty reveals immediately."""
+    import json
+
+    from app.constants import GIST_MANIFEST_FILENAME
+    from app.repositories.gist_store import GitHubGistRepository
+
+    gist_state: dict[str, str] = {}
+    patch_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal patch_calls
+        if request.method == "GET":
+            files_payload = (
+                {GIST_MANIFEST_FILENAME: {"content": gist_state["content"]}}
+                if "content" in gist_state
+                else {}
+            )
+            return httpx.Response(200, json={"id": "gist_admin_flush", "files": files_payload})
+        if request.method == "PATCH":
+            patch_calls += 1
+            body = json.loads(request.content.decode("utf-8"))
+            gist_state["content"] = body["files"][GIST_MANIFEST_FILENAME]["content"]
+            return httpx.Response(
+                200,
+                json={
+                    "id": "gist_admin_flush",
+                    "files": {GIST_MANIFEST_FILENAME: {"content": gist_state["content"]}},
+                },
+            )
+        return httpx.Response(405)
+
+    settings, _, bundle = await _build_admin_env(tmp_path)
+    gist_repo = GitHubGistRepository(
+        gist_id="gist_admin_flush",
+        github_token="ghp_mock",
+        master_encryption_key=settings.master_encryption_key.get_secret_value(),
+        pbkdf2_iterations=1_000,
+        transport=httpx.MockTransport(handler),
+        flush_interval_seconds=180.0,
+    )
+    await gist_repo.initialize_manifest(bundle.manifest)
+    patch_calls = 0
+
+    fixed_ts = 1_765_445_400.0
+    authenticator = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
+    app = create_app(
+        settings=settings,
+        repository=gist_repo,
+        admin_authenticator=authenticator,
+        pbkdf2_iterations=1_000,
+    )
+
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as client,
+    ):
+        # Participant 1 reveals -> batched in memory (0 immediate PATCH calls)
+        r1 = await client.post(
+            "/reveal",
+            data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]},
+        )
+        assert r1.status_code == 200
+        assert patch_calls == 0
+        assert gist_repo.is_dirty is True
+
+        # Admin logs in -> GET Admin Dashboard flushes immediately (PATCH #1)
+        totp_code = pyotp.TOTP(TEST_MFA_SECRET).at(int(fixed_ts))
+        dash_resp = await client.post(
+            TEST_SECRET_PATH,
+            data={"admin_pin": TEST_ADMIN_PIN, "totp_code": totp_code},
+            follow_redirects=True,
+        )
+        assert dash_resp.status_code == 200
+        assert patch_calls == 1
+        assert gist_repo.is_dirty is False
+
+        # Participant 2 reveals -> dirty in memory again (no immediate PATCH)
+        r2 = await client.post(
+            "/reveal",
+            data={"giver_id": "p_002", "pin": bundle.pins_by_giver_id["p_002"]},
+        )
+        assert r2.status_code == 200
+        assert patch_calls == 1
+        assert gist_repo.is_dirty is True
+
+        # Admin clicks Download Unrevealed .xlsx -> flushes immediately (PATCH #2)
+        dl_resp = await client.get(f"{TEST_SECRET_PATH}/download-unrevealed.xlsx")
+        assert dl_resp.status_code == 200
+        assert patch_calls == 2
+        assert gist_repo.is_dirty is False
+
+        # Participant 3 reveals right before server SIGTERM shutdown
+        r3 = await client.post(
+            "/reveal",
+            data={"giver_id": "p_003", "pin": bundle.pins_by_giver_id["p_003"]},
+        )
+        assert r3.status_code == 200
+        assert patch_calls == 2
+        assert gist_repo.is_dirty is True
+
+    # Exiting lifespan context (shutdown) flushes remaining dirty state (PATCH #3 -> zero loss!)
+    assert patch_calls == 3
+    assert gist_repo.is_dirty is False

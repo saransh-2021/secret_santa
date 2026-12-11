@@ -21,12 +21,13 @@ from app.constants import (
 from app.main import create_app
 from app.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
 from app.repositories.gist_store import (
-    LocalFileManifestRepository,
+    GitHubGistRepository,
     ManifestStorageError,
 )
 from app.security.rate_limit import SlidingWindowRateLimiter
 from app.services.matcher import DrawGenerationBundle, generate_verified_draw
 from app.settings import AppSettings
+from tests.conftest import MockGistBackend
 
 
 def _sample_participants() -> list[ParticipantInput]:
@@ -62,13 +63,13 @@ def _sample_participants() -> list[ParticipantInput]:
 
 
 async def _setup_draw(
-    tmp_path: Path,
+    _tmp_path: Path,
     participants: list[ParticipantInput] | None = None,
-) -> tuple[AppSettings, LocalFileManifestRepository, DrawGenerationBundle]:
-    local_file = tmp_path / "manifest.json"
+) -> tuple[AppSettings, GitHubGistRepository, DrawGenerationBundle, MockGistBackend]:
+    sim = MockGistBackend()
     settings = AppSettings(
         app_env=AppEnv.TEST,
-        local_gist_path=local_file,
+        github_gist_id_test=sim.gist_id,
         master_encryption_key=SecretStr("m" * 40),
         deterministic_seed=99,
     )
@@ -77,14 +78,14 @@ async def _setup_draw(
         settings,
         pbkdf2_iterations=1_000,
     )
-    repo = LocalFileManifestRepository(file_path=local_file)
+    repo = sim.make_repo(master_key="m" * 40)
     await repo.initialize_manifest(bundle.manifest)
-    return settings, repo, bundle
+    return settings, repo, bundle, sim
 
 
 async def test_health_and_index_security_headers_and_zero_spoilers(tmp_path: Path) -> None:
     """Verify /health, /, disabled docs/admin routes, and strict HTTP security headers."""
-    settings, repo, _ = await _setup_draw(tmp_path)
+    settings, repo, _, _ = await _setup_draw(tmp_path)
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
 
     async with httpx.AsyncClient(
@@ -119,7 +120,7 @@ async def test_health_and_index_security_headers_and_zero_spoilers(tmp_path: Pat
 
 async def test_reveal_consistency_across_multiple_visits_and_wrong_pin(tmp_path: Path) -> None:
     """Repeating POST /reveal with valid PIN yields the exact same match and increments count."""
-    settings, repo, bundle = await _setup_draw(tmp_path)
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
     pin_p1 = bundle.pins_by_giver_id["p_001"]
 
@@ -161,7 +162,7 @@ async def test_reveal_consistency_across_multiple_visits_and_wrong_pin(tmp_path:
 
 async def test_reveal_rate_limiting_blocks_brute_force(tmp_path: Path) -> None:
     """Exceeding max failed attempts per IP/account returns HTTP 429 Too Many Requests."""
-    settings, repo, bundle = await _setup_draw(tmp_path)
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
     limiter = SlidingWindowRateLimiter(
         max_attempts=REVEAL_RATE_LIMIT_MAX_ATTEMPTS,
         window_seconds=300,
@@ -194,14 +195,20 @@ async def test_reveal_rate_limiting_blocks_brute_force(tmp_path: Path) -> None:
 
 async def test_graceful_reveal_when_gist_status_write_fails_transiently(tmp_path: Path) -> None:
     """Valid PIN + verified commitment still renders match card if Gist PATCH fails transiently."""
-    settings, base_repo, bundle = await _setup_draw(tmp_path)
+    settings, base_repo, bundle, sim = await _setup_draw(tmp_path)
 
-    class WriteFailingRepo(LocalFileManifestRepository):
+    class WriteFailingRepo(GitHubGistRepository):
         async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
             msg = "Simulated transient GitHub 503 outage during status write"
             raise ManifestStorageError(msg)
 
-    failing_repo = WriteFailingRepo(file_path=tmp_path / "manifest.json")
+    failing_repo = WriteFailingRepo(
+        gist_id=sim.gist_id,
+        github_token="ghp_mock",
+        master_encryption_key="m" * 40,
+        pbkdf2_iterations=1_000,
+        transport=httpx.MockTransport(sim.handler),
+    )
     _ = base_repo
     app = create_app(settings=settings, repository=failing_repo, pbkdf2_iterations=1_000)
 
@@ -220,17 +227,22 @@ async def test_graceful_reveal_when_gist_status_write_fails_transiently(tmp_path
 @pytest.mark.asyncio
 async def test_tampered_commitment_hash_fails_closed_on_reveal(tmp_path: Path) -> None:
     """If commitment hash does not match decrypted payload, POST /reveal fails closed."""
-    settings, repo, bundle = await _setup_draw(tmp_path)
+    settings, repo, bundle, sim = await _setup_draw(tmp_path)
 
-    class TamperedCommitmentRepo(LocalFileManifestRepository):
+    class TamperedCommitmentRepo(GitHubGistRepository):
         async def fetch_manifest(self) -> DrawManifest | None:
             raw = await self._read_raw_manifest()
             assert raw is not None
-            # Bypass manifest_hash check to simulate an in-memory mismatch on entry commitment
             raw.entries[0].match_commitment_hash = "0" * 64
             return raw
 
-    tampered_repo = TamperedCommitmentRepo(file_path=tmp_path / "manifest.json")
+    tampered_repo = TamperedCommitmentRepo(
+        gist_id=sim.gist_id,
+        github_token="ghp_mock",
+        master_encryption_key="m" * 40,
+        pbkdf2_iterations=1_000,
+        transport=httpx.MockTransport(sim.handler),
+    )
     _ = repo
     app = create_app(settings=settings, repository=tampered_repo, pbkdf2_iterations=1_000)
 
@@ -268,7 +280,7 @@ async def test_ssr_ui_unwrap_animation_optional_hints_and_xss_escaping(tmp_path:
             please_avoid="",
         ),
     ]
-    settings, repo, bundle = await _setup_draw(tmp_path, participants=xss_participants)
+    settings, repo, bundle, _ = await _setup_draw(tmp_path, participants=xss_participants)
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
 
     async with httpx.AsyncClient(

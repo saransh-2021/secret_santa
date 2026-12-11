@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
 
@@ -44,11 +45,20 @@ def create_app(
     )
     active_authenticator = admin_authenticator or AdminAuthenticator(settings=active_settings)
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        await active_repo.start_background_sync()
+        try:
+            yield
+        finally:
+            await active_repo.stop_background_sync()
+
     app = FastAPI(
         title=active_settings.event_title,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=lifespan,
     )
 
     @app.middleware("http")

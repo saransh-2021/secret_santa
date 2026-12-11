@@ -1,17 +1,18 @@
-"""Async GitHub Gist and local JSON repositories enforcing 100% pairing immutability."""
+"""Async GitHub Gist repository with AES-256-GCM outer envelopes and 3-min batch flush."""
 
 from __future__ import annotations
 
 import abc
 import asyncio
+import contextlib
 import hmac
-import json
-from collections.abc import Callable, Sequence
-from pathlib import Path
+import logging
+from collections.abc import Sequence
 
 import httpx
 
 from app.constants import (
+    GIST_BATCH_FLUSH_INTERVAL_SECONDS,
     GIST_MANIFEST_FILENAME,
     GIST_MAX_RETRIES,
     GIST_RETRY_BASE_DELAY_SECONDS,
@@ -22,10 +23,18 @@ from app.constants import (
     HTTP_POOL_TIMEOUT,
     HTTP_READ_TIMEOUT,
     HTTP_WRITE_TIMEOUT,
+    PBKDF2_ITERATIONS,
     ParticipantStatus,
 )
 from app.models.domain import DrawManifest, EncryptedEntry
+from app.security.crypto import (
+    CryptoDecryptionError,
+    decrypt_manifest_envelope,
+    encrypt_manifest_envelope,
+)
 from app.settings import AppSettings
+
+logger = logging.getLogger(__name__)
 
 
 class ManifestStorageError(RuntimeError):
@@ -112,17 +121,29 @@ def _apply_fallback_sent_mutation(
 
 
 class BaseManifestRepository(abc.ABC):
-    """Abstract async repository coordinating concurrency locks and optimistic retries."""
+    """Async write-behind repository with in-memory cache, 3-min batch flush, and retries."""
 
     def __init__(
         self,
         *,
         max_retries: int = GIST_MAX_RETRIES,
         retry_base_delay: float = GIST_RETRY_BASE_DELAY_SECONDS,
+        flush_interval_seconds: float = GIST_BATCH_FLUSH_INTERVAL_SECONDS,
     ) -> None:
         self._lock = asyncio.Lock()
         self._max_retries = max_retries
         self._retry_base_delay = retry_base_delay
+        self._flush_interval_seconds = flush_interval_seconds
+        self._cached_manifest: DrawManifest | None = None
+        self._cache_loaded = False
+        self._dirty = False
+        self._stop_event: asyncio.Event | None = None
+        self._bg_task: asyncio.Task[None] | None = None
+
+    @property
+    def is_dirty(self) -> bool:
+        """Return True when in-memory reveal updates are awaiting Gist flush."""
+        return self._dirty
 
     @abc.abstractmethod
     async def _read_raw_manifest(self) -> DrawManifest | None:
@@ -132,15 +153,67 @@ class BaseManifestRepository(abc.ABC):
     async def _write_raw_manifest(self, manifest: DrawManifest) -> None:
         """Write serialized manifest without holding lock."""
 
-    async def fetch_manifest(self) -> DrawManifest | None:
-        """Fetch active DrawManifest and verify its cryptographic integrity."""
+    async def _load_into_cache_unlocked(self) -> DrawManifest | None:
         manifest = await self._read_raw_manifest()
-        if manifest is None:
-            return None
-        if not manifest.verify_integrity():
+        if manifest is not None and not manifest.verify_integrity():
             msg = "Stored DrawManifest failed cryptographic integrity check."
             raise ManifestImmutabilityError(msg)
-        return manifest
+        self._cached_manifest = manifest.model_copy(deep=True) if manifest is not None else None
+        self._cache_loaded = True
+        self._dirty = False
+        return self._cached_manifest
+
+    async def _write_with_retries_unlocked(self, manifest: DrawManifest) -> None:
+        last_error: Exception | None = None
+        for attempt in range(self._max_retries):
+            try:
+                await self._write_raw_manifest(manifest)
+                return
+            except ManifestImmutabilityError:
+                raise
+            except ManifestStorageError as exc:
+                last_error = exc
+                if attempt + 1 < self._max_retries:
+                    await asyncio.sleep(self._retry_base_delay * (2**attempt))
+        msg = "Failed to persist DrawManifest after bounded retries."
+        raise ManifestStorageError(msg) from last_error
+
+    async def _flush_unlocked(self) -> bool:
+        if not self._dirty or self._cached_manifest is None:
+            return False
+        if not self._cached_manifest.verify_integrity():
+            msg = "Cached DrawManifest failed cryptographic integrity check prior to flush."
+            raise ManifestImmutabilityError(msg)
+        await self._write_with_retries_unlocked(self._cached_manifest)
+        self._dirty = False
+        return True
+
+    async def flush(self) -> bool:
+        """Flush pending in-memory updates to storage in a single grouped write if dirty."""
+        async with self._lock:
+            return await self._flush_unlocked()
+
+    async def refresh_if_clean(self) -> DrawManifest | None:
+        """Refresh cache from underlying storage only when there are no pending dirty updates."""
+        async with self._lock:
+            if self._dirty and self._cached_manifest is not None:
+                return self._cached_manifest.model_copy(deep=True)
+            loaded = await self._load_into_cache_unlocked()
+            return loaded.model_copy(deep=True) if loaded is not None else None
+
+    async def fetch_manifest(self) -> DrawManifest | None:
+        """Fetch active DrawManifest from verified in-memory cache (or load on first access)."""
+        async with self._lock:
+            if not self._cache_loaded:
+                loaded = await self._load_into_cache_unlocked()
+                return loaded.model_copy(deep=True) if loaded is not None else None
+
+            if self._cached_manifest is None:
+                return None
+            if not self._cached_manifest.verify_integrity():
+                msg = "Cached DrawManifest failed cryptographic integrity check."
+                raise ManifestImmutabilityError(msg)
+            return self._cached_manifest.model_copy(deep=True)
 
     async def initialize_manifest(
         self,
@@ -148,96 +221,145 @@ class BaseManifestRepository(abc.ABC):
         *,
         force_reinitialize: bool = False,
     ) -> DrawManifest:
-        """Persist a newly generated DrawManifest, refusing accidental overwrites."""
+        """Persist a newly generated DrawManifest immediately, refusing accidental overwrites."""
         if not manifest.verify_integrity():
             msg = "Cannot initialize DrawManifest: proof report or manifest hash invalid."
             raise ManifestImmutabilityError(msg)
 
         async with self._lock:
-            existing = await self._read_raw_manifest()
+            existing = (
+                self._cached_manifest
+                if self._cache_loaded and self._cached_manifest is not None
+                else await self._read_raw_manifest()
+            )
             if existing is not None and not force_reinitialize:
                 msg = (
                     f"Active DrawManifest '{existing.draw_id}' already exists. "
                     "Pass force_reinitialize=True to replace it intentionally."
                 )
                 raise ManifestOverwriteError(msg)
-            await self._write_raw_manifest(manifest)
-            return manifest
-
-    async def _optimistic_update(
-        self,
-        mutator: Callable[[DrawManifest], DrawManifest],
-    ) -> DrawManifest:
-        """Execute serialized read-merge-write with bounded exponential backoff retries."""
-        async with self._lock:
-            last_error: Exception | None = None
-            for attempt in range(self._max_retries):
-                try:
-                    current = await self.fetch_manifest()
-                    if current is None:
-                        msg = "No active DrawManifest found in repository."
-                        raise ManifestNotFoundError(msg)
-                    updated = mutator(current)
-                    validate_update_preserves_immutability(current, updated)
-                    await self._write_raw_manifest(updated)
-                    return updated
-                except (
-                    ManifestImmutabilityError,
-                    ManifestNotFoundError,
-                    KeyError,
-                ):
-                    raise
-                except ManifestStorageError as exc:
-                    last_error = exc
-                    if attempt + 1 < self._max_retries:
-                        await asyncio.sleep(self._retry_base_delay * (2**attempt))
-            msg = "Failed to update DrawManifest after bounded retries."
-            raise ManifestStorageError(msg) from last_error
+            await self._write_with_retries_unlocked(manifest)
+            self._cached_manifest = manifest.model_copy(deep=True)
+            self._cache_loaded = True
+            self._dirty = False
+            return manifest.model_copy(deep=True)
 
     async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
-        """Atomically record a participant reveal and return the updated entry."""
-        captured_entry: list[EncryptedEntry] = []
+        """Record a participant reveal in memory (<1 ms) and mark dirty for batched Gist sync."""
+        async with self._lock:
+            if not self._cache_loaded:
+                await self._load_into_cache_unlocked()
+            if self._cached_manifest is None:
+                msg = "No active DrawManifest found in repository."
+                raise ManifestNotFoundError(msg)
 
-        def _mutate(current: DrawManifest) -> DrawManifest:
-            updated, entry = _apply_reveal_mutation(current, giver_id, revealed_at_iso)
-            captured_entry.clear()
-            captured_entry.append(entry)
-            return updated
-
-        await self._optimistic_update(_mutate)
-        return captured_entry[0]
+            updated, matched_entry = _apply_reveal_mutation(
+                self._cached_manifest,
+                giver_id,
+                revealed_at_iso,
+            )
+            validate_update_preserves_immutability(self._cached_manifest, updated)
+            self._cached_manifest = updated
+            self._dirty = True
+            return matched_entry
 
     async def mark_fallback_sent(
         self,
         giver_ids: Sequence[str],
         sent_at_iso: str,
     ) -> DrawManifest:
-        """Atomically mark unrevealed participants as FALLBACK_SENT."""
-        return await self._optimistic_update(
-            lambda current: _apply_fallback_sent_mutation(current, giver_ids, sent_at_iso)
-        )
+        """Mark unrevealed participants as FALLBACK_SENT and flush immediately for CLI safety."""
+        async with self._lock:
+            if not self._cache_loaded:
+                await self._load_into_cache_unlocked()
+            if self._cached_manifest is None:
+                msg = "No active DrawManifest found in repository."
+                raise ManifestNotFoundError(msg)
+
+            updated = _apply_fallback_sent_mutation(
+                self._cached_manifest,
+                giver_ids,
+                sent_at_iso,
+            )
+            validate_update_preserves_immutability(self._cached_manifest, updated)
+            self._cached_manifest = updated
+            self._dirty = True
+            await self._flush_unlocked()
+            return updated.model_copy(deep=True)
+
+    async def _periodic_flush_worker(self, stop_event: asyncio.Event) -> None:
+        while not stop_event.is_set():
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(
+                    stop_event.wait(),
+                    timeout=self._flush_interval_seconds,
+                )
+            if stop_event.is_set():
+                break
+            if self._dirty:
+                try:
+                    await self.flush()
+                except ManifestStorageError:
+                    logger.warning(
+                        "Periodic Gist batch flush failed transiently; retaining dirty state."
+                    )
+
+    async def start_background_sync(self) -> None:
+        """Start periodic 3-minute write-behind flush background worker."""
+        if self._bg_task is not None and not self._bg_task.done():
+            return
+        stop_event = asyncio.Event()
+        self._stop_event = stop_event
+        self._bg_task = asyncio.create_task(self._periodic_flush_worker(stop_event))
+
+    async def stop_background_sync(self) -> None:
+        """Stop periodic worker and immediately flush any pending dirty reveals on shutdown."""
+        if self._stop_event is not None:
+            self._stop_event.set()
+        if self._bg_task is not None:
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._bg_task
+            self._bg_task = None
+        self._stop_event = None
+        if self._dirty:
+            try:
+                await self.flush()
+            except ManifestStorageError:
+                logger.error("Final shutdown Gist flush failed after bounded retries.")
 
 
 class GitHubGistRepository(BaseManifestRepository):
-    """Secret GitHub Gist repository using async httpx with explicit timeouts."""
+    """Secret GitHub Gist repository storing full AES-256-GCM encrypted manifest envelopes."""
 
     def __init__(
         self,
         *,
         gist_id: str,
         github_token: str,
+        master_encryption_key: str,
         api_base_url: str = GITHUB_API_BASE_URL,
         filename: str = GIST_MANIFEST_FILENAME,
         transport: httpx.AsyncBaseTransport | None = None,
         max_retries: int = GIST_MAX_RETRIES,
         retry_base_delay: float = GIST_RETRY_BASE_DELAY_SECONDS,
+        flush_interval_seconds: float = GIST_BATCH_FLUSH_INTERVAL_SECONDS,
+        pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     ) -> None:
-        super().__init__(max_retries=max_retries, retry_base_delay=retry_base_delay)
+        super().__init__(
+            max_retries=max_retries,
+            retry_base_delay=retry_base_delay,
+            flush_interval_seconds=flush_interval_seconds,
+        )
         if not gist_id.strip():
             msg = "GitHub Gist ID must not be empty."
             raise ValueError(msg)
+        if not master_encryption_key:
+            msg = "MASTER_ENCRYPTION_KEY must not be empty for GitHub Gist envelope encryption."
+            raise ValueError(msg)
         self._gist_id = gist_id.strip()
         self._github_token = github_token.strip()
+        self._master_encryption_key = master_encryption_key
+        self._pbkdf2_iterations = pbkdf2_iterations
         self._api_base_url = api_base_url.rstrip("/")
         self._filename = filename
         self._transport = transport
@@ -285,19 +407,24 @@ class GitHubGistRepository(BaseManifestRepository):
             return None
 
         try:
-            return DrawManifest.model_validate_json(raw_content)
-        except ValueError as exc:
-            msg = "Stored Gist JSON does not match DrawManifest schema."
+            return await asyncio.to_thread(
+                decrypt_manifest_envelope,
+                raw_content,
+                self._master_encryption_key,
+                iterations=self._pbkdf2_iterations,
+            )
+        except CryptoDecryptionError as exc:
+            msg = "Stored Gist envelope failed authenticated decryption or schema validation."
             raise ManifestImmutabilityError(msg) from exc
 
     async def _write_raw_manifest(self, manifest: DrawManifest) -> None:
-        serialized = json.dumps(
-            manifest.model_dump(mode="json"),
-            indent=2,
-            sort_keys=True,
-            ensure_ascii=False,
+        encrypted_envelope = await asyncio.to_thread(
+            encrypt_manifest_envelope,
+            manifest,
+            self._master_encryption_key,
+            iterations=self._pbkdf2_iterations,
         )
-        body = {"files": {self._filename: {"content": serialized}}}
+        body = {"files": {self._filename: {"content": encrypted_envelope}}}
         try:
             async with httpx.AsyncClient(
                 timeout=self.timeout,
@@ -317,60 +444,12 @@ class GitHubGistRepository(BaseManifestRepository):
             raise ManifestStorageError(msg)
 
 
-class LocalFileManifestRepository(BaseManifestRepository):
-    """Non-blocking local JSON sandbox repository for offline TEST environments."""
-
-    def __init__(
-        self,
-        *,
-        file_path: Path,
-        max_retries: int = GIST_MAX_RETRIES,
-        retry_base_delay: float = GIST_RETRY_BASE_DELAY_SECONDS,
-    ) -> None:
-        super().__init__(max_retries=max_retries, retry_base_delay=retry_base_delay)
-        self._file_path = file_path
-
-    def _sync_read(self) -> str | None:
-        if not self._file_path.exists():
-            return None
-        content = self._file_path.read_text(encoding="utf-8").strip()
-        return content if content and content != "{}" else None
-
-    def _sync_write(self, content: str) -> None:
-        self._file_path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = self._file_path.with_suffix(f"{self._file_path.suffix}.tmp")
-        temp_path.write_text(content, encoding="utf-8")
-        temp_path.replace(self._file_path)
-
-    async def _read_raw_manifest(self) -> DrawManifest | None:
-        raw = await asyncio.to_thread(self._sync_read)
-        if raw is None:
-            return None
-        try:
-            return DrawManifest.model_validate_json(raw)
-        except ValueError as exc:
-            msg = "Local manifest JSON failed schema validation."
-            raise ManifestImmutabilityError(msg) from exc
-
-    async def _write_raw_manifest(self, manifest: DrawManifest) -> None:
-        serialized = json.dumps(
-            manifest.model_dump(mode="json"),
-            indent=2,
-            sort_keys=True,
-            ensure_ascii=False,
-        )
-        await asyncio.to_thread(self._sync_write, serialized)
-
-
 def build_manifest_repository(
     settings: AppSettings,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> BaseManifestRepository:
-    """Construct the active repository from typed settings (Local JSON in TEST or GitHub Gist)."""
-    if settings.is_test and settings.local_gist_path is not None:
-        return LocalFileManifestRepository(file_path=settings.local_gist_path)
-
+    """Construct the encrypted GitHub Gist repository for TEST or LIVE environments."""
     gist_id = settings.active_gist_id
     if not gist_id:
         msg = "Active GitHub Gist ID is not configured for the selected environment."
@@ -379,6 +458,8 @@ def build_manifest_repository(
     return GitHubGistRepository(
         gist_id=gist_id,
         github_token=settings.github_token.get_secret_value(),
+        master_encryption_key=settings.master_encryption_key.get_secret_value(),
         api_base_url=settings.github_api_base_url,
         transport=transport,
+        flush_interval_seconds=settings.gist_flush_interval_seconds,
     )

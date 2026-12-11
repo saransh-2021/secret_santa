@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 
 from fastapi import APIRouter, Form, Request, Response
@@ -15,13 +16,15 @@ from app.constants import (
     ADMIN_SUBROUTE_LOGOUT,
     ParticipantStatus,
 )
-from app.repositories.gist_store import BaseManifestRepository
+from app.models.domain import DrawManifest
+from app.repositories.gist_store import BaseManifestRepository, ManifestStorageError
 from app.routes.templating import create_jinja_templates
 from app.security.mfa import AdminAuthenticator
 from app.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
 from app.services.excel_io import export_unrevealed_excel_bytes
 from app.settings import AppSettings
 
+logger = logging.getLogger(__name__)
 _XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _SAFE_DRAW_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
@@ -43,6 +46,16 @@ def build_admin_router(
         cookie_val = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
         return authenticator.sessions.verify_session_token(cookie_val)
 
+    async def _sync_and_get_live_manifest() -> DrawManifest | None:
+        if repository.is_dirty:
+            manifest = await repository.fetch_manifest()
+            try:
+                await repository.flush()
+            except ManifestStorageError:
+                logger.warning("Transient Gist error during admin flush; serving cached state.")
+            return manifest
+        return await repository.refresh_if_clean()
+
     @router.get("", response_class=HTMLResponse)
     async def admin_entry(request: Request) -> Response:
         if not _is_authenticated(request):
@@ -55,7 +68,7 @@ def build_admin_router(
                     "error_message": None,
                 },
             )
-        manifest = await repository.fetch_manifest()
+        manifest = await _sync_and_get_live_manifest()
         total_count = len(manifest.entries) if manifest else 0
         revealed_count = (
             sum(1 for e in manifest.entries if e.status == ParticipantStatus.REVEALED)
@@ -143,7 +156,7 @@ def build_admin_router(
         if not _is_authenticated(request):
             return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
 
-        manifest = await repository.fetch_manifest()
+        manifest = await _sync_and_get_live_manifest()
         if manifest is None:
             return JSONResponse(status_code=404, content={"detail": "No active draw manifest"})
 

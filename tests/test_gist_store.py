@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 
 import httpx
 import pytest
@@ -27,12 +26,20 @@ from app.models.domain import (
 )
 from app.repositories.gist_store import (
     GitHubGistRepository,
-    LocalFileManifestRepository,
     ManifestImmutabilityError,
     ManifestOverwriteError,
+    ManifestStorageError,
     validate_update_preserves_immutability,
 )
+from app.security.crypto import (
+    CryptoDecryptionError,
+    decrypt_manifest_envelope,
+    encrypt_manifest_envelope,
+)
 from app.settings import AppSettings
+from tests.conftest import MockGistBackend
+
+TEST_GIST_MASTER_KEY = "m" * 40
 
 
 def _sample_manifest(draw_id: str = "draw-2026-001", count: int = 5) -> DrawManifest:
@@ -117,6 +124,8 @@ async def test_github_gist_repository_timeouts_and_roundtrip() -> None:
     repo = GitHubGistRepository(
         gist_id="gist_123",
         github_token="ghp_mock_token",
+        master_encryption_key=TEST_GIST_MASTER_KEY,
+        pbkdf2_iterations=1_000,
         transport=httpx.MockTransport(handler),
     )
     assert repo.timeout.connect == HTTP_CONNECT_TIMEOUT
@@ -128,16 +137,83 @@ async def test_github_gist_repository_timeouts_and_roundtrip() -> None:
     manifest = _sample_manifest()
     await repo.initialize_manifest(manifest)
 
+    # Verify raw Gist content is strictly an encrypted envelope with zero plaintext PII/metadata
+    raw_gist_text = gist_state["content"]
+    envelope_json = json.loads(raw_gist_text)
+    assert set(envelope_json.keys()) == {"v", "salt_hex", "nonce_hex", "ciphertext_hex"}
+    assert envelope_json["v"] == 1
+    for forbidden_plaintext in (
+        "Participant 1",
+        "user1@example.com",
+        manifest.draw_id,
+        manifest.manifest_hash,
+        "PENDING",
+        "REVEALED",
+        "Secret Santa 2026",
+    ):
+        assert forbidden_plaintext not in raw_gist_text
+
     loaded = await repo.fetch_manifest()
     assert loaded is not None
     assert loaded.draw_id == manifest.draw_id
     assert loaded.manifest_hash == manifest.manifest_hash
     assert loaded.verify_integrity() is True
 
+    # Wrong master key fails closed when reading the encrypted Gist
+    wrong_key_repo = GitHubGistRepository(
+        gist_id="gist_123",
+        github_token="ghp_mock_token",
+        master_encryption_key="w" * 40,
+        pbkdf2_iterations=1_000,
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(ManifestImmutabilityError):
+        await wrong_key_repo.fetch_manifest()
 
-async def test_overwrite_protection_blocks_reinit_without_force(tmp_path: Path) -> None:
+
+def test_manifest_envelope_encryption_unique_nonces_and_tamper_rejection() -> None:
+    """Envelope encryption uses unique random salt/nonce and rejects wrong keys or tampering."""
+    manifest = _sample_manifest(draw_id="draw-env-001", count=3)
+    env_1 = encrypt_manifest_envelope(manifest, TEST_GIST_MASTER_KEY, iterations=1_000)
+    env_2 = encrypt_manifest_envelope(manifest, TEST_GIST_MASTER_KEY, iterations=1_000)
+
+    parsed_1 = json.loads(env_1)
+    parsed_2 = json.loads(env_2)
+    assert parsed_1["salt_hex"] != parsed_2["salt_hex"]
+    assert parsed_1["nonce_hex"] != parsed_2["nonce_hex"]
+    assert parsed_1["ciphertext_hex"] != parsed_2["ciphertext_hex"]
+
+    restored = decrypt_manifest_envelope(env_1, TEST_GIST_MASTER_KEY, iterations=1_000)
+    assert restored == manifest
+
+    # Wrong key rejected
+    with pytest.raises(CryptoDecryptionError):
+        decrypt_manifest_envelope(env_1, "wrong-master-key-value", iterations=1_000)
+
+    # Tampered ciphertext rejected
+    tampered_obj = dict(parsed_1)
+    tampered_obj["ciphertext_hex"] = "00" * 64
+    with pytest.raises(CryptoDecryptionError):
+        decrypt_manifest_envelope(
+            json.dumps(tampered_obj),
+            TEST_GIST_MASTER_KEY,
+            iterations=1_000,
+        )
+
+    # Unsupported version rejected
+    bad_ver_obj = dict(parsed_1)
+    bad_ver_obj["v"] = 99
+    with pytest.raises(CryptoDecryptionError):
+        decrypt_manifest_envelope(
+            json.dumps(bad_ver_obj),
+            TEST_GIST_MASTER_KEY,
+            iterations=1_000,
+        )
+
+
+async def test_overwrite_protection_blocks_reinit_without_force() -> None:
     """Refuse overwriting an active manifest unless force_reinitialize=True."""
-    repo = LocalFileManifestRepository(file_path=tmp_path / "gist_sandbox.json")
+    repo = MockGistBackend().make_repo(master_key=TEST_GIST_MASTER_KEY)
     first = _sample_manifest(draw_id="draw-001")
     second = _sample_manifest(draw_id="draw-002")
 
@@ -158,9 +234,9 @@ async def test_overwrite_protection_blocks_reinit_without_force(tmp_path: Path) 
     assert replaced.draw_id == "draw-002"
 
 
-async def test_record_reveal_preserves_immutable_cryptographic_fields(tmp_path: Path) -> None:
+async def test_record_reveal_preserves_immutable_cryptographic_fields() -> None:
     """Status updates must never mutate blobs, salts, nonces, commitment hashes, or draw_id."""
-    repo = LocalFileManifestRepository(file_path=tmp_path / "gist_sandbox.json")
+    repo = MockGistBackend().make_repo(master_key=TEST_GIST_MASTER_KEY)
     manifest = _sample_manifest()
     await repo.initialize_manifest(manifest)
 
@@ -218,6 +294,8 @@ async def test_concurrent_reveals_and_transient_gist_retry_merge_cleanly() -> No
     repo = GitHubGistRepository(
         gist_id="gist_concurrent",
         github_token="ghp_mock_token",
+        master_encryption_key=TEST_GIST_MASTER_KEY,
+        pbkdf2_iterations=1_000,
         transport=httpx.MockTransport(handler),
         retry_base_delay=0.01,
     )
@@ -227,15 +305,151 @@ async def test_concurrent_reveals_and_transient_gist_retry_merge_cleanly() -> No
     await asyncio.gather(
         *(repo.record_reveal(f"p_{i:03d}", f"2026-12-11T10:0{i}:00+00:00") for i in range(1, 6))
     )
+    # Flush batched reveals (PATCH #2 hits 502 Bad Gateway, retries as PATCH #3 and succeeds)
+    assert await repo.flush() is True
+    assert patch_calls == 3
 
-    final_manifest = await repo.fetch_manifest()
+    fresh_reader = GitHubGistRepository(
+        gist_id="gist_concurrent",
+        github_token="ghp_mock_token",
+        master_encryption_key=TEST_GIST_MASTER_KEY,
+        pbkdf2_iterations=1_000,
+        transport=httpx.MockTransport(handler),
+    )
+    final_manifest = await fresh_reader.fetch_manifest()
     assert final_manifest is not None
     assert all(e.status == ParticipantStatus.REVEALED for e in final_manifest.entries)
     assert all(e.reveal_count == 1 for e in final_manifest.entries)
     validate_update_preserves_immutability(manifest, final_manifest)
 
 
-async def test_immutability_guard_detects_any_cryptographic_tampering(tmp_path: Path) -> None:
+async def test_10_rapid_reveals_batch_into_zero_immediate_patches_and_single_flush() -> None:
+    """10 rapid reveals produce 0 immediate PATCH calls and 1 grouped PATCH when flushed."""
+    gist_state: dict[str, str] = {}
+    patch_calls = 0
+    get_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal patch_calls, get_calls
+        if request.method == "GET":
+            get_calls += 1
+            files_payload = (
+                {GIST_MANIFEST_FILENAME: {"content": gist_state["content"]}}
+                if "content" in gist_state
+                else {}
+            )
+            return httpx.Response(200, json={"id": "gist_batch10", "files": files_payload})
+        if request.method == "PATCH":
+            patch_calls += 1
+            body = json.loads(request.content.decode("utf-8"))
+            gist_state["content"] = body["files"][GIST_MANIFEST_FILENAME]["content"]
+            return httpx.Response(
+                200,
+                json={
+                    "id": "gist_batch10",
+                    "files": {GIST_MANIFEST_FILENAME: {"content": gist_state["content"]}},
+                },
+            )
+        return httpx.Response(405)
+
+    repo = GitHubGistRepository(
+        gist_id="gist_batch10",
+        github_token="ghp_mock_token",
+        master_encryption_key=TEST_GIST_MASTER_KEY,
+        pbkdf2_iterations=1_000,
+        transport=httpx.MockTransport(handler),
+    )
+    manifest = _sample_manifest(count=10)
+    await repo.initialize_manifest(manifest)
+
+    # Reset counters after initialization
+    patch_calls = 0
+    get_calls = 0
+
+    for i in range(1, 11):
+        await repo.record_reveal(f"p_{i:03d}", f"2026-12-11T12:{i:02d}:00+00:00")
+
+    # Zero immediate PATCH or GET calls during the 10 reveals
+    assert patch_calls == 0
+    assert get_calls == 0
+    assert repo.is_dirty is True
+
+    # Single grouped PATCH when flush runs
+    assert await repo.flush() is True
+    assert patch_calls == 1
+    assert repo.is_dirty is False
+
+    # Idle flush makes 0 API calls
+    assert await repo.flush() is False
+    assert patch_calls == 1
+
+
+async def test_periodic_background_sync_and_dirty_retention_on_failure() -> None:
+    """Background worker flushes on interval and retains _dirty=True if all retries fail."""
+    gist_state: dict[str, str] = {}
+    patch_calls = 0
+    should_fail = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal patch_calls
+        if request.method == "GET":
+            files_payload = (
+                {GIST_MANIFEST_FILENAME: {"content": gist_state["content"]}}
+                if "content" in gist_state
+                else {}
+            )
+            return httpx.Response(200, json={"id": "gist_bg", "files": files_payload})
+        if request.method == "PATCH":
+            patch_calls += 1
+            if should_fail:
+                return httpx.Response(503, json={"message": "Unavailable"})
+            body = json.loads(request.content.decode("utf-8"))
+            gist_state["content"] = body["files"][GIST_MANIFEST_FILENAME]["content"]
+            return httpx.Response(
+                200,
+                json={
+                    "id": "gist_bg",
+                    "files": {GIST_MANIFEST_FILENAME: {"content": gist_state["content"]}},
+                },
+            )
+        return httpx.Response(405)
+
+    repo = GitHubGistRepository(
+        gist_id="gist_bg",
+        github_token="ghp_mock_token",
+        master_encryption_key=TEST_GIST_MASTER_KEY,
+        pbkdf2_iterations=1_000,
+        transport=httpx.MockTransport(handler),
+        max_retries=1,
+        retry_base_delay=0.005,
+        flush_interval_seconds=0.04,
+    )
+    await repo.initialize_manifest(_sample_manifest(count=3))
+    patch_calls = 0
+
+    # If Gist is down during flush, _dirty remains True so zero reveals are lost
+    should_fail = True
+    await repo.record_reveal("p_001", "2026-12-11T10:00:00+00:00")
+    with pytest.raises(ManifestStorageError):
+        await repo.flush()
+    assert repo.is_dirty is True
+
+    # Recover Gist and verify periodic background worker flushes automatically
+    should_fail = False
+    patch_calls = 0
+    await repo.start_background_sync()
+    try:
+        for _ in range(20):
+            if not repo.is_dirty:
+                break
+            await asyncio.sleep(0.02)
+        assert repo.is_dirty is False
+        assert patch_calls == 1
+    finally:
+        await repo.stop_background_sync()
+
+
+async def test_immutability_guard_detects_any_cryptographic_tampering() -> None:
     """Detect tampering of encrypted blobs, hashes, salts, nonces, or failed proof reports."""
     original = _sample_manifest()
 
@@ -262,17 +476,21 @@ async def test_immutability_guard_detects_any_cryptographic_tampering(tmp_path: 
     with pytest.raises(ManifestImmutabilityError):
         validate_update_preserves_immutability(original, tampered_hash)
 
-    # Tampered local JSON file must fail closed on fetch
-    bad_file = tmp_path / "tampered.json"
-    bad_file.write_text(tampered_cipher.model_dump_json(), encoding="utf-8")
-    repo = LocalFileManifestRepository(file_path=bad_file)
+    # Tampered manifest encrypted inside Gist envelope still fails closed on fetch_manifest()
+    sim = MockGistBackend()
+    sim.content = encrypt_manifest_envelope(
+        tampered_cipher,
+        TEST_GIST_MASTER_KEY,
+        iterations=1_000,
+    )
+    repo = sim.make_repo(master_key=TEST_GIST_MASTER_KEY)
     with pytest.raises(ManifestImmutabilityError):
         await repo.fetch_manifest()
 
 
-async def test_mark_fallback_sent_only_updates_pending_entries(tmp_path: Path) -> None:
+async def test_mark_fallback_sent_only_updates_pending_entries() -> None:
     """Fallback status update marks PENDING as FALLBACK_SENT without overwriting REVEALED."""
-    repo = LocalFileManifestRepository(file_path=tmp_path / "fallback.json")
+    repo = MockGistBackend().make_repo(master_key=TEST_GIST_MASTER_KEY)
     manifest = _sample_manifest(count=3)
     await repo.initialize_manifest(manifest)
     await repo.record_reveal("p_001", "2026-12-11T10:00:00+00:00")
@@ -286,4 +504,4 @@ async def test_mark_fallback_sent_only_updates_pending_entries(tmp_path: Path) -
     assert statuses["p_002"] == ParticipantStatus.FALLBACK_SENT
     assert statuses["p_003"] == ParticipantStatus.PENDING
     validate_update_preserves_immutability(manifest, updated)
-    _ = AppSettings(local_gist_path=tmp_path / "fallback.json", admin_pin=SecretStr("123456"))
+    _ = AppSettings(github_gist_id_test="gist_test_1", admin_pin=SecretStr("123456"))

@@ -18,17 +18,20 @@ from app.constants import (
     DEFAULT_REVEAL_DATE,
     EXPECTED_INPUT_HEADERS,
     AppEnv,
+    OutlookMode,
     ParticipantStatus,
 )
 from app.models.domain import RecipientPayload
-from app.repositories.gist_store import LocalFileManifestRepository
 from app.services.excel_io import export_unrevealed_excel_bytes
 from app.services.mailer import (
     build_direct_reveal_email,
     build_invite_pin_email,
+    dispatch_messages_via_outlook,
+    send_messages_via_smtp,
 )
 from app.settings import AppSettings
 from cli import run_init_draw, run_send_unrevealed
+from tests.conftest import MockGistBackend
 
 
 def _extract_html_body(eml_bytes: bytes) -> str:
@@ -141,14 +144,17 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
 ) -> None:
     """Verify init-draw, overwrite guard, and targeted send-unrevealed (.eml drafts only)."""
     excel_path = _write_team_excel(tmp_path / "team.xlsx")
-    local_gist = tmp_path / "sandbox_gist.json"
     invite_dir = tmp_path / "drafts_invites"
     fallback_dir = tmp_path / "drafts_unrevealed"
 
+    master_key = "m" * 40
+    gist_sim = MockGistBackend()
+    cli_repo = gist_sim.make_repo(master_key=master_key)
+
     settings = AppSettings(
         app_env=AppEnv.TEST,
-        local_gist_path=local_gist,
-        master_encryption_key=SecretStr("m" * 40),
+        github_gist_id_test=gist_sim.gist_id,
+        master_encryption_key=SecretStr(master_key),
         deterministic_seed=2026,
         smtp_send_enabled=False,
     )
@@ -160,6 +166,7 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
         force_reinitialize=False,
         send_smtp=False,
         pbkdf2_iterations=1_000,
+        repository=cli_repo,
     )
     captured = capsys.readouterr()
 
@@ -192,21 +199,24 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
             force_reinitialize=False,
             send_smtp=False,
             pbkdf2_iterations=1_000,
+            repository=gist_sim.make_repo(master_key=master_key),
         )
 
-    # Simulate p_001 revealing on the web portal
-    repo = LocalFileManifestRepository(file_path=local_gist)
-    await repo.record_reveal("p_001", "2026-12-12T10:00:00+00:00")
+    # Simulate p_001 revealing on the web portal and flushing
+    web_repo = gist_sim.make_repo(master_key=master_key)
+    await web_repo.record_reveal("p_001", "2026-12-12T10:00:00+00:00")
+    await web_repo.flush()
 
-    manifest_mid = await repo.fetch_manifest()
+    manifest_mid = await web_repo.fetch_manifest()
     assert manifest_mid is not None
 
     # Admin downloads unrevealed .xlsx (contains p_002, p_003, p_004)
     unrevealed_xlsx = tmp_path / "unrevealed_export.xlsx"
     unrevealed_xlsx.write_bytes(export_unrevealed_excel_bytes(manifest_mid))
 
-    # Race condition simulation: p_002 reveals right BEFORE organizer runs send-unrevealed
-    await repo.record_reveal("p_002", "2026-12-12T10:05:00+00:00")
+    # Race condition simulation: p_002 reveals and flushes right BEFORE send-unrevealed runs
+    await web_repo.record_reveal("p_002", "2026-12-12T10:05:00+00:00")
+    await web_repo.flush()
 
     fallback_result = await run_send_unrevealed(
         unrevealed_excel_path=unrevealed_xlsx,
@@ -214,6 +224,7 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
         settings=settings,
         send_smtp=False,
         pbkdf2_iterations=1_000,
+        repository=gist_sim.make_repo(master_key=master_key),
     )
 
     # Only p_003 and p_004 remain unrevealed, so exactly 2 direct reveal .eml drafts are written
@@ -221,10 +232,179 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
     fallback_emls = sorted(fallback_dir.glob("*.eml"))
     assert len(fallback_emls) == 2
 
-    final_manifest = await repo.fetch_manifest()
+    fresh_repo = gist_sim.make_repo(master_key=master_key)
+    final_manifest = await fresh_repo.fetch_manifest()
     assert final_manifest is not None
     status_by_id = {e.giver_id: e.status for e in final_manifest.entries}
     assert status_by_id["p_001"] == ParticipantStatus.REVEALED
     assert status_by_id["p_002"] == ParticipantStatus.REVEALED
     assert status_by_id["p_003"] == ParticipantStatus.FALLBACK_SENT
     assert status_by_id["p_004"] == ParticipantStatus.FALLBACK_SENT
+
+
+async def test_local_cli_smtp_sending_works_and_render_runtime_blocks_mail(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Local CLI sends participant mails via SMTP, while RENDER=true hard-blocks all SMTP sends."""
+    from email.message import EmailMessage
+
+    excel_path = _write_team_excel(tmp_path / "team_smtp.xlsx")
+    invite_dir = tmp_path / "smtp_invites"
+    gist_sim = MockGistBackend()
+
+    dispatched: list[EmailMessage] = []
+
+    async def fake_smtp_sender(msg: EmailMessage, _cfg: AppSettings) -> None:
+        dispatched.append(msg)
+
+    # When SMTP_SEND_ENABLED=true locally, run_init_draw automatically sends to participants
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        github_gist_id_test=gist_sim.gist_id,
+        master_encryption_key=SecretStr("m" * 40),
+        deterministic_seed=101,
+        smtp_send_enabled=True,
+        smtp_host="smtp.example.com",
+        smtp_port=587,
+        test_safe_recipient_override="sandbox-inbox@example.com",
+    )
+
+    res = await run_init_draw(
+        excel_path=excel_path,
+        output_dir=invite_dir,
+        settings=settings,
+        pbkdf2_iterations=1_000,
+        repository=gist_sim.make_repo(master_key="m" * 40),
+        smtp_sender_fn=fake_smtp_sender,
+    )
+    assert res.drafted_count == 4
+    assert res.sent_count == 4
+    assert len(dispatched) == 4
+    # Transmitted SMTP messages must NOT carry X-Unsent, whereas saved .eml drafts retain X-Unsent=1
+    assert all(m["X-Unsent"] is None for m in dispatched)
+    assert all(m["To"] == "sandbox-inbox@example.com" for m in dispatched)
+    saved_eml = BytesParser(policy=policy.default).parsebytes(
+        next(invite_dir.glob("*.eml")).read_bytes()
+    )
+    assert saved_eml["X-Unsent"] == "1"
+
+    # Passing draft_only=True suppresses SMTP even when SMTP_SEND_ENABLED=true
+    dispatched.clear()
+    res_draft_only = await run_init_draw(
+        excel_path=excel_path,
+        output_dir=tmp_path / "draft_only_invites",
+        settings=settings,
+        force_reinitialize=True,
+        draft_only=True,
+        pbkdf2_iterations=1_000,
+        repository=gist_sim.make_repo(master_key="m" * 40),
+        smtp_sender_fn=fake_smtp_sender,
+    )
+    assert res_draft_only.sent_count == 0
+    assert len(dispatched) == 0
+
+    # On Render (RENDER=true), mail sending is strictly forbidden even if called directly
+    monkeypatch.setenv("RENDER", "true")
+    sample_msg = build_invite_pin_email(
+        giver_name="johndoe",
+        giver_email="johndoe@example.com",
+        pin="AbCdEf12",
+        settings=settings,
+    )
+    with pytest.raises(RuntimeError, match="Render"):
+        await send_messages_via_smtp([sample_msg], settings, sender_fn=fake_smtp_sender)
+
+
+async def test_eml_double_click_plus_desktop_outlook_drafts_and_send_modes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify .eml double-click files + Desktop Outlook COM both in 'drafts' and 'send' modes."""
+    excel_path = _write_team_excel(tmp_path / "team_outlook.xlsx")
+    invite_dir = tmp_path / "outlook_invites"
+    gist_sim = MockGistBackend()
+
+    class FakeOutlookMailItem:
+        def __init__(self) -> None:
+            self.To = ""
+            self.Subject = ""
+            self.Body = ""
+            self.HTMLBody = ""
+            self.saved = False
+            self.sent = False
+
+        def Save(self) -> None:  # noqa: N802
+            self.saved = True
+
+        def Send(self) -> None:  # noqa: N802
+            self.sent = True
+
+    created_items: list[FakeOutlookMailItem] = []
+
+    class FakeOutlookApp:
+        def CreateItem(self, item_type: int) -> FakeOutlookMailItem:  # noqa: N802
+            assert item_type == 0
+            item = FakeOutlookMailItem()
+            created_items.append(item)
+            return item
+
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        github_gist_id_test=gist_sim.gist_id,
+        master_encryption_key=SecretStr("m" * 40),
+        deterministic_seed=303,
+        test_safe_recipient_override="my-outlook-test@example.com",
+    )
+
+    # 1) --outlook-drafts mode: writes .eml files (X-Unsent: 1) AND saves 4 items in Outlook Drafts
+    res_drafts = await run_init_draw(
+        excel_path=excel_path,
+        output_dir=invite_dir,
+        settings=settings,
+        outlook_mode=OutlookMode.DRAFTS,
+        pbkdf2_iterations=1_000,
+        repository=gist_sim.make_repo(master_key="m" * 40),
+        outlook_app_factory=FakeOutlookApp,
+    )
+    assert res_drafts.drafted_count == 4
+    assert res_drafts.outlook_count == 4
+    assert len(list(invite_dir.glob("*.eml"))) == 4
+    assert len(created_items) == 4
+    assert all(item.saved is True and item.sent is False for item in created_items)
+    assert all(item.To == "my-outlook-test@example.com" for item in created_items)
+    assert all(
+        BRAND_CRIMSON in item.HTMLBody and BRAND_CREAM in item.HTMLBody for item in created_items
+    )
+
+    # 2) --outlook-send mode: writes .eml files AND calls .Send() on all 4 items via Outlook
+    created_items.clear()
+    res_send = await run_init_draw(
+        excel_path=excel_path,
+        output_dir=tmp_path / "outlook_send_invites",
+        settings=settings,
+        force_reinitialize=True,
+        outlook_mode=OutlookMode.SEND,
+        pbkdf2_iterations=1_000,
+        repository=gist_sim.make_repo(master_key="m" * 40),
+        outlook_app_factory=FakeOutlookApp,
+    )
+    assert res_send.drafted_count == 4
+    assert res_send.outlook_count == 4
+    assert len(created_items) == 4
+    assert all(item.sent is True and item.saved is False for item in created_items)
+
+    # 3) Render platform strictly blocks Desktop Outlook automation
+    monkeypatch.setenv("RENDER", "true")
+    msg = build_invite_pin_email(
+        giver_name="johndoe",
+        giver_email="johndoe@example.com",
+        pin="AbCdEf99",
+        settings=settings,
+    )
+    with pytest.raises(RuntimeError, match="Render"):
+        await dispatch_messages_via_outlook(
+            [msg],
+            mode=OutlookMode.SEND,
+            app_factory=FakeOutlookApp,
+        )

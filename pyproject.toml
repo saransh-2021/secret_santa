@@ -20,6 +20,7 @@ dependencies = [
     "pyotp==2.12.5",
     "python-dotenv==1.2.4",
     "python-multipart==0.0.34",
+    "pywin32==312; sys_platform == 'win32'",
     "uvicorn==0.56.0",
 ]
 

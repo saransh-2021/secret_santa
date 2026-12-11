@@ -20,6 +20,17 @@ class ParticipantStatus(StrEnum):
     FALLBACK_SENT = "FALLBACK_SENT"
 
 
+class OutlookMode(StrEnum):
+    """Desktop Outlook COM automation mode for the local organizer CLI."""
+
+    NONE = "none"
+    DRAFTS = "drafts"
+    SEND = "send"
+
+
+OUTLOOK_OL_MAIL_ITEM = 0
+
+
 # Spreadsheet column headers (input workbook)
 COL_NAME = "Name"
 COL_INTERESTS = "Interests"
@@ -101,6 +112,8 @@ GITHUB_API_BASE_URL = "https://api.github.com"
 GITHUB_API_ACCEPT_HEADER = "application/vnd.github+json"
 GITHUB_API_VERSION = "2022-11-28"
 GIST_MANIFEST_FILENAME = "secret_santa_manifest.json"
+MANIFEST_ENVELOPE_VERSION = 1
+MANIFEST_ENVELOPE_AAD = b"secret-santa-manifest-envelope-v1"
 
 HTTP_CONNECT_TIMEOUT = 5.0
 HTTP_READ_TIMEOUT = 10.0
@@ -109,6 +122,7 @@ HTTP_POOL_TIMEOUT = 5.0
 
 GIST_MAX_RETRIES = 3
 GIST_RETRY_BASE_DELAY_SECONDS = 0.15
+GIST_BATCH_FLUSH_INTERVAL_SECONDS = 180.0
 
 # HTTP routes & admin sub-routes
 ROUTE_INDEX = "/"

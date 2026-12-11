@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pyotp
 
-from app.constants import PBKDF2_ITERATIONS, TOTP_ISSUER_NAME, ParticipantStatus
+from app.constants import PBKDF2_ITERATIONS, TOTP_ISSUER_NAME, OutlookMode, ParticipantStatus
 from app.models.domain import EncryptedEntry, RecipientPayload
 from app.repositories.gist_store import BaseManifestRepository, build_manifest_repository
 from app.security.crypto import (
@@ -24,6 +24,9 @@ from app.services.excel_io import (
     read_unrevealed_excel,
 )
 from app.services.mailer import (
+    OutlookAppFactory,
+    SmtpSenderCallable,
+    dispatch_messages_via_outlook,
     draft_direct_reveal_eml_files,
     draft_invite_eml_files,
     send_messages_via_smtp,
@@ -41,6 +44,7 @@ class InitDrawResult:
     participant_count: int
     drafted_count: int
     sent_count: int
+    outlook_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -51,6 +55,18 @@ class SendUnrevealedResult:
     drafted_count: int
     skipped_already_revealed: int
     sent_count: int
+    outlook_count: int = 0
+
+
+def _resolve_outlook_mode(
+    explicit_mode: OutlookMode | None,
+    settings: AppSettings,
+    *,
+    draft_only: bool,
+) -> OutlookMode:
+    if draft_only:
+        return OutlookMode.NONE
+    return explicit_mode if explicit_mode is not None else settings.outlook_mode
 
 
 async def run_init_draw(
@@ -61,10 +77,14 @@ async def run_init_draw(
     sheet_name: str | None = None,
     force_reinitialize: bool = False,
     send_smtp: bool = False,
+    outlook_mode: OutlookMode | None = None,
+    draft_only: bool = False,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     repository: BaseManifestRepository | None = None,
+    smtp_sender_fn: SmtpSenderCallable | None = None,
+    outlook_app_factory: OutlookAppFactory | None = None,
 ) -> InitDrawResult:
-    """Read Excel, run single-loop matcher + ZK self-test, save manifest, and draft .emls."""
+    """Read Excel, run single-loop matcher + ZK self-test, save manifest, and draft/send mails."""
     participants = read_participants_excel(excel_path, sheet_name=sheet_name)
     bundle = generate_verified_draw(
         participants,
@@ -81,15 +101,32 @@ async def run_init_draw(
         output_dir=output_dir,
         settings=settings,
     )
+    email_objects = [msg for _, msg in drafted]
 
+    should_send = (send_smtp or settings.smtp_send_enabled) and not draft_only
     sent_count = 0
-    if send_smtp:
-        sent_count = await send_messages_via_smtp([msg for _, msg in drafted], settings)
+    if should_send:
+        sent_count = await send_messages_via_smtp(
+            email_objects,
+            settings,
+            force_enable=send_smtp,
+            sender_fn=smtp_sender_fn,
+        )
+
+    effective_outlook = _resolve_outlook_mode(outlook_mode, settings, draft_only=draft_only)
+    outlook_count = 0
+    if effective_outlook != OutlookMode.NONE and email_objects:
+        outlook_count = await dispatch_messages_via_outlook(
+            email_objects,
+            mode=effective_outlook,
+            app_factory=outlook_app_factory,
+        )
 
     print(
         f"Initialized draw '{bundle.manifest.draw_id}' ({settings.app_env.value}) "
         f"for {len(participants)} participants | ZK Proof: PASSED | "
-        f"Drafted {len(drafted)} .eml files in '{output_dir}'."
+        f"Drafted {len(drafted)} .eml files in '{output_dir}' | "
+        f"SMTP sent: {sent_count} | Outlook ({effective_outlook.value}): {outlook_count}."
     )
     return InitDrawResult(
         draw_id=bundle.manifest.draw_id,
@@ -97,6 +134,7 @@ async def run_init_draw(
         participant_count=len(participants),
         drafted_count=len(drafted),
         sent_count=sent_count,
+        outlook_count=outlook_count,
     )
 
 
@@ -106,10 +144,14 @@ async def run_send_unrevealed(
     output_dir: Path,
     settings: AppSettings,
     send_smtp: bool = False,
+    outlook_mode: OutlookMode | None = None,
+    draft_only: bool = False,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     repository: BaseManifestRepository | None = None,
+    smtp_sender_fn: SmtpSenderCallable | None = None,
+    outlook_app_factory: OutlookAppFactory | None = None,
 ) -> SendUnrevealedResult:
-    """Decrypt still-PENDING rows from unrevealed .xlsx and draft direct-reveal .emls."""
+    """Decrypt still-PENDING rows from unrevealed .xlsx and draft/send direct-reveal mails."""
     imported_rows = read_unrevealed_excel(unrevealed_excel_path)
     repo = repository or build_manifest_repository(settings)
     manifest = await repo.fetch_manifest()
@@ -164,10 +206,26 @@ async def run_send_unrevealed(
         output_dir=output_dir,
         settings=settings,
     )
+    email_objects = [msg for _, msg in drafted]
 
+    should_send = (send_smtp or settings.smtp_send_enabled) and not draft_only
     sent_count = 0
-    if send_smtp and drafted:
-        sent_count = await send_messages_via_smtp([msg for _, msg in drafted], settings)
+    if should_send and email_objects:
+        sent_count = await send_messages_via_smtp(
+            email_objects,
+            settings,
+            force_enable=send_smtp,
+            sender_fn=smtp_sender_fn,
+        )
+
+    effective_outlook = _resolve_outlook_mode(outlook_mode, settings, draft_only=draft_only)
+    outlook_count = 0
+    if effective_outlook != OutlookMode.NONE and email_objects:
+        outlook_count = await dispatch_messages_via_outlook(
+            email_objects,
+            mode=effective_outlook,
+            app_factory=outlook_app_factory,
+        )
 
     if to_draft:
         await repo.mark_fallback_sent(
@@ -177,13 +235,16 @@ async def run_send_unrevealed(
 
     print(
         f"Processed unrevealed fallback for draw '{manifest.draw_id}': "
-        f"drafted={len(drafted)}, skipped_already_revealed={skipped_revealed}."
+        f"drafted={len(drafted)}, sent_smtp={sent_count}, "
+        f"outlook_{effective_outlook.value}={outlook_count}, "
+        f"skipped_already_revealed={skipped_revealed}."
     )
     return SendUnrevealedResult(
         draw_id=manifest.draw_id,
         drafted_count=len(drafted),
         skipped_already_revealed=skipped_revealed,
         sent_count=sent_count,
+        outlook_count=outlook_count,
     )
 
 
@@ -210,12 +271,28 @@ def _build_parser() -> argparse.ArgumentParser:
     init_cmd.add_argument(
         "--send-smtp",
         action="store_true",
-        help="Also send via SMTP (requires SMTP_SEND_ENABLED=true)",
+        help="Send participant invite emails via SMTP immediately",
+    )
+    init_outlook = init_cmd.add_mutually_exclusive_group()
+    init_outlook.add_argument(
+        "--outlook-drafts",
+        action="store_true",
+        help="Also populate ready-to-send items inside Desktop Outlook Drafts folder",
+    )
+    init_outlook.add_argument(
+        "--outlook-send",
+        action="store_true",
+        help="Automatically send all invite emails via signed-in Desktop Outlook (MFA friendly)",
+    )
+    init_cmd.add_argument(
+        "--draft-only",
+        action="store_true",
+        help="Write .eml files only without sending via SMTP or Desktop Outlook",
     )
 
     fallback_cmd = sub.add_parser(
         "send-unrevealed",
-        help="Draft direct reveal .emls ONLY for unrevealed participants from exported .xlsx",
+        help="Draft/send direct reveal emails ONLY for unrevealed participants from exported .xlsx",
     )
     fallback_cmd.add_argument(
         "--unrevealed-file",
@@ -232,7 +309,23 @@ def _build_parser() -> argparse.ArgumentParser:
     fallback_cmd.add_argument(
         "--send-smtp",
         action="store_true",
-        help="Also send via SMTP (requires SMTP_SEND_ENABLED=true)",
+        help="Send direct-reveal emails via SMTP immediately",
+    )
+    fb_outlook = fallback_cmd.add_mutually_exclusive_group()
+    fb_outlook.add_argument(
+        "--outlook-drafts",
+        action="store_true",
+        help="Also populate direct-reveal items inside Desktop Outlook Drafts folder",
+    )
+    fb_outlook.add_argument(
+        "--outlook-send",
+        action="store_true",
+        help="Automatically send direct-reveal emails via signed-in Desktop Outlook",
+    )
+    fallback_cmd.add_argument(
+        "--draft-only",
+        action="store_true",
+        help="Write .eml files only without sending via SMTP or Desktop Outlook",
     )
 
     mfa_cmd = sub.add_parser("setup-mfa", help="Generate a fresh TOTP MFA secret and URI")
@@ -272,6 +365,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     settings = get_settings()
+    cli_outlook_mode: OutlookMode | None = None
+    if getattr(args, "outlook_drafts", False):
+        cli_outlook_mode = OutlookMode.DRAFTS
+    elif getattr(args, "outlook_send", False):
+        cli_outlook_mode = OutlookMode.SEND
+
     if args.command == "init-draw":
         asyncio.run(
             run_init_draw(
@@ -281,6 +380,8 @@ def main(argv: list[str] | None = None) -> int:
                 sheet_name=args.sheet,
                 force_reinitialize=bool(args.force_reinitialize),
                 send_smtp=bool(args.send_smtp),
+                outlook_mode=cli_outlook_mode,
+                draft_only=bool(args.draft_only),
             )
         )
         return 0
@@ -292,6 +393,8 @@ def main(argv: list[str] | None = None) -> int:
                 output_dir=args.output_dir,
                 settings=settings,
                 send_smtp=bool(args.send_smtp),
+                outlook_mode=cli_outlook_mode,
+                draft_only=bool(args.draft_only),
             )
         )
         return 0
