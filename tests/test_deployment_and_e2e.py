@@ -1,0 +1,318 @@
+"""TDD tests for Render deployment packaging (.env.example, render.yaml) and full E2E lifecycle."""
+
+from __future__ import annotations
+
+import re
+from email import policy
+from email.parser import BytesParser
+from pathlib import Path
+
+import httpx
+import openpyxl
+import pyotp
+import pytest
+import yaml
+from pydantic import SecretStr
+
+from app.constants import EXPECTED_INPUT_HEADERS, AppEnv, ParticipantStatus
+from app.main import create_app, get_asgi_app
+from app.repositories.gist_store import LocalFileManifestRepository
+from app.security.mfa import AdminAuthenticator
+from app.services.matcher import verify_pairing_invariants
+from app.settings import AppSettings, get_settings
+from cli import run_init_draw, run_send_unrevealed
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
+    """Verify render.yaml, .env.example, and requirements.txt exist and follow strict safety."""
+    render_yaml_path = PROJECT_ROOT / "render.yaml"
+    env_example_path = PROJECT_ROOT / ".env.example"
+    req_path = PROJECT_ROOT / "requirements.txt"
+
+    assert render_yaml_path.is_file()
+    assert env_example_path.is_file()
+    assert req_path.is_file()
+
+    # All lines in requirements.txt must be pinned with ==
+    req_lines = [
+        line.strip()
+        for line in req_path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert len(req_lines) >= 10
+    assert all("==" in line for line in req_lines)
+
+    # Validate render.yaml structure and secret sync: false flags
+    blueprint = yaml.safe_load(render_yaml_path.read_text(encoding="utf-8"))
+    services = blueprint["services"]
+    assert len(services) == 1
+    web = services[0]
+    assert web["type"] == "web"
+    assert web["healthCheckPath"] == "/health"
+    assert "uvicorn app.main:get_asgi_app --factory" in web["startCommand"]
+
+    env_vars = {item["key"]: item for item in web["envVars"]}
+    for secret_key in (
+        "GITHUB_TOKEN",
+        "GITHUB_GIST_ID_LIVE",
+        "MASTER_ENCRYPTION_KEY",
+        "ADMIN_SECRET_PATH",
+        "ADMIN_PIN_HASH",
+        "ADMIN_MFA_SECRET",
+        "ADMIN_SESSION_SECRET",
+    ):
+        assert secret_key in env_vars
+        assert env_vars[secret_key].get("sync") is False
+
+    # Validate .env.example documents safe defaults without real secrets
+    env_example_text = env_example_path.read_text(encoding="utf-8")
+    for documented_var in (
+        "APP_ENV=test",
+        "SMTP_SEND_ENABLED=false",
+        "GITHUB_TOKEN=",
+        "GITHUB_GIST_ID_TEST=",
+        "GITHUB_GIST_ID_LIVE=",
+        "MASTER_ENCRYPTION_KEY=",
+        "ADMIN_SECRET_PATH=",
+        "ADMIN_PIN_HASH=",
+        "ADMIN_MFA_SECRET=",
+        "ADMIN_SESSION_SECRET=",
+    ):
+        assert documented_var in env_example_text
+
+
+async def test_uvicorn_factory_entrypoint_health_smoke(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify get_asgi_app() factory starts cleanly and serves /health 200 OK."""
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("LOCAL_GIST_PATH", str(tmp_path / "smoke_manifest.json"))
+    get_settings.cache_clear()
+    try:
+        asgi_app = get_asgi_app()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=asgi_app),
+            base_url="http://testserver",
+        ) as client:
+            resp = await client.get("/health")
+            assert resp.status_code == 200
+            assert resp.json() == {"status": "ok", "environment": "test"}
+    finally:
+        get_settings.cache_clear()
+
+
+async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
+    """Full lifecycle: Excel -> init-draw -> 10x reveals -> Admin MFA -> .xlsx -> fallback .emls."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.title = "Participants"
+    ws.append(list(EXPECTED_INPUT_HEADERS))
+    for i in range(1, 13):
+        ws.append(
+            [
+                f"Member {i:02d}",
+                f"Hobby {i}" if i % 2 == 0 else None,
+                f"{100 + i} Festive Road, Suite {i}",
+                float(9876500000 + i),
+                f"member{i:02d}@example.com",
+                f"Avoid item {i}" if i % 4 == 0 else "",
+            ]
+        )
+    # Add trailing empty formatted rows
+    for _ in range(10):
+        ws.append([None, None, None, None, None, None])
+    excel_file = tmp_path / "team_12.xlsx"
+    wb.save(excel_file)
+    wb.close()
+
+    local_gist = tmp_path / "gist_e2e.json"
+    mfa_secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+    admin_pin = "Organizer#Secret2026"
+    secret_path = "/vault_secret/admin/portal"
+
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        local_gist_path=local_gist,
+        master_encryption_key=SecretStr("m" * 48),
+        admin_secret_path=secret_path,
+        admin_pin=SecretStr(admin_pin),
+        admin_mfa_secret=SecretStr(mfa_secret),
+        admin_session_secret=SecretStr("s" * 48),
+        smtp_send_enabled=False,
+    )
+
+    invite_dir = tmp_path / "invites"
+    init_res = await run_init_draw(
+        excel_path=excel_file,
+        output_dir=invite_dir,
+        settings=settings,
+        pbkdf2_iterations=1_000,
+    )
+    assert init_res.participant_count == 12
+    assert init_res.drafted_count == 12
+    assert init_res.sent_count == 0
+
+    # Extract Base62 PINs from drafted .eml files
+    pins_by_email: dict[str, str] = {}
+    for eml_path in sorted(invite_dir.glob("*.eml")):
+        parsed = BytesParser(policy=policy.default).parsebytes(eml_path.read_bytes())
+        to_addr = str(parsed["To"]).strip()
+        plain = parsed.get_body(preferencelist=("plain",))
+        assert plain is not None
+        match = re.search(r"Your Private Base62 PIN:\s*([A-Za-z0-9]+)", plain.get_content())
+        assert match is not None
+        pins_by_email[to_addr] = match.group(1)
+
+    repo = LocalFileManifestRepository(file_path=local_gist)
+    manifest_init = await repo.fetch_manifest()
+    assert manifest_init is not None
+
+    fixed_ts = 1_765_500_000.0
+    auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
+    app = create_app(
+        settings=settings,
+        repository=repo,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+
+    revealed_recipients: dict[str, str] = {}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        # 7 participants reveal online; first participant reveals 10 times in a row!
+        for idx, entry in enumerate(manifest_init.entries[:7]):
+            pin = pins_by_email[entry.giver_email]
+            visits = 10 if idx == 0 else 1
+            seen_names: set[str] = set()
+            for _ in range(visits):
+                resp = await client.post(
+                    "/reveal",
+                    data={"giver_id": entry.giver_id, "pin": pin},
+                )
+                assert resp.status_code == 200
+                m_name = re.search(r'id="recipientName">([^<]+)</div>', resp.text)
+                assert m_name is not None
+                seen_names.add(m_name.group(1))
+            assert len(seen_names) == 1
+            revealed_recipients[entry.giver_name] = next(iter(seen_names))
+
+        # Admin logs in with PIN + TOTP MFA and downloads unrevealed .xlsx
+        totp_code = pyotp.TOTP(mfa_secret).at(int(fixed_ts))
+        login_resp = await client.post(
+            secret_path,
+            data={"admin_pin": admin_pin, "totp_code": totp_code},
+            follow_redirects=True,
+        )
+        assert login_resp.status_code == 200
+        assert "Single Hamiltonian Cycle (12 / 12 nodes)" in login_resp.text
+
+        dl_resp = await client.get(f"{secret_path}/download-unrevealed.xlsx")
+        assert dl_resp.status_code == 200
+        unrevealed_xlsx = tmp_path / "unrevealed_5.xlsx"
+        unrevealed_xlsx.write_bytes(dl_resp.content)
+
+    # Organizer runs send-unrevealed locally on the downloaded .xlsx (drafting .emls only)
+    fallback_dir = tmp_path / "fallbacks"
+    fb_res = await run_send_unrevealed(
+        unrevealed_excel_path=unrevealed_xlsx,
+        output_dir=fallback_dir,
+        settings=settings,
+        send_smtp=False,
+        pbkdf2_iterations=1_000,
+    )
+    assert fb_res.drafted_count == 5
+    assert fb_res.sent_count == 0
+
+    for eml_path in sorted(fallback_dir.glob("*.eml")):
+        parsed = BytesParser(policy=policy.default).parsebytes(eml_path.read_bytes())
+        plain = parsed.get_body(preferencelist=("plain",))
+        assert plain is not None
+        text = plain.get_content()
+        giver_match = re.search(r"Hi (Member \d+),", text)
+        recip_match = re.search(r"You are Secret Santa for: (Member \d+)", text)
+        assert giver_match is not None and recip_match is not None
+        revealed_recipients[giver_match.group(1)] = recip_match.group(1)
+
+    # Combine all 12 reveals (7 online + 5 fallback .emls) and verify single 12-cycle!
+    assert len(revealed_recipients) == 12
+    bijection, no_self, no_mutual, single_cycle, cycle_len = verify_pairing_invariants(
+        list(revealed_recipients.items())
+    )
+    assert bijection is True
+    assert no_self is True
+    assert no_mutual is True
+    assert single_cycle is True
+    assert cycle_len == 12
+
+    final_manifest = await repo.fetch_manifest()
+    assert final_manifest is not None
+    assert final_manifest.verify_integrity() is True
+    assert final_manifest.entries[0].reveal_count == 10
+    assert sum(1 for e in final_manifest.entries if e.status == ParticipantStatus.REVEALED) == 7
+    assert (
+        sum(1 for e in final_manifest.entries if e.status == ParticipantStatus.FALLBACK_SENT) == 5
+    )
+
+
+def test_single_source_of_truth_constants_guard() -> None:
+    """Guard test: domain constants must only be defined in app/constants.py, never duplicated."""
+    app_dir = PROJECT_ROOT / "app"
+    constants_file = app_dir / "constants.py"
+    guarded_literals = (
+        "#a31d24",
+        "#faf3e3",
+        "210_000",
+        "210000",
+        "/reveal_yourself/admin/superuser",
+        "Please Avoid (Optional)",
+    )
+    for py_file in app_dir.rglob("*.py"):
+        if py_file == constants_file:
+            continue
+        source = py_file.read_text(encoding="utf-8")
+        for literal in guarded_literals:
+            assert literal not in source, f"Magic literal '{literal}' found in {py_file}"
+
+
+async def test_live_uvicorn_server_socket_health_smoke(tmp_path: Path) -> None:
+    """Boot a real uvicorn.Server on an ephemeral localhost socket and verify GET /health."""
+    import asyncio
+    import socket
+
+    import uvicorn
+
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        local_gist_path=tmp_path / "uvicorn_smoke.json",
+    )
+    app = create_app(settings=settings)
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+
+    config = uvicorn.Config(app=app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(config)
+    serve_task = asyncio.create_task(server.serve(sockets=[sock]))
+    try:
+        for _ in range(40):
+            if server.started:
+                break
+            await asyncio.sleep(0.05)
+        assert server.started is True
+
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(f"http://127.0.0.1:{port}/health")
+            assert resp.status_code == 200
+            assert resp.json() == {"status": "ok", "environment": "test"}
+    finally:
+        server.should_exit = True
+        await serve_task
+        sock.close()

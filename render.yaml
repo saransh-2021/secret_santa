@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: secret-santa-portal
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:get_asgi_app --factory --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    autoDeploy: false
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: APP_ENV
+        value: "live"
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: GITHUB_GIST_ID_LIVE
+        sync: false
+      - key: MASTER_ENCRYPTION_KEY
+        sync: false
+      - key: ADMIN_SECRET_PATH
+        sync: false
+      - key: ADMIN_PIN_HASH
+        sync: false
+      - key: ADMIN_MFA_SECRET
+        sync: false
+      - key: ADMIN_SESSION_SECRET
+        sync: false
