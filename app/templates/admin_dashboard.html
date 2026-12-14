@@ -3,7 +3,8 @@
 
 {% block extra_head %}
 <style>
-  .shell { max-width: 920px; }
+  .shell { max-width: 1120px; }
+  .festive-card { width: 100%; }
   .stats-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -147,10 +148,10 @@
       <div>
         <strong style="color:#92400e;">&#127881; Reveal Day Mode Active — Full Pairings Unlocked</strong>
         <div style="font-size:13px;color:#78350f;margin-top:2px;">
-          Who-gifted-whom pairings are visible below and downloadable as Excel (home addresses &amp; phones remain hidden).
+          Open the dedicated Reveal Day board to reveal matches one-by-one (or all at once), or download the Excel sheet.
         </div>
       </div>
-      <button type="button" id="togglePairingsBtn" class="btn-secondary">Hide Recipients on Screen</button>
+      <a href="{{ pairings_page_url }}" class="btn-secondary">Open Reveal Day Pairings &rarr;</a>
     </div>
     {% endif %}
 
@@ -175,9 +176,6 @@
             <th>ID</th>
             <th>Participant</th>
             <th>Email-id</th>
-            {% if settings.reveal_day_pairings_enabled %}
-            <th class="pairing-col">Gifted To (Recipient)</th>
-            {% endif %}
             <th>Status</th>
             <th>Reveals</th>
             <th>Last Activity (UTC)</th>
@@ -189,9 +187,6 @@
             <td><code>{{ entry.giver_id }}</code></td>
             <td><strong>{{ entry.giver_name }}</strong></td>
             <td>{{ entry.giver_email }}</td>
-            {% if settings.reveal_day_pairings_enabled %}
-            <td class="pairing-col"><strong style="color:var(--forest);">&#127873; {{ pairings_by_giver_id.get(entry.giver_id, "—") }}</strong></td>
-            {% endif %}
             <td>
               {% if entry.status.value == "REVEALED" %}
               <span class="pill pill-revealed">REVEALED</span>
@@ -215,22 +210,4 @@
     Recipient pairings remain encrypted end-to-end &bull; Feed the downloaded .xlsx into <code>cli.py send-unrevealed</code> locally
   </div>
 </div>
-
-{% if settings.reveal_day_pairings_enabled %}
-<script>
-  (function () {
-    var btn = document.getElementById("togglePairingsBtn");
-    if (!btn) return;
-    var hidden = false;
-    btn.addEventListener("click", function () {
-      hidden = !hidden;
-      var cells = document.querySelectorAll(".pairing-col");
-      for (var i = 0; i < cells.length; i++) {
-        cells[i].style.display = hidden ? "none" : "";
-      }
-      btn.textContent = hidden ? "Show Recipients on Screen" : "Hide Recipients on Screen";
-    });
-  })();
-</script>
-{% endif %}
 {% endblock %}

@@ -465,13 +465,15 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
         admin_authenticator=auth_off,
         pbkdf2_iterations=1_000,
     )
+    pairings_page_url = f"{TEST_SECRET_PATH}/pairings"
     pairings_dl_url = f"{TEST_SECRET_PATH}/download-pairings.xlsx"
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app_off),
         base_url="http://testserver",
     ) as client_off:
-        # Unauthenticated request returns 401
+        # Unauthenticated requests return 401
+        assert (await client_off.get(pairings_page_url)).status_code == 401
         assert (await client_off.get(pairings_dl_url)).status_code == 401
 
         totp_code = pyotp.TOTP(TEST_MFA_SECRET).at(int(fixed_ts))
@@ -481,10 +483,13 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
             follow_redirects=True,
         )
         assert dash_off.status_code == 200
+        assert "max-width: 1120px" in dash_off.text
         assert "Download Pairings (.xlsx)" not in dash_off.text
+        assert pairings_page_url not in dash_off.text
         assert "Gifted To (Recipient)" not in dash_off.text
 
-        # Authenticated request when feature flag is False returns 403 Forbidden
+        # Authenticated requests when feature flag is False return 403 Forbidden
+        assert (await client_off.get(pairings_page_url)).status_code == 403
         blocked_pairings = await client_off.get(pairings_dl_url)
         assert blocked_pairings.status_code == 403
 
@@ -503,6 +508,7 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
         transport=httpx.ASGITransport(app=app_on),
         base_url="http://testserver",
     ) as client_on:
+        assert (await client_on.get(pairings_page_url)).status_code == 401
         assert (await client_on.get(pairings_dl_url)).status_code == 401
 
         totp_on = pyotp.TOTP(TEST_MFA_SECRET).at(int(next_ts))
@@ -513,11 +519,26 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
         )
         assert dash_on.status_code == 200
         assert "Reveal Day Mode Active" in dash_on.text
-        assert "Gifted To (Recipient)" in dash_on.text
+        # Dashboard stays clean (no inline Gifted To column distorting row height)
+        # and provides a button redirecting to the dedicated pairings page
+        assert "Gifted To (Recipient)" not in dash_on.text
+        assert f'href="{pairings_page_url}"' in dash_on.text
         assert "Download Pairings (.xlsx)" in dash_on.text
-        # Still zero private home address or phone leaks on the game screen
-        assert "101 Secret Recipient Lane" not in dash_on.text
-        assert "9876543210" not in dash_on.text
+
+        # Visit the dedicated pairings page
+        pairings_page = await client_on.get(pairings_page_url)
+        assert pairings_page.status_code == 200
+        assert "max-width: 1120px" in pairings_page.text
+        assert "Gifted To (Recipient)" in pairings_page.text
+        assert "******" in pairings_page.text
+        assert 'id="revealAllPairingsBtn"' in pairings_page.text
+        assert "Reveal All" in pairings_page.text
+        # All 3 participants appear on the dedicated page, with zero home addresses or phones
+        assert "johndoe" in pairings_page.text
+        assert "janedoe" in pairings_page.text
+        assert "alexroe" in pairings_page.text
+        assert "101 Secret Recipient Lane" not in pairings_page.text
+        assert "9876543210" not in pairings_page.text
 
         dl_pairings = await client_on.get(pairings_dl_url)
         assert dl_pairings.status_code == 200

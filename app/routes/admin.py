@@ -15,6 +15,7 @@ from app.constants import (
     ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS,
     ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
     ADMIN_SUBROUTE_LOGOUT,
+    ADMIN_SUBROUTE_PAIRINGS_PAGE,
     PBKDF2_ITERATIONS,
     ParticipantStatus,
 )
@@ -52,6 +53,7 @@ def build_admin_router(
     router = APIRouter(prefix=settings.admin_secret_path)
     templates = create_jinja_templates()
     download_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED}"
+    pairings_page_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_PAIRINGS_PAGE}"
     pairings_download_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS}"
     logout_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_LOGOUT}"
     cached_pairings: dict[str, dict[str, str]] = {}
@@ -133,9 +135,6 @@ def build_admin_router(
             else 0
         )
         integrity_ok = manifest.verify_integrity() if manifest else False
-        pairings_by_giver_id: dict[str, str] = {}
-        if manifest is not None and settings.reveal_day_pairings_enabled:
-            pairings_by_giver_id = await _resolve_pairings(manifest)
 
         return templates.TemplateResponse(
             request=request,
@@ -149,8 +148,39 @@ def build_admin_router(
                 "pending_count": pending_count,
                 "fallback_count": fallback_count,
                 "integrity_ok": integrity_ok,
-                "pairings_by_giver_id": pairings_by_giver_id,
                 "download_url": download_url,
+                "pairings_page_url": pairings_page_url,
+                "pairings_download_url": pairings_download_url,
+                "logout_url": logout_url,
+            },
+        )
+
+    @router.get(ADMIN_SUBROUTE_PAIRINGS_PAGE, response_class=HTMLResponse)
+    async def admin_pairings_page(request: Request) -> Response:
+        if not _is_authenticated(request):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        if not settings.reveal_day_pairings_enabled:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Reveal day pairings feature flag is disabled"},
+            )
+
+        manifest = await _sync_and_get_live_manifest()
+        total_count = len(manifest.entries) if manifest else 0
+        pairings_by_giver_id: dict[str, str] = {}
+        if manifest is not None:
+            pairings_by_giver_id = await _resolve_pairings(manifest)
+
+        return templates.TemplateResponse(
+            request=request,
+            name="admin_pairings.html",
+            status_code=200,
+            context={
+                "settings": settings,
+                "manifest": manifest,
+                "total_count": total_count,
+                "pairings_by_giver_id": pairings_by_giver_id,
+                "dashboard_url": settings.admin_secret_path,
                 "pairings_download_url": pairings_download_url,
                 "logout_url": logout_url,
             },
