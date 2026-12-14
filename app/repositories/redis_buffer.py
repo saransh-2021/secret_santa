@@ -1,0 +1,374 @@
+"""Async Redis transaction buffer and batched write-behind poller for SQL/NoSQL/Gist stores."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import Sequence
+from typing import Any, Protocol
+
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
+
+from app.constants import (
+    GIST_BATCH_FLUSH_INTERVAL_SECONDS,
+    GIST_MAX_RETRIES,
+    GIST_RETRY_BASE_DELAY_SECONDS,
+    HTTP_CONNECT_TIMEOUT,
+    PBKDF2_ITERATIONS,
+    REDIS_KEY_PREFIX,
+    AppEnv,
+)
+from app.models.domain import DrawManifest, EncryptedEntry
+from app.repositories.gist_store import (
+    BaseManifestRepository,
+    ManifestImmutabilityError,
+    ManifestNotFoundError,
+    ManifestOverwriteError,
+    _apply_fallback_sent_mutation,
+    _apply_reset_status_mutation,
+    _apply_reveal_mutation,
+    validate_update_preserves_immutability,
+)
+from app.security.crypto import (
+    CryptoDecryptionError,
+    decrypt_manifest_envelope,
+    encrypt_manifest_envelope,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class AsyncRedisClientProtocol(Protocol):
+    """Typed protocol for an async Redis client."""
+
+    async def get(self, key: str, /) -> str | None:
+        """Read string value for key."""
+
+    async def set(self, key: str, value: str, /) -> object:
+        """Write string value for key."""
+
+    async def delete(self, *keys: str) -> object:
+        """Delete one or more keys."""
+
+    async def rpush(self, key: str, *values: str) -> object:
+        """Append one or more string values to list at key."""
+
+    async def lrange(self, key: str, start: int, end: int, /) -> list[str]:
+        """Return slice of list elements from start to end."""
+
+    async def ltrim(self, key: str, start: int, end: int, /) -> object:
+        """Trim list to specified range."""
+
+    async def aclose(self) -> None:
+        """Close async Redis connection pool."""
+
+
+class RedisBufferedRepository(BaseManifestRepository):
+    """Buffers SQL/NoSQL/Gist transactions in Redis and flushes batched updates via poller."""
+
+    def __init__(
+        self,
+        *,
+        primary: BaseManifestRepository,
+        redis_url: str,
+        environment: AppEnv,
+        master_encryption_key: str,
+        redis_client: AsyncRedisClientProtocol | None = None,
+        max_retries: int = GIST_MAX_RETRIES,
+        retry_base_delay: float = GIST_RETRY_BASE_DELAY_SECONDS,
+        flush_interval_seconds: float = GIST_BATCH_FLUSH_INTERVAL_SECONDS,
+        pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+    ) -> None:
+        super().__init__(
+            max_retries=max_retries,
+            retry_base_delay=retry_base_delay,
+            flush_interval_seconds=flush_interval_seconds,
+        )
+        cleaned_url = redis_url.strip()
+        if not cleaned_url:
+            msg = "REDIS_URL must not be empty when constructing RedisBufferedRepository."
+            raise ValueError(msg)
+        if not master_encryption_key:
+            msg = "MASTER_ENCRYPTION_KEY must not be empty for Redis envelope encryption."
+            raise ValueError(msg)
+
+        self._primary = primary
+        self._environment = environment
+        self._master_encryption_key = master_encryption_key
+        self._pbkdf2_iterations = pbkdf2_iterations
+        self._manifest_key = f"{REDIS_KEY_PREFIX}:{environment.value}:manifest"
+        self._tx_queue_key = f"{REDIS_KEY_PREFIX}:{environment.value}:tx_queue"
+
+        if redis_client is not None:
+            self._redis: AsyncRedisClientProtocol = redis_client
+        else:
+            client: Any = Redis.from_url(
+                cleaned_url,
+                decode_responses=True,
+                socket_connect_timeout=HTTP_CONNECT_TIMEOUT,
+                socket_timeout=HTTP_CONNECT_TIMEOUT,
+            )
+            self._redis = client
+
+    async def _encrypt_to_redis_unlocked(self, manifest: DrawManifest) -> None:
+        envelope = await asyncio.to_thread(
+            encrypt_manifest_envelope,
+            manifest,
+            self._master_encryption_key,
+            iterations=self._pbkdf2_iterations,
+        )
+        await self._redis.set(self._manifest_key, envelope)
+
+    async def _decrypt_from_redis_unlocked(self) -> DrawManifest | None:
+        raw_envelope = await self._redis.get(self._manifest_key)
+        if not raw_envelope:
+            return None
+        try:
+            manifest = await asyncio.to_thread(
+                decrypt_manifest_envelope,
+                str(raw_envelope),
+                self._master_encryption_key,
+                iterations=self._pbkdf2_iterations,
+            )
+        except CryptoDecryptionError as exc:
+            msg = "Redis-cached manifest envelope failed authenticated decryption."
+            raise ManifestImmutabilityError(msg) from exc
+        if not manifest.verify_integrity():
+            msg = "Redis-cached DrawManifest failed cryptographic integrity check."
+            raise ManifestImmutabilityError(msg)
+        return manifest
+
+    async def _read_raw_manifest(self) -> DrawManifest | None:
+        try:
+            cached = await self._decrypt_from_redis_unlocked()
+            if cached is not None:
+                return cached
+        except RedisError as exc:
+            logger.warning(
+                "Redis read failed (%s); falling back to primary store.", type(exc).__name__
+            )
+
+        primary_manifest = await self._primary._read_raw_manifest()
+        if primary_manifest is not None:
+            try:
+                await self._encrypt_to_redis_unlocked(primary_manifest)
+            except RedisError:
+                logger.warning("Unable to populate Redis cache from primary store.")
+        return primary_manifest
+
+    async def _write_raw_manifest(self, manifest: DrawManifest) -> None:
+        await self._primary._write_raw_manifest(manifest)
+        try:
+            await self._encrypt_to_redis_unlocked(manifest)
+        except RedisError:
+            logger.warning("Unable to update Redis manifest cache after primary write.")
+
+    def _apply_tx_dict(self, current: DrawManifest, tx: dict[str, Any]) -> DrawManifest:
+        op = str(tx.get("op", ""))
+        if op == "reveal":
+            updated, _ = _apply_reveal_mutation(
+                current,
+                str(tx["giver_id"]),
+                str(tx["timestamp"]),
+            )
+            return updated
+        if op == "fallback_sent":
+            raw_ids = tx.get("giver_ids")
+            giver_ids = [str(x) for x in raw_ids] if isinstance(raw_ids, list) else []
+            return _apply_fallback_sent_mutation(
+                current,
+                giver_ids,
+                str(tx["timestamp"]),
+            )
+        if op == "reset_status":
+            raw_ids = tx.get("giver_ids")
+            giver_ids_opt = [str(x) for x in raw_ids] if isinstance(raw_ids, list) else None
+            only_fb = bool(tx.get("only_fallback_sent", False))
+            return _apply_reset_status_mutation(
+                current,
+                giver_ids=giver_ids_opt,
+                only_fallback_sent=only_fb,
+            )
+        return current
+
+    async def _enqueue_tx_and_cache_unlocked(
+        self,
+        updated: DrawManifest,
+        tx_payload: dict[str, Any],
+    ) -> None:
+        self._cached_manifest = updated
+        self._cache_loaded = True
+        self._dirty = True
+        serialized_tx = json.dumps(tx_payload, separators=(",", ":"), sort_keys=True)
+        try:
+            await self._encrypt_to_redis_unlocked(updated)
+            await self._redis.rpush(self._tx_queue_key, serialized_tx)
+        except RedisError as exc:
+            logger.warning(
+                "Redis buffer write failed (%s); retaining in-memory dirty state.",
+                type(exc).__name__,
+            )
+
+    async def initialize_manifest(
+        self,
+        manifest: DrawManifest,
+        *,
+        force_reinitialize: bool = False,
+    ) -> DrawManifest:
+        """Persist new DrawManifest to primary store and reset Redis buffer."""
+        if not manifest.verify_integrity():
+            msg = "Cannot initialize DrawManifest: proof report or manifest hash invalid."
+            raise ManifestImmutabilityError(msg)
+
+        async with self._lock:
+            existing = await self._read_raw_manifest()
+            if existing is not None and not force_reinitialize:
+                msg = (
+                    f"Active DrawManifest '{existing.draw_id}' already exists. "
+                    "Pass force_reinitialize=True to replace it intentionally."
+                )
+                raise ManifestOverwriteError(msg)
+            await self._write_with_retries_unlocked(manifest)
+            try:
+                await self._redis.delete(self._tx_queue_key)
+            except RedisError:
+                logger.warning("Unable to clear Redis tx_queue during initialize_manifest.")
+            self._cached_manifest = manifest.model_copy(deep=True)
+            self._cache_loaded = True
+            self._dirty = False
+            return manifest.model_copy(deep=True)
+
+    async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
+        """Buffer reveal transaction in Redis (<1 ms) without blocking on SQL/NoSQL write."""
+        async with self._lock:
+            if not self._cache_loaded:
+                await self._load_into_cache_unlocked()
+            if self._cached_manifest is None:
+                msg = "No active DrawManifest found in repository."
+                raise ManifestNotFoundError(msg)
+
+            updated, matched_entry = _apply_reveal_mutation(
+                self._cached_manifest,
+                giver_id,
+                revealed_at_iso,
+            )
+            validate_update_preserves_immutability(self._cached_manifest, updated)
+            await self._enqueue_tx_and_cache_unlocked(
+                updated,
+                {"op": "reveal", "giver_id": giver_id, "timestamp": revealed_at_iso},
+            )
+            return matched_entry
+
+    async def mark_fallback_sent(
+        self,
+        giver_ids: Sequence[str],
+        sent_at_iso: str,
+    ) -> DrawManifest:
+        """Buffer fallback_sent transaction in Redis and flush to primary database."""
+        async with self._lock:
+            if not self._cache_loaded:
+                await self._load_into_cache_unlocked()
+            if self._cached_manifest is None:
+                msg = "No active DrawManifest found in repository."
+                raise ManifestNotFoundError(msg)
+
+            updated = _apply_fallback_sent_mutation(
+                self._cached_manifest,
+                giver_ids,
+                sent_at_iso,
+            )
+            validate_update_preserves_immutability(self._cached_manifest, updated)
+            await self._enqueue_tx_and_cache_unlocked(
+                updated,
+                {
+                    "op": "fallback_sent",
+                    "giver_ids": list(giver_ids),
+                    "timestamp": sent_at_iso,
+                },
+            )
+            await self._flush_unlocked()
+            return updated.model_copy(deep=True)
+
+    async def reset_status(
+        self,
+        *,
+        giver_ids: Sequence[str] | None = None,
+        only_fallback_sent: bool = False,
+    ) -> DrawManifest:
+        """Buffer status reset transaction in Redis and flush to primary database."""
+        async with self._lock:
+            if not self._cache_loaded:
+                await self._load_into_cache_unlocked()
+            if self._cached_manifest is None:
+                msg = "No active DrawManifest found in repository."
+                raise ManifestNotFoundError(msg)
+
+            updated = _apply_reset_status_mutation(
+                self._cached_manifest,
+                giver_ids=giver_ids,
+                only_fallback_sent=only_fallback_sent,
+            )
+            validate_update_preserves_immutability(self._cached_manifest, updated)
+            await self._enqueue_tx_and_cache_unlocked(
+                updated,
+                {
+                    "op": "reset_status",
+                    "giver_ids": list(giver_ids) if giver_ids is not None else None,
+                    "only_fallback_sent": only_fallback_sent,
+                },
+            )
+            await self._flush_unlocked()
+            return updated.model_copy(deep=True)
+
+    async def _flush_unlocked(self) -> bool:
+        queued_raw: list[str] = []
+        try:
+            queued_raw = await self._redis.lrange(self._tx_queue_key, 0, -1)
+        except RedisError:
+            logger.warning("Unable to read Redis tx_queue during flush.")
+
+        if not self._dirty and not queued_raw:
+            return False
+
+        if self._cached_manifest is None:
+            await self._load_into_cache_unlocked()
+        if self._cached_manifest is None:
+            return False
+
+        merged = self._cached_manifest.model_copy(deep=True)
+        if queued_raw and not self._dirty:
+            for item in queued_raw:
+                try:
+                    tx = json.loads(item)
+                    if isinstance(tx, dict):
+                        merged = self._apply_tx_dict(merged, tx)
+                except (ValueError, KeyError):
+                    continue
+
+        validate_update_preserves_immutability(self._cached_manifest, merged)
+        await self._write_with_retries_unlocked(merged)
+        self._cached_manifest = merged
+        self._dirty = False
+
+        if queued_raw:
+            try:
+                await self._redis.ltrim(self._tx_queue_key, len(queued_raw), -1)
+            except RedisError:
+                logger.warning("Unable to trim flushed items from Redis tx_queue.")
+
+        return True
+
+    async def close(self) -> None:
+        """Close Redis client and underlying primary repository."""
+        try:
+            await self._redis.aclose()
+        except RedisError:
+            logger.warning("Error while closing Redis client.")
+        await self._primary.close()
+
+    async def stop_background_sync(self) -> None:
+        """Stop background poller, flush pending Redis transactions, and close connections."""
+        await super().stop_background_sync()
+        await self.close()
