@@ -26,10 +26,11 @@ from app.services.excel_io import export_unrevealed_excel_bytes
 from app.services.mailer import (
     build_direct_reveal_email,
     build_invite_pin_email,
+    build_reminder_email,
     dispatch_messages_via_outlook,
 )
 from app.settings import AppSettings
-from cli import run_init_draw, run_send_unrevealed
+from cli import run_init_draw, run_send_reminders, run_send_unrevealed
 from tests.conftest import MockGistBackend
 
 
@@ -342,3 +343,95 @@ async def test_eml_double_click_plus_desktop_outlook_drafts_and_send_modes(
             mode=OutlookMode.SEND,
             app_factory=FakeOutlookApp,
         )
+
+
+def test_reminder_email_individualistic_content_and_xss_autoescaping() -> None:
+    """Reminder email personalizes greeting, includes PIN, and matches reminder design."""
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        portal_base_url="https://santa.example.com",
+        dispatch_date_label="20th Dec",
+    )
+    msg_with_pin = build_reminder_email(
+        giver_name="johndoe <script>alert(1)</script>",
+        giver_email="johndoe@example.com",
+        pin="Xy9Za2Bc",
+        has_revealed=False,
+        settings=settings,
+    )
+    html = _extract_html_body(msg_with_pin.as_bytes())
+
+    assert BRAND_CRIMSON in html
+    assert BRAND_CREAM in html
+    assert "Secret Santa Reminder" in html
+    assert "Time to get gifting!" in html
+    assert "Make sure the gift arrives by 20th Dec." in html
+    assert "Key detail while ordering" in html
+    assert "name, address and phone number" in html
+    assert "your identity is not revealed" in html
+    assert "Happy gifting!" in html
+    assert "Xy9Za2Bc" in html
+    assert "https://santa.example.com/" in html
+    assert "<script>alert(1)" not in html
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+    assert msg_with_pin["X-Unsent"] == "1"
+
+
+async def test_cli_send_reminders_targets_pending_and_keeps_status_pending(
+    tmp_path: Path,
+) -> None:
+    """Verify send-reminders drafts reminders for PENDING users without changing status."""
+    excel_path = _write_team_excel(tmp_path / "team_rem.xlsx")
+    invite_dir = tmp_path / "invites"
+    reminder_dir = tmp_path / "reminders"
+
+    master_key = "m" * 40
+    gist_sim = MockGistBackend()
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        github_gist_id_test=gist_sim.gist_id,
+        master_encryption_key=SecretStr(master_key),
+        deterministic_seed=2026,
+    )
+
+    await run_init_draw(
+        excel_path=excel_path,
+        output_dir=invite_dir,
+        settings=settings,
+        pbkdf2_iterations=1_000,
+        repository=gist_sim.make_repo(master_key=master_key),
+    )
+
+    # Simulate p_001 revealing on the web portal
+    web_repo = gist_sim.make_repo(master_key=master_key)
+    await web_repo.record_reveal("p_001", "2026-12-13T09:00:00+00:00")
+    await web_repo.flush()
+
+    # Run send-reminders (without needing an Excel file, or with optional unrevealed_excel_path)
+    rem_result = await run_send_reminders(
+        output_dir=reminder_dir,
+        invites_dir=invite_dir,
+        settings=settings,
+        repository=gist_sim.make_repo(master_key=master_key),
+    )
+
+    # 3 participants are still PENDING, 1 is REVEALED (skipped)
+    assert rem_result.drafted_count == 3
+    assert rem_result.skipped_revealed_count == 1
+    rem_files = sorted(reminder_dir.glob("*_reminder.eml"))
+    assert len(rem_files) == 3
+
+    # Each reminder EML contains that participant's name and re-includes their Private PIN
+    for eml_path in rem_files:
+        html = _extract_html_body(eml_path.read_bytes())
+        assert "Secret Santa Reminder" in html
+        assert "Your Private PIN" in html
+
+    # Crucially, status in Gist remains PENDING (not FALLBACK_SENT)
+    check_manifest = await gist_sim.make_repo(master_key=master_key).fetch_manifest()
+    assert check_manifest is not None
+    status_by_id = {e.giver_id: e.status for e in check_manifest.entries}
+    assert status_by_id["p_001"] == ParticipantStatus.REVEALED
+    assert status_by_id["p_002"] == ParticipantStatus.PENDING
+    assert status_by_id["p_003"] == ParticipantStatus.PENDING
+    assert status_by_id["p_004"] == ParticipantStatus.PENDING

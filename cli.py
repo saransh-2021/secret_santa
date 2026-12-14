@@ -28,6 +28,8 @@ from app.services.mailer import (
     dispatch_messages_via_outlook,
     draft_direct_reveal_eml_files,
     draft_invite_eml_files,
+    draft_reminder_eml_files,
+    load_pins_from_invite_dir,
 )
 from app.services.matcher import ZeroKnowledgeProofError, generate_verified_draw
 from app.settings import AppSettings, get_settings
@@ -41,6 +43,16 @@ class InitDrawResult:
     manifest_hash: str
     participant_count: int
     drafted_count: int
+    outlook_count: int = 0
+
+
+@dataclass(frozen=True)
+class SendRemindersResult:
+    """Non-sensitive summary of an individualistic send-reminders execution."""
+
+    draw_id: str
+    drafted_count: int
+    skipped_revealed_count: int
     outlook_count: int = 0
 
 
@@ -217,6 +229,85 @@ async def run_send_unrevealed(
     )
 
 
+async def run_send_reminders(
+    *,
+    output_dir: Path,
+    settings: AppSettings,
+    unrevealed_excel_path: Path | None = None,
+    invites_dir: Path | None = Path("drafts/invites"),
+    include_revealed: bool = False,
+    arrival_date_label: str | None = None,
+    outlook_mode: OutlookMode | None = None,
+    draft_only: bool = False,
+    repository: BaseManifestRepository | None = None,
+    outlook_app_factory: OutlookAppFactory | None = None,
+) -> SendRemindersResult:
+    """Draft/send individualistic reminder emails without decrypting matches or altering status."""
+    repo = repository or build_manifest_repository(settings)
+    manifest = await repo.fetch_manifest()
+    if manifest is None:
+        msg = "No active DrawManifest found in repository."
+        raise RuntimeError(msg)
+
+    active_settings = (
+        settings.model_copy(update={"dispatch_date_label": arrival_date_label.strip()})
+        if arrival_date_label and arrival_date_label.strip()
+        else settings
+    )
+
+    candidate_ids: set[str] | None = None
+    if unrevealed_excel_path is not None:
+        imported_rows = read_unrevealed_excel(unrevealed_excel_path)
+        for row in imported_rows:
+            if row.draw_id != manifest.draw_id:
+                msg = (
+                    f"Unrevealed file draw_id '{row.draw_id}' does not match active "
+                    f"DrawManifest '{manifest.draw_id}'."
+                )
+                raise RuntimeError(msg)
+        candidate_ids = {row.giver_id for row in imported_rows}
+
+    to_remind: list[EncryptedEntry] = []
+    skipped_revealed = 0
+    for entry in manifest.entries:
+        if candidate_ids is not None and entry.giver_id not in candidate_ids:
+            continue
+        if not include_revealed and entry.status == ParticipantStatus.REVEALED:
+            skipped_revealed += 1
+            continue
+        to_remind.append(entry)
+
+    pins_by_id = load_pins_from_invite_dir(invites_dir)
+    drafted = await draft_reminder_eml_files(
+        entries=to_remind,
+        pins_by_giver_id=pins_by_id,
+        output_dir=output_dir,
+        settings=active_settings,
+    )
+    email_objects = [msg for _, msg in drafted]
+
+    effective_outlook = _resolve_outlook_mode(outlook_mode, active_settings, draft_only=draft_only)
+    outlook_count = 0
+    if effective_outlook != OutlookMode.NONE and email_objects:
+        outlook_count = await dispatch_messages_via_outlook(
+            email_objects,
+            mode=effective_outlook,
+            app_factory=outlook_app_factory,
+        )
+
+    print(
+        f"Processed individualistic reminders for draw '{manifest.draw_id}': "
+        f"drafted={len(drafted)}, outlook_{effective_outlook.value}={outlook_count}, "
+        f"skipped_already_revealed={skipped_revealed}."
+    )
+    return SendRemindersResult(
+        draw_id=manifest.draw_id,
+        drafted_count=len(drafted),
+        skipped_revealed_count=skipped_revealed,
+        outlook_count=outlook_count,
+    )
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Zero-Knowledge Secret Santa Organizer CLI (local .eml drafting by default)."
@@ -249,6 +340,56 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Automatically send all invite emails via signed-in Desktop Outlook (MFA friendly)",
     )
     init_cmd.add_argument(
+        "--draft-only",
+        action="store_true",
+        help="Write .eml files only without invoking Desktop Outlook",
+    )
+
+    reminder_cmd = sub.add_parser(
+        "send-reminders",
+        help="Draft/send individualistic reminder emails (re-includes PIN & keeps PENDING status)",
+    )
+    reminder_cmd.add_argument(
+        "--unrevealed-file",
+        type=Path,
+        default=None,
+        help="Optional downloaded unrevealed .xlsx file (if omitted, queries Gist directly)",
+    )
+    reminder_cmd.add_argument(
+        "--invites-dir",
+        type=Path,
+        default=Path("drafts/invites"),
+        help="Directory containing initial invite .emls to re-attach each user's Private PIN",
+    )
+    reminder_cmd.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("drafts/reminders"),
+        help="Directory for generated reminder .eml drafts",
+    )
+    reminder_cmd.add_argument(
+        "--arrival-date",
+        type=str,
+        default=None,
+        help="Optional arrival deadline label override (e.g. '20th Dec')",
+    )
+    reminder_cmd.add_argument(
+        "--include-revealed",
+        action="store_true",
+        help="Also send a personalized ordering reminder to participants who already revealed",
+    )
+    rem_outlook = reminder_cmd.add_mutually_exclusive_group()
+    rem_outlook.add_argument(
+        "--outlook-drafts",
+        action="store_true",
+        help="Also populate reminder items inside Desktop Outlook Drafts folder",
+    )
+    rem_outlook.add_argument(
+        "--outlook-send",
+        action="store_true",
+        help="Automatically send reminder emails via signed-in Desktop Outlook",
+    )
+    reminder_cmd.add_argument(
         "--draft-only",
         action="store_true",
         help="Write .eml files only without invoking Desktop Outlook",
@@ -338,6 +479,21 @@ def main(argv: list[str] | None = None) -> int:
                 settings=settings,
                 sheet_name=args.sheet,
                 force_reinitialize=bool(args.force_reinitialize),
+                outlook_mode=cli_outlook_mode,
+                draft_only=bool(args.draft_only),
+            )
+        )
+        return 0
+
+    if args.command == "send-reminders":
+        asyncio.run(
+            run_send_reminders(
+                output_dir=args.output_dir,
+                settings=settings,
+                unrevealed_excel_path=args.unrevealed_file,
+                invites_dir=args.invites_dir,
+                include_revealed=bool(args.include_revealed),
+                arrival_date_label=args.arrival_date,
                 outlook_mode=cli_outlook_mode,
                 draft_only=bool(args.draft_only),
             )

@@ -21,6 +21,7 @@ from app.constants import (
     BRAND_FOREST,
     OUTLOOK_OL_MAIL_ITEM,
     OutlookMode,
+    ParticipantStatus,
 )
 from app.models.domain import EncryptedEntry, RecipientPayload
 from app.settings import AppSettings
@@ -141,6 +142,95 @@ def build_direct_reveal_email(
     return msg
 
 
+def build_reminder_email(
+    *,
+    giver_name: str,
+    giver_email: str,
+    pin: str | None,
+    has_revealed: bool,
+    settings: AppSettings,
+) -> EmailMessage:
+    """Build an individualistic Secret Santa reminder EmailMessage."""
+    template = _EMAIL_JINJA_ENV.get_template("emails/reminder.html")
+    portal_url = settings.portal_base_url.rstrip("/") + "/"
+    html_body = template.render(
+        event_title=settings.event_title,
+        giver_name=giver_name,
+        pin=pin,
+        has_revealed=has_revealed,
+        portal_url=portal_url,
+        dispatch_date_label=settings.dispatch_date_label,
+        brand_crimson=BRAND_CRIMSON,
+        brand_cream=BRAND_CREAM,
+        brand_forest=BRAND_FOREST,
+        is_test=settings.is_test,
+    )
+
+    lines = [f"Hi {giver_name},", ""]
+    if has_revealed:
+        lines.extend(
+            [
+                "Thank you for unwrapping your Secret Santa match!",
+                f"Portal Link: {portal_url}",
+                "",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "We noticed you haven't unwrapped your Secret Santa match on the portal yet!",
+                "Please check your match now and start sending your gift.",
+            ]
+        )
+        if pin:
+            lines.append(f"Your Private PIN: {pin}")
+        lines.extend([f"Unwrap your match at: {portal_url}", ""])
+
+    lines.extend(
+        [
+            f"Make sure the gift arrives by {settings.dispatch_date_label}.",
+            "",
+            "Key detail while ordering:",
+            "- Enter the receiver's name, address and phone number as the delivery details.",
+            "- Make sure your identity is not revealed and that you are their Santa. "
+            "Don't add your name, number or any message that gives you away.",
+            "",
+            "If anything doesn't work or you have questions, message me.",
+            "Happy gifting!",
+        ]
+    )
+
+    subject_prefix = "[TEST] " if settings.is_test else ""
+    msg = EmailMessage()
+    msg["Subject"] = f"{subject_prefix}{settings.event_title} — Secret Santa Reminder"
+    msg["To"] = _resolve_target_recipient(giver_email, settings)
+    msg["X-Unsent"] = "1"
+    msg.set_content("\n".join(lines))
+    msg.add_alternative(html_body, subtype="html")
+    return msg
+
+
+def load_pins_from_invite_dir(invites_dir: Path | None) -> dict[str, str]:
+    """Load previously generated Base62 PINs by giver_id from local invite .eml files."""
+    if invites_dir is None or not invites_dir.exists():
+        return {}
+    pins_by_id: dict[str, str] = {}
+    for eml_path in sorted(invites_dir.glob("*_invite.eml")):
+        match = re.search(r"_(p_\d{3})_invite\.eml$", eml_path.name)
+        if not match:
+            continue
+        giver_id = match.group(1)
+        parsed = BytesParser(policy=policy.default).parsebytes(eml_path.read_bytes())
+        plain_part = parsed.get_body(preferencelist=("plain",))
+        if plain_part is None:
+            continue
+        content = str(plain_part.get_content())
+        pin_match = re.search(r"Your Private PIN:\s*([A-Za-z0-9]+)", content)
+        if pin_match:
+            pins_by_id[giver_id] = pin_match.group(1).strip()
+    return pins_by_id
+
+
 def _write_eml_sync(file_path: Path, payload: bytes) -> None:
     file_path.parent.mkdir(parents=True, exist_ok=True)
     file_path.write_bytes(payload)
@@ -187,6 +277,30 @@ async def draft_direct_reveal_eml_files(
         )
         slug = _safe_filename_slug(entry.giver_id)
         eml_path = output_dir / f"{idx:03d}_{slug}_direct_reveal.eml"
+        await asyncio.to_thread(_write_eml_sync, eml_path, msg.as_bytes())
+        written.append((eml_path, msg))
+    return written
+
+
+async def draft_reminder_eml_files(
+    *,
+    entries: Sequence[EncryptedEntry],
+    pins_by_giver_id: dict[str, str],
+    output_dir: Path,
+    settings: AppSettings,
+) -> list[tuple[Path, EmailMessage]]:
+    """Write individualistic reminder .eml draft files without altering reveal status."""
+    written: list[tuple[Path, EmailMessage]] = []
+    for idx, entry in enumerate(entries, start=1):
+        msg = build_reminder_email(
+            giver_name=entry.giver_name,
+            giver_email=entry.giver_email,
+            pin=pins_by_giver_id.get(entry.giver_id),
+            has_revealed=entry.status == ParticipantStatus.REVEALED,
+            settings=settings,
+        )
+        slug = _safe_filename_slug(entry.giver_id)
+        eml_path = output_dir / f"{idx:03d}_{slug}_reminder.eml"
         await asyncio.to_thread(_write_eml_sync, eml_path, msg.as_bytes())
         written.append((eml_path, msg))
     return written
