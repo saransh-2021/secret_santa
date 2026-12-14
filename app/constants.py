@@ -162,8 +162,13 @@ ROUTE_PING = "/ping"
 PING_RESPONSE_TEXT = "pong"
 DEFAULT_ADMIN_SECRET_PATH = "/reveal_yourself/admin/superuser"  # noqa: S105
 ADMIN_SUBROUTE_LOGOUT = "/logout"
+ADMIN_SUBROUTE_PAIRINGS_PAGE = "/pairings"
 ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED = "/download-unrevealed.xlsx"
 ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS = "/download-pairings.xlsx"
+ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE = "/download-template.xlsx"
+ADMIN_SUBROUTE_INIT_DRAW = "/init-draw"
+ADMIN_SUBROUTE_EMAIL_ACTION = "/email-action"
+ADMIN_SUBROUTE_RESET_STATUS = "/reset-status"
 
 FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
     {

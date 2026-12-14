@@ -106,16 +106,24 @@ def _is_blank_value(value: object) -> bool:
     return value is None or str(value).strip() == ""
 
 
-def read_participants_excel(
-    file_path: Path,
+def read_participants_excel_bytes(
+    raw_bytes: bytes,
     *,
     sheet_name: str | None = None,
 ) -> list[ParticipantInput]:
-    """Read and validate participant records from a single combined Excel worksheet."""
-    _check_file_bounds(file_path)
+    """Read and validate participant records from raw .xlsx bytes."""
+    if not raw_bytes:
+        msg = "Uploaded Excel file is empty."
+        raise ExcelValidationError(msg)
+    if len(raw_bytes) > MAX_EXCEL_FILE_BYTES:
+        msg = (
+            f"Excel file size ({len(raw_bytes)} bytes) exceeds maximum allowed size "
+            f"({MAX_EXCEL_FILE_BYTES} bytes)."
+        )
+        raise ExcelValidationError(msg)
 
     try:
-        wb = openpyxl.load_workbook(file_path, read_only=True, data_only=False)
+        wb = openpyxl.load_workbook(BytesIO(raw_bytes), read_only=True, data_only=False)
     except Exception as exc:
         msg = f"Unable to open Excel workbook: {type(exc).__name__}."
         raise ExcelValidationError(msg) from exc
@@ -125,6 +133,23 @@ def read_participants_excel(
     finally:
         wb.close()
 
+    return _parse_participant_rows(rows)
+
+
+def read_participants_excel(
+    file_path: Path,
+    *,
+    sheet_name: str | None = None,
+) -> list[ParticipantInput]:
+    """Read and validate participant records from a single combined Excel worksheet."""
+    _check_file_bounds(file_path)
+    return read_participants_excel_bytes(
+        file_path.read_bytes(),
+        sheet_name=sheet_name,
+    )
+
+
+def _parse_participant_rows(rows: list[tuple[object, ...]]) -> list[ParticipantInput]:
     if not rows:
         msg = "Excel worksheet is empty; expected header row."
         raise ExcelValidationError(msg)

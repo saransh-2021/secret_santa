@@ -5,38 +5,62 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from datetime import UTC, datetime
+from email.message import EmailMessage
 
-from fastapi import APIRouter, Form, Request, Response
+from fastapi import APIRouter, File, Form, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app.constants import (
     ADMIN_SESSION_COOKIE_NAME,
     ADMIN_SESSION_MAX_AGE_SECONDS,
     ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS,
+    ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE,
     ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
+    ADMIN_SUBROUTE_EMAIL_ACTION,
+    ADMIN_SUBROUTE_INIT_DRAW,
     ADMIN_SUBROUTE_LOGOUT,
+    ADMIN_SUBROUTE_PAIRINGS_PAGE,
+    ADMIN_SUBROUTE_RESET_STATUS,
     PBKDF2_ITERATIONS,
     ParticipantStatus,
 )
 from app.models.domain import DrawManifest
-from app.repositories.gist_store import BaseManifestRepository, ManifestStorageError
+from app.repositories.gist_store import (
+    BaseManifestRepository,
+    ManifestOverwriteError,
+    ManifestStorageError,
+)
 from app.routes.templating import create_jinja_templates
 from app.security.crypto import (
     CryptoDecryptionError,
     build_entry_aad,
+    decrypt_participant_pin,
     decrypt_recipient_payload,
     verify_match_commitment_hash,
 )
 from app.security.mfa import AdminAuthenticator
 from app.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
 from app.services.excel_io import (
+    ExcelValidationError,
     export_pairings_excel_bytes,
     export_unrevealed_excel_bytes,
+    generate_sample_template_bytes,
+    read_participants_excel_bytes,
 )
+from app.services.mailer import (
+    build_direct_reveal_email,
+    build_eml_zip_bytes,
+    build_invite_pin_email,
+    build_reminder_email,
+    dispatch_messages_via_google_script,
+)
+from app.services.matcher import generate_verified_draw
 from app.settings import AppSettings
 
 logger = logging.getLogger(__name__)
 _XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_ZIP_MEDIA_TYPE = "application/zip"
 _SAFE_DRAW_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
@@ -52,7 +76,12 @@ def build_admin_router(
     router = APIRouter(prefix=settings.admin_secret_path)
     templates = create_jinja_templates()
     download_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED}"
+    pairings_page_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_PAIRINGS_PAGE}"
     pairings_download_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS}"
+    template_download_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE}"
+    init_draw_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_INIT_DRAW}"
+    email_action_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_EMAIL_ACTION}"
+    reset_status_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_RESET_STATUS}"
     logout_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_LOGOUT}"
     cached_pairings: dict[str, dict[str, str]] = {}
 
@@ -79,6 +108,21 @@ def build_admin_router(
             resolved[entry.giver_id] = payload.name
         return resolved
 
+    def _decrypt_pins_sync(manifest: DrawManifest) -> dict[str, str]:
+        master_key = settings.master_encryption_key.get_secret_value()
+        pins: dict[str, str] = {}
+        for entry in manifest.entries:
+            if entry.pin_encrypted_blob is None:
+                continue
+            pins[entry.giver_id] = decrypt_participant_pin(
+                entry.pin_encrypted_blob,
+                master_key,
+                draw_id=manifest.draw_id,
+                giver_id=entry.giver_id,
+                iterations=pbkdf2_iterations,
+            )
+        return pins
+
     async def _resolve_pairings(manifest: DrawManifest) -> dict[str, str]:
         existing = cached_pairings.get(manifest.manifest_hash)
         if existing is not None:
@@ -103,18 +147,13 @@ def build_admin_router(
             return manifest
         return await repository.refresh_if_clean()
 
-    @router.get("", response_class=HTMLResponse)
-    async def admin_entry(request: Request) -> Response:
-        if not _is_authenticated(request):
-            return templates.TemplateResponse(
-                request=request,
-                name="admin_login.html",
-                status_code=200,
-                context={
-                    "settings": settings,
-                    "error_message": None,
-                },
-            )
+    async def _render_dashboard(
+        request: Request,
+        *,
+        status_code: int = 200,
+        flash_message: str | None = None,
+        error_message: str | None = None,
+    ) -> Response:
         manifest = await _sync_and_get_live_manifest()
         total_count = len(manifest.entries) if manifest else 0
         revealed_count = (
@@ -133,14 +172,11 @@ def build_admin_router(
             else 0
         )
         integrity_ok = manifest.verify_integrity() if manifest else False
-        pairings_by_giver_id: dict[str, str] = {}
-        if manifest is not None and settings.reveal_day_pairings_enabled:
-            pairings_by_giver_id = await _resolve_pairings(manifest)
 
         return templates.TemplateResponse(
             request=request,
             name="admin_dashboard.html",
-            status_code=200,
+            status_code=status_code,
             context={
                 "settings": settings,
                 "manifest": manifest,
@@ -149,8 +185,59 @@ def build_admin_router(
                 "pending_count": pending_count,
                 "fallback_count": fallback_count,
                 "integrity_ok": integrity_ok,
-                "pairings_by_giver_id": pairings_by_giver_id,
                 "download_url": download_url,
+                "pairings_page_url": pairings_page_url,
+                "pairings_download_url": pairings_download_url,
+                "template_download_url": template_download_url,
+                "init_draw_url": init_draw_url,
+                "email_action_url": email_action_url,
+                "reset_status_url": reset_status_url,
+                "logout_url": logout_url,
+                "flash_message": flash_message,
+                "error_message": error_message,
+            },
+        )
+
+    @router.get("", response_class=HTMLResponse)
+    async def admin_entry(request: Request) -> Response:
+        if not _is_authenticated(request):
+            return templates.TemplateResponse(
+                request=request,
+                name="admin_login.html",
+                status_code=200,
+                context={
+                    "settings": settings,
+                    "error_message": None,
+                },
+            )
+        return await _render_dashboard(request)
+
+    @router.get(ADMIN_SUBROUTE_PAIRINGS_PAGE, response_class=HTMLResponse)
+    async def admin_pairings_page(request: Request) -> Response:
+        if not _is_authenticated(request):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        if not settings.reveal_day_pairings_enabled:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Reveal day pairings feature flag is disabled"},
+            )
+
+        manifest = await _sync_and_get_live_manifest()
+        total_count = len(manifest.entries) if manifest else 0
+        pairings_by_giver_id: dict[str, str] = {}
+        if manifest is not None:
+            pairings_by_giver_id = await _resolve_pairings(manifest)
+
+        return templates.TemplateResponse(
+            request=request,
+            name="admin_pairings.html",
+            status_code=200,
+            context={
+                "settings": settings,
+                "manifest": manifest,
+                "total_count": total_count,
+                "pairings_by_giver_id": pairings_by_giver_id,
+                "dashboard_url": settings.admin_secret_path,
                 "pairings_download_url": pairings_download_url,
                 "logout_url": logout_url,
             },
@@ -252,6 +339,238 @@ def build_admin_router(
                 "Content-Disposition": f'attachment; filename="{filename}"',
             },
         )
+
+    @router.get(ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE)
+    async def download_sample_template(request: Request) -> Response:
+        if not _is_authenticated(request):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        xlsx_bytes = await asyncio.to_thread(generate_sample_template_bytes)
+        return Response(
+            content=xlsx_bytes,
+            media_type=_XLSX_MEDIA_TYPE,
+            headers={
+                "Content-Disposition": 'attachment; filename="sample_participants.xlsx"',
+            },
+        )
+
+    @router.post(ADMIN_SUBROUTE_INIT_DRAW, response_class=HTMLResponse)
+    async def admin_init_draw(
+        request: Request,
+        excel_file: UploadFile | None = File(default=None),  # noqa: B008
+        sheet_name: str = Form(default=""),
+        force_reinitialize: str = Form(default=""),
+    ) -> Response:
+        if not _is_authenticated(request):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        if excel_file is None:
+            return await _render_dashboard(
+                request,
+                status_code=400,
+                error_message="Please select a valid .xlsx team file to upload.",
+            )
+
+        raw_bytes = await excel_file.read()
+        cleaned_sheet = sheet_name.strip() or None
+        force_flag = force_reinitialize.strip().lower() in {"1", "true", "on", "yes"}
+
+        try:
+            participants = await asyncio.to_thread(
+                read_participants_excel_bytes,
+                raw_bytes,
+                sheet_name=cleaned_sheet,
+            )
+            bundle = await asyncio.to_thread(
+                generate_verified_draw,
+                participants,
+                settings,
+                pbkdf2_iterations=pbkdf2_iterations,
+            )
+            await repository.initialize_manifest(
+                bundle.manifest,
+                force_reinitialize=force_flag,
+            )
+        except ManifestOverwriteError as exc:
+            return await _render_dashboard(
+                request,
+                status_code=409,
+                error_message=str(exc),
+            )
+        except (ExcelValidationError, ValueError, RuntimeError) as exc:
+            return await _render_dashboard(
+                request,
+                status_code=400,
+                error_message=str(exc),
+            )
+
+        return await _render_dashboard(
+            request,
+            flash_message=(
+                f"Initialized draw '{bundle.manifest.draw_id}' for {len(participants)} "
+                "participants (Zero-Knowledge Self-Test: VERIFIED)."
+            ),
+        )
+
+    @router.post(ADMIN_SUBROUTE_EMAIL_ACTION)
+    async def admin_email_action(
+        request: Request,
+        email_kind: str = Form(default="invites"),
+        delivery_mode: str = Form(default="zip"),
+        arrival_date: str = Form(default=""),
+        include_revealed: str = Form(default=""),
+    ) -> Response:
+        if not _is_authenticated(request):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+
+        manifest = await _sync_and_get_live_manifest()
+        if manifest is None:
+            return await _render_dashboard(
+                request,
+                status_code=404,
+                error_message="No active DrawManifest found.",
+            )
+
+        active_settings = (
+            settings.model_copy(update={"dispatch_date_label": arrival_date.strip()})
+            if arrival_date.strip()
+            else settings
+        )
+        include_rev_flag = include_revealed.strip().lower() in {"1", "true", "on", "yes"}
+
+        named_messages: list[tuple[str, EmailMessage]] = []
+        pending_fallback_ids: list[str] = []
+
+        if email_kind == "invites":
+            pins_by_id = await asyncio.to_thread(_decrypt_pins_sync, manifest)
+            for idx, entry in enumerate(manifest.entries, start=1):
+                pin = pins_by_id.get(entry.giver_id)
+                if not pin:
+                    return await _render_dashboard(
+                        request,
+                        status_code=400,
+                        error_message="Manifest does not contain encrypted PIN vault blobs.",
+                    )
+                msg = build_invite_pin_email(
+                    giver_name=entry.giver_name,
+                    giver_email=entry.giver_email,
+                    pin=pin,
+                    settings=active_settings,
+                )
+                named_messages.append((f"{idx:03d}_{entry.giver_id}_invite.eml", msg))
+            zip_filename = f"invites_{_SAFE_DRAW_RE.sub('_', manifest.draw_id)[:40]}.zip"
+
+        elif email_kind == "reminders":
+            pins_by_id = await asyncio.to_thread(_decrypt_pins_sync, manifest)
+            for idx, entry in enumerate(manifest.entries, start=1):
+                if not include_rev_flag and entry.status == ParticipantStatus.REVEALED:
+                    continue
+                msg = build_reminder_email(
+                    giver_name=entry.giver_name,
+                    giver_email=entry.giver_email,
+                    pin=pins_by_id.get(entry.giver_id),
+                    has_revealed=entry.status == ParticipantStatus.REVEALED,
+                    settings=active_settings,
+                )
+                named_messages.append((f"{idx:03d}_{entry.giver_id}_reminder.eml", msg))
+            zip_filename = f"reminders_{_SAFE_DRAW_RE.sub('_', manifest.draw_id)[:40]}.zip"
+
+        elif email_kind == "unrevealed_fallback":
+            master_key = settings.master_encryption_key.get_secret_value()
+            for idx, entry in enumerate(manifest.entries, start=1):
+                if entry.status != ParticipantStatus.PENDING:
+                    continue
+                aad = build_entry_aad(manifest.draw_id, entry.giver_id)
+                payload = await asyncio.to_thread(
+                    decrypt_recipient_payload,
+                    entry.fallback_encrypted_blob,
+                    master_key,
+                    iterations=pbkdf2_iterations,
+                    associated_data=aad,
+                )
+                msg = build_direct_reveal_email(
+                    giver_name=entry.giver_name,
+                    giver_email=entry.giver_email,
+                    recipient=payload,
+                    settings=active_settings,
+                )
+                named_messages.append((f"{idx:03d}_{entry.giver_id}_direct_reveal.eml", msg))
+                pending_fallback_ids.append(entry.giver_id)
+            zip_filename = (
+                f"unrevealed_fallback_{_SAFE_DRAW_RE.sub('_', manifest.draw_id)[:40]}.zip"
+            )
+        else:
+            return await _render_dashboard(
+                request,
+                status_code=400,
+                error_message="Unsupported email_kind.",
+            )
+
+        if delivery_mode == "webhook":
+            try:
+                sent_count = await dispatch_messages_via_google_script(
+                    [m for _, m in named_messages],
+                    webhook_url=settings.google_script_webhook_url,
+                    webhook_secret=settings.google_script_secret.get_secret_value(),
+                )
+            except RuntimeError as exc:
+                return await _render_dashboard(
+                    request,
+                    status_code=400,
+                    error_message=str(exc),
+                )
+            if pending_fallback_ids:
+                await repository.mark_fallback_sent(
+                    giver_ids=pending_fallback_ids,
+                    sent_at_iso=datetime.now(UTC).isoformat(),
+                )
+            return await _render_dashboard(
+                request,
+                flash_message=(
+                    f"Dispatched {sent_count} '{email_kind}' emails via Google Apps Script."
+                ),
+            )
+
+        zip_bytes = await asyncio.to_thread(build_eml_zip_bytes, named_messages)
+        if pending_fallback_ids:
+            await repository.mark_fallback_sent(
+                giver_ids=pending_fallback_ids,
+                sent_at_iso=datetime.now(UTC).isoformat(),
+            )
+        return Response(
+            content=zip_bytes,
+            media_type=_ZIP_MEDIA_TYPE,
+            headers={
+                "Content-Disposition": f'attachment; filename="{zip_filename}"',
+            },
+        )
+
+    @router.post(ADMIN_SUBROUTE_RESET_STATUS, response_class=HTMLResponse)
+    async def admin_reset_status(
+        request: Request,
+        reset_scope: str = Form(default="fallback_only"),
+        giver_id: str = Form(default=""),
+    ) -> Response:
+        if not _is_authenticated(request):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+
+        cleaned_giver = giver_id.strip()
+        try:
+            if reset_scope == "single" and cleaned_giver:
+                await repository.reset_status(giver_ids=[cleaned_giver])
+                msg = f"Reset status and reveal_count for '{cleaned_giver}' back to PENDING."
+            elif reset_scope == "all":
+                await repository.reset_status()
+                msg = "Reset all participants back to PENDING (reveal_count = 0)."
+            else:
+                await repository.reset_status(only_fallback_sent=True)
+                msg = "Reverted all FALLBACK_SENT participants back to PENDING."
+        except (KeyError, ManifestStorageError) as exc:
+            return await _render_dashboard(
+                request,
+                status_code=400,
+                error_message=str(exc),
+            )
+
+        return await _render_dashboard(request, flash_message=msg)
 
     @router.post(ADMIN_SUBROUTE_LOGOUT)
     async def admin_logout() -> Response:

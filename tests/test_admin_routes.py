@@ -465,13 +465,15 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
         admin_authenticator=auth_off,
         pbkdf2_iterations=1_000,
     )
+    pairings_page_url = f"{TEST_SECRET_PATH}/pairings"
     pairings_dl_url = f"{TEST_SECRET_PATH}/download-pairings.xlsx"
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app_off),
         base_url="http://testserver",
     ) as client_off:
-        # Unauthenticated request returns 401
+        # Unauthenticated requests return 401
+        assert (await client_off.get(pairings_page_url)).status_code == 401
         assert (await client_off.get(pairings_dl_url)).status_code == 401
 
         totp_code = pyotp.TOTP(TEST_MFA_SECRET).at(int(fixed_ts))
@@ -481,10 +483,13 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
             follow_redirects=True,
         )
         assert dash_off.status_code == 200
+        assert "max-width: 1120px" in dash_off.text
         assert "Download Pairings (.xlsx)" not in dash_off.text
+        assert pairings_page_url not in dash_off.text
         assert "Gifted To (Recipient)" not in dash_off.text
 
-        # Authenticated request when feature flag is False returns 403 Forbidden
+        # Authenticated requests when feature flag is False return 403 Forbidden
+        assert (await client_off.get(pairings_page_url)).status_code == 403
         blocked_pairings = await client_off.get(pairings_dl_url)
         assert blocked_pairings.status_code == 403
 
@@ -503,6 +508,7 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
         transport=httpx.ASGITransport(app=app_on),
         base_url="http://testserver",
     ) as client_on:
+        assert (await client_on.get(pairings_page_url)).status_code == 401
         assert (await client_on.get(pairings_dl_url)).status_code == 401
 
         totp_on = pyotp.TOTP(TEST_MFA_SECRET).at(int(next_ts))
@@ -513,11 +519,29 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
         )
         assert dash_on.status_code == 200
         assert "Reveal Day Mode Active" in dash_on.text
-        assert "Gifted To (Recipient)" in dash_on.text
+        # Dashboard stays clean (no inline Gifted To column distorting row height)
+        # and provides a button redirecting to the dedicated pairings page
+        assert "Gifted To (Recipient)" not in dash_on.text
+        assert f'href="{pairings_page_url}"' in dash_on.text
         assert "Download Pairings (.xlsx)" in dash_on.text
-        # Still zero private home address or phone leaks on the game screen
-        assert "101 Secret Recipient Lane" not in dash_on.text
-        assert "9876543210" not in dash_on.text
+
+        # Visit the dedicated pairings page
+        pairings_page = await client_on.get(pairings_page_url)
+        assert pairings_page.status_code == 200
+        assert "max-width: 1120px" in pairings_page.text
+        assert "table-layout: fixed" in pairings_page.text
+        assert "Gifted To (Recipient)" in pairings_page.text
+        assert '<span class="pairing-cell-text">Reveal</span>' in pairings_page.text
+        assert "******" not in pairings_page.text
+        assert "****" not in pairings_page.text
+        assert 'id="revealAllPairingsBtn"' in pairings_page.text
+        assert "Reveal All" in pairings_page.text
+        # All 3 participants appear on the dedicated page, with zero home addresses or phones
+        assert "johndoe" in pairings_page.text
+        assert "janedoe" in pairings_page.text
+        assert "alexroe" in pairings_page.text
+        assert "101 Secret Recipient Lane" not in pairings_page.text
+        assert "9876543210" not in pairings_page.text
 
         dl_pairings = await client_on.get(pairings_dl_url)
         assert dl_pairings.status_code == 200
@@ -543,3 +567,176 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
         assert no_mutual is True
         assert single_cycle is True
         assert cycle_len == 3
+
+
+async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
+    """Verify 100% online draw upload, invite/reminder/fallback .zip & reset-status in Admin UI."""
+    import zipfile
+    from io import BytesIO
+
+    import openpyxl
+
+    from app.constants import EXPECTED_INPUT_HEADERS, ParticipantStatus
+
+    sim = MockGistBackend()
+    master_key = "m" * 48
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        github_gist_id_test=sim.gist_id,
+        admin_secret_path=TEST_SECRET_PATH,
+        admin_pin=SecretStr(TEST_ADMIN_PIN),
+        admin_mfa_secret=SecretStr(TEST_MFA_SECRET),
+        admin_session_secret=SecretStr("s" * 48),
+        master_encryption_key=SecretStr(master_key),
+        deterministic_seed=2026,
+    )
+    repo = sim.make_repo(master_key=master_key, pbkdf2_iterations=1_000)
+    fixed_ts = 1_765_460_000.0
+    authenticator = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
+    app = create_app(
+        settings=settings,
+        repository=repo,
+        admin_authenticator=authenticator,
+        pbkdf2_iterations=1_000,
+    )
+
+    # Build in-memory team .xlsx bytes
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.title = "Participants"
+    ws.append(list(EXPECTED_INPUT_HEADERS))
+    ws.append(["johndoe", "Chess", "101 Oak St", "9876543210", "johndoe@example.com", ""])
+    ws.append(["janedoe", "Books", "202 Pine St", "9876543211", "janedoe@example.com", ""])
+    ws.append(["alexroe", "Tea", "303 Elm St", "9876543212", "alexroe@example.com", ""])
+    buf = BytesIO()
+    wb.save(buf)
+    wb.close()
+    xlsx_bytes = buf.getvalue()
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        # Unauthenticated requests to online control routes fail closed with 401
+        assert (await client.get(f"{TEST_SECRET_PATH}/download-template.xlsx")).status_code == 401
+        assert (await client.post(f"{TEST_SECRET_PATH}/init-draw")).status_code == 401
+        assert (await client.post(f"{TEST_SECRET_PATH}/email-action")).status_code == 401
+        assert (await client.post(f"{TEST_SECRET_PATH}/reset-status")).status_code == 401
+
+        # Authenticate as Admin
+        totp_code = pyotp.TOTP(TEST_MFA_SECRET).at(int(fixed_ts))
+        login_resp = await client.post(
+            TEST_SECRET_PATH,
+            data={"admin_pin": TEST_ADMIN_PIN, "totp_code": totp_code},
+            follow_redirects=True,
+        )
+        assert login_resp.status_code == 200
+
+        # 1) Download sample .xlsx template online
+        tpl_resp = await client.get(f"{TEST_SECRET_PATH}/download-template.xlsx")
+        assert tpl_resp.status_code == 200
+        assert (
+            tpl_resp.headers["content-type"]
+            == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+
+        # 2) Upload .xlsx to initialize draw online without any local CLI
+        init_resp = await client.post(
+            f"{TEST_SECRET_PATH}/init-draw",
+            files={
+                "excel_file": (
+                    "team.xlsx",
+                    xlsx_bytes,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+            data={"sheet_name": "", "force_reinitialize": ""},
+        )
+        assert init_resp.status_code == 200
+        assert "VERIFIED" in init_resp.text
+        assert "johndoe" in init_resp.text
+
+        # Second upload without force_reinitialize fails safely with error message
+        overwrite_resp = await client.post(
+            f"{TEST_SECRET_PATH}/init-draw",
+            files={
+                "excel_file": (
+                    "team.xlsx",
+                    xlsx_bytes,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+            data={"sheet_name": "", "force_reinitialize": ""},
+        )
+        assert overwrite_resp.status_code == 409
+        assert "already exists" in overwrite_resp.text
+
+        # 3) Download Initial Invites .zip online (decrypts PIN vault in memory)
+        invites_zip_resp = await client.post(
+            f"{TEST_SECRET_PATH}/email-action",
+            data={"email_kind": "invites", "delivery_mode": "zip"},
+        )
+        assert invites_zip_resp.status_code == 200
+        assert invites_zip_resp.headers["content-type"] == "application/zip"
+        with zipfile.ZipFile(BytesIO(invites_zip_resp.content), "r") as zf:
+            assert len(zf.namelist()) == 3
+
+        # Simulate p_001 revealing on the public portal
+        await repo.record_reveal("p_001", "2026-12-13T10:00:00+00:00")
+
+        # 4) Download Individualistic Reminders .zip online (only 2 PENDING users, keeps PENDING)
+        rem_zip_resp = await client.post(
+            f"{TEST_SECRET_PATH}/email-action",
+            data={
+                "email_kind": "reminders",
+                "delivery_mode": "zip",
+                "arrival_date": "20th Dec",
+            },
+        )
+        assert rem_zip_resp.status_code == 200
+        with zipfile.ZipFile(BytesIO(rem_zip_resp.content), "r") as zf:
+            assert len(zf.namelist()) == 2
+
+        manifest_after_rem = await repo.fetch_manifest()
+        assert manifest_after_rem is not None
+        assert manifest_after_rem.entries[1].status == ParticipantStatus.PENDING
+        assert manifest_after_rem.entries[2].status == ParticipantStatus.PENDING
+
+        # 5) Download Unrevealed Fallback .zip online (marks 2 PENDING -> FALLBACK_SENT)
+        fb_zip_resp = await client.post(
+            f"{TEST_SECRET_PATH}/email-action",
+            data={"email_kind": "unrevealed_fallback", "delivery_mode": "zip"},
+        )
+        assert fb_zip_resp.status_code == 200
+        with zipfile.ZipFile(BytesIO(fb_zip_resp.content), "r") as zf:
+            assert len(zf.namelist()) == 2
+
+        manifest_after_fb = await repo.fetch_manifest()
+        assert manifest_after_fb is not None
+        assert manifest_after_fb.entries[0].status == ParticipantStatus.REVEALED
+        assert manifest_after_fb.entries[1].status == ParticipantStatus.FALLBACK_SENT
+        assert manifest_after_fb.entries[2].status == ParticipantStatus.FALLBACK_SENT
+
+        # 6) Reset FALLBACK_SENT -> PENDING via online reset-status endpoint
+        reset_fb_resp = await client.post(
+            f"{TEST_SECRET_PATH}/reset-status",
+            data={"reset_scope": "fallback_only", "giver_id": ""},
+        )
+        assert reset_fb_resp.status_code == 200
+        manifest_after_reset_fb = await repo.fetch_manifest()
+        assert manifest_after_reset_fb is not None
+        assert manifest_after_reset_fb.entries[0].status == ParticipantStatus.REVEALED
+        assert manifest_after_reset_fb.entries[1].status == ParticipantStatus.PENDING
+        assert manifest_after_reset_fb.entries[2].status == ParticipantStatus.PENDING
+
+        # 7) Reset single participant (p_001) back to PENDING (reveal_count=0)
+        reset_one_resp = await client.post(
+            f"{TEST_SECRET_PATH}/reset-status",
+            data={"reset_scope": "single", "giver_id": "p_001"},
+        )
+        assert reset_one_resp.status_code == 200
+        manifest_after_reset_one = await repo.fetch_manifest()
+        assert manifest_after_reset_one is not None
+        assert manifest_after_reset_one.entries[0].status == ParticipantStatus.PENDING
+        assert manifest_after_reset_one.entries[0].reveal_count == 0
