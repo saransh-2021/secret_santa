@@ -133,8 +133,10 @@ GITHUB_API_BASE_URL = "https://api.github.com"
 GITHUB_API_ACCEPT_HEADER = "application/vnd.github+json"
 GITHUB_API_VERSION = "2022-11-28"
 GIST_MANIFEST_FILENAME = "secret_santa_manifest.json"
+GIST_REGISTRATIONS_FILENAME = "secret_santa_registrations.json"
 MANIFEST_ENVELOPE_VERSION = 1
 MANIFEST_ENVELOPE_AAD = b"secret-santa-manifest-envelope-v1"
+REGISTRATIONS_ENVELOPE_AAD = b"secret-santa-registrations-envelope-v1"
 PIN_VAULT_AAD_SUFFIX = ":pin"
 
 # Multi-database & Redis transaction buffer defaults
@@ -156,23 +158,29 @@ RENDER_EXTERNAL_URL_ENV = "RENDER_EXTERNAL_URL"
 
 # HTTP routes & admin sub-routes
 ROUTE_INDEX = "/"
+ROUTE_REGISTER = "/register"
 ROUTE_REVEAL = "/reveal"
 ROUTE_HEALTH = "/health"
 ROUTE_PING = "/ping"
 PING_RESPONSE_TEXT = "pong"
 DEFAULT_ADMIN_SECRET_PATH = "/reveal_yourself/admin/superuser"  # noqa: S105
 ADMIN_SUBROUTE_LOGOUT = "/logout"
+ADMIN_SUBROUTE_SETUP_PAGE = "/setup"
+ADMIN_SUBROUTE_ACTIONS_PAGE = "/actions"
 ADMIN_SUBROUTE_PAIRINGS_PAGE = "/pairings"
 ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED = "/download-unrevealed.xlsx"
 ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS = "/download-pairings.xlsx"
+ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS = "/download-registrations.xlsx"
 ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE = "/download-template.xlsx"
 ADMIN_SUBROUTE_INIT_DRAW = "/init-draw"
+ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS = "/init-draw-from-registrations"
 ADMIN_SUBROUTE_EMAIL_ACTION = "/email-action"
 ADMIN_SUBROUTE_RESET_STATUS = "/reset-status"
 
 FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
     {
         "/",
+        "/register",
         "/admin",
         "/login",
         "/logout",

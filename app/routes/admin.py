@@ -14,14 +14,18 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from app.constants import (
     ADMIN_SESSION_COOKIE_NAME,
     ADMIN_SESSION_MAX_AGE_SECONDS,
+    ADMIN_SUBROUTE_ACTIONS_PAGE,
     ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS,
+    ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS,
     ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE,
     ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
     ADMIN_SUBROUTE_EMAIL_ACTION,
     ADMIN_SUBROUTE_INIT_DRAW,
+    ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
     ADMIN_SUBROUTE_LOGOUT,
     ADMIN_SUBROUTE_PAIRINGS_PAGE,
     ADMIN_SUBROUTE_RESET_STATUS,
+    ADMIN_SUBROUTE_SETUP_PAGE,
     PBKDF2_ITERATIONS,
     ParticipantStatus,
 )
@@ -44,9 +48,10 @@ from app.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
 from app.services.excel_io import (
     ExcelValidationError,
     export_pairings_excel_bytes,
+    export_registrations_excel_bytes,
     export_unrevealed_excel_bytes,
     generate_sample_template_bytes,
-    read_participants_excel_bytes,
+    read_participants_tabular_bytes,
 )
 from app.services.mailer import (
     build_direct_reveal_email,
@@ -75,11 +80,18 @@ def build_admin_router(
     """Create stealth admin router mounted at settings.admin_secret_path."""
     router = APIRouter(prefix=settings.admin_secret_path)
     templates = create_jinja_templates()
+    dashboard_url = settings.admin_secret_path
+    setup_page_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_SETUP_PAGE}"
+    actions_page_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_ACTIONS_PAGE}"
     download_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED}"
     pairings_page_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_PAIRINGS_PAGE}"
     pairings_download_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS}"
+    registrations_download_url = (
+        f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS}"
+    )
     template_download_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE}"
     init_draw_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_INIT_DRAW}"
+    init_from_reg_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS}"
     email_action_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_EMAIL_ACTION}"
     reset_status_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_RESET_STATUS}"
     logout_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_LOGOUT}"
@@ -150,11 +162,16 @@ def build_admin_router(
     async def _render_dashboard(
         request: Request,
         *,
+        template_name: str = "admin_dashboard.html",
         status_code: int = 200,
         flash_message: str | None = None,
         error_message: str | None = None,
     ) -> Response:
         manifest = await _sync_and_get_live_manifest()
+        try:
+            registrations = await repository.fetch_registrations()
+        except ManifestStorageError:
+            registrations = []
         total_count = len(manifest.entries) if manifest else 0
         revealed_count = (
             sum(1 for e in manifest.entries if e.status == ParticipantStatus.REVEALED)
@@ -175,21 +192,28 @@ def build_admin_router(
 
         return templates.TemplateResponse(
             request=request,
-            name="admin_dashboard.html",
+            name=template_name,
             status_code=status_code,
             context={
                 "settings": settings,
                 "manifest": manifest,
+                "registrations": registrations,
+                "registered_count": len(registrations),
                 "total_count": total_count,
                 "revealed_count": revealed_count,
                 "pending_count": pending_count,
                 "fallback_count": fallback_count,
                 "integrity_ok": integrity_ok,
+                "dashboard_url": dashboard_url,
+                "setup_page_url": setup_page_url,
+                "actions_page_url": actions_page_url,
                 "download_url": download_url,
                 "pairings_page_url": pairings_page_url,
                 "pairings_download_url": pairings_download_url,
+                "registrations_download_url": registrations_download_url,
                 "template_download_url": template_download_url,
                 "init_draw_url": init_draw_url,
+                "init_from_reg_url": init_from_reg_url,
                 "email_action_url": email_action_url,
                 "reset_status_url": reset_status_url,
                 "logout_url": logout_url,
@@ -211,6 +235,18 @@ def build_admin_router(
                 },
             )
         return await _render_dashboard(request)
+
+    @router.get(ADMIN_SUBROUTE_SETUP_PAGE, response_class=HTMLResponse)
+    async def admin_setup_page(request: Request) -> Response:
+        if not _is_authenticated(request):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        return await _render_dashboard(request, template_name="admin_setup.html")
+
+    @router.get(ADMIN_SUBROUTE_ACTIONS_PAGE, response_class=HTMLResponse)
+    async def admin_actions_page(request: Request) -> Response:
+        if not _is_authenticated(request):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        return await _render_dashboard(request, template_name="admin_actions.html")
 
     @router.get(ADMIN_SUBROUTE_PAIRINGS_PAGE, response_class=HTMLResponse)
     async def admin_pairings_page(request: Request) -> Response:
@@ -237,7 +273,10 @@ def build_admin_router(
                 "manifest": manifest,
                 "total_count": total_count,
                 "pairings_by_giver_id": pairings_by_giver_id,
-                "dashboard_url": settings.admin_secret_path,
+                "dashboard_url": dashboard_url,
+                "setup_page_url": setup_page_url,
+                "actions_page_url": actions_page_url,
+                "pairings_page_url": pairings_page_url,
                 "pairings_download_url": pairings_download_url,
                 "logout_url": logout_url,
             },
@@ -353,6 +392,61 @@ def build_admin_router(
             },
         )
 
+    @router.get(ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS)
+    async def download_registrations_xlsx(request: Request) -> Response:
+        if not _is_authenticated(request):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        registrations = await repository.fetch_registrations()
+        xlsx_bytes = await asyncio.to_thread(export_registrations_excel_bytes, registrations)
+        return Response(
+            content=xlsx_bytes,
+            media_type=_XLSX_MEDIA_TYPE,
+            headers={
+                "Content-Disposition": 'attachment; filename="registered_participants.xlsx"',
+            },
+        )
+
+    @router.post(ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS, response_class=HTMLResponse)
+    async def admin_init_draw_from_registrations(
+        request: Request,
+        force_reinitialize: str = Form(default=""),
+    ) -> Response:
+        if not _is_authenticated(request):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        force_flag = force_reinitialize.strip().lower() in {"1", "true", "on", "yes"}
+        try:
+            registrations = await repository.fetch_registrations()
+            bundle = await asyncio.to_thread(
+                generate_verified_draw,
+                registrations,
+                settings,
+                pbkdf2_iterations=pbkdf2_iterations,
+            )
+            await repository.initialize_manifest(
+                bundle.manifest,
+                force_reinitialize=force_flag,
+            )
+        except ManifestOverwriteError as exc:
+            return await _render_dashboard(
+                request,
+                status_code=409,
+                error_message=str(exc),
+            )
+        except (ExcelValidationError, ValueError, RuntimeError) as exc:
+            return await _render_dashboard(
+                request,
+                status_code=400,
+                error_message=str(exc),
+            )
+
+        return await _render_dashboard(
+            request,
+            flash_message=(
+                f"Initialized draw '{bundle.manifest.draw_id}' from {len(registrations)} "
+                "self-service form signups (Zero-Knowledge Self-Test: VERIFIED)."
+            ),
+        )
+
     @router.post(ADMIN_SUBROUTE_INIT_DRAW, response_class=HTMLResponse)
     async def admin_init_draw(
         request: Request,
@@ -366,7 +460,7 @@ def build_admin_router(
             return await _render_dashboard(
                 request,
                 status_code=400,
-                error_message="Please select a valid .xlsx team file to upload.",
+                error_message="Please select a valid .xlsx or .csv team file to upload.",
             )
 
         raw_bytes = await excel_file.read()
@@ -375,8 +469,9 @@ def build_admin_router(
 
         try:
             participants = await asyncio.to_thread(
-                read_participants_excel_bytes,
+                read_participants_tabular_bytes,
                 raw_bytes,
+                filename=excel_file.filename or "",
                 sheet_name=cleaned_sheet,
             )
             bundle = await asyncio.to_thread(

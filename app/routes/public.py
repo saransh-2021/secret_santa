@@ -14,6 +14,7 @@ from app.constants import (
     ROUTE_HEALTH,
     ROUTE_INDEX,
     ROUTE_PING,
+    ROUTE_REGISTER,
     ROUTE_REVEAL,
 )
 from app.models.domain import DrawManifest, EncryptedEntry
@@ -26,6 +27,7 @@ from app.security.crypto import (
     verify_match_commitment_hash,
 )
 from app.security.rate_limit import SlidingWindowRateLimiter
+from app.services.excel_io import ExcelValidationError
 from app.settings import AppSettings
 
 logger = logging.getLogger(__name__)
@@ -79,6 +81,111 @@ def build_public_router(
                 "draw_ready": manifest is not None,
                 "error_message": None,
                 "selected_giver_id": "",
+            },
+        )
+
+    @router.get(ROUTE_REGISTER, response_class=HTMLResponse)
+    async def register_page(request: Request) -> Response:
+        try:
+            registrations = await repository.fetch_registrations()
+        except ManifestStorageError:
+            registrations = []
+
+        return templates.TemplateResponse(
+            request=request,
+            name="register.html",
+            context={
+                "settings": settings,
+                "registered_count": len(registrations),
+                "error_message": None,
+                "success_message": None,
+                "form_name": "",
+                "form_email": "",
+                "form_address": "",
+                "form_phone": "",
+                "form_interests": "",
+                "form_please_avoid": "",
+            },
+        )
+
+    @router.post(ROUTE_REGISTER, response_class=HTMLResponse)
+    async def submit_registration(
+        request: Request,
+        name: str = Form(default=""),
+        email: str = Form(default=""),
+        address: str = Form(default=""),
+        phone: str = Form(default=""),
+        interests: str = Form(default=""),
+        please_avoid: str = Form(default=""),
+    ) -> Response:
+        try:
+            updated_roster = await repository.add_registration(
+                name=name,
+                email=email,
+                address=address,
+                phone=phone,
+                interests=interests,
+                please_avoid=please_avoid,
+            )
+        except ExcelValidationError as exc:
+            try:
+                current_regs = await repository.fetch_registrations()
+            except ManifestStorageError:
+                current_regs = []
+            return templates.TemplateResponse(
+                request=request,
+                name="register.html",
+                status_code=400,
+                context={
+                    "settings": settings,
+                    "registered_count": len(current_regs),
+                    "error_message": str(exc),
+                    "success_message": None,
+                    "form_name": name,
+                    "form_email": email,
+                    "form_address": address,
+                    "form_phone": phone,
+                    "form_interests": interests,
+                    "form_please_avoid": please_avoid,
+                },
+            )
+        except ManifestStorageError:
+            return templates.TemplateResponse(
+                request=request,
+                name="register.html",
+                status_code=503,
+                context={
+                    "settings": settings,
+                    "registered_count": 0,
+                    "error_message": "Registration vault is temporarily unreachable. Try again.",
+                    "success_message": None,
+                    "form_name": name,
+                    "form_email": email,
+                    "form_address": address,
+                    "form_phone": phone,
+                    "form_interests": interests,
+                    "form_please_avoid": please_avoid,
+                },
+            )
+
+        return templates.TemplateResponse(
+            request=request,
+            name="register.html",
+            status_code=200,
+            context={
+                "settings": settings,
+                "registered_count": len(updated_roster),
+                "error_message": None,
+                "success_message": (
+                    f"You are registered, {name.strip()}! "
+                    f"({len(updated_roster)} participant(s) in the encrypted vault)."
+                ),
+                "form_name": "",
+                "form_email": "",
+                "form_address": "",
+                "form_phone": "",
+                "form_interests": "",
+                "form_please_avoid": "",
             },
         )
 

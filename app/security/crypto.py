@@ -8,6 +8,7 @@ import json
 import os
 import random
 import secrets
+from collections.abc import Sequence
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
@@ -25,9 +26,10 @@ from app.constants import (
     MANIFEST_ENVELOPE_VERSION,
     PBKDF2_ITERATIONS,
     PIN_VAULT_AAD_SUFFIX,
+    REGISTRATIONS_ENVELOPE_AAD,
     UNIFORM_PAYLOAD_BYTES,
 )
-from app.models.domain import DrawManifest, EncryptedBlob, RecipientPayload
+from app.models.domain import DrawManifest, EncryptedBlob, ParticipantInput, RecipientPayload
 
 
 class CryptoDecryptionError(ValueError):
@@ -316,4 +318,84 @@ def decrypt_manifest_envelope(
         return DrawManifest.model_validate_json(plaintext_bytes.decode("utf-8"))
     except (InvalidTag, ValueError, TypeError, CryptoDecryptionError) as exc:
         msg = "Failed to authenticate or decrypt DrawManifest outer envelope."
+        raise CryptoDecryptionError(msg) from exc
+
+
+def encrypt_registrations_envelope(
+    participants: Sequence[ParticipantInput],
+    master_key: str,
+    *,
+    iterations: int = PBKDF2_ITERATIONS,
+) -> str:
+    """Encrypt collected participant registrations into an AES-256-GCM envelope."""
+    salt = os.urandom(KDF_SALT_BYTES)
+    nonce = os.urandom(AES_NONCE_BYTES)
+    key = derive_aes_key(master_key, salt, iterations=iterations)
+
+    payload = [p.model_dump(mode="json") for p in participants]
+    plaintext_bytes = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    ciphertext = AESGCM(key).encrypt(nonce, plaintext_bytes, REGISTRATIONS_ENVELOPE_AAD)
+
+    envelope = {
+        "v": MANIFEST_ENVELOPE_VERSION,
+        "salt_hex": salt.hex(),
+        "nonce_hex": nonce.hex(),
+        "ciphertext_hex": ciphertext.hex(),
+    }
+    return json.dumps(envelope, separators=(",", ":"))
+
+
+def decrypt_registrations_envelope(
+    raw_text: str,
+    master_key: str,
+    *,
+    iterations: int = PBKDF2_ITERATIONS,
+) -> list[ParticipantInput]:
+    """Authenticate and decrypt a registrations envelope into ParticipantInput records."""
+    try:
+        parsed = json.loads(raw_text)
+        if not isinstance(parsed, dict):
+            msg = "Registrations envelope root must be a JSON object."
+            raise CryptoDecryptionError(msg)
+        version = parsed.get("v")
+        if (
+            not isinstance(version, int)
+            or isinstance(version, bool)
+            or (version != MANIFEST_ENVELOPE_VERSION)
+        ):
+            msg = "Unsupported registrations envelope version."
+            raise CryptoDecryptionError(msg)
+
+        salt_hex = parsed.get("salt_hex")
+        nonce_hex = parsed.get("nonce_hex")
+        ciphertext_hex = parsed.get("ciphertext_hex")
+        if (
+            not isinstance(salt_hex, str)
+            or not isinstance(nonce_hex, str)
+            or not isinstance(ciphertext_hex, str)
+        ):
+            msg = "Registrations envelope fields must be hex strings."
+            raise CryptoDecryptionError(msg)
+
+        salt = bytes.fromhex(salt_hex)
+        nonce = bytes.fromhex(nonce_hex)
+        ciphertext = bytes.fromhex(ciphertext_hex)
+        if len(salt) != KDF_SALT_BYTES or len(nonce) != AES_NONCE_BYTES:
+            msg = "Invalid salt or nonce length in registrations envelope."
+            raise CryptoDecryptionError(msg)
+
+        key = derive_aes_key(master_key, salt, iterations=iterations)
+        plaintext_bytes = AESGCM(key).decrypt(nonce, ciphertext, REGISTRATIONS_ENVELOPE_AAD)
+        items = json.loads(plaintext_bytes.decode("utf-8"))
+        if not isinstance(items, list):
+            msg = "Decrypted registrations payload must be a JSON list."
+            raise CryptoDecryptionError(msg)
+        return [ParticipantInput.model_validate(item) for item in items]
+    except (InvalidTag, ValueError, TypeError, CryptoDecryptionError) as exc:
+        msg = "Failed to authenticate or decrypt registrations envelope."
         raise CryptoDecryptionError(msg) from exc

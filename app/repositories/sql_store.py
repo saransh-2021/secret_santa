@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from sqlalchemy import Column, MetaData, String, Table, Text, select
@@ -17,7 +18,7 @@ from app.constants import (
     PBKDF2_ITERATIONS,
     AppEnv,
 )
-from app.models.domain import DrawManifest
+from app.models.domain import DrawManifest, ParticipantInput
 from app.repositories.gist_store import (
     BaseManifestRepository,
     ManifestImmutabilityError,
@@ -26,7 +27,9 @@ from app.repositories.gist_store import (
 from app.security.crypto import (
     CryptoDecryptionError,
     decrypt_manifest_envelope,
+    decrypt_registrations_envelope,
     encrypt_manifest_envelope,
+    encrypt_registrations_envelope,
 )
 
 _METADATA = MetaData()
@@ -171,6 +174,74 @@ class SqlManifestRepository(BaseManifestRepository):
                     )
         except SQLAlchemyError as exc:
             msg = f"SQL write failed ({type(exc).__name__})."
+            raise ManifestStorageError(msg) from exc
+
+    async def _read_raw_registrations(self) -> list[ParticipantInput]:
+        await self._ensure_schema()
+        reg_key = f"{self._environment.value}:reg"
+        stmt = select(MANIFESTS_TABLE.c.encrypted_envelope).where(
+            MANIFESTS_TABLE.c.environment == reg_key
+        )
+        try:
+            async with self._engine.connect() as conn:
+                result = await conn.execute(stmt)
+                row = result.first()
+        except SQLAlchemyError as exc:
+            msg = f"SQL registrations read failed ({type(exc).__name__})."
+            raise ManifestStorageError(msg) from exc
+
+        if row is None or not row[0]:
+            return []
+        try:
+            return await asyncio.to_thread(
+                decrypt_registrations_envelope,
+                str(row[0]).strip(),
+                self._master_encryption_key,
+                iterations=self._pbkdf2_iterations,
+            )
+        except CryptoDecryptionError as exc:
+            msg = "Stored SQL registrations envelope failed authenticated decryption."
+            raise ManifestImmutabilityError(msg) from exc
+
+    async def _write_raw_registrations(self, participants: Sequence[ParticipantInput]) -> None:
+        await self._ensure_schema()
+        encrypted_envelope = await asyncio.to_thread(
+            encrypt_registrations_envelope,
+            participants,
+            self._master_encryption_key,
+            iterations=self._pbkdf2_iterations,
+        )
+        now_iso = datetime.now(UTC).isoformat()
+        reg_key = f"{self._environment.value}:reg"
+
+        try:
+            async with self._engine.begin() as conn:
+                existing = await conn.execute(
+                    select(MANIFESTS_TABLE.c.environment).where(
+                        MANIFESTS_TABLE.c.environment == reg_key
+                    )
+                )
+                if existing.first() is None:
+                    await conn.execute(
+                        MANIFESTS_TABLE.insert().values(
+                            environment=reg_key,
+                            draw_id="participant-registrations",
+                            manifest_hash="0" * 64,
+                            encrypted_envelope=encrypted_envelope,
+                            updated_at=now_iso,
+                        )
+                    )
+                else:
+                    await conn.execute(
+                        MANIFESTS_TABLE.update()
+                        .where(MANIFESTS_TABLE.c.environment == reg_key)
+                        .values(
+                            encrypted_envelope=encrypted_envelope,
+                            updated_at=now_iso,
+                        )
+                    )
+        except SQLAlchemyError as exc:
+            msg = f"SQL registrations write failed ({type(exc).__name__})."
             raise ManifestStorageError(msg) from exc
 
     async def close(self) -> None:

@@ -32,10 +32,14 @@ from app.security.sanitize import (
 from app.services.excel_io import (
     ExcelValidationError,
     export_pairings_excel_bytes,
+    export_registrations_excel_bytes,
     export_unrevealed_excel_bytes,
     generate_sample_template_bytes,
+    read_participants_csv_bytes,
     read_participants_excel,
+    read_participants_tabular_bytes,
     read_unrevealed_excel,
+    validate_and_append_registration,
 )
 
 
@@ -342,3 +346,72 @@ def test_formula_injection_neutralized_on_read_and_unrevealed_export(tmp_path: P
     assert santa_cell.data_type == "s"
     assert recip_cell.data_type == "s"
     wb_pair.close()
+
+
+def test_csv_ingestion_and_self_service_registration_validation() -> None:
+    """Verify CSV ingestion, tabular auto-detection, registration append, and .xlsx export."""
+    csv_text = (
+        "Name,Interests,Address,Phone Number,Email-id,Please Avoid (Optional)\n"
+        'John Doe,Mountain climbing,"Some amazing address, Apt 4B",'
+        "9876543210,johndoe@example.com,Allergic to peanuts\n"
+        "=Jane Doe,+Tea,202 Pine St,,janesmith@example.com,-Candles\n"
+        ",,,,\n"
+    )
+    parsed_csv = read_participants_csv_bytes(csv_text.encode("utf-8"))
+    assert len(parsed_csv) == 2
+    by_email = {p.email: p for p in parsed_csv}
+    assert by_email["johndoe@example.com"].name == "John Doe"
+    assert by_email["johndoe@example.com"].interests == "Mountain climbing"
+    assert by_email["johndoe@example.com"].please_avoid == "Allergic to peanuts"
+    assert by_email["janesmith@example.com"].name.startswith("'")
+    assert by_email["janesmith@example.com"].phone == DEFAULT_MISSING_PHONE_TEXT
+
+    # Auto-detect CSV via read_participants_tabular_bytes
+    auto_csv = read_participants_tabular_bytes(
+        csv_text.encode("utf-8-sig"),
+        filename="team.csv",
+    )
+    assert auto_csv == parsed_csv
+
+    # Validate & append self-service registration entries
+    roster = validate_and_append_registration(
+        [],
+        name="John Doe",
+        email="johndoe@example.com",
+        address="Some amazing address that has a lovely house",
+        phone="9876543210",
+        interests="Mountain climbing",
+        please_avoid="Allergic to peanuts",
+    )
+    roster = validate_and_append_registration(
+        roster,
+        name="Jane Smith",
+        email="janesmith@example.com",
+        address="202 Pine St",
+        phone="",
+        interests="Books",
+        please_avoid="",
+    )
+    assert len(roster) == 2
+    assert [p.giver_id for p in roster] == ["p_001", "p_002"]
+
+    # Duplicate name or email fails closed
+    with pytest.raises(ExcelValidationError, match="duplicate"):
+        validate_and_append_registration(
+            roster,
+            name="john doe",
+            email="new@example.com",
+            address="303 Elm St",
+        )
+    with pytest.raises(ExcelValidationError, match="duplicate"):
+        validate_and_append_registration(
+            roster,
+            name="Alex Rivera",
+            email="JOHNDOE@example.com",
+            address="303 Elm St",
+        )
+
+    # Export collected registrations to .xlsx and re-ingest cleanly
+    reg_xlsx = export_registrations_excel_bytes(roster)
+    roundtrip = read_participants_tabular_bytes(reg_xlsx, filename="registrations.xlsx")
+    assert roundtrip == roster

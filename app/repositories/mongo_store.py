@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -20,7 +21,7 @@ from app.constants import (
     PBKDF2_ITERATIONS,
     AppEnv,
 )
-from app.models.domain import DrawManifest
+from app.models.domain import DrawManifest, ParticipantInput
 from app.repositories.gist_store import (
     BaseManifestRepository,
     ManifestImmutabilityError,
@@ -29,7 +30,9 @@ from app.repositories.gist_store import (
 from app.security.crypto import (
     CryptoDecryptionError,
     decrypt_manifest_envelope,
+    decrypt_registrations_envelope,
     encrypt_manifest_envelope,
+    encrypt_registrations_envelope,
 )
 
 
@@ -147,6 +150,49 @@ class MongoManifestRepository(BaseManifestRepository):
             )
         except PyMongoError as exc:
             msg = f"MongoDB write failed ({type(exc).__name__})."
+            raise ManifestStorageError(msg) from exc
+
+    async def _read_raw_registrations(self) -> list[ParticipantInput]:
+        reg_key = f"{self._environment.value}:reg"
+        try:
+            doc = await self._collection.find_one({"_id": reg_key})
+        except PyMongoError as exc:
+            msg = f"MongoDB registrations read failed ({type(exc).__name__})."
+            raise ManifestStorageError(msg) from exc
+
+        if not isinstance(doc, dict):
+            return []
+        raw_envelope = str(doc.get("encrypted_envelope") or "").strip()
+        if not raw_envelope:
+            return []
+        try:
+            return await asyncio.to_thread(
+                decrypt_registrations_envelope,
+                raw_envelope,
+                self._master_encryption_key,
+                iterations=self._pbkdf2_iterations,
+            )
+        except CryptoDecryptionError as exc:
+            msg = "Stored MongoDB registrations envelope failed authenticated decryption."
+            raise ManifestImmutabilityError(msg) from exc
+
+    async def _write_raw_registrations(self, participants: Sequence[ParticipantInput]) -> None:
+        encrypted_envelope = await asyncio.to_thread(
+            encrypt_registrations_envelope,
+            participants,
+            self._master_encryption_key,
+            iterations=self._pbkdf2_iterations,
+        )
+        now_iso = datetime.now(UTC).isoformat()
+        reg_key = f"{self._environment.value}:reg"
+        try:
+            await self._collection.update_one(
+                {"_id": reg_key},
+                {"$set": {"encrypted_envelope": encrypted_envelope, "updated_at": now_iso}},
+                upsert=True,
+            )
+        except PyMongoError as exc:
+            msg = f"MongoDB registrations write failed ({type(exc).__name__})."
             raise ManifestStorageError(msg) from exc
 
     async def close(self) -> None:

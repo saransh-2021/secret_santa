@@ -15,6 +15,7 @@ from app.constants import (
     GIST_BATCH_FLUSH_INTERVAL_SECONDS,
     GIST_MANIFEST_FILENAME,
     GIST_MAX_RETRIES,
+    GIST_REGISTRATIONS_FILENAME,
     GIST_RETRY_BASE_DELAY_SECONDS,
     GITHUB_API_ACCEPT_HEADER,
     GITHUB_API_BASE_URL,
@@ -27,12 +28,15 @@ from app.constants import (
     ParticipantStatus,
     StorageBackend,
 )
-from app.models.domain import DrawManifest, EncryptedEntry
+from app.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
 from app.security.crypto import (
     CryptoDecryptionError,
     decrypt_manifest_envelope,
+    decrypt_registrations_envelope,
     encrypt_manifest_envelope,
+    encrypt_registrations_envelope,
 )
+from app.services.excel_io import validate_and_append_registration
 from app.settings import AppSettings
 
 logger = logging.getLogger(__name__)
@@ -170,6 +174,7 @@ class BaseManifestRepository(abc.ABC):
         self._cached_manifest: DrawManifest | None = None
         self._cache_loaded = False
         self._dirty = False
+        self._cached_registrations: list[ParticipantInput] | None = None
         self._stop_event: asyncio.Event | None = None
         self._bg_task: asyncio.Task[None] | None = None
 
@@ -185,6 +190,47 @@ class BaseManifestRepository(abc.ABC):
     @abc.abstractmethod
     async def _write_raw_manifest(self, manifest: DrawManifest) -> None:
         """Write serialized manifest without holding lock."""
+
+    async def _read_raw_registrations(self) -> list[ParticipantInput]:
+        """Read participant registrations from underlying storage (defaults to cached list)."""
+        return list(self._cached_registrations or [])
+
+    async def _write_raw_registrations(self, participants: Sequence[ParticipantInput]) -> None:
+        """Write participant registrations to underlying storage."""
+        self._cached_registrations = list(participants)
+
+    async def fetch_registrations(self) -> list[ParticipantInput]:
+        """Fetch collected participant registrations."""
+        async with self._lock:
+            if self._cached_registrations is None:
+                self._cached_registrations = await self._read_raw_registrations()
+            return list(self._cached_registrations)
+
+    async def add_registration(
+        self,
+        *,
+        name: str,
+        email: str,
+        address: str,
+        phone: str = "",
+        interests: str = "",
+        please_avoid: str = "",
+    ) -> list[ParticipantInput]:
+        """Validate, sanitize, and persist a new participant signup."""
+        async with self._lock:
+            current = await self._read_raw_registrations()
+            updated = validate_and_append_registration(
+                current,
+                name=name,
+                email=email,
+                address=address,
+                phone=phone,
+                interests=interests,
+                please_avoid=please_avoid,
+            )
+            await self._write_raw_registrations(updated)
+            self._cached_registrations = list(updated)
+            return list(updated)
 
     async def _load_into_cache_unlocked(self) -> DrawManifest | None:
         manifest = await self._read_raw_manifest()
@@ -506,6 +552,67 @@ class GitHubGistRepository(BaseManifestRepository):
                 )
         except httpx.HTTPError as exc:
             msg = f"Network error updating GitHub Gist ({type(exc).__name__})."
+            raise ManifestStorageError(msg) from exc
+
+        if response.status_code != 200:
+            msg = f"GitHub Gist PATCH failed with HTTP {response.status_code}."
+            raise ManifestStorageError(msg)
+
+    async def _read_raw_registrations(self) -> list[ParticipantInput]:
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.timeout,
+                transport=self._transport,
+            ) as client:
+                response = await client.get(self._gist_url(), headers=self._headers())
+        except httpx.HTTPError as exc:
+            msg = f"Network error reading GitHub Gist registrations ({type(exc).__name__})."
+            raise ManifestStorageError(msg) from exc
+
+        if response.status_code != 200:
+            msg = f"GitHub Gist GET failed with HTTP {response.status_code}."
+            raise ManifestStorageError(msg)
+
+        payload = response.json()
+        files = payload.get("files") or {}
+        file_obj = files.get(GIST_REGISTRATIONS_FILENAME)
+        if not isinstance(file_obj, dict):
+            return []
+        raw_content = str(file_obj.get("content") or "").strip()
+        if not raw_content or raw_content in {"{}", "[]"}:
+            return []
+
+        try:
+            return await asyncio.to_thread(
+                decrypt_registrations_envelope,
+                raw_content,
+                self._master_encryption_key,
+                iterations=self._pbkdf2_iterations,
+            )
+        except CryptoDecryptionError as exc:
+            msg = "Stored Gist registrations envelope failed authenticated decryption."
+            raise ManifestImmutabilityError(msg) from exc
+
+    async def _write_raw_registrations(self, participants: Sequence[ParticipantInput]) -> None:
+        encrypted_envelope = await asyncio.to_thread(
+            encrypt_registrations_envelope,
+            participants,
+            self._master_encryption_key,
+            iterations=self._pbkdf2_iterations,
+        )
+        body = {"files": {GIST_REGISTRATIONS_FILENAME: {"content": encrypted_envelope}}}
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.timeout,
+                transport=self._transport,
+            ) as client:
+                response = await client.patch(
+                    self._gist_url(),
+                    headers=self._headers(),
+                    json=body,
+                )
+        except httpx.HTTPError as exc:
+            msg = f"Network error updating GitHub Gist registrations ({type(exc).__name__})."
             raise ManifestStorageError(msg) from exc
 
         if response.status_code != 200:

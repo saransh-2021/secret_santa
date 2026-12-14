@@ -18,28 +18,38 @@ class MockGistBackend:
 
     def __init__(self, gist_id: str = "gist_test_sim") -> None:
         self.gist_id = gist_id
-        self.content: str | None = None
+        self.files: dict[str, str] = {}
         self.get_calls = 0
         self.patch_calls = 0
+
+    @property
+    def content(self) -> str | None:
+        return self.files.get(GIST_MANIFEST_FILENAME)
+
+    @content.setter
+    def content(self, value: str | None) -> None:
+        if value is None:
+            self.files.pop(GIST_MANIFEST_FILENAME, None)
+        else:
+            self.files[GIST_MANIFEST_FILENAME] = value
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
             self.get_calls += 1
-            files_payload = (
-                {GIST_MANIFEST_FILENAME: {"content": self.content}}
-                if self.content is not None
-                else {}
-            )
+            files_payload = {name: {"content": val} for name, val in self.files.items()}
             return httpx.Response(200, json={"id": self.gist_id, "files": files_payload})
         if request.method == "PATCH":
             self.patch_calls += 1
             body = json.loads(request.content.decode("utf-8"))
-            self.content = str(body["files"][GIST_MANIFEST_FILENAME]["content"])
+            for fname, fobj in body.get("files", {}).items():
+                if isinstance(fobj, dict) and "content" in fobj:
+                    self.files[str(fname)] = str(fobj["content"])
+            files_payload = {name: {"content": val} for name, val in self.files.items()}
             return httpx.Response(
                 200,
                 json={
                     "id": self.gist_id,
-                    "files": {GIST_MANIFEST_FILENAME: {"content": self.content}},
+                    "files": files_payload,
                 },
             )
         return httpx.Response(405)

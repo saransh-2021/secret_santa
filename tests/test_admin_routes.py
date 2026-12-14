@@ -619,6 +619,8 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
         base_url="http://testserver",
     ) as client:
         # Unauthenticated requests to online control routes fail closed with 401
+        assert (await client.get(f"{TEST_SECRET_PATH}/setup")).status_code == 401
+        assert (await client.get(f"{TEST_SECRET_PATH}/actions")).status_code == 401
         assert (await client.get(f"{TEST_SECRET_PATH}/download-template.xlsx")).status_code == 401
         assert (await client.post(f"{TEST_SECRET_PATH}/init-draw")).status_code == 401
         assert (await client.post(f"{TEST_SECRET_PATH}/email-action")).status_code == 401
@@ -632,6 +634,17 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
             follow_redirects=True,
         )
         assert login_resp.status_code == 200
+
+        # Dedicated Setup and Actions pages render cleanly
+        setup_resp = await client.get(f"{TEST_SECRET_PATH}/setup")
+        assert setup_resp.status_code == 200
+        assert "Option A: Self-Service Registration Form" in setup_resp.text
+        assert "Option B: Upload Excel (.xlsx) or CSV (.csv)" in setup_resp.text
+        assert "Phase" not in setup_resp.text
+
+        actions_resp = await client.get(f"{TEST_SECRET_PATH}/actions")
+        assert actions_resp.status_code == 200
+        assert "Email &amp; Status Actions" in actions_resp.text
 
         # 1) Download sample .xlsx template online
         tpl_resp = await client.get(f"{TEST_SECRET_PATH}/download-template.xlsx")
@@ -740,3 +753,67 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
         assert manifest_after_reset_one is not None
         assert manifest_after_reset_one.entries[0].status == ParticipantStatus.PENDING
         assert manifest_after_reset_one.entries[0].reveal_count == 0
+
+        # 8) Self-Service Signups -> Export .xlsx & Initialize Draw from Signups
+        await client.post(
+            "/register",
+            data={
+                "name": "John Doe",
+                "email": "johndoe@example.com",
+                "address": "Some amazing address that has a lovely house",
+                "phone": "9876543210",
+                "interests": "Mountain climbing",
+                "please_avoid": "Allergic to peanuts",
+            },
+        )
+        await client.post(
+            "/register",
+            data={
+                "name": "Jane Smith",
+                "email": "janesmith@example.com",
+                "address": "202 Pine St",
+                "phone": "9876543211",
+                "interests": "Books",
+                "please_avoid": "",
+            },
+        )
+        await client.post(
+            "/register",
+            data={
+                "name": "Alex Rivera",
+                "email": "alex.rivera@example.com",
+                "address": "303 Elm St",
+                "phone": "",
+                "interests": "Tea",
+                "please_avoid": "",
+            },
+        )
+
+        reg_dl = await client.get(f"{TEST_SECRET_PATH}/download-registrations.xlsx")
+        assert reg_dl.status_code == 200
+        assert (
+            reg_dl.headers["content-type"]
+            == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+
+        init_from_reg = await client.post(
+            f"{TEST_SECRET_PATH}/init-draw-from-registrations",
+            data={"force_reinitialize": "true"},
+        )
+        assert init_from_reg.status_code == 200
+        assert "John Doe" in init_from_reg.text
+        assert "VERIFIED" in init_from_reg.text
+
+        # 9) Initialize Draw via CSV upload on /init-draw
+        csv_bytes = (
+            b"Name,Interests,Address,Phone Number,Email-id,Please Avoid (Optional)\n"
+            b"John Doe,Climbing,101 Oak St,9876543210,johndoe@example.com,Peanuts\n"
+            b"Jane Smith,Books,202 Pine St,9876543211,janesmith@example.com,\n"
+        )
+        csv_init_resp = await client.post(
+            f"{TEST_SECRET_PATH}/init-draw",
+            files={"excel_file": ("team.csv", csv_bytes, "text/csv")},
+            data={"sheet_name": "", "force_reinitialize": "true"},
+        )
+        assert csv_init_resp.status_code == 200
+        assert "VERIFIED" in csv_init_resp.text

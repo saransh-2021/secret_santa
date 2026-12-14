@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% block title %}Participant Registration — {{ settings.event_title }}{% endblock %}
+
+{% block extra_head %}
+<style>
+  textarea {
+    width: 100%;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1.5px solid #cbb799;
+    background: #ffffff;
+    font-family: inherit;
+    font-size: 15px;
+    margin-bottom: 16px;
+    color: #221714;
+    resize: vertical;
+  }
+  textarea:focus {
+    outline: 2px solid var(--crimson);
+    border-color: var(--crimson);
+  }
+  .form-row-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 14px;
+  }
+  .roster-pill {
+    display: inline-block;
+    background: rgba(255, 255, 255, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    color: #ffffff;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    margin-top: 8px;
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="festive-card">
+  <div class="festive-header">
+    <div style="font-size:40px;line-height:1;">&#128221; &#127876; &#127873;</div>
+    <h1>{{ settings.event_title }} — Participant Registration</h1>
+    <p>Submit your delivery details &amp; optional gift hints for the encrypted Secret Santa vault</p>
+    <div class="roster-pill">&#127873; {{ registered_count }} participant{{ "" if registered_count == 1 else "s" }} registered in the vault</div>
+  </div>
+
+  <div class="festive-body">
+    {% if error_message %}
+    <div class="alert-error" role="alert">{{ error_message }}</div>
+    {% endif %}
+
+    {% if success_message %}
+    <div style="background:#dcfce7;color:#166534;border:1.5px solid #86efac;padding:14px 16px;border-radius:12px;margin-bottom:18px;font-size:14px;font-weight:600;" role="status">
+      &#127881; {{ success_message }}
+    </div>
+    {% endif %}
+
+    <form method="post" action="/register" autocomplete="off">
+      <div class="form-row-2">
+        <div>
+          <label for="name">Your Display Name *</label>
+          <input id="name" name="name" type="text" placeholder="e.g. John Doe" value="{{ form_name }}" required>
+        </div>
+        <div>
+          <label for="email">Work / Personal Email-id *</label>
+          <input id="email" name="email" type="text" placeholder="e.g. johndoe@example.com" value="{{ form_email }}" required>
+        </div>
+      </div>
+
+      <label for="address">Full Gift Delivery Address (with PIN / ZIP code) *</label>
+      <textarea id="address" name="address" rows="2" placeholder="e.g. Some amazing address that has a lovely house, Apt 4B" required>{{ form_address }}</textarea>
+
+      <div class="form-row-2">
+        <div>
+          <label for="phone">Phone Number (for courier delivery)</label>
+          <input id="phone" name="phone" type="text" placeholder="e.g. +1 (555) 234-5678 (optional)" value="{{ form_phone }}">
+        </div>
+        <div>
+          <label for="interests">&#10024; Interests (Optional helpful hint)</label>
+          <input id="interests" name="interests" type="text" placeholder="e.g. Mountain climbing, coffee, books" value="{{ form_interests }}">
+        </div>
+      </div>
+
+      <label for="please_avoid">&#128683; Please Avoid (Optional allergies or preferences)</label>
+      <input id="please_avoid" name="please_avoid" type="text" placeholder="e.g. Allergic to peanuts, no strong perfumes" value="{{ form_please_avoid }}">
+
+      <button type="submit" class="btn-primary">
+        Save My Details to Encrypted Vault &#128274;
+      </button>
+    </form>
+
+    <div style="margin-top:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+      <a href="/" class="btn-secondary">&larr; Go to Match Unwrap Portal</a>
+      <span style="font-size:12px;color:#6e5a4f;">
+        Budget: <strong>{{ settings.budget_label }}</strong> &bull; Dispatch: <strong>{{ settings.dispatch_date_label }}</strong>
+      </span>
+    </div>
+  </div>
+
+  <div class="festive-footer">
+    AES-256-GCM Encrypted Registration Vault &bull; Only your assigned Secret Santa will ever see your delivery card
+  </div>
+</div>
+{% endblock %}

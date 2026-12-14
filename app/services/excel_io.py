@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from io import BytesIO
+import csv
+from collections.abc import Mapping, Sequence
+from io import BytesIO, StringIO
 from pathlib import Path
 
 import openpyxl
@@ -136,15 +137,54 @@ def read_participants_excel_bytes(
     return _parse_participant_rows(rows)
 
 
+def read_participants_csv_bytes(raw_bytes: bytes) -> list[ParticipantInput]:
+    """Read and validate participant records from UTF-8 CSV bytes."""
+    if not raw_bytes:
+        msg = "Uploaded CSV file is empty."
+        raise ExcelValidationError(msg)
+    if len(raw_bytes) > MAX_EXCEL_FILE_BYTES:
+        msg = (
+            f"CSV file size ({len(raw_bytes)} bytes) exceeds maximum allowed size "
+            f"({MAX_EXCEL_FILE_BYTES} bytes)."
+        )
+        raise ExcelValidationError(msg)
+
+    try:
+        decoded = raw_bytes.decode("utf-8-sig")
+        reader = csv.reader(StringIO(decoded))
+        rows: list[tuple[object, ...]] = [tuple(row) for row in reader]
+    except Exception as exc:
+        msg = f"Unable to parse CSV file: {type(exc).__name__}."
+        raise ExcelValidationError(msg) from exc
+
+    return _parse_participant_rows(rows)
+
+
+def read_participants_tabular_bytes(
+    raw_bytes: bytes,
+    *,
+    filename: str = "",
+    sheet_name: str | None = None,
+) -> list[ParticipantInput]:
+    """Read and validate participant records from either .xlsx or .csv bytes."""
+    lower_name = filename.strip().lower()
+    if lower_name.endswith(".csv") or (
+        not raw_bytes.startswith(b"PK\x03\x04") and not lower_name.endswith(".xlsx")
+    ):
+        return read_participants_csv_bytes(raw_bytes)
+    return read_participants_excel_bytes(raw_bytes, sheet_name=sheet_name)
+
+
 def read_participants_excel(
     file_path: Path,
     *,
     sheet_name: str | None = None,
 ) -> list[ParticipantInput]:
-    """Read and validate participant records from a single combined Excel worksheet."""
+    """Read and validate participant records from a single combined Excel or CSV file."""
     _check_file_bounds(file_path)
-    return read_participants_excel_bytes(
+    return read_participants_tabular_bytes(
         file_path.read_bytes(),
+        filename=file_path.name,
         sheet_name=sheet_name,
     )
 
@@ -190,7 +230,7 @@ def _parse_participant_rows(rows: list[tuple[object, ...]]) -> list[ParticipantI
             row_errors.append(f"Row {row_num}: missing required field '{COL_ADDRESS}'.")
 
         phone = ""
-        if _is_blank_value(raw_phone):
+        if _is_blank_value(raw_phone) or str(raw_phone).strip() == DEFAULT_MISSING_PHONE_TEXT:
             phone = DEFAULT_MISSING_PHONE_TEXT
         else:
             try:
@@ -255,6 +295,104 @@ def _parse_participant_rows(rows: list[tuple[object, ...]]) -> list[ParticipantI
         for idx, rec in enumerate(raw_records, start=1)
     ]
     return participants
+
+
+def validate_and_append_registration(
+    existing: Sequence[ParticipantInput],
+    *,
+    name: str,
+    email: str,
+    address: str,
+    phone: str = "",
+    interests: str = "",
+    please_avoid: str = "",
+) -> list[ParticipantInput]:
+    """Validate, sanitize, and append a self-service participant registration."""
+    if len(existing) >= MAX_PARTICIPANTS:
+        msg = f"Participant count exceeds maximum limit of {MAX_PARTICIPANTS}."
+        raise ExcelValidationError(msg)
+
+    clean_name = sanitize_cell_text(name)
+    clean_address = sanitize_cell_text(address)
+    clean_interests = sanitize_cell_text(interests)
+    clean_avoid = sanitize_cell_text(please_avoid)
+
+    if not clean_name:
+        msg = f"Missing required field '{COL_NAME}'."
+        raise ExcelValidationError(msg)
+    if not clean_address:
+        msg = f"Missing required field '{COL_ADDRESS}'."
+        raise ExcelValidationError(msg)
+
+    if _is_blank_value(email):
+        msg = f"Missing required field '{COL_EMAIL}'."
+        raise ExcelValidationError(msg)
+    try:
+        clean_email = validate_and_normalize_email(email)
+    except ValueError as exc:
+        msg = f"Invalid {COL_EMAIL}: {exc}"
+        raise ExcelValidationError(msg) from exc
+
+    if _is_blank_value(phone):
+        clean_phone = DEFAULT_MISSING_PHONE_TEXT
+    else:
+        try:
+            clean_phone = normalize_phone_number(phone)
+        except ValueError as exc:
+            msg = f"Invalid {COL_PHONE}: {exc}"
+            raise ExcelValidationError(msg) from exc
+
+    canonical_new_name = clean_name.lstrip("'").strip().lower()
+    for p in existing:
+        if p.name.lstrip("'").strip().lower() == canonical_new_name:
+            msg = f"A participant with duplicate {COL_NAME} '{clean_name}' is already registered."
+            raise ExcelValidationError(msg)
+        if p.email.lower() == clean_email:
+            msg = f"A participant with duplicate {COL_EMAIL} '{clean_email}' is already registered."
+            raise ExcelValidationError(msg)
+
+    combined = [
+        (p.name, p.email, p.address, p.phone, p.interests, p.please_avoid) for p in existing
+    ]
+    combined.append(
+        (clean_name, clean_email, clean_address, clean_phone, clean_interests, clean_avoid)
+    )
+    combined.sort(key=lambda item: (item[0].lstrip("'").lower(), item[1]))
+    return [
+        ParticipantInput(
+            giver_id=f"p_{idx:03d}",
+            name=rec[0],
+            email=rec[1],
+            address=rec[2],
+            phone=rec[3],
+            interests=rec[4],
+            please_avoid=rec[5],
+        )
+        for idx, rec in enumerate(combined, start=1)
+    ]
+
+
+def export_registrations_excel_bytes(participants: Sequence[ParticipantInput]) -> bytes:
+    """Export collected participant registrations to a standard .xlsx workbook."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    if ws is None:
+        ws = wb.create_sheet(title=PARTICIPANTS_DEFAULT_SHEET_NAME)
+    else:
+        ws.title = PARTICIPANTS_DEFAULT_SHEET_NAME
+
+    _write_safe_string_row(ws, 1, EXPECTED_INPUT_HEADERS)
+    for row_idx, p in enumerate(participants, start=2):
+        _write_safe_string_row(
+            ws,
+            row_idx,
+            (p.name, p.interests, p.address, p.phone, p.email, p.please_avoid),
+        )
+
+    buffer = BytesIO()
+    wb.save(buffer)
+    wb.close()
+    return buffer.getvalue()
 
 
 def _write_safe_string_row(ws: Worksheet, row_index: int, values: tuple[str, ...]) -> None:

@@ -20,7 +20,7 @@ from app.constants import (
     REDIS_KEY_PREFIX,
     AppEnv,
 )
-from app.models.domain import DrawManifest, EncryptedEntry
+from app.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
 from app.repositories.gist_store import (
     BaseManifestRepository,
     ManifestImmutabilityError,
@@ -34,7 +34,9 @@ from app.repositories.gist_store import (
 from app.security.crypto import (
     CryptoDecryptionError,
     decrypt_manifest_envelope,
+    decrypt_registrations_envelope,
     encrypt_manifest_envelope,
+    encrypt_registrations_envelope,
 )
 
 logger = logging.getLogger(__name__)
@@ -100,6 +102,7 @@ class RedisBufferedRepository(BaseManifestRepository):
         self._pbkdf2_iterations = pbkdf2_iterations
         self._manifest_key = f"{REDIS_KEY_PREFIX}:{environment.value}:manifest"
         self._tx_queue_key = f"{REDIS_KEY_PREFIX}:{environment.value}:tx_queue"
+        self._registrations_key = f"{REDIS_KEY_PREFIX}:{environment.value}:registrations"
 
         if redis_client is not None:
             self._redis: AsyncRedisClientProtocol = redis_client
@@ -164,6 +167,46 @@ class RedisBufferedRepository(BaseManifestRepository):
             await self._encrypt_to_redis_unlocked(manifest)
         except RedisError:
             logger.warning("Unable to update Redis manifest cache after primary write.")
+
+    async def _read_raw_registrations(self) -> list[ParticipantInput]:
+        try:
+            raw_reg = await self._redis.get(self._registrations_key)
+            if raw_reg:
+                return await asyncio.to_thread(
+                    decrypt_registrations_envelope,
+                    str(raw_reg),
+                    self._master_encryption_key,
+                    iterations=self._pbkdf2_iterations,
+                )
+        except (RedisError, CryptoDecryptionError):
+            logger.warning("Unable to read registrations from Redis; falling back to primary.")
+
+        items = await self._primary._read_raw_registrations()
+        if items:
+            try:
+                env = await asyncio.to_thread(
+                    encrypt_registrations_envelope,
+                    items,
+                    self._master_encryption_key,
+                    iterations=self._pbkdf2_iterations,
+                )
+                await self._redis.set(self._registrations_key, env)
+            except RedisError:
+                logger.warning("Unable to populate Redis registrations cache.")
+        return items
+
+    async def _write_raw_registrations(self, participants: Sequence[ParticipantInput]) -> None:
+        await self._primary._write_raw_registrations(participants)
+        try:
+            env = await asyncio.to_thread(
+                encrypt_registrations_envelope,
+                participants,
+                self._master_encryption_key,
+                iterations=self._pbkdf2_iterations,
+            )
+            await self._redis.set(self._registrations_key, env)
+        except RedisError:
+            logger.warning("Unable to update Redis registrations cache after primary write.")
 
     def _apply_tx_dict(self, current: DrawManifest, tx: dict[str, Any]) -> DrawManifest:
         op = str(tx.get("op", ""))

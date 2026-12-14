@@ -5,6 +5,29 @@
 <style>
   .shell { max-width: 1120px; }
   .festive-card { width: 100%; }
+  .admin-nav {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    background: #f5ebd6;
+    padding: 12px 24px;
+    border-bottom: 1px solid #e4d4b7;
+  }
+  .admin-nav a {
+    text-decoration: none;
+    padding: 8px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #5c463b;
+    background: rgba(255, 255, 255, 0.65);
+    border: 1px solid #dfd0b4;
+  }
+  .admin-nav a.active {
+    background: var(--crimson);
+    color: #ffffff;
+    border-color: var(--crimson);
+  }
   .stats-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -98,6 +121,15 @@
     </form>
   </div>
 
+  <nav class="admin-nav" aria-label="Admin Navigation">
+    <a href="{{ dashboard_url }}" class="active">&#128202; Live Status Dashboard</a>
+    <a href="{{ setup_page_url }}">&#128221; Participant Setup &amp; Draw</a>
+    <a href="{{ actions_page_url }}">&#9993; Email &amp; Status Actions</a>
+    {% if settings.reveal_day_pairings_enabled %}
+    <a href="{{ pairings_page_url }}">&#127881; Reveal Day Board</a>
+    {% endif %}
+  </nav>
+
   <div class="festive-body">
     {% if error_message %}
     <div class="alert-error" role="alert">{{ error_message }}</div>
@@ -108,27 +140,12 @@
     </div>
     {% endif %}
 
-    <div style="background:#ffffff;border:1px solid #e4d4b7;border-radius:14px;padding:16px 18px;margin-bottom:20px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
-        <div>
-          <strong style="font-size:15px;color:#3b261f;">&#9729; Online Draw Initialization (Zero Local Setup)</strong>
-          <div style="font-size:12px;color:#6b584d;">Upload your team <code>.xlsx</code> workbook directly in the browser to generate a single-loop draw.</div>
-        </div>
-        <a href="{{ template_download_url }}" class="btn-secondary">&#11015; Sample Template (.xlsx)</a>
-      </div>
-      <form method="post" action="{{ init_draw_url }}" enctype="multipart/form-data" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
-        <input type="file" name="excel_file" accept=".xlsx" required style="flex:1;min-width:220px;margin:0;padding:8px;">
-        <input type="text" name="sheet_name" placeholder="Sheet name (optional)" style="width:170px;margin:0;padding:9px 11px;font-size:13px;">
-        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-size:12px;cursor:pointer;">
-          <input type="checkbox" name="force_reinitialize" value="true"> Force Reinitialize
-        </label>
-        <button type="submit" class="btn-primary" style="width:auto;padding:10px 18px;font-size:13px;">Initialize Draw</button>
-      </form>
-    </div>
-
     {% if not manifest %}
-    <div class="info-pill">
-      <strong>No Active DrawManifest:</strong> Upload your team <code>.xlsx</code> workbook above (or run <code>cli.py init-draw</code>) to initialize a verified draw.
+    <div class="info-pill" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+      <div>
+        <strong>No Active DrawManifest:</strong> Currently <strong>{{ registered_count }}</strong> participant(s) registered at <code>/register</code>. Open <strong>Participant Setup &amp; Draw</strong> to initialize the draw from form signups or an uploaded spreadsheet.
+      </div>
+      <a href="{{ setup_page_url }}" class="btn-secondary">Open Participant Setup &rarr;</a>
     </div>
     {% else %}
     <div class="stats-grid">
@@ -181,32 +198,6 @@
       <a href="{{ pairings_page_url }}" class="btn-secondary">Open Reveal Day Pairings &rarr;</a>
     </div>
     {% endif %}
-
-    <div style="background:#ffffff;border:1px solid #e4d4b7;border-radius:14px;padding:16px 18px;margin-bottom:20px;">
-      <div style="font-weight:700;font-size:15px;color:#3b261f;margin-bottom:10px;">&#9993; Online Email &amp; Status Control Center</div>
-      <form method="post" action="{{ email_action_url }}" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px;">
-        <select name="email_kind" style="width:240px;margin:0;padding:9px 11px;font-size:13px;">
-          <option value="invites">1. Initial Invite PIN Emails</option>
-          <option value="reminders">2. Individualistic Reminders (Pending)</option>
-          <option value="unrevealed_fallback">3. Direct Reveal Fallback (Pending)</option>
-        </select>
-        <select name="delivery_mode" style="width:230px;margin:0;padding:9px 11px;font-size:13px;">
-          <option value="zip">Download .eml Archive (.zip)</option>
-          <option value="webhook">Send via Google Apps Script</option>
-        </select>
-        <input type="text" name="arrival_date" placeholder="Arrival date (e.g. 20th Dec)" style="width:190px;margin:0;padding:9px 11px;font-size:13px;">
-        <button type="submit" class="btn-primary" style="width:auto;padding:10px 18px;font-size:13px;">Run Email Action</button>
-      </form>
-      <form method="post" action="{{ reset_status_url }}" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
-        <select name="reset_scope" style="width:240px;margin:0;padding:9px 11px;font-size:13px;">
-          <option value="fallback_only">Revert FALLBACK_SENT &rarr; PENDING</option>
-          <option value="single">Reset Single Participant (by ID)</option>
-          <option value="all">Reset All Participants &rarr; PENDING</option>
-        </select>
-        <input type="text" name="giver_id" placeholder="Giver ID (e.g. p_017)" style="width:170px;margin:0;padding:9px 11px;font-size:13px;">
-        <button type="submit" class="btn-secondary" style="padding:9px 16px;">Reset Status</button>
-      </form>
-    </div>
 
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
       <div style="font-weight:700;font-size:16px;color:#3b261f;">Participant Reveal Status</div>

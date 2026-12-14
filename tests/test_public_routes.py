@@ -379,3 +379,81 @@ async def test_index_immediately_opens_after_external_cli_init_draw() -> None:
         assert "Vault Standby" not in after_resp.text
         assert "johndoe" in after_resp.text
         assert "Base62" not in after_resp.text
+
+
+async def test_self_service_participant_registration_form() -> None:
+    """Verify GET /register and POST /register store encrypted signups and reject duplicates."""
+    sim = MockGistBackend()
+    master_key = "m" * 40
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        github_gist_id_test=sim.gist_id,
+        master_encryption_key=SecretStr(master_key),
+    )
+    repo = sim.make_repo(master_key=master_key, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        # GET /register renders clean participant registration form
+        get_resp = await client.get("/register")
+        assert get_resp.status_code == 200
+        assert "Participant Registration" in get_resp.text
+        assert "Phase" not in get_resp.text
+        assert 'name="name"' in get_resp.text
+        assert 'name="email"' in get_resp.text
+        assert 'name="address"' in get_resp.text
+
+        # Submit 2 valid participants via POST /register
+        r1 = await client.post(
+            "/register",
+            data={
+                "name": "John Doe",
+                "email": "johndoe@example.com",
+                "address": "Some amazing address that has a lovely house",
+                "phone": "9876543210",
+                "interests": "Mountain climbing",
+                "please_avoid": "Allergic to peanuts",
+            },
+        )
+        assert r1.status_code == 200
+        assert "John Doe" in r1.text
+        assert "1 participant" in r1.text or "registered" in r1.text.lower()
+
+        r2 = await client.post(
+            "/register",
+            data={
+                "name": "Jane Smith",
+                "email": "janesmith@example.com",
+                "address": "202 Pine St",
+                "phone": "",
+                "interests": "Tea",
+                "please_avoid": "",
+            },
+        )
+        assert r2.status_code == 200
+
+        # Duplicate email or name returns 400 with clear validation error
+        dup_resp = await client.post(
+            "/register",
+            data={
+                "name": "John Doe",
+                "email": "other@example.com",
+                "address": "303 Elm St",
+            },
+        )
+        assert dup_resp.status_code == 400
+        assert "duplicate" in dup_resp.text.lower()
+
+        # Verify registrations are persisted encrypted in Gist (zero plaintext in raw Gist file)
+        raw_reg_file = sim.files.get("secret_santa_registrations.json", "")
+        assert "johndoe@example.com" not in raw_reg_file
+        assert "Mountain climbing" not in raw_reg_file
+        assert '"ciphertext_hex"' in raw_reg_file
+
+        loaded_regs = await repo.fetch_registrations()
+        assert len(loaded_regs) == 2
+        assert loaded_regs[0].name == "Jane Smith"
+        assert loaded_regs[1].name == "John Doe"
