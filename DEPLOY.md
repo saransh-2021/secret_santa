@@ -8,34 +8,37 @@ This guide has two parts:
 
 ## Part 1: Running the Local Organizer CLI (`cli.py`)
 
-> **Important (PowerShell)**: Always invoke `cli.py` through the virtual environment Python interpreter (`& "..\.venv\Scripts\python.exe" cli.py ...`), not bare `cli.py`, so Windows uses the `.venv` packages instead of file-association handlers.
+> **Virtual Environment Setup**: Activate your virtual environment first (`.\.venv\Scripts\activate` on Windows or `source .venv/bin/activate` on Linux/macOS) before running `python cli.py ...`.
 
 ### 1.1 One-Time Setup & Authenticator MFA
 
-1. Open PowerShell and navigate into `secret_santa_app/`:
+1. Create and activate your virtual environment in the project root:
    ```powershell
-   cd "secret_santa_app"
+   uv venv
+   .\.venv\Scripts\activate
+   uv pip install -r requirements.txt
    ```
 2. Generate your 32-character Base32 MFA secret:
    ```powershell
-   & "..\.venv\Scripts\python.exe" cli.py setup-mfa --account organizer
+   python cli.py setup-mfa --account organizer
    ```
 3. Copy **only** the 32-character string after `Generated Base32 Secret:`:
    - Paste it into `ADMIN_MFA_SECRET=` in `.env`.
    - Add it to Microsoft/Google Authenticator (**Other account -> Enter code manually**).
 4. Generate `MASTER_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, and `ADMIN_PIN_HASH` in one command (prompts invisibly for your chosen Admin PIN so it never stays in terminal history):
    ```powershell
-   & "..\.venv\Scripts\python.exe" -c "import secrets, hashlib, getpass; pin = getpass.getpass('Admin PIN: ').strip(); print('MASTER_ENCRYPTION_KEY=' + secrets.token_urlsafe(32)); print('ADMIN_SESSION_SECRET=' + secrets.token_urlsafe(32)); print('ADMIN_PIN_HASH=' + hashlib.sha256(pin.encode()).hexdigest())"
+   python -c "import secrets, hashlib, getpass; pin = getpass.getpass('Admin PIN: ').strip(); print('MASTER_ENCRYPTION_KEY=' + secrets.token_urlsafe(32)); print('ADMIN_SESSION_SECRET=' + secrets.token_urlsafe(32)); print('ADMIN_PIN_HASH=' + hashlib.sha256(pin.encode()).hexdigest())"
    ```
    *(Or non-interactively with a placeholder you replace locally:)*
    ```powershell
-   & "..\.venv\Scripts\python.exe" -c "import secrets, hashlib; pin = 'YOUR_CHOSEN_ADMIN_PIN'; print('MASTER_ENCRYPTION_KEY=' + secrets.token_urlsafe(32)); print('ADMIN_SESSION_SECRET=' + secrets.token_urlsafe(32)); print('ADMIN_PIN_HASH=' + hashlib.sha256(pin.encode()).hexdigest())"
+   python -c "import secrets, hashlib; pin = 'YOUR_CHOSEN_ADMIN_PIN'; print('MASTER_ENCRYPTION_KEY=' + secrets.token_urlsafe(32)); print('ADMIN_SESSION_SECRET=' + secrets.token_urlsafe(32)); print('ADMIN_PIN_HASH=' + hashlib.sha256(pin.encode()).hexdigest())"
    ```
 5. Create `.env` from `.env.example` and fill in:
    - `APP_ENV=test` (for rehearsal) or `APP_ENV=live` (for the real draw).
+   - `STORAGE_BACKEND=gist` (or `sql` / `mongodb`).
    - `GITHUB_TOKEN=<fine-grained PAT with Gists: Read and write>`.
    - `GITHUB_GIST_ID_TEST=<test gist id>` and `GITHUB_GIST_ID_LIVE=<live gist id>` (only the ID hash from the end of the Gist URL, each initialized with any dummy file on GitHub).
-   - `MASTER_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, and `ADMIN_PIN_HASH` from Step 4 (**save `MASTER_ENCRYPTION_KEY` — Render needs the exact same value** to decrypt the Gist envelope; leave `ADMIN_PIN=` blank when using `ADMIN_PIN_HASH`).
+   - `MASTER_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, and `ADMIN_PIN_HASH` from Step 4 (**save `MASTER_ENCRYPTION_KEY` — Render needs the exact same value** to decrypt the outer envelope; leave `ADMIN_PIN=` blank when using `ADMIN_PIN_HASH`).
    - `ADMIN_SECRET_PATH` and `PORTAL_BASE_URL`.
    - Optional during `APP_ENV=test`: set `TEST_SAFE_RECIPIENT_OVERRIDE=johndoe@example.com` so every test email is routed only to your own inbox.
 
@@ -44,7 +47,7 @@ This guide has two parts:
 ### 1.2 Generate a Sample Input Sheet (Optional)
 
 ```powershell
-& "..\.venv\Scripts\python.exe" cli.py generate-template --out drafts\sample_team.xlsx
+python cli.py generate-template --out drafts\sample_team.xlsx
 ```
 
 Ensure your workbook has a sheet with exact headers:
@@ -57,34 +60,34 @@ Ensure your workbook has a sheet with exact headers:
 Every `init-draw` run:
 1. Validates the Excel sheet and normalizes phone/email fields.
 2. Pairs everyone into a single closed loop and runs the **Pre-Flight Zero-Knowledge Self-Test** in memory.
-3. Encrypts the entire `DrawManifest` outer envelope with `MASTER_ENCRYPTION_KEY` and uploads it to your active GitHub Gist (`GITHUB_GIST_ID_TEST` or `GITHUB_GIST_ID_LIVE`).
+3. Encrypts the entire `DrawManifest` outer envelope with `MASTER_ENCRYPTION_KEY` and uploads it to your active database (`GitHub Gist`, `PostgreSQL`, or `MongoDB`).
 4. Always writes double-clickable `.eml` files (`X-Unsent: 1`) into `drafts\invites\`.
 
-Choose **any** of the 3 email delivery workflows below (works seamlessly with MFA-enabled corporate Desktop Classic Outlook):
+Choose **any** of the 3 email delivery workflows below (works seamlessly with MFA-enabled corporate Desktop Classic Outlook, or you can initialize and send everything online from the Render Admin Dashboard):
 
 - **Mode A — `.eml` Files Only (Double-Click in Explorer -> Click Send in Outlook)**:
   ```powershell
-  & "..\.venv\Scripts\python.exe" cli.py init-draw --excel "..\Secret_Santa_Teamdetails.xlsx" --sheet AIOPS --draft-only
+  python cli.py init-draw --excel "team_participants.xlsx" --draft-only
   ```
 - **Mode B — `.eml` Files + Populate Desktop Outlook `Drafts` Folder Automatically**:
   *(Make sure Classic Desktop Outlook is open and signed in, then run:)*
   ```powershell
-  & "..\.venv\Scripts\python.exe" cli.py init-draw --excel "..\Secret_Santa_Teamdetails.xlsx" --sheet AIOPS --outlook-drafts
+  python cli.py init-draw --excel "team_participants.xlsx" --outlook-drafts
   ```
   Review the crimson-and-cream cards inside your Outlook **Drafts** folder and click **Send**, or double-click any `.eml` file in `drafts\invites\`.
 - **Mode C — `.eml` Files + Auto-Send All Invite Emails via Desktop Outlook**:
   ```powershell
-  & "..\.venv\Scripts\python.exe" cli.py init-draw --excel "..\Secret_Santa_Teamdetails.xlsx" --sheet AIOPS --outlook-send
+  python cli.py init-draw --excel "team_participants.xlsx" --outlook-send
   ```
 
-*(Safety Lock: Re-running `init-draw` against an already-populated Gist is blocked by default so an active draw can never be overwritten accidentally. Pass `--force-reinitialize` only when intentionally replacing a draw.)*
+*(Safety Lock: Re-running `init-draw` against an already-populated database is blocked by default so an active draw can never be overwritten accidentally. Pass `--force-reinitialize` only when intentionally replacing a draw.)*
 
 ---
 
 ### 1.4 Test the Web Portal Locally Before Going Live
 
 ```powershell
-& "..\.venv\Scripts\python.exe" -m uvicorn app.main:get_asgi_app --factory --port 8000
+uvicorn app.main:get_asgi_app --factory --port 8000
 ```
 
 - **Participant Portal**: `http://127.0.0.1:8000/`
@@ -93,19 +96,19 @@ Choose **any** of the 3 email delivery workflows below (works seamlessly with MF
 
 ---
 
-### 1.5 Send Direct Matches Only to Unrevealed Participants (`send-unrevealed`)
+### 1.5 Send Reminders or Direct Matches to Unrevealed Participants
 
-If a few participants have not unwrapped their match online as the dispatch date approaches:
-
-1. Open your Hidden Admin Dashboard (`https://<your-render-app>.onrender.com<ADMIN_SECRET_PATH>`).
-2. Click **Download Unrevealed List (.xlsx)** (this automatically flushes any batched in-memory reveals to GitHub Gist first so the list is 100% up-to-the-second).
-3. Run `send-unrevealed` locally with your preferred delivery flag (`--draft-only`, `--outlook-drafts`, or `--outlook-send`):
+1. **Individualistic Reminders (`send-reminders`)**:
+   ```powershell
+   python cli.py send-reminders --arrival-date "20th Dec" --outlook-send
+   ```
+2. **Deadline Direct Reveal Fallback (`send-unrevealed`)**:
    ```powershell
    # Populate Desktop Outlook Drafts + write .eml files ONLY for still-PENDING participants:
-   & "..\.venv\Scripts\python.exe" cli.py send-unrevealed --unrevealed-file "$HOME\Downloads\unrevealed_<draw_id>.xlsx" --outlook-drafts
+   python cli.py send-unrevealed --unrevealed-file "$HOME\Downloads\unrevealed_<draw_id>.xlsx" --outlook-drafts
 
    # Or auto-send immediately via Desktop Outlook:
-   & "..\.venv\Scripts\python.exe" cli.py send-unrevealed --unrevealed-file "$HOME\Downloads\unrevealed_<draw_id>.xlsx" --outlook-send
+   python cli.py send-unrevealed --unrevealed-file "$HOME\Downloads\unrevealed_<draw_id>.xlsx" --outlook-send
    ```
    - If someone revealed online a second before you ran the command, `cli.py` re-checks the live Gist state and **skips** them automatically.
    - Everyone processed is marked `FALLBACK_SENT` in the Gist.
@@ -167,7 +170,7 @@ In Render -> **Service -> Environment**, set these variables:
 > **Generating `ADMIN_PIN_HASH` (Optional Recommended Hardening for Render)**:
 > Instead of storing plaintext `ADMIN_PIN` on Render, you can compute its SHA-256 hex digest locally and set `ADMIN_PIN_HASH` on Render:
 > ```powershell
-> & "..\.venv\Scripts\python.exe" -c "import getpass, hashlib; print(hashlib.sha256(getpass.getpass('Admin PIN: ').strip().encode()).hexdigest())"
+> python -c "import getpass, hashlib; print(hashlib.sha256(getpass.getpass('Admin PIN: ').strip().encode()).hexdigest())"
 > ```
 
 ---

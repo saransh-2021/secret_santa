@@ -51,6 +51,33 @@
     color: #6b584d;
     line-height: 1.5;
   }
+  .file-input-box {
+    display: block;
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1.5px solid #cbb799;
+    background: #fdfaf3;
+    font-size: 14px;
+    margin-bottom: 14px;
+  }
+  .checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 2px 0 14px 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: #432c25;
+    cursor: pointer;
+  }
+  .checkbox-row input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--crimson);
+    cursor: pointer;
+  }
   .status-table-wrap {
     overflow-x: auto;
     background: #ffffff;
@@ -119,8 +146,9 @@
           <a href="{{ registrations_download_url }}" class="btn-secondary">&#11015; Export Signups ({{ registered_count }}) (.xlsx)</a>
         </div>
         <form method="post" action="{{ init_from_reg_url }}" style="padding-top:14px;border-top:1px dashed #e4d4b7;">
-          <label style="display:inline-flex;align-items:center;gap:6px;margin:0 0 12px 0;font-size:13px;cursor:pointer;">
-            <input type="checkbox" name="force_reinitialize" value="true"> Force Reinitialize (replace active draw if one exists)
+          <label class="checkbox-row">
+            <input type="checkbox" name="force_reinitialize" value="true">
+            <span>Force Reinitialize (replace active draw if one exists)</span>
           </label>
           <button type="submit" class="btn-primary" style="background:var(--crimson);">
             Initialize Draw from Form Signups ({{ registered_count }})
@@ -138,11 +166,12 @@
         </p>
         <form method="post" action="{{ init_draw_url }}" enctype="multipart/form-data">
           <label for="excel_file">Team Spreadsheet (.xlsx or .csv)</label>
-          <input id="excel_file" type="file" name="excel_file" accept=".xlsx,.csv" required style="padding:9px;margin-bottom:12px;">
+          <input id="excel_file" class="file-input-box" type="file" name="excel_file" accept=".xlsx,.csv" required>
           <label for="sheet_name">Worksheet Name (Optional for .xlsx)</label>
           <input id="sheet_name" type="text" name="sheet_name" placeholder="Leave blank for active sheet" style="padding:10px 12px;margin-bottom:12px;">
-          <label style="display:inline-flex;align-items:center;gap:6px;margin:0 0 12px 0;font-size:13px;cursor:pointer;">
-            <input type="checkbox" name="force_reinitialize" value="true"> Force Reinitialize
+          <label class="checkbox-row">
+            <input type="checkbox" name="force_reinitialize" value="true">
+            <span>Force Reinitialize (replace active draw if one exists)</span>
           </label>
           <button type="submit" class="btn-primary">
             Upload File &amp; Initialize Draw
