@@ -325,14 +325,18 @@ def encrypt_registrations_envelope(
     participants: Sequence[ParticipantInput],
     master_key: str,
     *,
+    registration_open: bool = True,
     iterations: int = PBKDF2_ITERATIONS,
 ) -> str:
-    """Encrypt collected participant registrations into an AES-256-GCM envelope."""
+    """Encrypt collected participant registrations and lock state into an AES-256-GCM envelope."""
     salt = os.urandom(KDF_SALT_BYTES)
     nonce = os.urandom(AES_NONCE_BYTES)
     key = derive_aes_key(master_key, salt, iterations=iterations)
 
-    payload = [p.model_dump(mode="json") for p in participants]
+    payload = {
+        "participants": [p.model_dump(mode="json") for p in participants],
+        "registration_open": registration_open,
+    }
     plaintext_bytes = json.dumps(
         payload,
         sort_keys=True,
@@ -350,13 +354,13 @@ def encrypt_registrations_envelope(
     return json.dumps(envelope, separators=(",", ":"))
 
 
-def decrypt_registrations_envelope(
+def decrypt_registrations_state_envelope(
     raw_text: str,
     master_key: str,
     *,
     iterations: int = PBKDF2_ITERATIONS,
-) -> list[ParticipantInput]:
-    """Authenticate and decrypt a registrations envelope into ParticipantInput records."""
+) -> tuple[list[ParticipantInput], bool]:
+    """Authenticate and decrypt a registrations envelope into (participants, registration_open)."""
     try:
         parsed = json.loads(raw_text)
         if not isinstance(parsed, dict):
@@ -391,11 +395,33 @@ def decrypt_registrations_envelope(
 
         key = derive_aes_key(master_key, salt, iterations=iterations)
         plaintext_bytes = AESGCM(key).decrypt(nonce, ciphertext, REGISTRATIONS_ENVELOPE_AAD)
-        items = json.loads(plaintext_bytes.decode("utf-8"))
-        if not isinstance(items, list):
-            msg = "Decrypted registrations payload must be a JSON list."
-            raise CryptoDecryptionError(msg)
-        return [ParticipantInput.model_validate(item) for item in items]
+        decoded = json.loads(plaintext_bytes.decode("utf-8"))
+        if isinstance(decoded, list):
+            return [ParticipantInput.model_validate(item) for item in decoded], True
+        if isinstance(decoded, dict):
+            raw_items = decoded.get("participants")
+            if not isinstance(raw_items, list):
+                msg = "Decrypted registrations object must contain a 'participants' list."
+                raise CryptoDecryptionError(msg)
+            is_open = bool(decoded.get("registration_open", True))
+            return [ParticipantInput.model_validate(item) for item in raw_items], is_open
+        msg = "Decrypted registrations payload must be a JSON list or object."
+        raise CryptoDecryptionError(msg)
     except (InvalidTag, ValueError, TypeError, CryptoDecryptionError) as exc:
         msg = "Failed to authenticate or decrypt registrations envelope."
         raise CryptoDecryptionError(msg) from exc
+
+
+def decrypt_registrations_envelope(
+    raw_text: str,
+    master_key: str,
+    *,
+    iterations: int = PBKDF2_ITERATIONS,
+) -> list[ParticipantInput]:
+    """Authenticate and decrypt a registrations envelope into ParticipantInput records."""
+    participants, _ = decrypt_registrations_state_envelope(
+        raw_text,
+        master_key,
+        iterations=iterations,
+    )
+    return participants

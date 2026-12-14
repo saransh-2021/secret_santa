@@ -26,6 +26,7 @@ from app.repositories.gist_store import (
     ManifestImmutabilityError,
     ManifestNotFoundError,
     ManifestOverwriteError,
+    ManifestStorageError,
     _apply_fallback_sent_mutation,
     _apply_reset_status_mutation,
     _apply_reveal_mutation,
@@ -34,7 +35,7 @@ from app.repositories.gist_store import (
 from app.security.crypto import (
     CryptoDecryptionError,
     decrypt_manifest_envelope,
-    decrypt_registrations_envelope,
+    decrypt_registrations_state_envelope,
     encrypt_manifest_envelope,
     encrypt_registrations_envelope,
 )
@@ -172,22 +173,27 @@ class RedisBufferedRepository(BaseManifestRepository):
         try:
             raw_reg = await self._redis.get(self._registrations_key)
             if raw_reg:
-                return await asyncio.to_thread(
-                    decrypt_registrations_envelope,
+                participants, is_open = await asyncio.to_thread(
+                    decrypt_registrations_state_envelope,
                     str(raw_reg),
                     self._master_encryption_key,
                     iterations=self._pbkdf2_iterations,
                 )
+                self._registration_open = is_open
+                self._primary._registration_open = is_open
+                return participants
         except (RedisError, CryptoDecryptionError):
             logger.warning("Unable to read registrations from Redis; falling back to primary.")
 
         items = await self._primary._read_raw_registrations()
-        if items:
+        self._registration_open = self._primary._registration_open
+        if items or not self._registration_open:
             try:
                 env = await asyncio.to_thread(
                     encrypt_registrations_envelope,
                     items,
                     self._master_encryption_key,
+                    registration_open=self._registration_open,
                     iterations=self._pbkdf2_iterations,
                 )
                 await self._redis.set(self._registrations_key, env)
@@ -196,12 +202,14 @@ class RedisBufferedRepository(BaseManifestRepository):
         return items
 
     async def _write_raw_registrations(self, participants: Sequence[ParticipantInput]) -> None:
+        self._primary._registration_open = self._registration_open
         await self._primary._write_raw_registrations(participants)
         try:
             env = await asyncio.to_thread(
                 encrypt_registrations_envelope,
                 participants,
                 self._master_encryption_key,
+                registration_open=self._registration_open,
                 iterations=self._pbkdf2_iterations,
             )
             await self._redis.set(self._registrations_key, env)
@@ -281,6 +289,15 @@ class RedisBufferedRepository(BaseManifestRepository):
             self._cached_manifest = manifest.model_copy(deep=True)
             self._cache_loaded = True
             self._dirty = False
+            self._registration_open = False
+            self._primary._registration_open = False
+            if self._cached_registrations:
+                try:
+                    await self._write_raw_registrations(self._cached_registrations)
+                except ManifestStorageError:
+                    logger.warning(
+                        "Unable to persist closed registration state during draw initialization."
+                    )
             return manifest.model_copy(deep=True)
 
     async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:

@@ -18,7 +18,11 @@ from app.constants import (
     ROUTE_REVEAL,
 )
 from app.models.domain import DrawManifest, EncryptedEntry
-from app.repositories.gist_store import BaseManifestRepository, ManifestStorageError
+from app.repositories.gist_store import (
+    BaseManifestRepository,
+    ManifestStorageError,
+    RegistrationClosedError,
+)
 from app.routes.templating import create_jinja_templates
 from app.security.crypto import (
     CryptoDecryptionError,
@@ -72,6 +76,13 @@ def build_public_router(
             logger.warning("Unable to load DrawManifest on GET /")
             manifest = None
 
+        try:
+            registrations = await repository.fetch_registrations()
+            registration_open = await repository.is_registration_open()
+        except ManifestStorageError:
+            registrations = []
+            registration_open = True
+
         return templates.TemplateResponse(
             request=request,
             name="index.html",
@@ -79,6 +90,8 @@ def build_public_router(
                 "settings": settings,
                 "participants": _participant_options(manifest),
                 "draw_ready": manifest is not None,
+                "registered_count": len(registrations),
+                "registration_open": registration_open,
                 "error_message": None,
                 "selected_giver_id": "",
             },
@@ -88,8 +101,10 @@ def build_public_router(
     async def register_page(request: Request) -> Response:
         try:
             registrations = await repository.fetch_registrations()
+            registration_open = await repository.is_registration_open()
         except ManifestStorageError:
             registrations = []
+            registration_open = True
 
         return templates.TemplateResponse(
             request=request,
@@ -97,6 +112,7 @@ def build_public_router(
             context={
                 "settings": settings,
                 "registered_count": len(registrations),
+                "registration_open": registration_open,
                 "error_message": None,
                 "success_message": None,
                 "form_name": "",
@@ -127,6 +143,29 @@ def build_public_router(
                 interests=interests,
                 please_avoid=please_avoid,
             )
+        except RegistrationClosedError as exc:
+            try:
+                current_regs = await repository.fetch_registrations()
+            except ManifestStorageError:
+                current_regs = []
+            return templates.TemplateResponse(
+                request=request,
+                name="register.html",
+                status_code=403,
+                context={
+                    "settings": settings,
+                    "registered_count": len(current_regs),
+                    "registration_open": False,
+                    "error_message": str(exc),
+                    "success_message": None,
+                    "form_name": name,
+                    "form_email": email,
+                    "form_address": address,
+                    "form_phone": phone,
+                    "form_interests": interests,
+                    "form_please_avoid": please_avoid,
+                },
+            )
         except ExcelValidationError as exc:
             try:
                 current_regs = await repository.fetch_registrations()
@@ -139,6 +178,7 @@ def build_public_router(
                 context={
                     "settings": settings,
                     "registered_count": len(current_regs),
+                    "registration_open": True,
                     "error_message": str(exc),
                     "success_message": None,
                     "form_name": name,
@@ -157,6 +197,7 @@ def build_public_router(
                 context={
                     "settings": settings,
                     "registered_count": 0,
+                    "registration_open": True,
                     "error_message": "Registration vault is temporarily unreachable. Try again.",
                     "success_message": None,
                     "form_name": name,
@@ -175,6 +216,7 @@ def build_public_router(
             context={
                 "settings": settings,
                 "registered_count": len(updated_roster),
+                "registration_open": True,
                 "error_message": None,
                 "success_message": (
                     f"You are registered, {name.strip()}! "

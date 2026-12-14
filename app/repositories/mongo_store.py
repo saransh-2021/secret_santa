@@ -30,7 +30,7 @@ from app.repositories.gist_store import (
 from app.security.crypto import (
     CryptoDecryptionError,
     decrypt_manifest_envelope,
-    decrypt_registrations_envelope,
+    decrypt_registrations_state_envelope,
     encrypt_manifest_envelope,
     encrypt_registrations_envelope,
 )
@@ -166,12 +166,14 @@ class MongoManifestRepository(BaseManifestRepository):
         if not raw_envelope:
             return []
         try:
-            return await asyncio.to_thread(
-                decrypt_registrations_envelope,
+            participants, is_open = await asyncio.to_thread(
+                decrypt_registrations_state_envelope,
                 raw_envelope,
                 self._master_encryption_key,
                 iterations=self._pbkdf2_iterations,
             )
+            self._registration_open = is_open
+            return participants
         except CryptoDecryptionError as exc:
             msg = "Stored MongoDB registrations envelope failed authenticated decryption."
             raise ManifestImmutabilityError(msg) from exc
@@ -181,6 +183,7 @@ class MongoManifestRepository(BaseManifestRepository):
             encrypt_registrations_envelope,
             participants,
             self._master_encryption_key,
+            registration_open=self._registration_open,
             iterations=self._pbkdf2_iterations,
         )
         now_iso = datetime.now(UTC).isoformat()

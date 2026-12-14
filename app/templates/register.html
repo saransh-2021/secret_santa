@@ -44,7 +44,11 @@
     <div style="font-size:40px;line-height:1;">&#128221; &#127876; &#127873;</div>
     <h1>{{ settings.event_title }} — Participant Registration</h1>
     <p>Submit your delivery details &amp; optional gift hints for the encrypted Secret Santa vault</p>
-    <div class="roster-pill">&#127873; {{ registered_count }} participant{{ "" if registered_count == 1 else "s" }} registered in the vault</div>
+    {% if registration_open | default(true) %}
+    <div class="roster-pill">&#128994; REGISTRATION OPEN &bull; {{ registered_count }} participant{{ "" if registered_count == 1 else "s" }} registered in the vault</div>
+    {% else %}
+    <div class="roster-pill">&#128274; REGISTRATION CLOSED &bull; {{ registered_count }} participant{{ "" if registered_count == 1 else "s" }} locked in the vault</div>
+    {% endif %}
   </div>
 
   <div class="festive-body">
@@ -58,6 +62,18 @@
     </div>
     {% endif %}
 
+    {% if not (registration_open | default(true)) %}
+    <div style="background:#ffffff;border:1.5px solid #e4d4b7;border-radius:14px;padding:22px 24px;margin-bottom:18px;text-align:center;">
+      <div style="font-size:36px;margin-bottom:8px;">&#128274;</div>
+      <h2 style="margin:0 0 8px 0;font-size:19px;color:#3b261f;">Participant Registration is Closed</h2>
+      <p style="margin:0 0 18px 0;font-size:14px;color:#5a463c;line-height:1.55;">
+        The organizer has locked the participant roster ({{ registered_count }} registered) to run the Secret Santa draw. Already signed up? Head over to the Match Unwrap Portal once your Private PIN email arrives!
+      </p>
+      <a href="/" class="btn-primary" style="display:inline-block;width:auto;padding:13px 26px;text-decoration:none;">
+        &#127873; Go to Match Unwrap Portal &rarr;
+      </a>
+    </div>
+    {% else %}
     <form method="post" action="/register" autocomplete="off">
       <div class="form-row-2">
         <div>
@@ -91,6 +107,7 @@
         Save My Details to Encrypted Vault &#128274;
       </button>
     </form>
+    {% endif %}
 
     <div style="margin-top:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
       <a href="/" class="btn-secondary">&larr; Go to Match Unwrap Portal</a>

@@ -754,7 +754,25 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
         assert manifest_after_reset_one.entries[0].status == ParticipantStatus.PENDING
         assert manifest_after_reset_one.entries[0].reveal_count == 0
 
-        # 8) Self-Service Signups -> Export .xlsx & Initialize Draw from Signups
+        # 8) Registration lifecycle: auto-closed -> Admin reopens -> Signups -> Admin closes -> Init
+        closed_attempt = await client.post(
+            "/register",
+            data={
+                "name": "Late Comer",
+                "email": "late@example.com",
+                "address": "999 Late Ave",
+            },
+        )
+        assert closed_attempt.status_code == 403
+        assert "closed" in closed_attempt.text.lower()
+
+        reopen_resp = await client.post(
+            f"{TEST_SECRET_PATH}/toggle-registration",
+            data={"action": "open"},
+        )
+        assert reopen_resp.status_code == 200
+        assert "OPEN" in reopen_resp.text
+
         await client.post(
             "/register",
             data={
@@ -788,6 +806,15 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
                 "please_avoid": "",
             },
         )
+
+        # Admin explicitly closes registration before running the draw
+        close_resp = await client.post(
+            f"{TEST_SECRET_PATH}/toggle-registration",
+            data={"action": "close"},
+        )
+        assert close_resp.status_code == 200
+        assert "CLOSED" in close_resp.text
+        assert await repo.is_registration_open() is False
 
         reg_dl = await client.get(f"{TEST_SECRET_PATH}/download-registrations.xlsx")
         assert reg_dl.status_code == 200

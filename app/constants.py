@@ -174,6 +174,7 @@ ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS = "/download-registrations.xlsx"
 ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE = "/download-template.xlsx"
 ADMIN_SUBROUTE_INIT_DRAW = "/init-draw"
 ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS = "/init-draw-from-registrations"
+ADMIN_SUBROUTE_TOGGLE_REGISTRATION = "/toggle-registration"
 ADMIN_SUBROUTE_EMAIL_ACTION = "/email-action"
 ADMIN_SUBROUTE_RESET_STATUS = "/reset-status"
 

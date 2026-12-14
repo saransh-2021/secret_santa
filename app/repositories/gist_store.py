@@ -32,7 +32,7 @@ from app.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
 from app.security.crypto import (
     CryptoDecryptionError,
     decrypt_manifest_envelope,
-    decrypt_registrations_envelope,
+    decrypt_registrations_state_envelope,
     encrypt_manifest_envelope,
     encrypt_registrations_envelope,
 )
@@ -56,6 +56,10 @@ class ManifestOverwriteError(ManifestStorageError):
 
 class ManifestImmutabilityError(ManifestStorageError):
     """Raised when any immutable pairing or cryptographic field is altered or invalid."""
+
+
+class RegistrationClosedError(ManifestStorageError):
+    """Raised when attempting to submit a participant registration while signups are closed."""
 
 
 def validate_update_preserves_immutability(
@@ -175,6 +179,7 @@ class BaseManifestRepository(abc.ABC):
         self._cache_loaded = False
         self._dirty = False
         self._cached_registrations: list[ParticipantInput] | None = None
+        self._registration_open: bool = True
         self._stop_event: asyncio.Event | None = None
         self._bg_task: asyncio.Task[None] | None = None
 
@@ -206,6 +211,22 @@ class BaseManifestRepository(abc.ABC):
                 self._cached_registrations = await self._read_raw_registrations()
             return list(self._cached_registrations)
 
+    async def is_registration_open(self) -> bool:
+        """Return True if self-service participant registration (/register) is currently open."""
+        async with self._lock:
+            if self._cached_registrations is None:
+                self._cached_registrations = await self._read_raw_registrations()
+            return self._registration_open
+
+    async def set_registration_open(self, is_open: bool) -> bool:
+        """Open or close self-service participant registration and persist state."""
+        async with self._lock:
+            if self._cached_registrations is None:
+                self._cached_registrations = await self._read_raw_registrations()
+            self._registration_open = is_open
+            await self._write_raw_registrations(self._cached_registrations)
+            return self._registration_open
+
     async def add_registration(
         self,
         *,
@@ -216,9 +237,12 @@ class BaseManifestRepository(abc.ABC):
         interests: str = "",
         please_avoid: str = "",
     ) -> list[ParticipantInput]:
-        """Validate, sanitize, and persist a new participant signup."""
+        """Validate, sanitize, and persist a new participant signup if registration is open."""
         async with self._lock:
             current = await self._read_raw_registrations()
+            if not self._registration_open:
+                msg = "Participant registration has been closed by the organizer."
+                raise RegistrationClosedError(msg)
             updated = validate_and_append_registration(
                 current,
                 name=name,
@@ -321,6 +345,10 @@ class BaseManifestRepository(abc.ABC):
             self._cached_manifest = manifest.model_copy(deep=True)
             self._cache_loaded = True
             self._dirty = False
+            self._registration_open = False
+            if self._cached_registrations:
+                with contextlib.suppress(ManifestStorageError):
+                    await self._write_raw_registrations(self._cached_registrations)
             return manifest.model_copy(deep=True)
 
     async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
@@ -583,12 +611,14 @@ class GitHubGistRepository(BaseManifestRepository):
             return []
 
         try:
-            return await asyncio.to_thread(
-                decrypt_registrations_envelope,
+            participants, is_open = await asyncio.to_thread(
+                decrypt_registrations_state_envelope,
                 raw_content,
                 self._master_encryption_key,
                 iterations=self._pbkdf2_iterations,
             )
+            self._registration_open = is_open
+            return participants
         except CryptoDecryptionError as exc:
             msg = "Stored Gist registrations envelope failed authenticated decryption."
             raise ManifestImmutabilityError(msg) from exc
@@ -598,6 +628,7 @@ class GitHubGistRepository(BaseManifestRepository):
             encrypt_registrations_envelope,
             participants,
             self._master_encryption_key,
+            registration_open=self._registration_open,
             iterations=self._pbkdf2_iterations,
         )
         body = {"files": {GIST_REGISTRATIONS_FILENAME: {"content": encrypted_envelope}}}

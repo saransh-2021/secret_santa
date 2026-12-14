@@ -26,6 +26,7 @@ from app.constants import (
     ADMIN_SUBROUTE_PAIRINGS_PAGE,
     ADMIN_SUBROUTE_RESET_STATUS,
     ADMIN_SUBROUTE_SETUP_PAGE,
+    ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
     PBKDF2_ITERATIONS,
     ParticipantStatus,
 )
@@ -92,6 +93,7 @@ def build_admin_router(
     template_download_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE}"
     init_draw_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_INIT_DRAW}"
     init_from_reg_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS}"
+    toggle_registration_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_TOGGLE_REGISTRATION}"
     email_action_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_EMAIL_ACTION}"
     reset_status_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_RESET_STATUS}"
     logout_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_LOGOUT}"
@@ -170,8 +172,10 @@ def build_admin_router(
         manifest = await _sync_and_get_live_manifest()
         try:
             registrations = await repository.fetch_registrations()
+            registration_open = await repository.is_registration_open()
         except ManifestStorageError:
             registrations = []
+            registration_open = True
         total_count = len(manifest.entries) if manifest else 0
         revealed_count = (
             sum(1 for e in manifest.entries if e.status == ParticipantStatus.REVEALED)
@@ -199,6 +203,7 @@ def build_admin_router(
                 "manifest": manifest,
                 "registrations": registrations,
                 "registered_count": len(registrations),
+                "registration_open": registration_open,
                 "total_count": total_count,
                 "revealed_count": revealed_count,
                 "pending_count": pending_count,
@@ -214,6 +219,7 @@ def build_admin_router(
                 "template_download_url": template_download_url,
                 "init_draw_url": init_draw_url,
                 "init_from_reg_url": init_from_reg_url,
+                "toggle_registration_url": toggle_registration_url,
                 "email_action_url": email_action_url,
                 "reset_status_url": reset_status_url,
                 "logout_url": logout_url,
@@ -404,6 +410,34 @@ def build_admin_router(
             headers={
                 "Content-Disposition": 'attachment; filename="registered_participants.xlsx"',
             },
+        )
+
+    @router.post(ADMIN_SUBROUTE_TOGGLE_REGISTRATION, response_class=HTMLResponse)
+    async def admin_toggle_registration(
+        request: Request,
+        action: str = Form(default="close"),
+    ) -> Response:
+        if not _is_authenticated(request):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        want_open = action.strip().lower() == "open"
+        try:
+            is_open = await repository.set_registration_open(want_open)
+        except ManifestStorageError as exc:
+            return await _render_dashboard(
+                request,
+                template_name="admin_setup.html",
+                status_code=503,
+                error_message=str(exc),
+            )
+        state_msg = (
+            "Participant registration is now OPEN (/register is accepting signups)."
+            if is_open
+            else "Participant registration is now CLOSED (roster locked for the draw)."
+        )
+        return await _render_dashboard(
+            request,
+            template_name="admin_setup.html",
+            flash_message=state_msg,
         )
 
     @router.post(ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS, response_class=HTMLResponse)

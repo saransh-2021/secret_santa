@@ -15,8 +15,31 @@
     {% endif %}
 
     {% if not draw_ready %}
-    <div class="info-pill">
-      <strong>Vault Standby:</strong> The Secret Santa draw is being prepared by the organizer. Please check back once your invite PIN arrives!
+    <div class="info-pill" style="padding:20px 22px;border-radius:14px;background:#ffffff;border:1.5px solid #e4d4b7;margin-bottom:18px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+        <span style="font-size:15px;font-weight:700;color:#3b261f;">&#127876; Vault Standby: Draw Not Initialized Yet</span>
+        {% if registration_open | default(true) %}
+        <span style="background:#dcfce7;color:#166534;padding:4px 12px;border-radius:999px;font-size:12px;font-weight:700;">
+          &#128994; Registration Open &bull; {{ registered_count | default(0) }} Signed Up
+        </span>
+        {% else %}
+        <span style="background:#fef3c7;color:#92400e;padding:4px 12px;border-radius:999px;font-size:12px;font-weight:700;">
+          &#128274; Registration Closed &bull; {{ registered_count | default(0) }} Locked
+        </span>
+        {% endif %}
+      </div>
+      {% if registration_open | default(true) %}
+      <p style="margin:0 0 16px 0;font-size:14px;color:#5a463c;line-height:1.55;">
+        The Secret Santa draw is being prepared by the organizer. Haven't joined the exchange yet? Submit your delivery address and gift hints now, or check back here once your invite PIN arrives!
+      </p>
+      <a href="/register" class="btn-primary" style="display:block;text-align:center;text-decoration:none;box-sizing:border-box;">
+        &#128221; Register for Secret Santa Now &rarr;
+      </a>
+      {% else %}
+      <p style="margin:0;font-size:14px;color:#5a463c;line-height:1.55;">
+        Participant registration is now closed and the Secret Santa draw is being prepared by the organizer. Please check back once your invite PIN arrives!
+      </p>
+      {% endif %}
     </div>
     {% else %}
     <form method="post" action="/reveal" autocomplete="off">
