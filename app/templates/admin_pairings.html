@@ -25,23 +25,33 @@
   }
   table.status-table {
     width: 100%;
+    table-layout: fixed;
     border-collapse: collapse;
     font-size: 14px;
   }
   table.status-table th, table.status-table td {
-    padding: 12px 14px;
+    padding: 10px 14px;
+    height: 54px;
     text-align: left;
     border-bottom: 1px solid #f1e6d0;
     vertical-align: middle;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   table.status-table th {
     background: #f5ebd6;
+    height: 44px;
     font-size: 12px;
     text-transform: uppercase;
     letter-spacing: 0.5px;
     color: #5c463b;
   }
+  .col-id { width: 9%; }
+  .col-santa { width: 23%; }
+  .col-email { width: 30%; }
+  .col-recipient { width: 25%; }
+  .col-status { width: 13%; }
   .pill {
     display: inline-block;
     padding: 3px 9px;
@@ -55,17 +65,24 @@
   .masked-pairing-btn {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    justify-content: center;
+    width: 220px;
+    max-width: 100%;
+    height: 34px;
     background: #f8f1e3;
     border: 1.5px dashed #bfa782;
     color: #5c463b;
-    padding: 6px 14px;
+    padding: 0 12px;
     border-radius: 8px;
-    font-family: Consolas, 'Courier New', monospace;
-    font-size: 14px;
+    font-family: 'Segoe UI', system-ui, -apple-system, Arial, sans-serif;
+    font-size: 13px;
     font-weight: 700;
+    line-height: 1;
     cursor: pointer;
     user-select: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
   }
   .masked-pairing-btn:hover {
@@ -74,10 +91,14 @@
     color: var(--crimson);
   }
   .masked-pairing-btn.is-revealed {
-    font-family: 'Segoe UI', system-ui, -apple-system, Arial, sans-serif;
     background: #eef9f2;
     border: 1.5px solid var(--forest);
     color: var(--forest);
+  }
+  .pairing-cell-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>
 {% endblock %}
@@ -87,7 +108,7 @@
   <div class="festive-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;text-align:left;">
     <div>
       <h1 style="margin:0;font-size:24px;">&#127881; {{ settings.event_title }} — Reveal Day Pairings</h1>
-      <p style="margin:4px 0 0 0;">Click any masked <code>******</code> cell to reveal just that Secret Santa match, or use Reveal All</p>
+      <p style="margin:4px 0 0 0;">Click Reveal on any row to uncover that Secret Santa match, or use Reveal All</p>
     </div>
     <div style="display:flex;gap:10px;align-items:center;">
       <a href="{{ dashboard_url }}" class="btn-secondary">&larr; Back to Dashboard</a>
@@ -107,7 +128,7 @@
       <div>
         <strong style="color:#92400e;">&#127873; Interactive Reveal Day Board ({{ total_count }} Participants)</strong>
         <div style="font-size:13px;color:#78350f;margin-top:2px;">
-          Click on any <code>******</code> cell in the <strong>Gifted To (Recipient)</strong> column to reveal only that person, or click <strong>Reveal All</strong>.
+          Click <strong>Reveal</strong> in the <strong>Gifted To (Recipient)</strong> column to uncover only that person, or click <strong>Reveal All</strong>.
         </div>
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;">
@@ -124,21 +145,21 @@
       <table class="status-table">
         <thead>
           <tr>
-            <th>ID</th>
-            <th>Secret Santa (Giver)</th>
-            <th>Email-id</th>
-            <th>Gifted To (Recipient)</th>
-            <th>Portal Status</th>
+            <th class="col-id">ID</th>
+            <th class="col-santa">Secret Santa (Giver)</th>
+            <th class="col-email">Email-id</th>
+            <th class="col-recipient">Gifted To (Recipient)</th>
+            <th class="col-status">Portal Status</th>
           </tr>
         </thead>
         <tbody>
           {% for entry in manifest.entries %}
           {% set recipient_name = pairings_by_giver_id.get(entry.giver_id, "—") %}
           <tr>
-            <td><code>{{ entry.giver_id }}</code></td>
-            <td><strong>{{ entry.giver_name }}</strong></td>
-            <td>{{ entry.giver_email }}</td>
-            <td>
+            <td class="col-id"><code>{{ entry.giver_id }}</code></td>
+            <td class="col-santa"><strong>{{ entry.giver_name }}</strong></td>
+            <td class="col-email">{{ entry.giver_email }}</td>
+            <td class="col-recipient">
               <button
                 type="button"
                 class="masked-pairing-btn"
@@ -146,10 +167,10 @@
                 data-revealed="false"
                 title="Click to reveal or hide this recipient"
               >
-                <span class="pairing-cell-text">******</span>
+                <span class="pairing-cell-text">Reveal</span>
               </button>
             </td>
-            <td>
+            <td class="col-status">
               {% if entry.status.value == "REVEALED" %}
               <span class="pill pill-revealed">REVEALED</span>
               {% elif entry.status.value == "FALLBACK_SENT" %}
@@ -187,7 +208,7 @@
       } else {
         btn.setAttribute("data-revealed", "false");
         btn.classList.remove("is-revealed");
-        textSpan.textContent = "******";
+        textSpan.textContent = "Reveal";
       }
     }
 

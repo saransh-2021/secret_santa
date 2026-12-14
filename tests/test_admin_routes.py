@@ -529,8 +529,11 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
         pairings_page = await client_on.get(pairings_page_url)
         assert pairings_page.status_code == 200
         assert "max-width: 1120px" in pairings_page.text
+        assert "table-layout: fixed" in pairings_page.text
         assert "Gifted To (Recipient)" in pairings_page.text
-        assert "******" in pairings_page.text
+        assert '<span class="pairing-cell-text">Reveal</span>' in pairings_page.text
+        assert "******" not in pairings_page.text
+        assert "****" not in pairings_page.text
         assert 'id="revealAllPairingsBtn"' in pairings_page.text
         assert "Reveal All" in pairings_page.text
         # All 3 participants appear on the dedicated page, with zero home addresses or phones
