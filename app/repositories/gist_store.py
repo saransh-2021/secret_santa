@@ -120,6 +120,38 @@ def _apply_fallback_sent_mutation(
     return updated_manifest
 
 
+def _apply_reset_status_mutation(
+    manifest: DrawManifest,
+    *,
+    giver_ids: Sequence[str] | None = None,
+    only_fallback_sent: bool = False,
+) -> DrawManifest:
+    """Reset targeted or FALLBACK_SENT participant entries back to PENDING with reveal_count=0."""
+    known_ids = {entry.giver_id for entry in manifest.entries}
+    target_set: set[str] | None = None
+    if giver_ids is not None:
+        target_set = set(giver_ids)
+        unknown = target_set - known_ids
+        if unknown:
+            first_unknown = sorted(unknown)[0]
+            msg = f"Unknown participant giver_id '{first_unknown}'."
+            raise KeyError(msg)
+
+    updated_manifest = manifest.model_copy(deep=True)
+    for entry in updated_manifest.entries:
+        if target_set is not None and entry.giver_id not in target_set:
+            continue
+        if only_fallback_sent and entry.status != ParticipantStatus.FALLBACK_SENT:
+            continue
+        entry.status = ParticipantStatus.PENDING
+        entry.first_revealed_at = None
+        entry.last_revealed_at = None
+        entry.reveal_count = 0
+
+    validate_update_preserves_immutability(manifest, updated_manifest)
+    return updated_manifest
+
+
 class BaseManifestRepository(abc.ABC):
     """Async write-behind repository with in-memory cache, 3-min batch flush, and retries."""
 
@@ -280,6 +312,31 @@ class BaseManifestRepository(abc.ABC):
                 self._cached_manifest,
                 giver_ids,
                 sent_at_iso,
+            )
+            validate_update_preserves_immutability(self._cached_manifest, updated)
+            self._cached_manifest = updated
+            self._dirty = True
+            await self._flush_unlocked()
+            return updated.model_copy(deep=True)
+
+    async def reset_status(
+        self,
+        *,
+        giver_ids: Sequence[str] | None = None,
+        only_fallback_sent: bool = False,
+    ) -> DrawManifest:
+        """Reset targeted or FALLBACK_SENT participants back to PENDING (reveal_count=0)."""
+        async with self._lock:
+            if not self._cache_loaded:
+                await self._load_into_cache_unlocked()
+            if self._cached_manifest is None:
+                msg = "No active DrawManifest found in repository."
+                raise ManifestNotFoundError(msg)
+
+            updated = _apply_reset_status_mutation(
+                self._cached_manifest,
+                giver_ids=giver_ids,
+                only_fallback_sent=only_fallback_sent,
             )
             validate_update_preserves_immutability(self._cached_manifest, updated)
             self._cached_manifest = updated

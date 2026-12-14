@@ -21,7 +21,9 @@ from app.security.crypto import (
     CryptoDecryptionError,
     build_entry_aad,
     compute_match_commitment_hash,
+    decrypt_participant_pin,
     decrypt_recipient_payload,
+    encrypt_participant_pin,
     encrypt_recipient_payload,
     generate_base62_pin,
     generate_commitment_salt_hex,
@@ -126,6 +128,45 @@ def build_single_cycle_pairs(
     return raw_pairs
 
 
+def _verify_entry_pin_blob(
+    *,
+    entry: EncryptedEntry,
+    expected_pin: str,
+    draw_id: str,
+    master_key: str,
+    pbkdf2_iterations: int,
+    seen_salts: set[str],
+    seen_nonces: set[str],
+) -> None:
+    """Verify optional pin_encrypted_blob uniqueness and roundtrip decryption."""
+    pin_blob = entry.pin_encrypted_blob
+    if pin_blob is None:
+        return
+    if pin_blob.salt_hex in seen_salts:
+        msg = "Cryptographic salt reuse detected on PIN vault blob."
+        raise ZeroKnowledgeProofError(msg)
+    seen_salts.add(pin_blob.salt_hex)
+    if pin_blob.nonce_hex in seen_nonces:
+        msg = "AES-GCM nonce reuse detected on PIN vault blob."
+        raise ZeroKnowledgeProofError(msg)
+    seen_nonces.add(pin_blob.nonce_hex)
+
+    try:
+        decrypted_pin = decrypt_participant_pin(
+            pin_blob,
+            master_key,
+            draw_id=draw_id,
+            giver_id=entry.giver_id,
+            iterations=pbkdf2_iterations,
+        )
+    except CryptoDecryptionError as exc:
+        msg = f"PIN vault lock self-test failed for giver '{entry.giver_id}'."
+        raise ZeroKnowledgeProofError(msg) from exc
+    if decrypted_pin != expected_pin:
+        msg = f"PIN vault decrypted mismatch for giver '{entry.giver_id}'."
+        raise ZeroKnowledgeProofError(msg)
+
+
 def run_preflight_zk_self_test(
     *,
     draw_id: str,
@@ -174,6 +215,16 @@ def run_preflight_zk_self_test(
         if not pin:
             msg = f"Missing Base62 PIN for giver '{entry.giver_id}'."
             raise ZeroKnowledgeProofError(msg)
+
+        _verify_entry_pin_blob(
+            entry=entry,
+            expected_pin=pin,
+            draw_id=draw_id,
+            master_key=master_key,
+            pbkdf2_iterations=pbkdf2_iterations,
+            seen_salts=seen_salts,
+            seen_nonces=seen_nonces,
+        )
 
         aad = build_entry_aad(draw_id, entry.giver_id)
         try:
@@ -300,6 +351,13 @@ def generate_verified_draw(
             iterations=pbkdf2_iterations,
             associated_data=aad,
         )
+        pin_blob = encrypt_participant_pin(
+            pin,
+            master_key,
+            draw_id=draw_id,
+            giver_id=giver.giver_id,
+            iterations=pbkdf2_iterations,
+        )
         commitment_salt_hex = generate_commitment_salt_hex()
         commitment_hash = compute_match_commitment_hash(
             draw_id=draw_id,
@@ -315,6 +373,7 @@ def generate_verified_draw(
                 giver_email=giver.email,
                 user_encrypted_blob=user_blob,
                 fallback_encrypted_blob=fallback_blob,
+                pin_encrypted_blob=pin_blob,
                 commitment_salt_hex=commitment_salt_hex,
                 match_commitment_hash=commitment_hash,
             )

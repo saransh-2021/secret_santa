@@ -19,6 +19,7 @@ from app.constants import (
     COL_PLEASE_AVOID,
     DEFAULT_BUDGET_LABEL,
     DEFAULT_DISPATCH_DATE,
+    DEFAULT_MONGODB_DATABASE,
     DEFAULT_REVEAL_DATE,
     EXPECTED_INPUT_HEADERS,
     GIST_BATCH_FLUSH_INTERVAL_SECONDS,
@@ -31,6 +32,7 @@ from app.constants import (
     AppEnv,
     OutlookMode,
     ParticipantStatus,
+    StorageBackend,
 )
 from app.settings import AppSettings
 
@@ -69,6 +71,8 @@ def test_constants_single_source_of_truth() -> None:
     assert ADMIN_SESSION_MAX_AGE_SECONDS == 3600
     assert GIST_BATCH_FLUSH_INTERVAL_SECONDS == 180.0
     assert [m.value for m in OutlookMode] == ["none", "drafts", "send"]
+    assert [b.value for b in StorageBackend] == ["gist", "sql", "mongodb"]
+    assert DEFAULT_MONGODB_DATABASE == "secret_santa"
 
 
 def test_default_settings_use_safe_test_environment(
@@ -83,6 +87,13 @@ def test_default_settings_use_safe_test_environment(
     assert settings.is_test is True
     assert settings.is_live is False
     assert settings.active_gist_id == "gist_test_123"
+    assert settings.storage_backend == StorageBackend.GIST
+    assert settings.database_url.get_secret_value() == ""
+    assert settings.mongodb_uri.get_secret_value() == ""
+    assert settings.mongodb_database == DEFAULT_MONGODB_DATABASE
+    assert settings.redis_url.get_secret_value() == ""
+    assert settings.google_script_webhook_url == ""
+    assert settings.google_script_secret.get_secret_value() == ""
     assert settings.outlook_mode == OutlookMode.NONE
     assert settings.reveal_day_pairings_enabled is False
     assert settings.gist_flush_interval_seconds == 180.0
@@ -177,3 +188,60 @@ def test_secrets_never_leak_in_repr_or_str(tmp_path: Path, monkeypatch: pytest.M
     rendered = f"{settings!r} {settings!s}"
     for secret in (raw_token, raw_master, raw_pin, raw_mfa, raw_session):
         assert secret not in rendered
+
+
+def test_live_mode_storage_backends_and_webhook_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify LIVE mode validates SQL, MongoDB, and optional Google Apps Script webhook settings."""
+    monkeypatch.chdir(tmp_path)
+    common_live = {
+        "app_env": AppEnv.LIVE,
+        "admin_pin": SecretStr("StrongAdminPin#99"),
+        "admin_mfa_secret": SecretStr("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"),
+        "admin_session_secret": SecretStr("s" * 40),
+        "master_encryption_key": SecretStr("m" * 40),
+    }
+
+    # SQL backend in LIVE requires DATABASE_URL (and does NOT require GITHUB_TOKEN)
+    with pytest.raises(ValidationError, match="DATABASE_URL"):
+        AppSettings(storage_backend=StorageBackend.SQL, **common_live)  # type: ignore[arg-type]
+
+    sql_live = AppSettings(
+        storage_backend=StorageBackend.SQL,
+        database_url=SecretStr("postgresql+asyncpg://user:pass@ep-xyz.neon.tech/neondb"),
+        **common_live,  # type: ignore[arg-type]
+    )
+    assert sql_live.storage_backend == StorageBackend.SQL
+
+    # MongoDB backend in LIVE requires MONGODB_URI
+    with pytest.raises(ValidationError, match="MONGODB_URI"):
+        AppSettings(storage_backend=StorageBackend.MONGODB, **common_live)  # type: ignore[arg-type]
+
+    mongo_live = AppSettings(
+        storage_backend=StorageBackend.MONGODB,
+        mongodb_uri=SecretStr("mongodb+srv://user:pass@cluster0.mongodb.net/"),
+        mongodb_database="secret_santa_prod",
+        **common_live,  # type: ignore[arg-type]
+    )
+    assert mongo_live.storage_backend == StorageBackend.MONGODB
+    assert mongo_live.mongodb_database == "secret_santa_prod"
+
+    # Webhook URL in LIVE must use https:// and have a non-empty GOOGLE_SCRIPT_SECRET
+    with pytest.raises(ValidationError, match="https://"):
+        AppSettings(
+            storage_backend=StorageBackend.SQL,
+            database_url=SecretStr("postgresql+asyncpg://user:pass@ep-xyz.neon.tech/neondb"),
+            google_script_webhook_url="http://insecure.example.com/webhook",
+            google_script_secret=SecretStr("w" * 32),
+            **common_live,  # type: ignore[arg-type]
+        )
+
+    with pytest.raises(ValidationError, match="GOOGLE_SCRIPT_SECRET"):
+        AppSettings(
+            storage_backend=StorageBackend.SQL,
+            database_url=SecretStr("postgresql+asyncpg://user:pass@ep-xyz.neon.tech/neondb"),
+            google_script_webhook_url="https://script.google.com/macros/s/abc/exec",
+            google_script_secret=SecretStr("short"),
+            **common_live,  # type: ignore[arg-type]
+        )

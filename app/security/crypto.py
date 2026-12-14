@@ -24,6 +24,7 @@ from app.constants import (
     MANIFEST_ENVELOPE_AAD,
     MANIFEST_ENVELOPE_VERSION,
     PBKDF2_ITERATIONS,
+    PIN_VAULT_AAD_SUFFIX,
     UNIFORM_PAYLOAD_BYTES,
 )
 from app.models.domain import DrawManifest, EncryptedBlob, RecipientPayload
@@ -58,6 +59,11 @@ def generate_commitment_salt_hex() -> str:
 def build_entry_aad(draw_id: str, giver_id: str) -> bytes:
     """Construct AEAD associated data binding a ciphertext strictly to draw_id and giver_id."""
     return f"{draw_id}:{giver_id}".encode()
+
+
+def build_pin_aad(draw_id: str, giver_id: str) -> bytes:
+    """Construct AEAD associated data binding an encrypted PIN strictly to draw_id and giver_id."""
+    return f"{draw_id}:{giver_id}{PIN_VAULT_AAD_SUFFIX}".encode()
 
 
 def pad_uniform_bytes(raw: bytes, *, target_len: int = UNIFORM_PAYLOAD_BYTES) -> bytes:
@@ -152,6 +158,59 @@ def decrypt_recipient_payload(
         return RecipientPayload.model_validate_json(raw_json)
     except (InvalidTag, ValueError, PayloadPaddingError, CryptoDecryptionError) as exc:
         msg = "Authentication or decryption failed for the supplied credentials."
+        raise CryptoDecryptionError(msg) from exc
+
+
+def encrypt_participant_pin(
+    pin: str,
+    master_key: str,
+    *,
+    draw_id: str,
+    giver_id: str,
+    iterations: int = PBKDF2_ITERATIONS,
+) -> EncryptedBlob:
+    """Encrypt a participant's Base62 PIN with master_key and AAD bound to draw_id:giver_id:pin."""
+    cleaned_pin = pin.strip()
+    if not cleaned_pin:
+        msg = "Participant PIN must not be empty."
+        raise CryptoDecryptionError(msg)
+    salt = os.urandom(KDF_SALT_BYTES)
+    nonce = os.urandom(AES_NONCE_BYTES)
+    key = derive_aes_key(master_key, salt, iterations=iterations)
+    aad = build_pin_aad(draw_id, giver_id)
+    ciphertext = AESGCM(key).encrypt(nonce, cleaned_pin.encode("utf-8"), aad)
+    return EncryptedBlob(
+        salt_hex=salt.hex(),
+        nonce_hex=nonce.hex(),
+        ciphertext_hex=ciphertext.hex(),
+    )
+
+
+def decrypt_participant_pin(
+    blob: EncryptedBlob,
+    master_key: str,
+    *,
+    draw_id: str,
+    giver_id: str,
+    iterations: int = PBKDF2_ITERATIONS,
+) -> str:
+    """Authenticate and decrypt a participant's Base62 PIN using master_key."""
+    try:
+        salt = bytes.fromhex(blob.salt_hex)
+        nonce = bytes.fromhex(blob.nonce_hex)
+        ciphertext = bytes.fromhex(blob.ciphertext_hex)
+        if len(salt) != KDF_SALT_BYTES or len(nonce) != AES_NONCE_BYTES:
+            msg = "Invalid salt or nonce length in PIN blob."
+            raise CryptoDecryptionError(msg)
+        key = derive_aes_key(master_key, salt, iterations=iterations)
+        aad = build_pin_aad(draw_id, giver_id)
+        raw_pin = AESGCM(key).decrypt(nonce, ciphertext, aad).decode("utf-8").strip()
+        if not raw_pin:
+            msg = "Decrypted participant PIN is empty."
+            raise CryptoDecryptionError(msg)
+        return raw_pin
+    except (InvalidTag, ValueError, CryptoDecryptionError) as exc:
+        msg = "Failed to authenticate or decrypt participant PIN blob."
         raise CryptoDecryptionError(msg) from exc
 
 

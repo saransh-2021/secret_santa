@@ -14,11 +14,18 @@ from app.constants import (
     UNIFORM_PAYLOAD_BYTES,
     AppEnv,
 )
-from app.models.domain import EncryptedBlob, ParticipantInput, RecipientPayload
+from app.models.domain import (
+    EncryptedBlob,
+    ParticipantInput,
+    RecipientPayload,
+    compute_manifest_hash,
+)
 from app.security.crypto import (
     CryptoDecryptionError,
     compute_match_commitment_hash,
+    decrypt_participant_pin,
     decrypt_recipient_payload,
+    encrypt_participant_pin,
     encrypt_recipient_payload,
     generate_base62_pin,
     verify_match_commitment_hash,
@@ -266,3 +273,83 @@ def test_generate_verified_draw_and_fail_closed_preflight_self_test() -> None:
             master_key=master_key,
             pbkdf2_iterations=1_000,
         )
+
+
+def test_encrypted_pin_vault_and_backward_compatibility() -> None:
+    """Verify PINs are encrypted in DrawManifest via MASTER_ENCRYPTION_KEY & backward-compatible."""
+    participants = _make_participants(5)
+    master_key = "m" * 40
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        master_encryption_key=SecretStr(master_key),
+        deterministic_seed=999,
+    )
+
+    bundle = generate_verified_draw(
+        participants,
+        settings,
+        pbkdf2_iterations=1_000,
+    )
+
+    for entry in bundle.manifest.entries:
+        assert entry.pin_encrypted_blob is not None
+        decrypted_pin = decrypt_participant_pin(
+            entry.pin_encrypted_blob,
+            master_key,
+            draw_id=bundle.manifest.draw_id,
+            giver_id=entry.giver_id,
+            iterations=1_000,
+        )
+        assert decrypted_pin == bundle.pins_by_giver_id[entry.giver_id]
+
+        # Wrong master key or wrong giver_id AAD fails closed
+        with pytest.raises(CryptoDecryptionError):
+            decrypt_participant_pin(
+                entry.pin_encrypted_blob,
+                "wrong-master-key",
+                draw_id=bundle.manifest.draw_id,
+                giver_id=entry.giver_id,
+                iterations=1_000,
+            )
+        with pytest.raises(CryptoDecryptionError):
+            decrypt_participant_pin(
+                entry.pin_encrypted_blob,
+                master_key,
+                draw_id=bundle.manifest.draw_id,
+                giver_id="p_999",
+                iterations=1_000,
+            )
+
+    # Roundtrip direct helper
+    custom_pin_blob = encrypt_participant_pin(
+        "Ab12Cd34",
+        master_key,
+        draw_id="draw-x",
+        giver_id="p_001",
+        iterations=1_000,
+    )
+    assert (
+        decrypt_participant_pin(
+            custom_pin_blob,
+            master_key,
+            draw_id="draw-x",
+            giver_id="p_001",
+            iterations=1_000,
+        )
+        == "Ab12Cd34"
+    )
+
+    # Backward compatibility: legacy entries with pin_encrypted_blob=None verify cleanly
+    legacy_entries = [
+        e.model_copy(update={"pin_encrypted_blob": None}) for e in bundle.manifest.entries
+    ]
+    legacy_hash = compute_manifest_hash(
+        draw_id=bundle.manifest.draw_id,
+        environment=bundle.manifest.environment,
+        created_at=bundle.manifest.created_at,
+        entries=legacy_entries,
+    )
+    legacy_manifest = bundle.manifest.model_copy(
+        update={"entries": legacy_entries, "manifest_hash": legacy_hash}
+    )
+    assert legacy_manifest.verify_integrity() is True

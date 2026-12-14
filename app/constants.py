@@ -28,6 +28,14 @@ class OutlookMode(StrEnum):
     SEND = "send"
 
 
+class StorageBackend(StrEnum):
+    """Primary storage engine for the encrypted DrawManifest."""
+
+    GIST = "gist"
+    SQL = "sql"
+    MONGODB = "mongodb"
+
+
 OUTLOOK_OL_MAIL_ITEM = 0
 
 
@@ -127,6 +135,13 @@ GITHUB_API_VERSION = "2022-11-28"
 GIST_MANIFEST_FILENAME = "secret_santa_manifest.json"
 MANIFEST_ENVELOPE_VERSION = 1
 MANIFEST_ENVELOPE_AAD = b"secret-santa-manifest-envelope-v1"
+PIN_VAULT_AAD_SUFFIX = ":pin"
+
+# Multi-database & Redis transaction buffer defaults
+DEFAULT_MONGODB_DATABASE = "secret_santa"
+DEFAULT_STORAGE_TABLE_OR_COLLECTION = "secret_santa_manifests"
+REDIS_KEY_PREFIX = "secret_santa"
+MIN_WEBHOOK_SECRET_LENGTH = 16
 
 HTTP_CONNECT_TIMEOUT = 5.0
 HTTP_READ_TIMEOUT = 10.0

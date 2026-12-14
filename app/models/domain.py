@@ -101,6 +101,7 @@ class EncryptedEntry(BaseModel):
     giver_email: str
     user_encrypted_blob: EncryptedBlob
     fallback_encrypted_blob: EncryptedBlob
+    pin_encrypted_blob: EncryptedBlob | None = Field(default=None)
     commitment_salt_hex: str
     match_commitment_hash: str
 
@@ -110,7 +111,9 @@ class EncryptedEntry(BaseModel):
     last_revealed_at: str | None = Field(default=None)
     reveal_count: int = Field(default=0, ge=0)
 
-    def immutable_fingerprint(self) -> tuple[str, str, str, EncryptedBlob, EncryptedBlob, str, str]:
+    def immutable_fingerprint(
+        self,
+    ) -> tuple[str, str, str, EncryptedBlob, EncryptedBlob, EncryptedBlob | None, str, str]:
         """Return tuple of all fields that must remain 100% immutable after draw creation."""
         return (
             self.giver_id,
@@ -118,6 +121,7 @@ class EncryptedEntry(BaseModel):
             self.giver_email,
             self.user_encrypted_blob,
             self.fallback_encrypted_blob,
+            self.pin_encrypted_blob,
             self.commitment_salt_hex,
             self.match_commitment_hash,
         )
@@ -131,8 +135,9 @@ def compute_manifest_hash(
     entries: Sequence[EncryptedEntry],
 ) -> str:
     """Compute SHA-256 integrity digest over all immutable pairing fields of a DrawManifest."""
-    canonical_entries = [
-        {
+    canonical_entries: list[dict[str, object]] = []
+    for entry in entries:
+        item: dict[str, object] = {
             "giver_id": entry.giver_id,
             "giver_name": entry.giver_name,
             "giver_email": entry.giver_email,
@@ -141,8 +146,9 @@ def compute_manifest_hash(
             "commitment_salt_hex": entry.commitment_salt_hex,
             "match_commitment_hash": entry.match_commitment_hash,
         }
-        for entry in entries
-    ]
+        if entry.pin_encrypted_blob is not None:
+            item["pin_encrypted_blob"] = entry.pin_encrypted_blob.model_dump()
+        canonical_entries.append(item)
     envelope = {
         "created_at": created_at,
         "draw_id": draw_id,

@@ -15,6 +15,7 @@ from app.constants import (
     DEFAULT_BUDGET_LABEL,
     DEFAULT_DISPATCH_DATE,
     DEFAULT_EVENT_TITLE,
+    DEFAULT_MONGODB_DATABASE,
     DEFAULT_PORTAL_BASE_URL,
     DEFAULT_REVEAL_DATE,
     FORBIDDEN_ADMIN_PATHS,
@@ -22,11 +23,13 @@ from app.constants import (
     GITHUB_API_BASE_URL,
     MIN_ADMIN_PIN_LENGTH,
     MIN_SECRET_LENGTH,
+    MIN_WEBHOOK_SECRET_LENGTH,
     RENDER_EXTERNAL_URL_ENV,
     SELF_PING_INTERVAL_SECONDS,
     SHA256_HEX_LENGTH,
     AppEnv,
     OutlookMode,
+    StorageBackend,
 )
 
 
@@ -43,6 +46,13 @@ class AppSettings(BaseSettings):
 
     app_env: AppEnv = Field(default=AppEnv.TEST)
 
+    # Pluggable primary storage backend & optional Redis transaction buffer
+    storage_backend: StorageBackend = Field(default=StorageBackend.GIST)
+    database_url: SecretStr = Field(default=SecretStr(""))
+    mongodb_uri: SecretStr = Field(default=SecretStr(""))
+    mongodb_database: str = Field(default=DEFAULT_MONGODB_DATABASE)
+    redis_url: SecretStr = Field(default=SecretStr(""))
+
     # GitHub Gist configuration (TEST uses GITHUB_GIST_ID_TEST; LIVE uses GITHUB_GIST_ID_LIVE)
     github_api_base_url: str = Field(default=GITHUB_API_BASE_URL)
     github_token: SecretStr = Field(default=SecretStr(""))
@@ -53,7 +63,7 @@ class AppSettings(BaseSettings):
         gt=0.0,
     )
 
-    # Cryptographic master key for organizer unrevealed fallback decryption
+    # Cryptographic master key for organizer unrevealed fallback & PIN vault decryption
     master_encryption_key: SecretStr = Field(
         default=SecretStr("test-only-master-encryption-key-placeholder-32b")
     )
@@ -80,6 +90,10 @@ class AppSettings(BaseSettings):
         gt=0.0,
     )
 
+    # Optional Google Apps Script HTTPS mail relay (port 443)
+    google_script_webhook_url: str = Field(default="")
+    google_script_secret: SecretStr = Field(default=SecretStr(""))
+
     # Optional deterministic seed (strictly TEST only)
     deterministic_seed: int | None = Field(default=None)
 
@@ -103,6 +117,42 @@ class AppSettings(BaseSettings):
             raise ValueError(msg)
         return cleaned
 
+    def _validate_live_storage_and_webhook(self) -> None:
+        """Validate primary storage backend and optional HTTPS webhook in LIVE mode."""
+        if self.storage_backend == StorageBackend.GIST:
+            if not self.github_token.get_secret_value().strip():
+                msg = "GITHUB_TOKEN is required in LIVE mode when STORAGE_BACKEND=gist."
+                raise ValueError(msg)
+            if not self.github_gist_id_live.strip():
+                msg = "GITHUB_GIST_ID_LIVE is required in LIVE mode when STORAGE_BACKEND=gist."
+                raise ValueError(msg)
+        elif self.storage_backend == StorageBackend.SQL:
+            if not self.database_url.get_secret_value().strip():
+                msg = "DATABASE_URL is required in LIVE mode when STORAGE_BACKEND=sql."
+                raise ValueError(msg)
+        elif self.storage_backend == StorageBackend.MONGODB:
+            if not self.mongodb_uri.get_secret_value().strip():
+                msg = "MONGODB_URI is required in LIVE mode when STORAGE_BACKEND=mongodb."
+                raise ValueError(msg)
+            if not self.mongodb_database.strip():
+                msg = "MONGODB_DATABASE is required in LIVE mode when STORAGE_BACKEND=mongodb."
+                raise ValueError(msg)
+
+        webhook_url = self.google_script_webhook_url.strip()
+        if webhook_url:
+            if not webhook_url.lower().startswith("https://"):
+                msg = "GOOGLE_SCRIPT_WEBHOOK_URL must start with 'https://' in LIVE mode."
+                raise ValueError(msg)
+            if (
+                len(self.google_script_secret.get_secret_value().strip())
+                < MIN_WEBHOOK_SECRET_LENGTH
+            ):
+                msg = (
+                    f"GOOGLE_SCRIPT_SECRET must be at least {MIN_WEBHOOK_SECRET_LENGTH} "
+                    "characters when GOOGLE_SCRIPT_WEBHOOK_URL is configured in LIVE mode."
+                )
+                raise ValueError(msg)
+
     @model_validator(mode="after")
     def validate_live_mode_invariants(self) -> AppSettings:
         """Enforce strict fail-closed security invariants when running in LIVE mode."""
@@ -110,12 +160,7 @@ class AppSettings(BaseSettings):
             if self.deterministic_seed is not None:
                 msg = "deterministic_seed is strictly forbidden in LIVE mode."
                 raise ValueError(msg)
-            if not self.github_token.get_secret_value().strip():
-                msg = "GITHUB_TOKEN is required in LIVE mode."
-                raise ValueError(msg)
-            if not self.github_gist_id_live.strip():
-                msg = "GITHUB_GIST_ID_LIVE is required in LIVE mode."
-                raise ValueError(msg)
+            self._validate_live_storage_and_webhook()
 
             master_val = self.master_encryption_key.get_secret_value()
             if len(master_val) < MIN_SECRET_LENGTH or master_val.startswith("test-only-"):
