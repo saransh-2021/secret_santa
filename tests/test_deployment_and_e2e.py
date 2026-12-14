@@ -72,6 +72,12 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
     env_example_text = env_example_path.read_text(encoding="utf-8")
     for documented_var in (
         "APP_ENV=test",
+        "STORAGE_BACKEND=gist",
+        "DATABASE_URL=",
+        "MONGODB_URI=",
+        "REDIS_URL=",
+        "GOOGLE_SCRIPT_WEBHOOK_URL=",
+        "GOOGLE_SCRIPT_SECRET=",
         "OUTLOOK_MODE=none",
         "REVEAL_DAY_PAIRINGS_ENABLED=false",
         "GITHUB_TOKEN=",
@@ -293,12 +299,18 @@ def test_single_source_of_truth_constants_guard() -> None:
             assert literal not in source, f"Magic literal '{literal}' found in {py_file}"
 
 
-def test_render_web_app_has_zero_mail_capabilities_for_admin_or_participants() -> None:
-    """Ensure FastAPI web routes and Render config expose zero email sending to admin or users."""
+def test_render_web_app_never_uses_smtp_or_desktop_outlook_com() -> None:
+    """Ensure web routes never invoke SMTP or Desktop Outlook COM, and public routes have 0 mail."""
     blueprint = yaml.safe_load((PROJECT_ROOT / "render.yaml").read_text(encoding="utf-8"))
     env_vars = {item["key"]: item for item in blueprint["services"][0]["envVars"]}
     assert all(not key.startswith("SMTP_") for key in env_vars)
     assert "OUTLOOK_MODE" not in env_vars
+
+    for public_file in (
+        PROJECT_ROOT / "app" / "main.py",
+        PROJECT_ROOT / "app" / "routes" / "public.py",
+    ):
+        assert "mailer" not in public_file.read_text(encoding="utf-8")
 
     web_python_files = [
         PROJECT_ROOT / "app" / "main.py",
@@ -307,7 +319,6 @@ def test_render_web_app_has_zero_mail_capabilities_for_admin_or_participants() -
     ]
     for web_file in web_python_files:
         text = web_file.read_text(encoding="utf-8")
-        assert "mailer" not in text
         assert "win32com" not in text
         assert "dispatch_messages_via_outlook" not in text
 

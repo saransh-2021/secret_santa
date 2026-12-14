@@ -82,11 +82,17 @@ Single worksheet with these exact 6 column headers in Row 1:
 | Variable | Purpose |
 | :--- | :--- |
 | `APP_ENV` | `test` (uses `GITHUB_GIST_ID_TEST` + shows sandbox banner) or `live` (uses `GITHUB_GIST_ID_LIVE` + enforces production checks) |
+| `STORAGE_BACKEND` | Primary encrypted store: `gist` (GitHub Secret Gist), `sql` (Neon, Supabase, PostgreSQL, SQLite), or `mongodb` (MongoDB Atlas) |
+| `DATABASE_URL` | SQL connection string when `STORAGE_BACKEND=sql` (e.g., `postgresql://...` or `sqlite:///...`) |
+| `MONGODB_URI` / `MONGODB_DATABASE` | MongoDB connection string and database name when `STORAGE_BACKEND=mongodb` |
+| `REDIS_URL` | Optional Redis transaction buffer URL (`redis://localhost:6379/0`) that queues reveal/status transactions in `<1 ms` and batch-flushes to the primary store |
 | `GITHUB_TOKEN` | Fine-grained GitHub token with **Account Permission -> Gists: Read and write** |
 | `GITHUB_GIST_ID_TEST` | Gist ID hash for testing (`https://gist.github.com/<user>/<GIST_ID>`) |
 | `GITHUB_GIST_ID_LIVE` | Gist ID hash for the live draw |
-| `GIST_FLUSH_INTERVAL_SECONDS` | Batched Gist write-behind interval in seconds (default `180` = 3 minutes) |
-| `MASTER_ENCRYPTION_KEY` | `>= 32`-char secret key encrypting the outer Gist envelope and unrevealed fallback locks (**must match between local `.env` and Render**) |
+| `GIST_FLUSH_INTERVAL_SECONDS` | Batched write-behind flush interval in seconds (default `180` = 3 minutes) |
+| `MASTER_ENCRYPTION_KEY` | `>= 32`-char secret key encrypting the outer envelope, PIN vault, and unrevealed fallback locks |
+| `GOOGLE_SCRIPT_WEBHOOK_URL` | Optional free Google Apps Script Web App URL (`google_apps_script/Code.gs`) for 1-click online email sending over HTTPS (`port 443`) |
+| `GOOGLE_SCRIPT_SECRET` | Shared webhook secret (`>= 16` chars) verified by `google_apps_script/Code.gs` |
 | `ADMIN_SECRET_PATH` | Hidden URL path for the organizer dashboard (e.g., `/reveal_yourself/admin/superuser`) |
 | `ADMIN_PIN` / `ADMIN_PIN_HASH` | Organizer PIN (`>= 6` chars) or its 64-char SHA-256 hex digest |
 | `ADMIN_MFA_SECRET` | 32-char Base32 TOTP secret generated via `cli.py setup-mfa` |
