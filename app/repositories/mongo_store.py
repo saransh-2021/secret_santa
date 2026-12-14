@@ -1,0 +1,161 @@
+"""Async MongoDB Atlas / NoSQL repository storing AES-256-GCM DrawManifest envelopes."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+from typing import Any, Protocol
+
+from pymongo import AsyncMongoClient
+from pymongo.errors import PyMongoError
+
+from app.constants import (
+    DEFAULT_MONGODB_DATABASE,
+    DEFAULT_STORAGE_TABLE_OR_COLLECTION,
+    GIST_BATCH_FLUSH_INTERVAL_SECONDS,
+    GIST_MAX_RETRIES,
+    GIST_RETRY_BASE_DELAY_SECONDS,
+    HTTP_CONNECT_TIMEOUT,
+    HTTP_READ_TIMEOUT,
+    PBKDF2_ITERATIONS,
+    AppEnv,
+)
+from app.models.domain import DrawManifest
+from app.repositories.gist_store import (
+    BaseManifestRepository,
+    ManifestImmutabilityError,
+    ManifestStorageError,
+)
+from app.security.crypto import (
+    CryptoDecryptionError,
+    decrypt_manifest_envelope,
+    encrypt_manifest_envelope,
+)
+
+
+class AsyncMongoCollectionProtocol(Protocol):
+    """Typed protocol for an async MongoDB collection."""
+
+    async def find_one(self, filter_doc: dict[str, Any], /) -> dict[str, Any] | None:
+        """Find a single document matching filter_doc."""
+
+    async def update_one(
+        self,
+        filter_doc: dict[str, Any],
+        update_doc: dict[str, Any],
+        /,
+        *,
+        upsert: bool = False,
+    ) -> object:
+        """Update or upsert a single document matching filter_doc."""
+
+
+class MongoManifestRepository(BaseManifestRepository):
+    """Async MongoDB repository storing full AES-256-GCM encrypted manifest envelopes."""
+
+    def __init__(
+        self,
+        *,
+        mongodb_uri: str,
+        environment: AppEnv,
+        master_encryption_key: str,
+        database_name: str = DEFAULT_MONGODB_DATABASE,
+        collection_name: str = DEFAULT_STORAGE_TABLE_OR_COLLECTION,
+        collection: AsyncMongoCollectionProtocol | None = None,
+        max_retries: int = GIST_MAX_RETRIES,
+        retry_base_delay: float = GIST_RETRY_BASE_DELAY_SECONDS,
+        flush_interval_seconds: float = GIST_BATCH_FLUSH_INTERVAL_SECONDS,
+        pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+    ) -> None:
+        super().__init__(
+            max_retries=max_retries,
+            retry_base_delay=retry_base_delay,
+            flush_interval_seconds=flush_interval_seconds,
+        )
+        cleaned_uri = mongodb_uri.strip()
+        if not cleaned_uri:
+            msg = "MONGODB_URI must not be empty when using MongoDB storage backend."
+            raise ValueError(msg)
+        if not master_encryption_key:
+            msg = "MASTER_ENCRYPTION_KEY must not be empty for MongoDB envelope encryption."
+            raise ValueError(msg)
+
+        self._environment = environment
+        self._master_encryption_key = master_encryption_key
+        self._pbkdf2_iterations = pbkdf2_iterations
+        self._client: AsyncMongoClient[dict[str, Any]] | None = None
+
+        if collection is not None:
+            self._collection: AsyncMongoCollectionProtocol = collection
+        else:
+            connect_ms = int(HTTP_CONNECT_TIMEOUT * 1000)
+            socket_ms = int(HTTP_READ_TIMEOUT * 1000)
+            client: AsyncMongoClient[dict[str, Any]] = AsyncMongoClient(
+                cleaned_uri,
+                connectTimeoutMS=connect_ms,
+                serverSelectionTimeoutMS=connect_ms,
+                socketTimeoutMS=socket_ms,
+            )
+            self._client = client
+            self._collection = client[database_name.strip()][collection_name]
+
+    async def _read_raw_manifest(self) -> DrawManifest | None:
+        try:
+            doc = await self._collection.find_one({"_id": self._environment.value})
+        except PyMongoError as exc:
+            msg = f"MongoDB read failed ({type(exc).__name__})."
+            raise ManifestStorageError(msg) from exc
+
+        if not isinstance(doc, dict):
+            return None
+        raw_envelope = str(doc.get("encrypted_envelope") or "").strip()
+        if not raw_envelope:
+            return None
+
+        try:
+            return await asyncio.to_thread(
+                decrypt_manifest_envelope,
+                raw_envelope,
+                self._master_encryption_key,
+                iterations=self._pbkdf2_iterations,
+            )
+        except CryptoDecryptionError as exc:
+            msg = "Stored MongoDB envelope failed authenticated decryption or schema validation."
+            raise ManifestImmutabilityError(msg) from exc
+
+    async def _write_raw_manifest(self, manifest: DrawManifest) -> None:
+        encrypted_envelope = await asyncio.to_thread(
+            encrypt_manifest_envelope,
+            manifest,
+            self._master_encryption_key,
+            iterations=self._pbkdf2_iterations,
+        )
+        now_iso = datetime.now(UTC).isoformat()
+        update_doc = {
+            "$set": {
+                "draw_id": manifest.draw_id,
+                "manifest_hash": manifest.manifest_hash,
+                "encrypted_envelope": encrypted_envelope,
+                "updated_at": now_iso,
+            }
+        }
+        try:
+            await self._collection.update_one(
+                {"_id": self._environment.value},
+                update_doc,
+                upsert=True,
+            )
+        except PyMongoError as exc:
+            msg = f"MongoDB write failed ({type(exc).__name__})."
+            raise ManifestStorageError(msg) from exc
+
+    async def close(self) -> None:
+        """Close underlying AsyncMongoClient if owned by this repository."""
+        if self._client is not None:
+            await self._client.close()
+            self._client = None
+
+    async def stop_background_sync(self) -> None:
+        """Stop periodic flush worker, flush dirty state, and close Mongo client."""
+        await super().stop_background_sync()
+        await self.close()

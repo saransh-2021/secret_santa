@@ -529,6 +529,17 @@ def build_manifest_repository(
             flush_interval_seconds=settings.gist_flush_interval_seconds,
         )
 
+    if settings.storage_backend == StorageBackend.MONGODB:
+        from app.repositories.mongo_store import MongoManifestRepository
+
+        return MongoManifestRepository(
+            mongodb_uri=settings.mongodb_uri.get_secret_value(),
+            database_name=settings.mongodb_database,
+            environment=settings.app_env,
+            master_encryption_key=settings.master_encryption_key.get_secret_value(),
+            flush_interval_seconds=settings.gist_flush_interval_seconds,
+        )
+
     gist_id = settings.active_gist_id
     if not gist_id:
         msg = "Active GitHub Gist ID is not configured for the selected environment."
