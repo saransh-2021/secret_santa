@@ -1,0 +1,183 @@
+"""Async SQL / RDBMS repository (PostgreSQL on Neon/Supabase, SQLite, etc.) for DrawManifest."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+
+from sqlalchemy import Column, MetaData, String, Table, Text, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+from app.constants import (
+    DEFAULT_STORAGE_TABLE_OR_COLLECTION,
+    GIST_BATCH_FLUSH_INTERVAL_SECONDS,
+    GIST_MAX_RETRIES,
+    GIST_RETRY_BASE_DELAY_SECONDS,
+    PBKDF2_ITERATIONS,
+    AppEnv,
+)
+from app.models.domain import DrawManifest
+from app.repositories.gist_store import (
+    BaseManifestRepository,
+    ManifestImmutabilityError,
+    ManifestStorageError,
+)
+from app.security.crypto import (
+    CryptoDecryptionError,
+    decrypt_manifest_envelope,
+    encrypt_manifest_envelope,
+)
+
+_METADATA = MetaData()
+
+MANIFESTS_TABLE = Table(
+    DEFAULT_STORAGE_TABLE_OR_COLLECTION,
+    _METADATA,
+    Column("environment", String(16), primary_key=True),
+    Column("draw_id", String(64), nullable=False),
+    Column("manifest_hash", String(64), nullable=False),
+    Column("encrypted_envelope", Text, nullable=False),
+    Column("updated_at", String(64), nullable=False),
+)
+
+
+def normalize_sql_database_url(raw_url: str) -> str:
+    """Normalize standard postgres://, postgresql://, or sqlite:// URLs to async drivers."""
+    cleaned = raw_url.strip()
+    if not cleaned:
+        msg = "DATABASE_URL must not be empty when using SQL storage backend."
+        raise ValueError(msg)
+    if cleaned.startswith("postgres://"):
+        return "postgresql+asyncpg://" + cleaned.removeprefix("postgres://")
+    if cleaned.startswith("postgresql://"):
+        return "postgresql+asyncpg://" + cleaned.removeprefix("postgresql://")
+    if cleaned.startswith("sqlite://") and not cleaned.startswith("sqlite+aiosqlite://"):
+        return "sqlite+aiosqlite://" + cleaned.removeprefix("sqlite://")
+    return cleaned
+
+
+class SqlManifestRepository(BaseManifestRepository):
+    """RDBMS / PostgreSQL (Neon, Supabase, SQLite) repository storing AES-256-GCM envelopes."""
+
+    def __init__(
+        self,
+        *,
+        database_url: str,
+        environment: AppEnv,
+        master_encryption_key: str,
+        engine: AsyncEngine | None = None,
+        max_retries: int = GIST_MAX_RETRIES,
+        retry_base_delay: float = GIST_RETRY_BASE_DELAY_SECONDS,
+        flush_interval_seconds: float = GIST_BATCH_FLUSH_INTERVAL_SECONDS,
+        pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+    ) -> None:
+        super().__init__(
+            max_retries=max_retries,
+            retry_base_delay=retry_base_delay,
+            flush_interval_seconds=flush_interval_seconds,
+        )
+        normalized_url = normalize_sql_database_url(database_url)
+        if not master_encryption_key:
+            msg = "MASTER_ENCRYPTION_KEY must not be empty for SQL envelope encryption."
+            raise ValueError(msg)
+        self._database_url = normalized_url
+        self._environment = environment
+        self._master_encryption_key = master_encryption_key
+        self._pbkdf2_iterations = pbkdf2_iterations
+        self._engine: AsyncEngine = engine or create_async_engine(
+            normalized_url,
+            pool_pre_ping=True,
+        )
+        self._schema_initialized = False
+
+    async def _ensure_schema(self) -> None:
+        if self._schema_initialized:
+            return
+        try:
+            async with self._engine.begin() as conn:
+                await conn.run_sync(_METADATA.create_all)
+            self._schema_initialized = True
+        except SQLAlchemyError as exc:
+            msg = f"Database schema initialization failed ({type(exc).__name__})."
+            raise ManifestStorageError(msg) from exc
+
+    async def _read_raw_manifest(self) -> DrawManifest | None:
+        await self._ensure_schema()
+        stmt = select(MANIFESTS_TABLE.c.encrypted_envelope).where(
+            MANIFESTS_TABLE.c.environment == self._environment.value
+        )
+        try:
+            async with self._engine.connect() as conn:
+                result = await conn.execute(stmt)
+                row = result.first()
+        except SQLAlchemyError as exc:
+            msg = f"SQL read failed ({type(exc).__name__})."
+            raise ManifestStorageError(msg) from exc
+
+        if row is None or not row[0]:
+            return None
+
+        raw_envelope = str(row[0]).strip()
+        try:
+            return await asyncio.to_thread(
+                decrypt_manifest_envelope,
+                raw_envelope,
+                self._master_encryption_key,
+                iterations=self._pbkdf2_iterations,
+            )
+        except CryptoDecryptionError as exc:
+            msg = "Stored SQL envelope failed authenticated decryption or schema validation."
+            raise ManifestImmutabilityError(msg) from exc
+
+    async def _write_raw_manifest(self, manifest: DrawManifest) -> None:
+        await self._ensure_schema()
+        encrypted_envelope = await asyncio.to_thread(
+            encrypt_manifest_envelope,
+            manifest,
+            self._master_encryption_key,
+            iterations=self._pbkdf2_iterations,
+        )
+        now_iso = datetime.now(UTC).isoformat()
+        env_key = self._environment.value
+
+        try:
+            async with self._engine.begin() as conn:
+                existing = await conn.execute(
+                    select(MANIFESTS_TABLE.c.environment).where(
+                        MANIFESTS_TABLE.c.environment == env_key
+                    )
+                )
+                if existing.first() is None:
+                    await conn.execute(
+                        MANIFESTS_TABLE.insert().values(
+                            environment=env_key,
+                            draw_id=manifest.draw_id,
+                            manifest_hash=manifest.manifest_hash,
+                            encrypted_envelope=encrypted_envelope,
+                            updated_at=now_iso,
+                        )
+                    )
+                else:
+                    await conn.execute(
+                        MANIFESTS_TABLE.update()
+                        .where(MANIFESTS_TABLE.c.environment == env_key)
+                        .values(
+                            draw_id=manifest.draw_id,
+                            manifest_hash=manifest.manifest_hash,
+                            encrypted_envelope=encrypted_envelope,
+                            updated_at=now_iso,
+                        )
+                    )
+        except SQLAlchemyError as exc:
+            msg = f"SQL write failed ({type(exc).__name__})."
+            raise ManifestStorageError(msg) from exc
+
+    async def close(self) -> None:
+        """Dispose underlying SQLAlchemy async engine connection pool."""
+        await self._engine.dispose()
+
+    async def stop_background_sync(self) -> None:
+        """Stop periodic flush worker, flush dirty state, and dispose SQL pool."""
+        await super().stop_background_sync()
+        await self.close()

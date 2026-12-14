@@ -25,6 +25,7 @@ from app.constants import (
     HTTP_WRITE_TIMEOUT,
     PBKDF2_ITERATIONS,
     ParticipantStatus,
+    StorageBackend,
 )
 from app.models.domain import DrawManifest, EncryptedEntry
 from app.security.crypto import (
@@ -391,6 +392,10 @@ class BaseManifestRepository(abc.ABC):
             except ManifestStorageError:
                 logger.error("Final shutdown Gist flush failed after bounded retries.")
 
+    async def close(self) -> None:
+        """Release any underlying connection pools (no-op for stateless HTTP repositories)."""
+        return None
+
 
 class GitHubGistRepository(BaseManifestRepository):
     """Secret GitHub Gist repository storing full AES-256-GCM encrypted manifest envelopes."""
@@ -513,7 +518,17 @@ def build_manifest_repository(
     *,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> BaseManifestRepository:
-    """Construct the encrypted GitHub Gist repository for TEST or LIVE environments."""
+    """Construct the active repository from typed settings (Gist, SQL, or MongoDB)."""
+    if settings.storage_backend == StorageBackend.SQL:
+        from app.repositories.sql_store import SqlManifestRepository
+
+        return SqlManifestRepository(
+            database_url=settings.database_url.get_secret_value(),
+            environment=settings.app_env,
+            master_encryption_key=settings.master_encryption_key.get_secret_value(),
+            flush_interval_seconds=settings.gist_flush_interval_seconds,
+        )
+
     gist_id = settings.active_gist_id
     if not gist_id:
         msg = "Active GitHub Gist ID is not configured for the selected environment."
