@@ -188,8 +188,9 @@ flowchart LR
     E --> F["💾 Encrypted Envelope<br/>Saved to Gist / SQL / MongoDB"]
 ```
 
-- **Step 1 (Dual-Mode Ingestion)**:
-  - **Self-Service Registration Form (`GET & POST /register`)**: Share `<PORTAL_BASE_URL>/register` so teammates can submit their own `Name`, `Email-id`, `Address`, `Phone Number`, `Interests`, and `Please Avoid` notes directly into the encrypted vault (`Gist`, `PostgreSQL`, or `MongoDB`).
+- **Step 1 (Dual-Mode Ingestion & Roster Lock)**:
+  - **Self-Service Registration Form (`GET & POST /register`)**: Before the draw is initialized, visiting `GET /` displays a **Vault Standby** screen with a live signup counter and a one-click **Register for Secret Santa Now →** button. Teammates submit their `Name`, `Email-id`, `Address`, `Phone Number`, `Interests`, and `Please Avoid` notes directly into the encrypted vault (`Gist`, `PostgreSQL`, or `MongoDB`).
+  - **Close Registration & Lock Roster (`POST <ADMIN_SECRET_PATH>/toggle-registration`)**: Once everyone has signed up, the organizer can lock `/register` in one click (blocking late signups with `HTTP 403`) or click **Close Registration & Initialize Draw** to lock signups and run the draw simultaneously.
   - **Spreadsheet Upload (`.xlsx` or `.csv`)**: Or upload an existing Excel/CSV sheet directly on the dedicated **Participant Setup & Draw** page (`<ADMIN_SECRET_PATH>/setup`).
 - **Step 2 (Single-Cycle Topology & Triple-Lock Proof)**: Shuffles participants using OS CSPRNG (`secrets.SystemRandom`) into a single closed Hamiltonian loop (`0 -> 1 -> ... -> N-1 -> 0`), encrypts each payload under the giver's Base62 PIN and `MASTER_ENCRYPTION_KEY`, encrypts the PIN into `pin_encrypted_blob`, and runs `run_preflight_zk_self_test()` before writing the outer encrypted envelope to storage.
 
@@ -222,19 +223,21 @@ flowchart LR
 secret_santa_app/
 ├── Images/                              # Chronological UI & Email walkthrough screenshots
 │   ├── 0. Unwrap Animation Demo.gif     # Live animated GIF of the gift unwrapping flow
-│   ├── 1. Participant Registration Form.png  # Step 1: Self-service signup form (/register)
-│   ├── 2. Stealth Admin Login.png       # Step 2: Hidden organizer login (PIN + TOTP MFA)
-│   ├── 3. Admin Participant Setup.png   # Step 3: Dedicated Participant Setup & Draw page (/setup)
-│   ├── 4. Admin Email and Status Actions.png # Step 4: Dedicated Email & Status Actions page (/actions)
-│   ├── 5. Invite PIN Email.png          # Step 5: Initial crimson/cream invite email with PIN
-│   ├── 6. Participant Portal.png        # Step 6: Landing page with name selector & PIN
-│   ├── 7. Gift Box Unwrap Stage.png     # Step 7: Over-the-shoulder privacy gift box stage
-│   ├── 8. Revealed Match Card.png       # Step 8: Unwrapped recipient card with hints
-│   ├── 9. Admin Live Status Dashboard.png    # Step 9: Clean, uncluttered Live Status Dashboard
-│   ├── 10. Individualistic Reminder Email.png # Step 10: Mid-week reminder for pending users
-│   ├── 11. Direct Reveal Fallback Email.png  # Step 11: Deadline fallback email with match card
-│   ├── 12. Interactive Reveal Day Board.png  # Step 12A: Fixed-layout Reveal Day board (/pairings)
-│   └── 12b. Reveal Day Live Click Demo.gif   # Step 12B: Live GIF of Reveal Day board
+│   ├── 1. Vault Standby and Registration Open.png # Step 1: Root portal before draw (Vault Standby + CTA)
+│   ├── 2. Participant Registration Form.png       # Step 2: Self-service signup form (/register)
+│   ├── 3. Stealth Admin Login.png       # Step 3: Hidden organizer login (PIN + TOTP MFA)
+│   ├── 4. Admin Participant Setup and Lock.png    # Step 4: Dedicated Setup, Close Registration & Draw page
+│   ├── 5. Registration Closed Locked State.png    # Step 5: Locked /register state once signups close
+│   ├── 6. Admin Email and Status Actions.png      # Step 6: Dedicated Email & Status Actions page (/actions)
+│   ├── 7. Invite PIN Email.png          # Step 7: Initial crimson/cream invite email with PIN
+│   ├── 8. Participant Portal.png        # Step 8: Active landing page with name selector & PIN
+│   ├── 9. Gift Box Unwrap Stage.png     # Step 9: Over-the-shoulder privacy gift box stage
+│   ├── 10. Revealed Match Card.png      # Step 10: Unwrapped recipient card with hints
+│   ├── 11. Admin Live Status Dashboard.png   # Step 11: Clean, uncluttered Live Status Dashboard
+│   ├── 12. Individualistic Reminder Email.png # Step 12: Mid-week reminder for pending users
+│   ├── 13. Direct Reveal Fallback Email.png  # Step 13: Deadline fallback email with match card
+│   ├── 14. Interactive Reveal Day Board.png  # Step 14A: Fixed-layout Reveal Day board (/pairings)
+│   └── 14b. Reveal Day Live Click Demo.gif   # Step 14B: Live GIF of Reveal Day board
 ├── app/
 │   ├── __init__.py
 │   ├── constants.py                     # Single source of truth for all domain constants & enums
@@ -466,10 +469,11 @@ Because free cloud hosts block outbound SMTP ports, the project includes [google
 |---|---|---|
 | `GET` | `<ADMIN_SECRET_PATH>` | Renders login screen (if unauthenticated) or the Live Status Dashboard |
 | `POST` | `<ADMIN_SECRET_PATH>` | Verifies constant-time Admin PIN + 6-digit TOTP MFA with anti-replay and sets signed session cookie |
-| `GET` | `<ADMIN_SECRET_PATH>/setup` | Renders the dedicated Participant Setup & Draw Initialization page |
+| `GET` | `<ADMIN_SECRET_PATH>/setup` | Renders the dedicated Participant Setup, Registration Lock & Draw Initialization page |
 | `GET` | `<ADMIN_SECRET_PATH>/actions` | Renders the dedicated Email Dispatch & Participant Status Reset page |
+| `POST` | `<ADMIN_SECRET_PATH>/toggle-registration` | Closes or reopens self-service participant signups (`/register`) and persists encrypted state |
 | `POST` | `<ADMIN_SECRET_PATH>/init-draw` | Accepts uploaded `.xlsx` or `.csv` file, runs Hamiltonian matcher + ZK self-test, and saves encrypted manifest |
-| `POST` | `<ADMIN_SECRET_PATH>/init-draw-from-registrations` | Generates a verified single-loop draw directly from the encrypted `/register` signup roster |
+| `POST` | `<ADMIN_SECRET_PATH>/init-draw-from-registrations` | Closes registration and generates a verified single-loop draw from the encrypted `/register` roster |
 | `GET` | `<ADMIN_SECRET_PATH>/download-registrations.xlsx` | Exports all collected `/register` signups as a formula-safe `.xlsx` workbook |
 | `POST` | `<ADMIN_SECRET_PATH>/email-action` | Builds `invites`, `reminders`, or `unrevealed_fallback` emails and dispatches via Google Apps Script or returns `.zip` |
 | `POST` | `<ADMIN_SECRET_PATH>/reset-status` | Resets `FALLBACK_SENT` or individual participant status back to `PENDING` (`reveal_count = 0`) |
