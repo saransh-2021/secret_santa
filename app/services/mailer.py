@@ -6,19 +6,26 @@ import asyncio
 import importlib
 import os
 import re
+import zipfile
 from collections.abc import Callable, Sequence
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
+from io import BytesIO
 from pathlib import Path
 from typing import Protocol
 
+import httpx
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from app.constants import (
     BRAND_CREAM,
     BRAND_CRIMSON,
     BRAND_FOREST,
+    HTTP_CONNECT_TIMEOUT,
+    HTTP_POOL_TIMEOUT,
+    HTTP_READ_TIMEOUT,
+    HTTP_WRITE_TIMEOUT,
     OUTLOOK_OL_MAIL_ITEM,
     OutlookMode,
     ParticipantStatus,
@@ -409,3 +416,83 @@ async def dispatch_messages_via_outlook(
         msg = "Desktop Outlook automation is strictly disabled on the Render platform."
         raise RuntimeError(msg)
     return await asyncio.to_thread(_dispatch_outlook_sync, messages, mode, app_factory)
+
+
+def build_eml_zip_bytes(
+    named_messages: Sequence[tuple[str, EmailMessage]],
+) -> bytes:
+    """Bundle named EmailMessage objects into an in-memory .zip archive for browser download."""
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for filename, email_msg in named_messages:
+            safe_name = Path(filename).name
+            zf.writestr(safe_name, email_msg.as_bytes())
+    return buffer.getvalue()
+
+
+async def dispatch_messages_via_google_script(
+    messages: Sequence[EmailMessage],
+    *,
+    webhook_url: str,
+    webhook_secret: str,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> int:
+    """Send HTML/plain emails online over HTTPS (port 443) via a Google Apps Script Web App."""
+    cleaned_url = webhook_url.strip()
+    cleaned_secret = webhook_secret.strip()
+    if not cleaned_url or not cleaned_secret:
+        msg = "Google Apps Script webhook URL and secret must both be configured."
+        raise RuntimeError(msg)
+    if not messages:
+        return 0
+
+    serialized_msgs: list[dict[str, str]] = []
+    for email_msg in messages:
+        plain_body, html_body = _extract_plain_and_html(email_msg)
+        serialized_msgs.append(
+            {
+                "to": str(email_msg["To"] or ""),
+                "subject": str(email_msg["Subject"] or ""),
+                "plain_body": plain_body,
+                "html_body": html_body,
+            }
+        )
+
+    payload = {
+        "secret": cleaned_secret,
+        "messages": serialized_msgs,
+    }
+    timeout = httpx.Timeout(
+        connect=HTTP_CONNECT_TIMEOUT,
+        read=HTTP_READ_TIMEOUT * 2,
+        write=HTTP_WRITE_TIMEOUT,
+        pool=HTTP_POOL_TIMEOUT,
+    )
+    try:
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            transport=transport,
+            follow_redirects=True,
+        ) as client:
+            response = await client.post(cleaned_url, json=payload)
+    except httpx.HTTPError as exc:
+        msg = f"Google Apps Script webhook network error ({type(exc).__name__})."
+        raise RuntimeError(msg) from exc
+
+    if response.status_code != 200:
+        msg = f"Google Apps Script webhook failed with HTTP {response.status_code}."
+        raise RuntimeError(msg)
+
+    try:
+        data = response.json()
+    except ValueError as exc:
+        msg = "Google Apps Script webhook returned non-JSON response."
+        raise RuntimeError(msg) from exc
+
+    if not isinstance(data, dict) or data.get("ok") is not True:
+        err_detail = data.get("error", "unknown error") if isinstance(data, dict) else "invalid"
+        msg = f"Google Apps Script webhook rejected request: {err_detail}"
+        raise RuntimeError(msg)
+
+    sent_raw = data.get("sent_count", len(serialized_msgs))
+    return int(sent_raw) if isinstance(sent_raw, int) else len(serialized_msgs)

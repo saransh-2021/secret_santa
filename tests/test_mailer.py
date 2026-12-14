@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import zipfile
 from email import policy
 from email.parser import BytesParser
+from io import BytesIO
 from pathlib import Path
 
+import httpx
 import openpyxl
 import pytest
 from pydantic import SecretStr
@@ -25,8 +29,10 @@ from app.models.domain import RecipientPayload
 from app.services.excel_io import export_unrevealed_excel_bytes
 from app.services.mailer import (
     build_direct_reveal_email,
+    build_eml_zip_bytes,
     build_invite_pin_email,
     build_reminder_email,
+    dispatch_messages_via_google_script,
     dispatch_messages_via_outlook,
 )
 from app.settings import AppSettings
@@ -435,3 +441,70 @@ async def test_cli_send_reminders_targets_pending_and_keeps_status_pending(
     assert status_by_id["p_002"] == ParticipantStatus.PENDING
     assert status_by_id["p_003"] == ParticipantStatus.PENDING
     assert status_by_id["p_004"] == ParticipantStatus.PENDING
+
+
+async def test_eml_zip_builder_and_google_apps_script_https_relay() -> None:
+    """Verify .zip archive builder, Google Apps Script HTTPS relay, and Code.gs file."""
+    settings = AppSettings(app_env=AppEnv.TEST)
+    msg1 = build_invite_pin_email(
+        giver_name="johndoe",
+        giver_email="johndoe@example.com",
+        pin="AbCd1234",
+        settings=settings,
+    )
+    msg2 = build_reminder_email(
+        giver_name="janedoe",
+        giver_email="janedoe@example.com",
+        pin="EfGh5678",
+        has_revealed=False,
+        settings=settings,
+    )
+
+    zip_bytes = build_eml_zip_bytes(
+        [
+            ("001_p_001_invite.eml", msg1),
+            ("002_p_002_reminder.eml", msg2),
+        ]
+    )
+    with zipfile.ZipFile(BytesIO(zip_bytes), "r") as zf:
+        names = zf.namelist()
+        assert names == ["001_p_001_invite.eml", "002_p_002_reminder.eml"]
+        html1 = _extract_html_body(zf.read("001_p_001_invite.eml"))
+        assert "AbCd1234" in html1
+
+    captured_requests: list[dict[str, object]] = []
+
+    def webhook_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_requests.append(body)
+        if body.get("secret") != "valid-webhook-secret-123456":
+            return httpx.Response(403, json={"ok": False, "error": "Unauthorized"})
+        msgs = body.get("messages", [])
+        return httpx.Response(200, json={"ok": True, "sent_count": len(msgs)})
+
+    sent_count = await dispatch_messages_via_google_script(
+        [msg1, msg2],
+        webhook_url="https://script.google.com/macros/s/deployment_id/exec",
+        webhook_secret="valid-webhook-secret-123456",
+        transport=httpx.MockTransport(webhook_handler),
+    )
+    assert sent_count == 2
+    assert len(captured_requests) == 1
+    sent_msgs = captured_requests[0]["messages"]
+    assert isinstance(sent_msgs, list)
+    assert len(sent_msgs) == 2
+
+    # Invalid secret or non-200 response fails closed
+    with pytest.raises(RuntimeError, match="Google Apps Script"):
+        await dispatch_messages_via_google_script(
+            [msg1],
+            webhook_url="https://script.google.com/macros/s/deployment_id/exec",
+            webhook_secret="wrong-secret-00000000",
+            transport=httpx.MockTransport(webhook_handler),
+        )
+
+    code_gs = Path(__file__).resolve().parent.parent / "google_apps_script" / "Code.gs"
+    assert code_gs.is_file()
+    gs_text = code_gs.read_text(encoding="utf-8")
+    assert "function doPost(e)" in gs_text
+    assert "MailApp.sendEmail" in gs_text
