@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from email import policy
+from email.parser import BytesParser
+from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 import openpyxl
@@ -15,7 +19,9 @@ from app.constants import (
     ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
     ADMIN_SESSION_COOKIE_NAME,
     ADMIN_SESSION_MAX_AGE_SECONDS,
+    ROUTE_DISPATCH_EMAIL,
     AppEnv,
+    DispatchCampaign,
 )
 from app.main import create_app
 from app.models.domain import ParticipantInput
@@ -23,6 +29,7 @@ from app.repositories.gist_store import GitHubGistRepository
 from app.routes.templating import format_activity_utc
 from app.security.mfa import AdminAuthenticator, AdminSessionManager
 from app.services.excel_io import read_unrevealed_excel
+from app.services.mailer import draft_dispatch_eml_files
 from app.services.matcher import DrawGenerationBundle, generate_verified_draw
 from app.settings import AppSettings
 from tests.conftest import MockGistBackend
@@ -99,12 +106,9 @@ def test_format_activity_utc(value: str | None, expected: str) -> None:
     assert format_activity_utc(value) == expected
 
 
-async def test_dispatch_dashboard_and_undispatched_export(tmp_path: Path) -> None:
+@pytest.mark.parametrize("from_email", [False, True])
+async def test_dispatch_dashboard_and_undispatched_export(tmp_path: Path, from_email: bool) -> None:
     settings, repo, bundle = await _build_admin_env(tmp_path)
-    for giver_id, dispatched in (("p_001", True), ("p_002", False)):
-        await repo.record_dispatch_status(
-            giver_id, draw_id=bundle.manifest.draw_id, dispatched=dispatched, updated_at_iso="now"
-        )
     await repo.record_reveal("p_001", "2026-12-15T14:12:57.300658+00:00")
     authenticator = AdminAuthenticator(settings=settings)
     app = create_app(
@@ -116,6 +120,39 @@ async def test_dispatch_dashboard_and_undispatched_export(tmp_path: Path) -> Non
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
+        if from_email:
+            drafts = await draft_dispatch_eml_files(
+                entries=bundle.manifest.entries,
+                draw_id=bundle.manifest.draw_id,
+                campaign=DispatchCampaign.REQUEST,
+                output_dir=tmp_path,
+                settings=settings,
+            )
+        for giver_id, dispatched in (("p_001", True), ("p_002", False)):
+            if not from_email:
+                await repo.record_dispatch_status(
+                    giver_id,
+                    draw_id=bundle.manifest.draw_id,
+                    dispatched=dispatched,
+                    updated_at_iso="now",
+                )
+                continue
+            path = next(path for path, _ in drafts if giver_id in path.name)
+            message = BytesParser(policy=policy.default).parsebytes(path.read_bytes())
+            body = message.get_body(preferencelist=("plain",))
+            assert body is not None
+            label = "Dispatched!: " if dispatched else "Not Yet: "
+            lines = str(body.get_content()).splitlines()
+            link = urlsplit(
+                next(line.removeprefix(label) for line in lines if line.startswith(label))
+            )
+            assert link.path == ROUTE_DISPATCH_EMAIL and not link.query
+            assert (await client.get(link.path)).status_code == HTTPStatus.OK
+            data = {"dispatch_token": link.fragment}
+            assert (await client.post(link.path, data=data)).status_code == HTTPStatus.OK
+            response = await client.post(link.path, data={**data, "confirm": "1"})
+            assert response.status_code == HTTPStatus.OK
+            assert "Thank you" in response.text
         export_url = f"{TEST_SECRET_PATH}/download-undispatched.xlsx"
         assert (await client.get(export_url)).status_code == 401
         client.cookies.set(ADMIN_SESSION_COOKIE_NAME, authenticator.sessions.create_session_token())

@@ -127,6 +127,28 @@ async def test_email_preview_never_records_an_answer(
     assert await repo.fetch_manifest() == original
 
 
+async def test_email_expiry_between_preview_and_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    now = 100
+    monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: now)
+    token = _email_token(settings, bundle.manifest, DispatchAnswer.YES)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        data = {"dispatch_token": token}
+        preview = await client.post(ROUTE_DISPATCH_EMAIL, data=data)
+        assert preview.status_code == HTTPStatus.OK
+        now += settings.dispatch_email_max_age_seconds + 1
+        result = await client.post(ROUTE_DISPATCH_EMAIL, data={**data, "confirm": "1"})
+        assert result.status_code == HTTPStatus.FORBIDDEN
+        assert token not in result.text
+        assert "expired" in result.text
+    assert await repo.fetch_manifest() == bundle.manifest
+
+
 async def test_confirm_email_response_preserves_first_yes(tmp_path: Path) -> None:
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
