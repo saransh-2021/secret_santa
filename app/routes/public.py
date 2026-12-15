@@ -41,9 +41,11 @@ from app.security.crypto import (
     decrypt_recipient_payload,
     verify_match_commitment_hash,
 )
-from app.security.dispatch_email import verify_dispatch_email_token
+from app.security.dispatch_email import dispatch_resend_recipient, verify_dispatch_email_token
 from app.security.mfa import create_dispatch_token, parse_dispatch_token
 from app.services.excel_io import ExcelValidationError
+from app.services.mailer import prepare_dispatch_email
+from app.services.recovery import RecoveryMailer
 from app.settings import AppSettings
 
 logger = logging.getLogger(__name__)
@@ -64,6 +66,7 @@ def build_public_router(
     """Create participant SSR router bound to repository and settings."""
     router = APIRouter()
     templates = create_jinja_templates()
+    recovery = RecoveryMailer(settings)
 
     def _render_index(
         request: Request,
@@ -579,9 +582,14 @@ def build_public_router(
         request: Request,
         dispatch_token: str = Form(default=""),
         confirm: Literal["1"] | None = Form(default=None),
+        resend: Literal["1"] | None = Form(default=None),
     ) -> Response:
         def page(
-            status: HTTPStatus, message: str, *, answer: DispatchAnswer | None = None
+            status: HTTPStatus,
+            message: str,
+            *,
+            answer: DispatchAnswer | None = None,
+            offer_resend: bool = False,
         ) -> Response:
             return templates.TemplateResponse(
                 request=request,
@@ -591,11 +599,15 @@ def build_public_router(
                     "settings": settings,
                     "message": message,
                     "portal": ROUTE_INDEX,
+                    "expired_token": dispatch_token if offer_resend else None,
                     "dispatch_token": dispatch_token if answer is not None else None,
                     "is_dispatched": answer == DispatchAnswer.YES,
                 },
             )
 
+        limited = "Please wait a few minutes before requesting another email."
+        if resend and not recovery.allow_client(request):
+            return page(HTTPStatus.TOO_MANY_REQUESTS, limited)
         try:
             manifest = await repository.fetch_manifest()
             if manifest is None:
@@ -603,12 +615,44 @@ def build_public_router(
             claim = verify_dispatch_email_token(
                 dispatch_token, settings=settings, draw_id=manifest.draw_id
             )
-            if claim is None or not any(
-                item.giver_id == claim.giver_id for item in manifest.entries
-            ):
+            giver_id = (
+                claim.giver_id
+                if claim
+                else dispatch_resend_recipient(
+                    dispatch_token, settings=settings, draw_id=manifest.draw_id
+                )
+            )
+            entry = next((item for item in manifest.entries if item.giver_id == giver_id), None)
+            if entry is None:
+                return page(
+                    HTTPStatus.FORBIDDEN, "This link is invalid. Use your PIN in the portal."
+                )
+            if resend:
+                if confirm or claim is not None:
+                    return page(HTTPStatus.BAD_REQUEST, "Only expired links can be renewed.")
+                if not recovery.enabled:
+                    return page(
+                        HTTPStatus.SERVICE_UNAVAILABLE, "Contact your organizer for a new link."
+                    )
+                if not recovery.allow_recipient(f"{ROUTE_DISPATCH_EMAIL}:{entry.giver_id}"):
+                    return page(HTTPStatus.TOO_MANY_REQUESTS, limited)
+                try:
+                    message_to_send = prepare_dispatch_email(
+                        entry=entry, draw_id=manifest.draw_id, initial=True, settings=settings
+                    )
+                    await recovery.send(message_to_send)
+                except (RuntimeError, ValueError):
+                    logger.info("Dispatch link delivery failed")
+                    return page(
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        "Email unavailable. Use the portal or contact your organizer.",
+                    )
+                return page(HTTPStatus.OK, "Check your inbox for fresh dispatch links.")
+            if claim is None:
                 return page(
                     HTTPStatus.FORBIDDEN,
-                    "This link is invalid or expired. Use your PIN in the portal.",
+                    "This link has expired. You can still use your PIN in the portal.",
+                    offer_resend=recovery.enabled,
                 )
             dispatched = claim.answer == DispatchAnswer.YES
             if confirm is None:

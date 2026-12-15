@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+import secrets
 from http import HTTPStatus
 from pathlib import Path
+from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
 import httpx
@@ -32,6 +34,7 @@ from app.repositories.gist_store import (
 )
 from app.security.dispatch_email import create_dispatch_email_link
 from app.security.mfa import create_dispatch_token, parse_dispatch_token, verify_dispatch_token
+from app.services import mailer
 from app.services.matcher import DrawGenerationBundle, generate_verified_draw
 from app.settings import AppSettings
 from tests.conftest import MockGistBackend
@@ -147,6 +150,58 @@ async def test_email_expiry_between_preview_and_confirmation(
         assert token not in result.text
         assert "expired" in result.text
         assert "Open Secret Santa Portal" in result.text
+    assert await repo.fetch_manifest() == bundle.manifest
+
+
+def _mock_relay(settings: AppSettings, monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    settings.google_script_webhook_url = "https://script.google.com/macros/s/example/exec"
+    settings.google_script_secret = SecretStr(secrets.token_urlsafe())
+    settings.test_safe_recipient_override = ""
+    settings.portal_base_url = "https://example.com"
+    relay = AsyncMock(return_value=1)
+    monkeypatch.setattr(mailer, "dispatch_messages_via_google_script", relay)
+    return relay
+
+
+@pytest.mark.parametrize("delivered", [True, False])
+async def test_expired_link_requests_fresh_choices_only_on_explicit_action(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delivered: bool
+) -> None:
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    relay = _mock_relay(settings, monkeypatch)
+    relay.return_value = int(delivered)
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    now = 100
+    monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: now)
+    token = _email_token(settings, bundle.manifest, DispatchAnswer.NO)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        data = {"dispatch_token": token, "resend": "1", "email": "ignored@example.com"}
+        fresh = await client.post(ROUTE_DISPATCH_EMAIL, data=data)
+        assert fresh.status_code == HTTPStatus.BAD_REQUEST
+        now += settings.dispatch_email_max_age_seconds + 1
+        invalid = await client.post(ROUTE_DISPATCH_EMAIL, data={**data, "dispatch_token": "bad"})
+        assert invalid.status_code == HTTPStatus.FORBIDDEN
+        preview = await client.post(ROUTE_DISPATCH_EMAIL, data={"dispatch_token": token})
+        assert "Send Me a New Link" in preview.text
+        assert 'name="confirm"' not in preview.text
+        relay.assert_not_awaited()
+        result = await client.post(ROUTE_DISPATCH_EMAIL, data=data)
+        assert result.status_code == (
+            HTTPStatus.OK if delivered else HTTPStatus.SERVICE_UNAVAILABLE
+        )
+        assert token not in result.text
+        assert ("Check your inbox" in result.text) is delivered
+        repeat = await client.post(ROUTE_DISPATCH_EMAIL, data=data)
+        assert repeat.status_code == HTTPStatus.TOO_MANY_REQUESTS
+        relay.assert_awaited_once()
+        assert relay.await_args is not None
+        (email,) = relay.await_args.args[0]
+        assert email.to == bundle.manifest.entries[0].giver_email
+        assert email.html_body.count(f"{ROUTE_DISPATCH_EMAIL}#") == 2
+        assert token not in email.plain_body
+        assert bundle.pins_by_giver_id["p_001"] not in email.html_body + email.plain_body
     assert await repo.fetch_manifest() == bundle.manifest
 
 

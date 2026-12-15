@@ -134,7 +134,9 @@ python cli.py send-dispatch-request --draft-only --output-dir drafts/check-in-pr
 3. Use **Dispatched!** from the same email on desktop. Confirm, refresh the dashboard and check for **YES** with no change to the reveal count. The participant should disappear from the undispatched spreadsheet.
 4. Reopen **Not Yet** and confirm again. The dashboard should stay at **YES**. After a successful Gist flush, `python cli.py send-dispatch-reminders --draft-only` should skip this participant.
 
-Check the actual delivery path with a designated test inbox before a live campaign. The browser needs JavaScript, and any mail link rewriting must preserve the part after `#`. If a link is incomplete or expired, issue a fresh draft. Do not forward personalized links or paste them into logs.
+Check the actual delivery path with a designated test inbox before a live campaign. The browser needs JavaScript, and any mail link rewriting must preserve the part after `#`. Do not forward personalized links or paste them into logs.
+
+Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS` (default seven days). When the Google Apps Script relay is configured, an expired link for the current draw offers **Send Me a New Link**. This sends fresh choices to the registered address without saving a response. With no relay or an incomplete link, use the portal or ask the organizer for a new draft. Email requests are limited per client and participant. Changing a confirmed **Yes** to **No** requires the portal PIN.
 
 ---
 

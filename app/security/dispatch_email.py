@@ -62,16 +62,30 @@ def create_dispatch_email_link(
     return f"{str(base).rstrip('/')}{ROUTE_DISPATCH_EMAIL}#{token}"
 
 
-def verify_dispatch_email_token(
-    token: str, *, settings: AppSettings, draw_id: str
+def _read_signed_claim(
+    token: str, *, settings: AppSettings, draw_id: str, max_age: int | None
 ) -> DispatchEmailClaim | None:
-    """Return only the signed answer and giver for this environment and active draw."""
     if len(token) > MAX_SIGNED_TOKEN_LENGTH or not re.fullmatch(r"[A-Za-z0-9_.-]+", token):
         return None
     serializer = _serializer(settings, draw_id)
     try:
-        payload = serializer.loads(token, max_age=settings.dispatch_email_max_age_seconds)
-        claim = DispatchEmailClaim.model_validate(payload)
+        payload = serializer.loads(token, max_age=max_age)
+        return DispatchEmailClaim.model_validate(payload)
     except (BadData, ValidationError):
         return None
-    return claim if int(time.time()) <= claim.expires_at else None
+
+
+def verify_dispatch_email_token(
+    token: str, *, settings: AppSettings, draw_id: str
+) -> DispatchEmailClaim | None:
+    """Authorize an answer only while both the issuer and server deadlines allow it."""
+    claim = _read_signed_claim(
+        token, settings=settings, draw_id=draw_id, max_age=settings.dispatch_email_max_age_seconds
+    )
+    return claim if claim and int(time.time()) <= claim.expires_at else None
+
+
+def dispatch_resend_recipient(token: str, *, settings: AppSettings, draw_id: str) -> str | None:
+    """Identify the original mailbox for redelivery only, never authorize an answer."""
+    claim = _read_signed_claim(token, settings=settings, draw_id=draw_id, max_age=None)
+    return claim.giver_id if claim else None
