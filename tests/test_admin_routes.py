@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 import openpyxl
 import pyotp
+import pytest
 from pydantic import SecretStr
 
 from app.constants import (
@@ -19,6 +20,7 @@ from app.constants import (
 from app.main import create_app
 from app.models.domain import ParticipantInput
 from app.repositories.gist_store import GitHubGistRepository
+from app.routes.templating import format_activity_utc
 from app.security.mfa import AdminAuthenticator, AdminSessionManager
 from app.services.excel_io import read_unrevealed_excel
 from app.services.matcher import DrawGenerationBundle, generate_verified_draw
@@ -82,12 +84,28 @@ async def _build_admin_env(
     return settings, repo, bundle
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2026-12-15T14:12:57.300658+00:00", "Tue, 15 Dec, 2026 at 14:12"),
+        ("2026-12-15T19:42:57.987654+05:30", "Tue, 15 Dec, 2026 at 14:12"),
+        ("2026-12-15T14:12:57Z", "Tue, 15 Dec, 2026 at 14:12"),
+        ("2026-12-15T14:12:57", "2026-12-15T14:12:57"),
+        ("invalid timestamp", "invalid timestamp"),
+        (None, "—"),
+    ],
+)
+def test_format_activity_utc(value: str | None, expected: str) -> None:
+    assert format_activity_utc(value) == expected
+
+
 async def test_dispatch_dashboard_and_undispatched_export(tmp_path: Path) -> None:
     settings, repo, bundle = await _build_admin_env(tmp_path)
     for giver_id, dispatched in (("p_001", True), ("p_002", False)):
         await repo.record_dispatch_status(
             giver_id, draw_id=bundle.manifest.draw_id, dispatched=dispatched, updated_at_iso="now"
         )
+    await repo.record_reveal("p_001", "2026-12-15T14:12:57.300658+00:00")
     authenticator = AdminAuthenticator(settings=settings)
     app = create_app(
         settings=settings,
@@ -106,6 +124,9 @@ async def test_dispatch_dashboard_and_undispatched_export(tmp_path: Path) -> Non
         assert "Dispatched (Yes)" in dashboard.text
         assert "Not Dispatched" in dashboard.text
         assert "UNANSWERED" in dashboard.text
+        assert "Tue, 15 Dec, 2026 at 14:12" in dashboard.text
+        assert "Tue, 15 Dec, 2026 at 14:12:57" not in dashboard.text
+        assert "2026-12-15T14:12:57.300658+00:00" not in dashboard.text
         response = await client.get(export_url)
         assert response.status_code == 200
         workbook = openpyxl.load_workbook(BytesIO(response.content), read_only=True)

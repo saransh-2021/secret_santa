@@ -212,7 +212,7 @@
               {% else %}<span class="pill pill-pending">UNANSWERED</span>{% endif %}
             </td>
             <td>{{ entry.reveal_count }}</td>
-            <td>{{ entry.last_revealed_at or "—" }}</td>
+            <td>{{ entry.last_revealed_at | activity_utc }}</td>
           </tr>
           {% endfor %}
         </tbody>
