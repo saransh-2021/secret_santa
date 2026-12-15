@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import time
 from collections import deque
 from collections.abc import Callable
@@ -75,13 +76,24 @@ class SlidingWindowRateLimiter:
         self._buckets.pop(key, None)
 
 
-def extract_client_ip(request: Request) -> str:
-    """Extract normalized client IP safely with bounded length."""
-    forwarded = request.headers.get("x-forwarded-for", "").strip()
-    if forwarded:
-        first_hop = forwarded.split(",")[0].strip()
-        if first_hop:
-            return first_hop[:MAX_CLIENT_IP_LENGTH]
+def extract_client_ip(
+    request: Request,
+    *,
+    trust_proxy_headers: bool = False,
+) -> str:
+    """Extract normalized client IP safely without trusting spoofable headers by default."""
+    if trust_proxy_headers:
+        forwarded = request.headers.get("x-forwarded-for", "").strip()
+        if forwarded:
+            for raw_hop in reversed(forwarded.split(",")):
+                candidate = raw_hop.strip()
+                if not candidate:
+                    continue
+                try:
+                    normalized = str(ipaddress.ip_address(candidate))
+                    return normalized[:MAX_CLIENT_IP_LENGTH]
+                except ValueError:
+                    continue
     if request.client is not None and request.client.host:
         return request.client.host[:MAX_CLIENT_IP_LENGTH]
     return "unknown"

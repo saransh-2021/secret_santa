@@ -1,0 +1,478 @@
+"""Automated code-health, boundary-hardening, anti-SSRF, and zero-PII log guard tests."""
+
+from __future__ import annotations
+
+import ast
+import logging
+from http import HTTPStatus
+from pathlib import Path
+
+import httpx
+import pyotp
+import pytest
+from pydantic import SecretStr, ValidationError
+
+from app.constants import (
+    ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
+    MAX_EXCEL_FILE_BYTES,
+    AppEnv,
+)
+from app.main import create_app
+from app.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
+from app.repositories.base import BaseManifestRepository
+from app.repositories.exceptions import ManifestStorageError
+from app.security.mfa import AdminAuthenticator
+from app.security.rate_limit import extract_client_ip
+from app.security.sanitize import validate_https_webhook_url
+from app.services.mailer import (
+    WebhookConfigurationError,
+    dispatch_messages_via_google_script,
+    prepare_invite_pin_email,
+)
+from app.services.matcher import generate_verified_draw
+from app.settings import AppSettings
+from tests.conftest import MockGistBackend
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+APP_DIR = PROJECT_ROOT / "app"
+CLI_FILE = PROJECT_ROOT / "cli.py"
+GUARD_SECRET_PATH = "/reveal_yourself/admin/superuser"
+GUARD_ADMIN_PIN = "AdminGuard#2026"
+GUARD_MFA_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+
+
+def _iter_python_files(*roots: Path) -> list[Path]:
+    collected: list[Path] = []
+    for root in roots:
+        if root.is_file():
+            collected.append(root)
+        elif root.is_dir():
+            collected.extend(sorted(root.rglob("*.py")))
+    return collected
+
+
+def test_ast_guard_zero_raw_http_status_integers_in_app() -> None:
+    """Enforce http.HTTPStatus over bare numeric HTTP status codes across app/."""
+    violations: list[str] = []
+    for py_file in _iter_python_files(APP_DIR):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        rel = py_file.relative_to(PROJECT_ROOT).as_posix()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.keyword) and node.arg == "status_code":
+                if isinstance(node.value, ast.Constant) and isinstance(node.value.value, int):
+                    violations.append(f"{rel}:{node.lineno} raw status_code={node.value.value}")
+            elif isinstance(node, ast.Compare):
+                comparators = [node.left, *node.comparators]
+                has_status_attr = any(
+                    isinstance(expr, ast.Attribute) and expr.attr == "status_code"
+                    for expr in comparators
+                )
+                if has_status_attr:
+                    for expr in comparators:
+                        if isinstance(expr, ast.Constant) and isinstance(expr.value, int):
+                            violations.append(
+                                f"{rel}:{node.lineno} raw status_code comparison with {expr.value}"
+                            )
+    assert violations == []
+
+
+def test_ast_guard_zero_catch_all_except_exception_and_logged_tracebacks() -> None:
+    """Forbid bare/catch-all except blocks and require exc_info on except-handler logs."""
+    catch_violations: list[str] = []
+    log_violations: list[str] = []
+
+    for py_file in _iter_python_files(APP_DIR, CLI_FILE):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        rel = py_file.relative_to(PROJECT_ROOT).as_posix()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ExceptHandler):
+                continue
+            if node.type is None:
+                catch_violations.append(f"{rel}:{node.lineno} bare except:")
+            elif isinstance(node.type, ast.Name) and node.type.id in {
+                "Exception",
+                "BaseException",
+            }:
+                catch_violations.append(f"{rel}:{node.lineno} catch-all except {node.type.id}:")
+
+            if py_file.is_relative_to(APP_DIR):
+                for child in ast.walk(node):
+                    if (
+                        isinstance(child, ast.Call)
+                        and isinstance(child.func, ast.Attribute)
+                        and isinstance(child.func.value, ast.Name)
+                        and child.func.value.id == "logger"
+                        and child.func.attr in {"warning", "error"}
+                    ):
+                        has_exc_info = any(
+                            kw.arg == "exc_info"
+                            and not (isinstance(kw.value, ast.Constant) and kw.value.value is False)
+                            for kw in child.keywords
+                        )
+                        if not has_exc_info:
+                            msg = (
+                                f"{rel}:{child.lineno} "
+                                f"logger.{child.func.attr} missing exc_info=True"
+                            )
+                            log_violations.append(msg)
+
+    assert catch_violations == []
+    assert log_violations == []
+
+
+class _OutageRepository(BaseManifestRepository):
+    """Repository double simulating a storage outage carrying sensitive internal error text."""
+
+    INTERNAL_LEAK_TOKEN = "postgres://db_admin:SuperSecretDbPass99@internal-pg.corp.local:5432"
+
+    async def _read_raw_manifest(self) -> DrawManifest | None:
+        raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
+
+    async def _write_raw_manifest(
+        self,
+        manifest: DrawManifest,
+        *,
+        expected_draw_id: str | None = None,
+        expected_manifest_hash: str | None = None,
+        allow_overwrite: bool = True,
+    ) -> None:
+        _ = (manifest, expected_draw_id, expected_manifest_hash, allow_overwrite)
+        raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
+
+    async def _read_raw_registrations(self) -> list[ParticipantInput]:
+        raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
+
+    async def _write_raw_registrations(self, participants: object) -> None:
+        _ = participants
+        raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
+
+
+async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> None:
+    """Storage outages return 503 (never fake 200 OK empty state) and never leak str(exc)."""
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        github_gist_id_test="gist_outage",
+        admin_secret_path=GUARD_SECRET_PATH,
+        admin_pin=SecretStr(GUARD_ADMIN_PIN),
+        admin_mfa_secret=SecretStr(GUARD_MFA_SECRET),
+        admin_session_secret=SecretStr("s" * 48),
+        master_encryption_key=SecretStr("m" * 48),
+        reveal_day_pairings_enabled=True,
+    )
+    fixed_ts = 1_765_500_000.0
+    auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
+    outage_repo = _OutageRepository(max_retries=1)
+    app = create_app(
+        settings=settings,
+        repository=outage_repo,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    leak_markers = ("SuperSecretDbPass99", "internal-pg.corp.local", "db_admin")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        # 1) Public GET / returns 503 and does NOT fake "Vault Standby" or "0 Signed Up"
+        idx_resp = await client.get("/")
+        assert idx_resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        assert "temporarily unreachable" in idx_resp.text.lower()
+        assert "Vault Standby" not in idx_resp.text
+        assert "0 Signed Up" not in idx_resp.text
+        for marker in leak_markers:
+            assert marker not in idx_resp.text
+
+        # 2) Public GET /register returns 503 and does NOT fake "0 participants registered"
+        reg_resp = await client.get("/register")
+        assert reg_resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        assert "temporarily unreachable" in reg_resp.text.lower()
+        assert "0 participants registered" not in reg_resp.text
+        for marker in leak_markers:
+            assert marker not in reg_resp.text
+
+        # 3) Authenticate as Admin and verify admin views & mutations return 503 with zero leaks
+        totp_code = pyotp.TOTP(GUARD_MFA_SECRET).at(int(fixed_ts))
+        login_resp = await client.post(
+            GUARD_SECRET_PATH,
+            data={"admin_pin": GUARD_ADMIN_PIN, "totp_code": totp_code},
+            follow_redirects=False,
+        )
+        assert login_resp.status_code == HTTPStatus.SEE_OTHER
+
+        for admin_get_path in (
+            GUARD_SECRET_PATH,
+            f"{GUARD_SECRET_PATH}/setup",
+            f"{GUARD_SECRET_PATH}/actions",
+            f"{GUARD_SECRET_PATH}/pairings",
+            f"{GUARD_SECRET_PATH}/download-unrevealed.xlsx",
+            f"{GUARD_SECRET_PATH}/download-undispatched.xlsx",
+            f"{GUARD_SECRET_PATH}/download-pairings.xlsx",
+            f"{GUARD_SECRET_PATH}/download-registrations.xlsx",
+        ):
+            resp = await client.get(admin_get_path)
+            assert resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+            assert "No Active DrawManifest" not in resp.text
+            for marker in leak_markers:
+                assert marker not in resp.text
+
+        toggle_resp = await client.post(
+            f"{GUARD_SECRET_PATH}/toggle-registration",
+            data={"action": "close"},
+        )
+        assert toggle_resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        for marker in leak_markers:
+            assert marker not in toggle_resp.text
+
+        init_reg_resp = await client.post(
+            f"{GUARD_SECRET_PATH}/init-draw-from-registrations",
+            data={"force_reinitialize": "true"},
+        )
+        assert init_reg_resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        for marker in leak_markers:
+            assert marker not in init_reg_resp.text
+
+        reset_resp = await client.post(
+            f"{GUARD_SECRET_PATH}/reset-status",
+            data={"reset_scope": "all"},
+        )
+        assert reset_resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        for marker in leak_markers:
+            assert marker not in reset_resp.text
+
+        # 4) Oversized multipart upload (> MAX_EXCEL_FILE_BYTES) rejected with 413
+        oversized_payload = b"x" * (MAX_EXCEL_FILE_BYTES + 128)
+        upload_413 = await client.post(
+            f"{GUARD_SECRET_PATH}/init-draw",
+            files={"excel_file": ("huge.csv", oversized_payload, "text/csv")},
+            data={"sheet_name": "", "force_reinitialize": "true"},
+        )
+        assert upload_413.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+        assert "exceeds the maximum allowed size" in upload_413.text
+
+
+async def test_spoof_safe_client_ip_and_webhook_ssrf_guards() -> None:
+    """Verify X-Forwarded-For spoofing is ignored by default and SSRF webhook URLs fail closed."""
+    sim = MockGistBackend()
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        github_gist_id_test=sim.gist_id,
+        admin_secret_path=GUARD_SECRET_PATH,
+        admin_pin=SecretStr(GUARD_ADMIN_PIN),
+        admin_mfa_secret=SecretStr(GUARD_MFA_SECRET),
+        admin_session_secret=SecretStr("s" * 48),
+        master_encryption_key=SecretStr("m" * 48),
+        trust_proxy_headers=False,
+    )
+    app = create_app(settings=settings, repository=sim.make_repo(master_key="m" * 48))
+
+    # 1) Rotating X-Forwarded-For on every request CANNOT bypass admin login rate limiting!
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        for idx in range(ADMIN_RATE_LIMIT_MAX_ATTEMPTS):
+            r = await client.post(
+                GUARD_SECRET_PATH,
+                data={"admin_pin": "WrongPin", "totp_code": "000000"},
+                headers={"X-Forwarded-For": f"198.51.100.{idx + 1}"},
+            )
+            assert r.status_code == HTTPStatus.UNAUTHORIZED
+
+        blocked = await client.post(
+            GUARD_SECRET_PATH,
+            data={"admin_pin": "WrongPin", "totp_code": "000000"},
+            headers={"X-Forwarded-For": "203.0.113.250"},
+        )
+        assert blocked.status_code == HTTPStatus.TOO_MANY_REQUESTS
+
+    # 2) When trust_proxy_headers=True, rightmost valid IP hop wins over spoofed leftmost hop
+    scope = {
+        "type": "http",
+        "headers": [(b"x-forwarded-for", b"1.2.3.4, not-an-ip, 203.0.113.42")],
+        "client": ("10.0.0.5", 50000),
+    }
+    from starlette.requests import Request as StarletteRequest
+
+    req = StarletteRequest(scope)
+    assert extract_client_ip(req, trust_proxy_headers=False) == "10.0.0.5"
+    assert extract_client_ip(req, trust_proxy_headers=True) == "203.0.113.42"
+
+    # 3) Webhook SSRF validation blocks HTTP, localhost, internal hosts, private/metadata IPs & auth
+    assert (
+        validate_https_webhook_url("https://script.google.com/macros/s/abc123/exec")
+        == "https://script.google.com/macros/s/abc123/exec"
+    )
+    for bad_webhook in (
+        "http://script.google.com/macros/s/abc/exec",
+        "https://localhost/webhook",
+        "https://metadata.google.internal/computeMetadata/v1/",
+        "https://vault.internal/api",
+        "https://127.0.0.1/exec",
+        "https://10.0.0.8/exec",
+        "https://192.168.1.20/exec",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://[::1]/exec",
+        "https://user:secret@script.google.com/macros/s/abc/exec",
+    ):
+        with pytest.raises(ValueError, match=r"https://|Webhook URL"):
+            validate_https_webhook_url(bad_webhook)
+        with pytest.raises(ValidationError):
+            AppSettings(google_script_webhook_url=bad_webhook)
+
+    # 4) Redirect-based SSRF (302 from HTTPS host -> cloud metadata IP) is blocked by event hook!
+    def malicious_redirect_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            302,
+            headers={"Location": "https://169.254.169.254/latest/meta-data/"},
+        )
+
+    prepared = prepare_invite_pin_email(
+        giver_name="johndoe",
+        giver_email="johndoe@example.com",
+        pin="AbCdEf12",
+        settings=settings,
+    )
+    with pytest.raises(WebhookConfigurationError, match="SSRF"):
+        await dispatch_messages_via_google_script(
+            [prepared],
+            webhook_url="https://script.google.com/macros/s/abc123/exec",
+            webhook_secret="valid-secret-12345678",
+            transport=httpx.MockTransport(malicious_redirect_handler),
+        )
+
+
+async def test_zero_pii_written_to_logs_across_end_to_end_flows(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Ensure participant names, emails, addresses, phone numbers, and PINs never enter logs."""
+    caplog.set_level(logging.DEBUG)
+    sim = MockGistBackend()
+    master_key = "m" * 48
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        github_gist_id_test=sim.gist_id,
+        admin_secret_path=GUARD_SECRET_PATH,
+        admin_pin=SecretStr(GUARD_ADMIN_PIN),
+        admin_mfa_secret=SecretStr(GUARD_MFA_SECRET),
+        admin_session_secret=SecretStr("s" * 48),
+        master_encryption_key=SecretStr(master_key),
+        reveal_day_pairings_enabled=True,
+        deterministic_seed=404,
+    )
+
+    class TransientWriteErrorRepo(BaseManifestRepository):
+        """Wrap MockGistBackend repo and inject one transient reveal-write failure."""
+
+        def __init__(self, inner: BaseManifestRepository) -> None:
+            super().__init__(max_retries=1)
+            self._inner = inner
+            self.fail_next_reveal_write = False
+
+        async def _read_raw_manifest(self) -> DrawManifest | None:
+            return await self._inner._read_raw_manifest()
+
+        async def _write_raw_manifest(
+            self,
+            manifest: DrawManifest,
+            *,
+            expected_draw_id: str | None = None,
+            expected_manifest_hash: str | None = None,
+            allow_overwrite: bool = True,
+        ) -> None:
+            await self._inner._write_raw_manifest(
+                manifest,
+                expected_draw_id=expected_draw_id,
+                expected_manifest_hash=expected_manifest_hash,
+                allow_overwrite=allow_overwrite,
+            )
+
+        async def _read_raw_registrations(self) -> list[ParticipantInput]:
+            return await self._inner._read_raw_registrations()
+
+        async def _write_raw_registrations(self, participants: list[ParticipantInput]) -> None:  # type: ignore[override]
+            await self._inner._write_raw_registrations(participants)
+
+        async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
+            if self.fail_next_reveal_write:
+                self.fail_next_reveal_write = False
+                msg = "Simulated transient Gist timeout"
+                raise ManifestStorageError(msg)
+            return await super().record_reveal(giver_id, revealed_at_iso)
+
+    repo = TransientWriteErrorRepo(sim.make_repo(master_key=master_key, pbkdf2_iterations=1_000))
+    fixed_ts = 1_765_510_000.0
+    auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
+    app = create_app(
+        settings=settings,
+        repository=repo,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+
+    pii_records = [
+        {
+            "name": "PiiGuardAlphaPerson",
+            "email": "piiguard.alpha@example.com",
+            "address": "742 Confidential Evergreen Apt 9Z",
+            "phone": "9876501234",
+            "interests": "Origami",
+            "please_avoid": "Peanuts",
+        },
+        {
+            "name": "PiiGuardBetaPerson",
+            "email": "piiguard.beta@example.com",
+            "address": "888 Private Maple Penthouse 4A",
+            "phone": "9876505678",
+            "interests": "Astronomy",
+            "please_avoid": "Lavender",
+        },
+    ]
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        for person in pii_records:
+            r = await client.post("/register", data=person)
+            assert r.status_code == HTTPStatus.OK
+
+        # Initialize draw via generate_verified_draw so we also know exact private PINs
+        roster = await repo.fetch_registrations()
+        bundle = generate_verified_draw(roster, settings, pbkdf2_iterations=1_000)
+        await repo.initialize_manifest(bundle.manifest)
+
+        # Trigger wrong PIN + transient reveal storage warning + valid reveal + dispatch update
+        await client.post("/reveal", data={"giver_id": "p_001", "pin": "WrongPin99"})
+        repo.fail_next_reveal_write = True
+        ok_rev = await client.post(
+            "/reveal",
+            data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]},
+        )
+        assert ok_rev.status_code == HTTPStatus.OK
+
+        # Admin login + dashboard + pairings
+        totp_code = pyotp.TOTP(GUARD_MFA_SECRET).at(int(fixed_ts))
+        await client.post(
+            GUARD_SECRET_PATH,
+            data={"admin_pin": GUARD_ADMIN_PIN, "totp_code": totp_code},
+            follow_redirects=True,
+        )
+        await client.get(f"{GUARD_SECRET_PATH}/pairings")
+
+    forbidden_pii_tokens = [
+        "PiiGuardAlphaPerson",
+        "PiiGuardBetaPerson",
+        "piiguard.alpha@example.com",
+        "piiguard.beta@example.com",
+        "742 Confidential Evergreen",
+        "888 Private Maple",
+        "9876501234",
+        "9876505678",
+        *bundle.pins_by_giver_id.values(),
+    ]
+    all_logged_text = "\n".join(
+        f"{rec.getMessage()} {rec.exc_text or ''}" for rec in caplog.records
+    )
+    for sensitive in forbidden_pii_tokens:
+        assert sensitive not in all_logged_text

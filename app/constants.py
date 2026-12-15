@@ -233,6 +233,18 @@ REGISTRATIONS_STORAGE_SUFFIX = ":reg"
 REGISTRATIONS_SENTINEL_DRAW_ID = "participant-registrations"
 REDIS_KEY_PREFIX = "secret_santa"
 MIN_WEBHOOK_SECRET_LENGTH = 16
+FORBIDDEN_WEBHOOK_HOSTNAMES: frozenset[str] = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "metadata.google.internal",
+    }
+)
+FORBIDDEN_WEBHOOK_HOST_SUFFIXES: tuple[str, ...] = (
+    ".localhost",
+    ".local",
+    ".internal",
+)
 
 HTTP_CONNECT_TIMEOUT = 5.0
 HTTP_READ_TIMEOUT = 10.0

@@ -44,7 +44,9 @@
     <div style="font-size:40px;line-height:1;">&#128221; &#127876; &#127873;</div>
     <h1>{{ settings.event_title }} — Participant Registration</h1>
     <p>Submit your delivery details &amp; optional gift hints for the encrypted Secret Santa vault</p>
-    {% if registration_open | default(true) %}
+    {% if vault_unavailable | default(false) %}
+    <div class="roster-pill">&#9888;&#65039; VAULT TEMPORARILY UNREACHABLE</div>
+    {% elif registration_open | default(true) %}
     <div class="roster-pill">&#128994; REGISTRATION OPEN &bull; {{ registered_count }} participant{{ "" if registered_count == 1 else "s" }} registered in the vault</div>
     {% else %}
     <div class="roster-pill">&#128274; REGISTRATION CLOSED &bull; {{ registered_count }} participant{{ "" if registered_count == 1 else "s" }} locked in the vault</div>
@@ -62,7 +64,12 @@
     </div>
     {% endif %}
 
-    {% if not (registration_open | default(true)) %}
+    {% if vault_unavailable | default(false) %}
+    <div class="info-pill" style="padding:18px 20px;border-radius:14px;background:#ffffff;border:1.5px solid #e4d4b7;margin-bottom:18px;">
+      <strong>&#9888;&#65039; Registration Vault Temporarily Unreachable</strong><br>
+      We could not verify the current signup roster right now. Please wait a moment and try again.
+    </div>
+    {% elif not (registration_open | default(true)) %}
     <div style="background:#ffffff;border:1.5px solid #e4d4b7;border-radius:14px;padding:22px 24px;margin-bottom:18px;text-align:center;">
       <div style="font-size:36px;margin-bottom:8px;">&#128274;</div>
       <h2 style="margin:0 0 8px 0;font-size:19px;color:#3b261f;">Participant Registration is Closed</h2>

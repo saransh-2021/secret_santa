@@ -131,7 +131,13 @@
     {% if flash_message %}
     <div class="alert-flash" role="status">{{ flash_message }}</div>
     {% endif %}
+    {% if vault_unavailable | default(false) %}
+    <div class="info-pill">
+      <strong>&#9888;&#65039; Storage Vault Unreachable:</strong> Live draw and registration state cannot be read until storage connectivity recovers.
+    </div>
+    {% else %}
     {% block admin_body %}{% endblock %}
+    {% endif %}
   </div>
 
   <div class="festive-footer">

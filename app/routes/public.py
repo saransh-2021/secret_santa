@@ -69,6 +69,7 @@ def build_public_router(
         status_code: int = HTTPStatus.OK,
         registered_count: int = 0,
         registration_open: bool = True,
+        vault_unavailable: bool = False,
         error_message: str | None = None,
         success_message: str | None = None,
         selected_giver_id: str = "",
@@ -83,6 +84,7 @@ def build_public_router(
                 "draw_ready": manifest is not None,
                 "registered_count": registered_count,
                 "registration_open": registration_open,
+                "vault_unavailable": vault_unavailable,
                 "error_message": error_message,
                 "success_message": success_message,
                 "selected_giver_id": selected_giver_id,
@@ -95,6 +97,7 @@ def build_public_router(
         status_code: int = HTTPStatus.OK,
         registered_count: int = 0,
         registration_open: bool = True,
+        vault_unavailable: bool = False,
         error_message: str | None = None,
         success_message: str | None = None,
         form_values: Mapping[str, str] | None = None,
@@ -108,6 +111,7 @@ def build_public_router(
                 "settings": settings,
                 "registered_count": registered_count,
                 "registration_open": registration_open,
+                "vault_unavailable": vault_unavailable,
                 "error_message": error_message,
                 "success_message": success_message,
                 "form_name": vals.get("name", ""),
@@ -126,6 +130,7 @@ def build_public_router(
         status_code: int,
         message: str,
         manifest: DrawManifest | None = None,
+        vault_unavailable: bool = False,
         selected_giver_id: str = "",
     ) -> Response:
         if wants_json:
@@ -134,15 +139,20 @@ def build_public_router(
             request,
             manifest=manifest,
             status_code=status_code,
+            vault_unavailable=vault_unavailable,
             error_message=message,
             selected_giver_id=selected_giver_id,
         )
 
-    async def _safe_registration_count() -> int:
+    async def _try_registration_count() -> int | None:
         try:
             return len(await repository.fetch_registrations())
         except ManifestStorageError:
-            return 0
+            logger.warning(
+                "Unable to read registration count after form error.",
+                exc_info=True,
+            )
+            return None
 
     async def _authenticate_dispatch_entry(
         manifest: DrawManifest,
@@ -204,21 +214,27 @@ def build_public_router(
     async def index_page(request: Request) -> Response:
         try:
             manifest = await repository.fetch_manifest()
-        except ManifestStorageError:
-            logger.warning("Unable to load DrawManifest on GET /")
-            manifest = None
-
-        try:
-            registrations = await repository.fetch_registrations()
-            registration_open = await repository.is_registration_open()
-        except ManifestStorageError:
-            registrations = []
+            registered_count = 0
             registration_open = True
+            if manifest is None:
+                registrations = await repository.fetch_registrations()
+                registered_count = len(registrations)
+                registration_open = await repository.is_registration_open()
+        except ManifestStorageError:
+            logger.exception("Vault storage read failed on GET /")
+            return _render_index(
+                request,
+                status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                vault_unavailable=True,
+                error_message=(
+                    "The Secret Santa vault is temporarily unreachable. Please try again."
+                ),
+            )
 
         return _render_index(
             request,
             manifest=manifest,
-            registered_count=len(registrations),
+            registered_count=registered_count,
             registration_open=registration_open,
         )
 
@@ -228,8 +244,13 @@ def build_public_router(
             registrations = await repository.fetch_registrations()
             registration_open = await repository.is_registration_open()
         except ManifestStorageError:
-            registrations = []
-            registration_open = True
+            logger.exception("Registration vault read failed on GET /register")
+            return _render_register(
+                request,
+                status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                vault_unavailable=True,
+                error_message="Registration vault is temporarily unreachable. Try again.",
+            )
 
         return _render_register(
             request,
@@ -265,29 +286,33 @@ def build_public_router(
                 please_avoid=please_avoid,
             )
         except RegistrationClosedError as exc:
+            count = await _try_registration_count()
             return _render_register(
                 request,
                 status_code=HTTPStatus.FORBIDDEN,
-                registered_count=await _safe_registration_count(),
+                registered_count=count or 0,
                 registration_open=False,
+                vault_unavailable=count is None,
                 error_message=str(exc),
                 form_values=submitted_form,
             )
         except ExcelValidationError as exc:
+            count = await _try_registration_count()
             return _render_register(
                 request,
                 status_code=HTTPStatus.BAD_REQUEST,
-                registered_count=await _safe_registration_count(),
+                registered_count=count or 0,
                 registration_open=True,
+                vault_unavailable=count is None,
                 error_message=str(exc),
                 form_values=submitted_form,
             )
         except ManifestStorageError:
+            logger.exception("Registration vault write failed on POST /register")
             return _render_register(
                 request,
                 status_code=HTTPStatus.SERVICE_UNAVAILABLE,
-                registered_count=0,
-                registration_open=True,
+                vault_unavailable=True,
                 error_message="Registration vault is temporarily unreachable. Try again.",
                 form_values=submitted_form,
             )
@@ -315,10 +340,11 @@ def build_public_router(
         try:
             manifest = await repository.fetch_manifest()
         except ManifestStorageError:
-            logger.error("Manifest store unreachable during POST /reveal")
+            logger.exception("Manifest store unreachable during POST /reveal")
             return _render_index(
                 request,
                 status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                vault_unavailable=True,
                 error_message=(
                     "The Secret Santa vault is temporarily unreachable. Please try again."
                 ),
@@ -403,6 +429,7 @@ def build_public_router(
             logger.warning(
                 "Transient status update error after verified decrypt for giver_id=%s",
                 entry.giver_id,
+                exc_info=True,
             )
 
         dispatch_token = create_dispatch_token(
@@ -455,11 +482,13 @@ def build_public_router(
         try:
             manifest = await repository.fetch_manifest()
         except ManifestStorageError:
+            logger.exception("Manifest store unreachable during POST /dispatch-status")
             return _dispatch_error_response(
                 request,
                 wants_json=wants_json,
                 status_code=HTTPStatus.SERVICE_UNAVAILABLE,
                 message="The Secret Santa vault is temporarily unreachable. Please try again.",
+                vault_unavailable=True,
                 selected_giver_id=cleaned_giver,
             )
 
@@ -495,6 +524,10 @@ def build_public_router(
                 updated_at_iso=datetime.now(UTC).isoformat(),
             )
         except ManifestStorageError:
+            logger.exception(
+                "Failed to record dispatch status for giver_id=%s",
+                authenticated_entry.giver_id,
+            )
             return _dispatch_error_response(
                 request,
                 wants_json=wants_json,

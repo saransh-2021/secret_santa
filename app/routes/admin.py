@@ -28,6 +28,8 @@ from app.constants import (
     ADMIN_SUBROUTE_RESET_STATUS,
     ADMIN_SUBROUTE_SETUP_PAGE,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+    MAX_CREDENTIAL_INPUT_LENGTH,
+    MAX_EXCEL_FILE_BYTES,
     MAX_PAIRINGS_CACHE_ENTRIES,
     PBKDF2_ITERATIONS,
     TRUTHY_FORM_VALUES,
@@ -47,7 +49,11 @@ from app.routes.templating import create_jinja_templates
 from app.security.crypto import CryptoDecryptionError
 from app.security.mfa import AdminAuthenticator
 from app.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
-from app.services.campaigns import build_campaign_batch, decrypt_pairings_map
+from app.services.campaigns import (
+    MissingPinVaultError,
+    build_campaign_batch,
+    decrypt_pairings_map,
+)
 from app.services.excel_io import (
     ExcelValidationError,
     export_pairings_excel_bytes,
@@ -58,16 +64,24 @@ from app.services.excel_io import (
     read_participants_tabular_bytes,
 )
 from app.services.mailer import (
+    WebhookConfigurationError,
     build_eml_zip_bytes,
     dispatch_messages_via_google_script,
     safe_filename_slug,
 )
-from app.services.matcher import ZeroKnowledgeProofError, generate_verified_draw
+from app.services.matcher import (
+    SingleCyclePairingError,
+    ZeroKnowledgeProofError,
+    generate_verified_draw,
+)
 from app.settings import AppSettings
 
 logger = logging.getLogger(__name__)
 _XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _ZIP_MEDIA_TYPE = "application/zip"
+_STORAGE_UNAVAILABLE_MSG = (
+    "The Secret Santa storage vault is temporarily unreachable. Please try again."
+)
 
 
 def _unauthorized_json() -> JSONResponse:
@@ -78,6 +92,13 @@ def _no_manifest_json() -> JSONResponse:
     return JSONResponse(
         status_code=HTTPStatus.NOT_FOUND,
         content={"detail": "No active draw manifest"},
+    )
+
+
+def _storage_unavailable_json() -> JSONResponse:
+    return JSONResponse(
+        status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+        content={"detail": _STORAGE_UNAVAILABLE_MSG},
     )
 
 
@@ -195,7 +216,10 @@ def build_admin_router(
             try:
                 await repository.flush()
             except ManifestStorageError:
-                logger.warning("Transient storage error during admin flush; serving cached state.")
+                logger.warning(
+                    "Transient storage error during admin flush; serving cached state.",
+                    exc_info=True,
+                )
             return manifest
         return await repository.refresh_if_clean()
 
@@ -207,27 +231,39 @@ def build_admin_router(
         flash_message: str | None = None,
         error_message: str | None = None,
     ) -> Response:
-        manifest = await _sync_and_get_live_manifest()
+        manifest: DrawManifest | None = None
+        registrations: list[ParticipantInput] = []
+        registration_open = True
+        vault_unavailable = False
+        effective_status = status_code
+        effective_error = error_message
+
         try:
+            manifest = await _sync_and_get_live_manifest()
             registrations = await repository.fetch_registrations()
             registration_open = await repository.is_registration_open()
         except ManifestStorageError:
-            registrations = []
-            registration_open = True
+            logger.exception("Admin storage read failed during dashboard render.")
+            vault_unavailable = True
+            if effective_status == HTTPStatus.OK:
+                effective_status = HTTPStatus.SERVICE_UNAVAILABLE
+            if not effective_error:
+                effective_error = _STORAGE_UNAVAILABLE_MSG
 
         return templates.TemplateResponse(
             request=request,
             name=template_name,
-            status_code=status_code,
+            status_code=effective_status,
             context={
                 "settings": settings,
                 "manifest": manifest,
                 "registrations": registrations,
                 "registered_count": len(registrations),
                 "registration_open": registration_open,
+                "vault_unavailable": vault_unavailable,
                 "integrity_ok": manifest.verify_integrity() if manifest else False,
                 "flash_message": flash_message,
-                "error_message": error_message,
+                "error_message": effective_error,
                 **_manifest_counts(manifest),
                 **nav_urls,
             },
@@ -257,11 +293,28 @@ def build_admin_router(
                 status_code=HTTPStatus.CONFLICT,
                 error_message=str(exc),
             )
-        except (ExcelValidationError, ValueError, RuntimeError) as exc:
+        except (ExcelValidationError, SingleCyclePairingError) as exc:
             return await _render_dashboard(
                 request,
                 status_code=HTTPStatus.BAD_REQUEST,
                 error_message=str(exc),
+            )
+        except ManifestStorageError:
+            logger.exception("Storage failure during draw initialization.")
+            return await _render_dashboard(
+                request,
+                status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                error_message=_STORAGE_UNAVAILABLE_MSG,
+            )
+        except (ValueError, RuntimeError):
+            logger.exception("Draw generation failed pre-flight verification.")
+            return await _render_dashboard(
+                request,
+                status_code=HTTPStatus.BAD_REQUEST,
+                error_message=(
+                    "Unable to generate a verified draw from the supplied roster. "
+                    "Check configuration and try again."
+                ),
             )
         return await _render_dashboard(
             request,
@@ -296,8 +349,47 @@ def build_admin_router(
         if not settings.reveal_day_pairings_enabled:
             return _pairings_disabled_json()
 
-        manifest = await _sync_and_get_live_manifest()
-        pairings_by_giver_id = await _resolve_pairings(manifest) if manifest is not None else {}
+        try:
+            manifest = await _sync_and_get_live_manifest()
+        except ManifestStorageError:
+            logger.exception("Storage read failed on admin pairings page.")
+            return templates.TemplateResponse(
+                request=request,
+                name="admin_pairings.html",
+                status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                context={
+                    "settings": settings,
+                    "manifest": None,
+                    "total_count": 0,
+                    "pairings_by_giver_id": {},
+                    "vault_unavailable": True,
+                    "flash_message": None,
+                    "error_message": _STORAGE_UNAVAILABLE_MSG,
+                    **nav_urls,
+                },
+            )
+
+        try:
+            pairings_by_giver_id = await _resolve_pairings(manifest) if manifest is not None else {}
+        except (CryptoDecryptionError, ZeroKnowledgeProofError):
+            logger.exception("Pairings decryption or commitment check failed on pairings page.")
+            return templates.TemplateResponse(
+                request=request,
+                name="admin_pairings.html",
+                status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+                context={
+                    "settings": settings,
+                    "manifest": None,
+                    "total_count": 0,
+                    "pairings_by_giver_id": {},
+                    "vault_unavailable": True,
+                    "flash_message": None,
+                    "error_message": (
+                        "Unable to decrypt or verify pairings. Check MASTER_ENCRYPTION_KEY."
+                    ),
+                    **nav_urls,
+                },
+            )
 
         return templates.TemplateResponse(
             request=request,
@@ -308,6 +400,7 @@ def build_admin_router(
                 "manifest": manifest,
                 "total_count": len(manifest.entries) if manifest else 0,
                 "pairings_by_giver_id": pairings_by_giver_id,
+                "vault_unavailable": False,
                 "flash_message": None,
                 "error_message": None,
                 **nav_urls,
@@ -320,7 +413,11 @@ def build_admin_router(
         admin_pin: str = Form(default=""),
         totp_code: str = Form(default=""),
     ) -> Response:
-        rate_key = f"admin_login_ip:{extract_client_ip(request)}"
+        client_ip = extract_client_ip(
+            request,
+            trust_proxy_headers=settings.trust_proxy_headers,
+        )
+        rate_key = f"admin_login_ip:{client_ip}"
         if rate_limiter.is_limited(rate_key):
             return _render_login(
                 request,
@@ -354,7 +451,11 @@ def build_admin_router(
     async def download_unrevealed_xlsx(request: Request) -> Response:
         if not _is_authenticated(request):
             return _unauthorized_json()
-        manifest = await _sync_and_get_live_manifest()
+        try:
+            manifest = await _sync_and_get_live_manifest()
+        except ManifestStorageError:
+            logger.exception("Storage read failed during unrevealed .xlsx export.")
+            return _storage_unavailable_json()
         if manifest is None:
             return _no_manifest_json()
         xlsx_bytes = await asyncio.to_thread(export_unrevealed_excel_bytes, manifest)
@@ -367,7 +468,11 @@ def build_admin_router(
     async def download_undispatched_xlsx(request: Request) -> Response:
         if not _is_authenticated(request):
             return _unauthorized_json()
-        manifest = await _sync_and_get_live_manifest()
+        try:
+            manifest = await _sync_and_get_live_manifest()
+        except ManifestStorageError:
+            logger.exception("Storage read failed during undispatched .xlsx export.")
+            return _storage_unavailable_json()
         if manifest is None:
             return _no_manifest_json()
         xlsx_bytes = await asyncio.to_thread(export_undispatched_excel_bytes, manifest)
@@ -382,11 +487,22 @@ def build_admin_router(
             return _unauthorized_json()
         if not settings.reveal_day_pairings_enabled:
             return _pairings_disabled_json()
-        manifest = await _sync_and_get_live_manifest()
+        try:
+            manifest = await _sync_and_get_live_manifest()
+        except ManifestStorageError:
+            logger.exception("Storage read failed during pairings .xlsx export.")
+            return _storage_unavailable_json()
         if manifest is None:
             return _no_manifest_json()
 
-        pairings_by_giver_id = await _resolve_pairings(manifest)
+        try:
+            pairings_by_giver_id = await _resolve_pairings(manifest)
+        except (CryptoDecryptionError, ZeroKnowledgeProofError):
+            logger.exception("Pairings decryption failed during pairings .xlsx export.")
+            return JSONResponse(
+                status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+                content={"detail": "Unable to decrypt or verify pairings"},
+            )
         xlsx_bytes = await asyncio.to_thread(
             export_pairings_excel_bytes,
             manifest,
@@ -408,7 +524,11 @@ def build_admin_router(
     async def download_registrations_xlsx(request: Request) -> Response:
         if not _is_authenticated(request):
             return _unauthorized_json()
-        registrations = await repository.fetch_registrations()
+        try:
+            registrations = await repository.fetch_registrations()
+        except ManifestStorageError:
+            logger.exception("Storage read failed during registrations .xlsx export.")
+            return _storage_unavailable_json()
         xlsx_bytes = await asyncio.to_thread(export_registrations_excel_bytes, registrations)
         return _attachment_response(xlsx_bytes, filename="registered_participants.xlsx")
 
@@ -422,12 +542,16 @@ def build_admin_router(
         want_open = action.strip().lower() == RegistrationAction.OPEN
         try:
             is_open = await repository.set_registration_open(want_open)
-        except ManifestStorageError as exc:
+        except ManifestStorageError:
+            logger.exception("Failed to toggle registration lock state.")
             return await _render_dashboard(
                 request,
                 template_name="admin_setup.html",
                 status_code=HTTPStatus.SERVICE_UNAVAILABLE,
-                error_message=str(exc),
+                error_message=(
+                    "Unable to update registration state because storage is temporarily "
+                    "unreachable."
+                ),
             )
         state_msg = (
             "Participant registration is now OPEN (/register is accepting signups)."
@@ -450,11 +574,12 @@ def build_admin_router(
         force_flag = force_reinitialize.strip().lower() in TRUTHY_FORM_VALUES
         try:
             registrations = await repository.fetch_registrations()
-        except ManifestStorageError as exc:
+        except ManifestStorageError:
+            logger.exception("Failed to fetch registrations for draw initialization.")
             return await _render_dashboard(
                 request,
-                status_code=HTTPStatus.BAD_REQUEST,
-                error_message=str(exc),
+                status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                error_message=_STORAGE_UNAVAILABLE_MSG,
             )
         return await _initialize_draw_and_render(
             request,
@@ -479,7 +604,19 @@ def build_admin_router(
                 error_message="Please select a valid .xlsx or .csv team file to upload.",
             )
 
-        raw_bytes = await excel_file.read()
+        try:
+            raw_bytes = await excel_file.read(MAX_EXCEL_FILE_BYTES + 1)
+        finally:
+            await excel_file.close()
+
+        if len(raw_bytes) > MAX_EXCEL_FILE_BYTES:
+            max_mb = MAX_EXCEL_FILE_BYTES // (1024 * 1024)
+            return await _render_dashboard(
+                request,
+                status_code=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                error_message=(f"Uploaded file exceeds the maximum allowed size of {max_mb} MB."),
+            )
+
         cleaned_sheet = sheet_name.strip() or None
         force_flag = force_reinitialize.strip().lower() in TRUTHY_FORM_VALUES
 
@@ -515,7 +652,16 @@ def build_admin_router(
         if not _is_authenticated(request):
             return _unauthorized_json()
 
-        manifest = await _sync_and_get_live_manifest()
+        try:
+            manifest = await _sync_and_get_live_manifest()
+        except ManifestStorageError:
+            logger.exception("Storage read failed during admin email action.")
+            return await _render_dashboard(
+                request,
+                status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                error_message=_STORAGE_UNAVAILABLE_MSG,
+            )
+
         if manifest is None:
             return await _render_dashboard(
                 request,
@@ -542,11 +688,20 @@ def build_admin_router(
                 include_revealed=include_rev_flag,
                 pbkdf2_iterations=pbkdf2_iterations,
             )
-        except (ValueError, CryptoDecryptionError, ZeroKnowledgeProofError) as exc:
+        except MissingPinVaultError as exc:
             return await _render_dashboard(
                 request,
                 status_code=HTTPStatus.BAD_REQUEST,
                 error_message=str(exc),
+            )
+        except (ValueError, CryptoDecryptionError, ZeroKnowledgeProofError):
+            logger.exception("Failed to decrypt or verify email campaign payloads.")
+            return await _render_dashboard(
+                request,
+                status_code=HTTPStatus.BAD_REQUEST,
+                error_message=(
+                    "Unable to decrypt or verify campaign payloads. Check MASTER_ENCRYPTION_KEY."
+                ),
             )
 
         if delivery_mode == EmailDeliveryMode.WEBHOOK:
@@ -556,17 +711,42 @@ def build_admin_router(
                     webhook_url=settings.google_script_webhook_url,
                     webhook_secret=settings.google_script_secret.get_secret_value(),
                 )
-            except RuntimeError as exc:
+            except WebhookConfigurationError:
+                logger.warning(
+                    "Google Apps Script webhook configuration rejected.",
+                    exc_info=True,
+                )
                 return await _render_dashboard(
                     request,
                     status_code=HTTPStatus.BAD_REQUEST,
-                    error_message=str(exc),
+                    error_message=(
+                        "Google Apps Script webhook URL and secret must both be validly "
+                        "configured over HTTPS."
+                    ),
+                )
+            except RuntimeError:
+                logger.exception("Google Apps Script webhook relay failed.")
+                return await _render_dashboard(
+                    request,
+                    status_code=HTTPStatus.BAD_GATEWAY,
+                    error_message=(
+                        "Email relay failed to deliver messages. Check server logs and "
+                        "Google Apps Script deployment."
+                    ),
                 )
             if batch.pending_fallback_ids:
-                await repository.mark_fallback_sent(
-                    giver_ids=batch.pending_fallback_ids,
-                    sent_at_iso=datetime.now(UTC).isoformat(),
-                )
+                try:
+                    await repository.mark_fallback_sent(
+                        giver_ids=batch.pending_fallback_ids,
+                        sent_at_iso=datetime.now(UTC).isoformat(),
+                    )
+                except ManifestStorageError:
+                    logger.exception("Failed to persist fallback_sent status after webhook send.")
+                    return await _render_dashboard(
+                        request,
+                        status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                        error_message=_STORAGE_UNAVAILABLE_MSG,
+                    )
             return await _render_dashboard(
                 request,
                 flash_message=(
@@ -576,10 +756,18 @@ def build_admin_router(
 
         zip_bytes = await asyncio.to_thread(build_eml_zip_bytes, batch.named_emails)
         if batch.pending_fallback_ids:
-            await repository.mark_fallback_sent(
-                giver_ids=batch.pending_fallback_ids,
-                sent_at_iso=datetime.now(UTC).isoformat(),
-            )
+            try:
+                await repository.mark_fallback_sent(
+                    giver_ids=batch.pending_fallback_ids,
+                    sent_at_iso=datetime.now(UTC).isoformat(),
+                )
+            except ManifestStorageError:
+                logger.exception("Failed to persist fallback_sent status before .zip download.")
+                return await _render_dashboard(
+                    request,
+                    status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                    error_message=_STORAGE_UNAVAILABLE_MSG,
+                )
         return _attachment_response(
             zip_bytes,
             filename=batch.zip_filename,
@@ -595,7 +783,7 @@ def build_admin_router(
         if not _is_authenticated(request):
             return _unauthorized_json()
 
-        cleaned_giver = giver_id.strip()
+        cleaned_giver = giver_id.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
         try:
             if reset_scope == ResetScope.SINGLE and cleaned_giver:
                 await repository.reset_status(giver_ids=[cleaned_giver])
@@ -606,11 +794,18 @@ def build_admin_router(
             else:
                 await repository.reset_status(only_fallback_sent=True)
                 msg = "Reverted all FALLBACK_SENT participants back to PENDING."
-        except (KeyError, ManifestStorageError) as exc:
+        except KeyError:
             return await _render_dashboard(
                 request,
                 status_code=HTTPStatus.BAD_REQUEST,
-                error_message=str(exc),
+                error_message=f"Unknown participant Giver ID '{cleaned_giver}'.",
+            )
+        except ManifestStorageError:
+            logger.exception("Storage failure during participant status reset.")
+            return await _render_dashboard(
+                request,
+                status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                error_message=_STORAGE_UNAVAILABLE_MSG,
             )
 
         return await _render_dashboard(request, flash_message=msg)

@@ -32,6 +32,7 @@ from app.constants import (
     OutlookMode,
     StorageBackend,
 )
+from app.security.sanitize import validate_https_webhook_url
 
 
 class AppSettings(BaseSettings):
@@ -78,6 +79,7 @@ class AppSettings(BaseSettings):
         default=SecretStr("test-only-admin-session-secret-placeholder-32b")
     )
     reveal_day_pairings_enabled: bool = Field(default=False)
+    trust_proxy_headers: bool = Field(default=False)
 
     # Event metadata, portal link & Render keep-alive self-ping
     event_title: str = Field(default=DEFAULT_EVENT_TITLE)
@@ -118,6 +120,15 @@ class AppSettings(BaseSettings):
             raise ValueError(msg)
         return cleaned
 
+    @field_validator("google_script_webhook_url")
+    @classmethod
+    def validate_webhook_url_syntax(cls, value: str) -> str:
+        """Validate optional Google Apps Script webhook URL against SSRF in all environments."""
+        cleaned = value.strip()
+        if not cleaned:
+            return ""
+        return validate_https_webhook_url(cleaned)
+
     def _validate_live_storage_and_webhook(self) -> None:
         """Validate primary storage backend and optional HTTPS webhook in LIVE mode."""
         if self.storage_backend == StorageBackend.GIST:
@@ -139,20 +150,14 @@ class AppSettings(BaseSettings):
                 msg = "MONGODB_DATABASE is required in LIVE mode when STORAGE_BACKEND=mongodb."
                 raise ValueError(msg)
 
-        webhook_url = self.google_script_webhook_url.strip()
-        if webhook_url:
-            if not webhook_url.lower().startswith("https://"):
-                msg = "GOOGLE_SCRIPT_WEBHOOK_URL must start with 'https://' in LIVE mode."
-                raise ValueError(msg)
-            if (
-                len(self.google_script_secret.get_secret_value().strip())
-                < MIN_WEBHOOK_SECRET_LENGTH
-            ):
-                msg = (
-                    f"GOOGLE_SCRIPT_SECRET must be at least {MIN_WEBHOOK_SECRET_LENGTH} "
-                    "characters when GOOGLE_SCRIPT_WEBHOOK_URL is configured in LIVE mode."
-                )
-                raise ValueError(msg)
+        if self.google_script_webhook_url and (
+            len(self.google_script_secret.get_secret_value().strip()) < MIN_WEBHOOK_SECRET_LENGTH
+        ):
+            msg = (
+                f"GOOGLE_SCRIPT_SECRET must be at least {MIN_WEBHOOK_SECRET_LENGTH} "
+                "characters when GOOGLE_SCRIPT_WEBHOOK_URL is configured in LIVE mode."
+            )
+            raise ValueError(msg)
 
     @model_validator(mode="after")
     def validate_live_mode_invariants(self) -> AppSettings:

@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
+from urllib.parse import urlsplit
 
-from app.constants import FORMULA_DANGEROUS_PREFIXES, MAX_PHONE_DIGITS, MIN_PHONE_DIGITS
+from app.constants import (
+    FORBIDDEN_WEBHOOK_HOST_SUFFIXES,
+    FORBIDDEN_WEBHOOK_HOSTNAMES,
+    FORMULA_DANGEROUS_PREFIXES,
+    MAX_PHONE_DIGITS,
+    MIN_PHONE_DIGITS,
+)
 
 _EMAIL_PATTERN = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 _PHONE_ALLOWED_PATTERN = re.compile(r"^\+?[0-9][0-9\-\s()]{5,24}$")
@@ -90,3 +98,57 @@ def validate_and_normalize_email(raw: object) -> str:
         raise ValueError(msg)
 
     return candidate
+
+
+def validate_https_webhook_url(raw_url: str) -> str:
+    """Validate an outbound HTTPS webhook URL against SSRF, private IPs, and credential leaks."""
+    cleaned = raw_url.strip()
+    if not cleaned:
+        msg = "Webhook URL must not be empty."
+        raise ValueError(msg)
+    if any(ch in cleaned for ch in ("\r", "\n", "\t", " ", "\x00")):
+        msg = "Webhook URL contains forbidden whitespace or control characters."
+        raise ValueError(msg)
+
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError as exc:
+        msg = "Malformed webhook URL."
+        raise ValueError(msg) from exc
+
+    if parsed.scheme.lower() != "https":
+        msg = "GOOGLE_SCRIPT_WEBHOOK_URL must start with 'https://'."
+        raise ValueError(msg)
+
+    if parsed.username is not None or parsed.password is not None:
+        msg = "Webhook URL must not contain embedded credentials."
+        raise ValueError(msg)
+
+    hostname = parsed.hostname
+    if not hostname or not parsed.netloc:
+        msg = "Webhook URL is missing a valid hostname."
+        raise ValueError(msg)
+
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        msg = "Webhook URL contains an invalid port."
+        raise ValueError(msg) from exc
+
+    lowered_host = hostname.lower().rstrip(".")
+    if lowered_host in FORBIDDEN_WEBHOOK_HOSTNAMES or lowered_host.endswith(
+        FORBIDDEN_WEBHOOK_HOST_SUFFIXES
+    ):
+        msg = "Webhook URL must not target localhost or internal hostnames."
+        raise ValueError(msg)
+
+    try:
+        ip_obj = ipaddress.ip_address(lowered_host)
+    except ValueError:
+        ip_obj = None
+
+    if ip_obj is not None and not ip_obj.is_global:
+        msg = "Webhook URL must not target loopback, private, link-local, or reserved IPs."
+        raise ValueError(msg)
+
+    return cleaned

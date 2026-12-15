@@ -39,7 +39,7 @@ def resolve_validated_ping_url(
     try:
         parsed = urlsplit(cleaned)
     except ValueError:
-        logger.warning("Malformed APP_URL; keep-alive self-ping disabled.")
+        logger.warning("Malformed APP_URL; keep-alive self-ping disabled.", exc_info=True)
         return None
 
     scheme = parsed.scheme.lower()
@@ -59,7 +59,9 @@ def resolve_validated_ping_url(
     try:
         _ = parsed.port
     except ValueError:
-        logger.warning("APP_URL contains invalid port; keep-alive self-ping disabled.")
+        logger.warning(
+            "APP_URL contains invalid port; keep-alive self-ping disabled.", exc_info=True
+        )
         return None
 
     return f"{scheme}://{parsed.netloc}{ROUTE_PING}"
@@ -142,7 +144,7 @@ class SelfPingKeepAliveService:
             )
             return False
         except httpx.HTTPError as exc:
-            logger.warning("Keep-alive self-ping failed (%s)", type(exc).__name__)
+            logger.warning("Keep-alive self-ping failed (%s)", type(exc).__name__, exc_info=True)
             return False
 
     async def _worker(self, stop_event: asyncio.Event) -> None:

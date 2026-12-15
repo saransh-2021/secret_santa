@@ -28,6 +28,10 @@ from app.services.matcher import ZeroKnowledgeProofError
 from app.settings import AppSettings
 
 
+class MissingPinVaultError(ValueError):
+    """Raised when an invite campaign is requested on a manifest without encrypted PIN blobs."""
+
+
 @dataclass(frozen=True)
 class CampaignBatch:
     """Prepared organizer email campaign ready for .eml files, .zip, Outlook, or Webhook."""
@@ -227,7 +231,7 @@ async def build_campaign_batch(
             pin = pins_by_giver_id.get(entry.giver_id)
             if not pin:
                 msg = "Manifest does not contain encrypted PIN vault blobs."
-                raise ValueError(msg)
+                raise MissingPinVaultError(msg)
             slug = safe_filename_slug(entry.giver_id)
             named_invites.append(
                 (

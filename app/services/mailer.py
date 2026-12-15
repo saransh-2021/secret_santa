@@ -36,6 +36,7 @@ from app.constants import (
     ParticipantStatus,
 )
 from app.models.domain import EncryptedEntry, RecipientPayload
+from app.security.sanitize import validate_https_webhook_url
 from app.settings import AppSettings
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
@@ -640,6 +641,19 @@ def build_eml_zip_bytes(
     return buffer.getvalue()
 
 
+class WebhookConfigurationError(RuntimeError):
+    """Raised when the Google Apps Script webhook URL or secret is missing or invalid."""
+
+
+async def _validate_webhook_request_hop(request: httpx.Request) -> None:
+    """Enforce HTTPS + anti-SSRF host/IP rules on the initial POST and every redirect hop."""
+    try:
+        validate_https_webhook_url(str(request.url))
+    except ValueError as exc:
+        msg = f"Google Apps Script webhook target rejected by SSRF policy: {exc}"
+        raise WebhookConfigurationError(msg) from exc
+
+
 async def dispatch_messages_via_google_script(
     messages: Sequence[MailMessageInput],
     *,
@@ -652,7 +666,12 @@ async def dispatch_messages_via_google_script(
     cleaned_secret = webhook_secret.strip()
     if not cleaned_url or not cleaned_secret:
         msg = "Google Apps Script webhook URL and secret must both be configured."
-        raise RuntimeError(msg)
+        raise WebhookConfigurationError(msg)
+    try:
+        validated_url = validate_https_webhook_url(cleaned_url)
+    except ValueError as exc:
+        msg = f"Invalid Google Apps Script webhook URL: {exc}"
+        raise WebhookConfigurationError(msg) from exc
     if not messages:
         return 0
 
@@ -683,8 +702,9 @@ async def dispatch_messages_via_google_script(
             timeout=timeout,
             transport=transport,
             follow_redirects=True,
+            event_hooks={"request": [_validate_webhook_request_hop]},
         ) as client:
-            response = await client.post(cleaned_url, json=payload)
+            response = await client.post(validated_url, json=payload)
     except httpx.HTTPError as exc:
         msg = f"Google Apps Script webhook network error ({type(exc).__name__})."
         raise RuntimeError(msg) from exc

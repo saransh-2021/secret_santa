@@ -20,7 +20,12 @@
     </div>
     {% endif %}
 
-    {% if not draw_ready %}
+    {% if vault_unavailable | default(false) %}
+    <div class="info-pill" style="padding:18px 20px;border-radius:14px;background:#ffffff;border:1.5px solid #e4d4b7;margin-bottom:18px;">
+      <strong>&#9888;&#65039; Storage Temporarily Unreachable</strong><br>
+      We could not reach the encrypted Secret Santa vault right now. Your pairings and registrations are safe — please refresh in a moment.
+    </div>
+    {% elif not draw_ready %}
     <div class="info-pill" style="padding:20px 22px;border-radius:14px;background:#ffffff;border:1.5px solid #e4d4b7;margin-bottom:18px;">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
         <span style="font-size:15px;font-weight:700;color:#3b261f;">&#127876; Vault Standby: Draw Not Initialized Yet</span>
