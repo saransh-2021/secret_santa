@@ -194,27 +194,35 @@ Tapping **Pull Golden Ribbon** triggers a smooth CSS unwrapping animation and co
 - **✨ Interests (Helpful Hint)**: Friendly gifting inspiration (*"Mountain climbing, specialty coffee, mechanical keyboards"*).
 - **🚫 Please Avoid (Optional Note)**: Important preferences or allergy warnings (*"Allergic to peanuts"*).
 - **🏠 Delivery Address & 📞 Phone Number**: Formatted delivery address (*"Some amazing address that has a lovely house, Apt 4B"*) with a one-click **Copy Address** button and contact number.
+- **📦 Gift Dispatch Yes / No Confirmation (`POST /dispatch-status`)**: Asks *"Have you dispatched your Secret Santa gift yet?"* with **✅ Yes, I've Dispatched It!** and **⏳ No, Not Yet** buttons protected by a server-signed `TimestampSigner` claim (`draw_id:giver_id`) so nobody can spoof another participant's answer.
 
 ---
 
 ### Step 11: Clean Admin Live Status Dashboard (`GET <ADMIN_SECRET_PATH>`)
 
-As participants unwrap their matches, the organizer monitors real-time progress on the uncluttered **Live Status Dashboard**—showing live counters, the **Zero-Knowledge Integrity Proof** card, and each participant's reveal status without any recipient spoilers.
+As participants unwrap their matches and answer **Yes** or **No** on gift dispatch, the organizer monitors real-time progress on the uncluttered **Live Status Dashboard**—showing live counters (`Revealed`, `Pending`, `Dispatched (Yes)`, `Not Dispatched`), the **Zero-Knowledge Integrity Proof** card, each participant's reveal + dispatch badges (`YES ✓`, `NO`, `UNANSWERED`), and one-click `.xlsx` exports for both unrevealed and undispatched participants.
 
 <div align="center">
   <img src="./Images/11.%20Admin%20Live%20Status%20Dashboard.png" alt="Admin Live Status Dashboard" width="850" style="border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.4);" />
-  <p><em>Figure 11: Uncluttered Admin Live Status Dashboard displaying real-time reveal counters, the 6-point Zero-Knowledge Integrity Proof card, and participant status rows.</em></p>
+  <p><em>Figure 11: Uncluttered Admin Live Status Dashboard displaying live reveal &amp; gift dispatch counters, the 6-point Zero-Knowledge Integrity Proof card, and participant status rows.</em></p>
 </div>
 
 ---
 
-### Step 12: Individualistic Reminder Email (For Unrevealed Participants)
+### Step 12: Individualistic Unwrap & Urgent Gift Dispatch Reminder Emails
 
-Mid-week, the organizer can trigger **2. Individualistic Reminders (Pending)** from the Email & Status Actions page. This sends a personalized nudge **only** to participants who still haven't unwrapped their match—automatically re-including their Private PIN and ordering instructions while keeping their status `PENDING`.
+From the **Email & Status Actions** page (`/actions`), the organizer can run two targeted reminder campaigns without revealing any pairings:
+1. **Individualistic Unwrap Reminders (`email_kind=reminders`)**: Nudges participants who still haven't unwrapped their match, re-including their Private PIN while keeping their status `PENDING`.
+2. **Urgent Gift Dispatch Reminders (`email_kind=dispatch_reminders`)**: Automatically skips everyone who already clicked **✅ Yes, I've Dispatched It!** and sends an urgent "please ship as soon as possible" reminder **only** to participants who answered **No** (`dispatched=False`) or haven't confirmed dispatch yet (`dispatched=None`).
 
 <div align="center">
   <img src="./Images/12.%20Individualistic%20Reminder%20Email.png" alt="Individualistic Reminder Email" width="680" style="border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.4);" />
-  <p><em>Figure 12: Personalized reminder email that re-includes the participant's Private PIN and ordering instructions while keeping their status PENDING.</em></p>
+  <p><em>Figure 12A: Personalized unwrap reminder email that re-includes the participant's Private PIN and ordering instructions while keeping their status PENDING.</em></p>
+</div>
+
+<div align="center">
+  <img src="./Images/12b.%20Urgent%20Gift%20Dispatch%20Reminder%20Email.png" alt="Urgent Gift Dispatch Reminder Email" width="680" style="border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.4);" />
+  <p><em>Figure 12B: Urgent gift dispatch reminder email sent only to participants who answered "No, Not Yet" (or haven't confirmed dispatch) asking them to ship ASAP and mark Yes on the portal.</em></p>
 </div>
 
 ---

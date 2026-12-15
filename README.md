@@ -234,7 +234,8 @@ secret_santa_app/
 │   ├── 9. Gift Box Unwrap Stage.png     # Step 9: Over-the-shoulder privacy gift box stage
 │   ├── 10. Revealed Match Card.png      # Step 10: Unwrapped recipient card with hints
 │   ├── 11. Admin Live Status Dashboard.png   # Step 11: Clean, uncluttered Live Status Dashboard
-│   ├── 12. Individualistic Reminder Email.png # Step 12: Mid-week reminder for pending users
+│   ├── 12. Individualistic Reminder Email.png # Step 12A: Mid-week reminder for pending users
+│   ├── 12b. Urgent Gift Dispatch Reminder Email.png # Step 12B: Urgent shipping nudge for undispatched users
 │   ├── 13. Direct Reveal Fallback Email.png  # Step 13: Deadline fallback email with match card
 │   ├── 14. Interactive Reveal Day Board.png  # Step 14A: Fixed-layout Reveal Day board (/pairings)
 │   └── 14b. Reveal Day Live Click Demo.gif   # Step 14B: Live GIF of Reveal Day board
@@ -261,14 +262,14 @@ secret_santa_app/
 │   │   ├── mailer.py                    # Jinja2 HTML email builder, .zip bundler & Google Script relay
 │   │   └── keep_alive.py                # Background self-ping service for Render free tier
 │   ├── routes/
-│   │   ├── public.py                    # GET /, GET/POST /register, POST /reveal, GET /health
+│   │   ├── public.py                    # GET /, GET/POST /register, POST /reveal, POST /dispatch-status
 │   │   ├── admin.py                     # Multi-page stealth admin console (/setup, /actions, /pairings)
 │   │   └── templating.py                # Auto-escaped Jinja2 template environment
 │   └── templates/
 │       ├── base.html                    # Crimson/cream layout with snowfall CSS
 │       ├── index.html                   # Participant PIN entry screen
 │       ├── register.html                # Self-service participant registration form
-│       ├── reveal.html                  # Interactive gift box unwrapping & match card
+│       ├── reveal.html                  # Interactive gift box unwrapping, match card & Yes/No dispatch prompt
 │       ├── admin_login.html             # Stealth Admin PIN + TOTP login page
 │       ├── admin_dashboard.html         # Clean Admin Live Status Dashboard
 │       ├── admin_setup.html             # Dedicated Participant Setup & Draw Initialization page
@@ -277,10 +278,11 @@ secret_santa_app/
 │       └── emails/
 │           ├── invite_pin.html          # Initial invite email template
 │           ├── reminder.html            # Individualistic reminder email template
+│           ├── dispatch_reminder.html   # Urgent gift dispatch reminder email template
 │           └── direct_reveal.html       # Direct reveal fallback email template
 ├── google_apps_script/
 │   └── Code.gs                          # Ready-to-deploy free Google Apps Script HTTPS mail relay
-├── tests/                               # 73 automated unit, 500-run property, DB, Redis & E2E tests
+├── tests/                               # 76 automated unit, 500-run property, DB, Redis & E2E tests
 ├── cli.py                               # Optional local CLI (init-draw, send-reminders, send-unrevealed)
 ├── .env.example                         # Documented environment variable template
 ├── DEPLOY.md                            # Cloud & CLI operations runbook
@@ -460,7 +462,8 @@ Because free cloud hosts block outbound SMTP ports, the project includes [google
 | `GET` | `/` | Renders the SSR participant selector and Base62 PIN entry portal |
 | `GET` | `/register` | Renders the Self-Service Participant Registration Form |
 | `POST` | `/register` | Validates, sanitizes, and encrypts participant signup into Gist / SQL / MongoDB / Redis |
-| `POST` | `/reveal` | Authenticates Base62 PIN, verifies `match_commitment_hash`, records reveal, and renders the gift box & match card |
+| `POST` | `/reveal` | Authenticates Base62 PIN, verifies `match_commitment_hash`, records reveal, and renders the gift box, match card & Yes/No dispatch prompt |
+| `POST` | `/dispatch-status` | Records authenticated `Yes` / `No` gift dispatch confirmation (`TimestampSigner` anti-IDOR claim) |
 | `GET` | `/health` | Returns `{"status": "ok", "environment": "live"}` for cloud health probes |
 | `GET` | `/ping` | Lightweight `pong` keep-alive endpoint polled every 10 minutes to prevent free-tier spin-down |
 
@@ -475,10 +478,11 @@ Because free cloud hosts block outbound SMTP ports, the project includes [google
 | `POST` | `<ADMIN_SECRET_PATH>/init-draw` | Accepts uploaded `.xlsx` or `.csv` file, runs Hamiltonian matcher + ZK self-test, and saves encrypted manifest |
 | `POST` | `<ADMIN_SECRET_PATH>/init-draw-from-registrations` | Closes registration and generates a verified single-loop draw from the encrypted `/register` roster |
 | `GET` | `<ADMIN_SECRET_PATH>/download-registrations.xlsx` | Exports all collected `/register` signups as a formula-safe `.xlsx` workbook |
-| `POST` | `<ADMIN_SECRET_PATH>/email-action` | Builds `invites`, `reminders`, or `unrevealed_fallback` emails and dispatches via Google Apps Script or returns `.zip` |
+| `POST` | `<ADMIN_SECRET_PATH>/email-action` | Builds `invites`, `reminders`, `dispatch_reminders`, or `unrevealed_fallback` emails and dispatches via Google Apps Script or returns `.zip` |
 | `POST` | `<ADMIN_SECRET_PATH>/reset-status` | Resets `FALLBACK_SENT` or individual participant status back to `PENDING` (`reveal_count = 0`) |
 | `GET` | `<ADMIN_SECRET_PATH>/pairings` | Renders the interactive Reveal Day click-to-reveal pairings board (requires `REVEAL_DAY_PAIRINGS_ENABLED=true`) |
 | `GET` | `<ADMIN_SECRET_PATH>/download-unrevealed.xlsx` | Exports formula-safe `.xlsx` of currently `PENDING` participants |
+| `GET` | `<ADMIN_SECRET_PATH>/download-undispatched.xlsx` | Exports formula-safe `.xlsx` of participants who have not yet confirmed gift dispatch (`NO` / `UNANSWERED`) |
 | `GET` | `<ADMIN_SECRET_PATH>/download-pairings.xlsx` | Exports full `Secret Santa -> Recipient` `.xlsx` on Reveal Day |
 | `GET` | `<ADMIN_SECRET_PATH>/download-template.xlsx` | Downloads a clean sample `.xlsx` workbook with the exact required headers |
 

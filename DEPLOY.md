@@ -102,7 +102,11 @@ uvicorn app.main:get_asgi_app --factory --port 8000
    ```powershell
    python cli.py send-reminders --arrival-date "20th Dec" --outlook-send
    ```
-2. **Deadline Direct Reveal Fallback (`send-unrevealed`)**:
+2. **Urgent Gift Dispatch Reminders (`send-dispatch-reminders`)** *(emails only participants who answered **No** or haven't confirmed gift dispatch yet)*:
+   ```powershell
+   python cli.py send-dispatch-reminders --arrival-date "18th Dec" --outlook-send
+   ```
+3. **Deadline Direct Reveal Fallback (`send-unrevealed`)**:
    ```powershell
    # Populate Desktop Outlook Drafts + write .eml files ONLY for still-PENDING participants:
    python cli.py send-unrevealed --unrevealed-file "$HOME\Downloads\unrevealed_<draw_id>.xlsx" --outlook-drafts
