@@ -127,6 +127,76 @@ async def test_email_preview_never_records_an_answer(
     assert await repo.fetch_manifest() == original
 
 
+async def test_confirm_email_response_preserves_first_yes(tmp_path: Path) -> None:
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    links = {choice: _email_token(settings, bundle.manifest, choice) for choice in DispatchAnswer}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+
+        async def confirm(choice: DispatchAnswer, expected: bool) -> str:
+            response = await client.post(
+                ROUTE_DISPATCH_EMAIL,
+                data={
+                    "dispatch_token": links[choice],
+                    "confirm": "1",
+                    "giver_id": "p_002",
+                    "dispatched": DispatchAnswer.YES,
+                },
+            )
+            assert response.status_code == HTTPStatus.OK
+            assert 'name="confirm"' not in response.text
+            assert links[choice] not in response.text
+            stale = choice == DispatchAnswer.NO and expected
+            assert ("already" if stale else "Thank you") in response.text
+            manifest = await repo.fetch_manifest()
+            assert manifest is not None and manifest.verify_integrity()
+            for entry in manifest.entries:
+                if entry.giver_id != "p_001":
+                    assert entry.dispatched is None
+            target = next(entry for entry in manifest.entries if entry.giver_id == "p_001")
+            assert target.dispatched is expected
+            assert target.dispatched_at is not None
+            return target.dispatched_at
+
+        first_no = await confirm(DispatchAnswer.NO, False)
+        assert await confirm(DispatchAnswer.NO, False) == first_no
+        first_yes = await confirm(DispatchAnswer.YES, True)
+        assert await confirm(DispatchAnswer.YES, True) == first_yes
+        assert await confirm(DispatchAnswer.NO, True) == first_yes
+        assert await repo.flush() is True
+        stored = await repo.refresh_if_clean()
+        assert stored is not None
+        assert next(item for item in stored.entries if item.giver_id == "p_001").dispatched is True
+
+
+async def test_confirm_email_response_does_not_hide_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+
+    async def unavailable(*args: object, **kwargs: object) -> None:
+        raise ManifestStorageError("storage details")
+
+    monkeypatch.setattr(repo, "record_dispatch_status", unavailable)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        token = _email_token(settings, bundle.manifest, DispatchAnswer.YES)
+        response = await client.post(
+            ROUTE_DISPATCH_EMAIL, data={"confirm": "1", "dispatch_token": token}
+        )
+        assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        assert "storage details" not in response.text
+        assert "Thank you" not in response.text
+        invalid = await client.post(
+            ROUTE_DISPATCH_EMAIL, data={"confirm": "1", "dispatch_token": "invalid"}
+        )
+        assert invalid.status_code == HTTPStatus.FORBIDDEN
+
+
 def test_dispatch_claim_expires_and_is_bound_to_the_draw(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: 100)
     token = create_dispatch_token(secret_key="k" * 40, draw_id="draw-1", giver_id="p_001")

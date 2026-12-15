@@ -293,8 +293,9 @@ class BaseManifestRepository(abc.ABC):
         draw_id: str,
         dispatched: bool,
         updated_at_iso: str,
+        forward_only: bool = False,
     ) -> EncryptedEntry:
-        """Record a participant dispatch answer and mark it for batched storage."""
+        """Record a dispatch answer, optionally allowing only unanswered -> no -> yes."""
         async with self._lock:
             if not self._cache_loaded:
                 await self._load_into_cache_unlocked()
@@ -304,6 +305,12 @@ class BaseManifestRepository(abc.ABC):
             if self._cached_manifest.draw_id != draw_id:
                 msg = "The active draw has changed."
                 raise ManifestStorageError(msg)
+            if forward_only:
+                for entry in self._cached_manifest.entries:
+                    if entry.giver_id == giver_id and (
+                        entry.dispatched is True or entry.dispatched is dispatched
+                    ):
+                        return entry.model_copy(deep=True)
             updated, matched_entry = _apply_dispatch_status_mutation(
                 self._cached_manifest,
                 giver_id,

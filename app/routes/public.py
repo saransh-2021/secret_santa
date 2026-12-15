@@ -6,6 +6,7 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 from http import HTTPStatus
+from typing import Literal
 
 from fastapi import APIRouter, Form, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
@@ -322,7 +323,11 @@ def build_public_router(
         )
 
     @router.post(ROUTE_DISPATCH_EMAIL, response_class=HTMLResponse)
-    async def email_response(request: Request, dispatch_token: str = Form(default="")) -> Response:
+    async def email_response(
+        request: Request,
+        dispatch_token: str = Form(default=""),
+        confirm: Literal["1"] | None = Form(default=None),
+    ) -> Response:
         def page(
             status: HTTPStatus, message: str, *, answer: DispatchAnswer | None = None
         ) -> Response:
@@ -352,11 +357,34 @@ def build_public_router(
             return page(
                 HTTPStatus.FORBIDDEN, "This link is invalid or expired. Request a new email."
             )
+        dispatched = claim.answer == DispatchAnswer.YES
+        if confirm is None:
+            message = (
+                "You have dispatched your gift."
+                if dispatched
+                else "You have not dispatched your gift yet."
+            )
+            return page(HTTPStatus.OK, message, answer=claim.answer)
+        try:
+            saved = await repository.record_dispatch_status(
+                claim.giver_id,
+                draw_id=manifest.draw_id,
+                dispatched=dispatched,
+                updated_at_iso=datetime.now(UTC).isoformat(),
+                forward_only=True,
+            )
+        except (ManifestStorageError, KeyError):
+            logger.exception("Unable to record email dispatch confirmation")
+            return page(HTTPStatus.SERVICE_UNAVAILABLE, "Unable to save. Reopen your link later.")
+        if saved.dispatched and not dispatched:
+            return page(
+                HTTPStatus.OK, "Your gift is already marked as dispatched. Nothing changed."
+            )
         message = (
-            "You have dispatched your gift."
-            if claim.answer == DispatchAnswer.YES
-            else "You have not dispatched your gift yet."
+            "Thank you! Your gift is marked as dispatched."
+            if dispatched
+            else "Thank you! When you send your gift, use Dispatched! in the same email."
         )
-        return page(HTTPStatus.OK, message, answer=claim.answer)
+        return page(HTTPStatus.OK, message)
 
     return router
