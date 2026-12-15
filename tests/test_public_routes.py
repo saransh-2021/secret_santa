@@ -9,12 +9,12 @@ import pytest
 from pydantic import SecretStr
 
 from app.constants import (
+    ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
     HEADER_CACHE_CONTROL,
     HEADER_CSP,
     HEADER_REFERRER_POLICY,
     HEADER_X_CONTENT_TYPE_OPTIONS,
     HEADER_X_FRAME_OPTIONS,
-    REVEAL_RATE_LIMIT_MAX_ATTEMPTS,
     AppEnv,
     ParticipantStatus,
 )
@@ -176,8 +176,8 @@ async def test_reveal_wrong_pins_never_lock_out_other_participants(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
     ) as client:
-        # Enter 10 wrong PINs (more than REVEAL_RATE_LIMIT_MAX_ATTEMPTS) from the same IP
-        assert REVEAL_RATE_LIMIT_MAX_ATTEMPTS < 10
+        # Enter 10 wrong PINs (more than ADMIN_RATE_LIMIT_MAX_ATTEMPTS) from the same IP
+        assert ADMIN_RATE_LIMIT_MAX_ATTEMPTS < 10
         for _ in range(10):
             resp = await client.post(
                 "/reveal",

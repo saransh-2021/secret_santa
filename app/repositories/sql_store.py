@@ -16,6 +16,10 @@ from app.constants import (
     GIST_MAX_RETRIES,
     GIST_RETRY_BASE_DELAY_SECONDS,
     PBKDF2_ITERATIONS,
+    REGISTRATIONS_SENTINEL_DRAW_ID,
+    REGISTRATIONS_STORAGE_SUFFIX,
+    SHA256_HEX_LENGTH,
+    ZERO_SHA256_HEX,
     AppEnv,
 )
 from app.models.domain import DrawManifest, ParticipantInput
@@ -39,7 +43,7 @@ MANIFESTS_TABLE = Table(
     _METADATA,
     Column("environment", String(16), primary_key=True),
     Column("draw_id", String(64), nullable=False),
-    Column("manifest_hash", String(64), nullable=False),
+    Column("manifest_hash", String(SHA256_HEX_LENGTH), nullable=False),
     Column("encrypted_envelope", Text, nullable=False),
     Column("updated_at", String(64), nullable=False),
 )
@@ -178,7 +182,7 @@ class SqlManifestRepository(BaseManifestRepository):
 
     async def _read_raw_registrations(self) -> list[ParticipantInput]:
         await self._ensure_schema()
-        reg_key = f"{self._environment.value}:reg"
+        reg_key = f"{self._environment.value}{REGISTRATIONS_STORAGE_SUFFIX}"
         stmt = select(MANIFESTS_TABLE.c.encrypted_envelope).where(
             MANIFESTS_TABLE.c.environment == reg_key
         )
@@ -215,7 +219,7 @@ class SqlManifestRepository(BaseManifestRepository):
             iterations=self._pbkdf2_iterations,
         )
         now_iso = datetime.now(UTC).isoformat()
-        reg_key = f"{self._environment.value}:reg"
+        reg_key = f"{self._environment.value}{REGISTRATIONS_STORAGE_SUFFIX}"
 
         try:
             async with self._engine.begin() as conn:
@@ -228,8 +232,8 @@ class SqlManifestRepository(BaseManifestRepository):
                     await conn.execute(
                         MANIFESTS_TABLE.insert().values(
                             environment=reg_key,
-                            draw_id="participant-registrations",
-                            manifest_hash="0" * 64,
+                            draw_id=REGISTRATIONS_SENTINEL_DRAW_ID,
+                            manifest_hash=ZERO_SHA256_HEX,
                             encrypted_envelope=encrypted_envelope,
                             updated_at=now_iso,
                         )

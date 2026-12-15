@@ -27,6 +27,7 @@ from app.constants import (
     UNDISPATCHED_SHEET_NAME,
     UNREVEALED_EXPORT_HEADERS,
     UNREVEALED_SHEET_NAME,
+    DispatchExportLabel,
     ParticipantStatus,
 )
 from app.models.domain import DrawManifest, ParticipantInput, UnrevealedExportRow
@@ -284,7 +285,7 @@ def _parse_participant_rows(rows: list[tuple[object, ...]]) -> list[ParticipantI
         raise ExcelValidationError(msg)
 
     raw_records.sort(key=lambda item: (item[0].lstrip("'").lower(), item[1]))
-    participants = [
+    return [
         ParticipantInput(
             giver_id=f"p_{idx:03d}",
             name=rec[0],
@@ -296,7 +297,6 @@ def _parse_participant_rows(rows: list[tuple[object, ...]]) -> list[ParticipantI
         )
         for idx, rec in enumerate(raw_records, start=1)
     ]
-    return participants
 
 
 def validate_and_append_registration(
@@ -493,7 +493,11 @@ def export_undispatched_excel_bytes(manifest: DrawManifest) -> bytes:
     for entry in manifest.entries:
         if entry.dispatched is True:
             continue
-        dispatch_label = "NO" if entry.dispatched is False else "UNANSWERED"
+        dispatch_label = (
+            DispatchExportLabel.NO.value
+            if entry.dispatched is False
+            else DispatchExportLabel.UNANSWERED.value
+        )
         _write_safe_string_row(
             ws,
             row_idx,

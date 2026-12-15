@@ -255,7 +255,8 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
         text = plain.get_content()
         giver_match = re.search(r"Hi (Member \d+),", text)
         recip_match = re.search(r"You are Secret Santa for: (Member \d+)", text)
-        assert giver_match is not None and recip_match is not None
+        assert giver_match is not None
+        assert recip_match is not None
         revealed_recipients[giver_match.group(1)] = recip_match.group(1)
 
     # Combine all 12 reveals (7 online + 5 fallback .emls) and verify single 12-cycle!

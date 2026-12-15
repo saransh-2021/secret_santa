@@ -121,7 +121,7 @@ uvicorn app.main:get_asgi_app --factory --port 8000
 
 ## Part 2: Deploying the Web Portal on Render
 
-The hosted Render web service runs **only** the zero-knowledge web portal (`GET /`, `POST /reveal`, `GET /health`, and your hidden `ADMIN_SECRET_PATH`) — it contains zero email-sending routes or credentials.
+The hosted Render web service serves the zero-knowledge web portal (`GET /`, `GET /register`, `POST /reveal`, `POST /dispatch-status`, `GET /health`, and your hidden `ADMIN_SECRET_PATH`). Email delivery stays disabled on the web portal unless you explicitly configure the optional Google Apps Script HTTPS relay (`GOOGLE_SCRIPT_WEBHOOK_URL` + `GOOGLE_SCRIPT_SECRET`).
 
 ### 2.1 Push `secret_santa_app` to Your Private GitHub Repository
 

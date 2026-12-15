@@ -8,6 +8,7 @@ import contextlib
 import hmac
 import logging
 from collections.abc import Sequence
+from http import HTTPStatus
 
 import httpx
 
@@ -522,7 +523,7 @@ class BaseManifestRepository(abc.ABC):
 
     async def close(self) -> None:
         """Release any underlying connection pools (no-op for stateless HTTP repositories)."""
-        return None
+        return
 
 
 class GitHubGistRepository(BaseManifestRepository):
@@ -590,7 +591,7 @@ class GitHubGistRepository(BaseManifestRepository):
             msg = f"Network error reading GitHub Gist ({type(exc).__name__})."
             raise ManifestStorageError(msg) from exc
 
-        if response.status_code != 200:
+        if response.status_code != HTTPStatus.OK:
             msg = f"GitHub Gist GET failed with HTTP {response.status_code}."
             raise ManifestStorageError(msg)
 
@@ -636,7 +637,7 @@ class GitHubGistRepository(BaseManifestRepository):
             msg = f"Network error updating GitHub Gist ({type(exc).__name__})."
             raise ManifestStorageError(msg) from exc
 
-        if response.status_code != 200:
+        if response.status_code != HTTPStatus.OK:
             msg = f"GitHub Gist PATCH failed with HTTP {response.status_code}."
             raise ManifestStorageError(msg)
 
@@ -651,7 +652,7 @@ class GitHubGistRepository(BaseManifestRepository):
             msg = f"Network error reading GitHub Gist registrations ({type(exc).__name__})."
             raise ManifestStorageError(msg) from exc
 
-        if response.status_code != 200:
+        if response.status_code != HTTPStatus.OK:
             msg = f"GitHub Gist GET failed with HTTP {response.status_code}."
             raise ManifestStorageError(msg)
 
@@ -700,7 +701,7 @@ class GitHubGistRepository(BaseManifestRepository):
             msg = f"Network error updating GitHub Gist registrations ({type(exc).__name__})."
             raise ManifestStorageError(msg) from exc
 
-        if response.status_code != 200:
+        if response.status_code != HTTPStatus.OK:
             msg = f"GitHub Gist PATCH failed with HTTP {response.status_code}."
             raise ManifestStorageError(msg)
 

@@ -11,8 +11,6 @@ from app.constants import (
     ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
     ADMIN_RATE_LIMIT_WINDOW_SECONDS,
     PBKDF2_ITERATIONS,
-    REVEAL_RATE_LIMIT_MAX_ATTEMPTS,
-    REVEAL_RATE_LIMIT_WINDOW_SECONDS,
     SECURITY_RESPONSE_HEADERS,
 )
 from app.repositories.gist_store import BaseManifestRepository, build_manifest_repository
@@ -28,7 +26,6 @@ def create_app(
     *,
     settings: AppSettings | None = None,
     repository: BaseManifestRepository | None = None,
-    reveal_rate_limiter: SlidingWindowRateLimiter | None = None,
     admin_rate_limiter: SlidingWindowRateLimiter | None = None,
     admin_authenticator: AdminAuthenticator | None = None,
     keep_alive_service: SelfPingKeepAliveService | None = None,
@@ -37,10 +34,6 @@ def create_app(
     """Create and configure the FastAPI SSR application."""
     active_settings = settings or get_settings()
     active_repo = repository or build_manifest_repository(active_settings)
-    active_reveal_limiter = reveal_rate_limiter or SlidingWindowRateLimiter(
-        max_attempts=REVEAL_RATE_LIMIT_MAX_ATTEMPTS,
-        window_seconds=REVEAL_RATE_LIMIT_WINDOW_SECONDS,
-    )
     active_admin_limiter = admin_rate_limiter or SlidingWindowRateLimiter(
         max_attempts=ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
         window_seconds=ADMIN_RATE_LIMIT_WINDOW_SECONDS,
@@ -82,7 +75,6 @@ def create_app(
         build_public_router(
             settings=active_settings,
             repository=active_repo,
-            rate_limiter=active_reveal_limiter,
             pbkdf2_iterations=pbkdf2_iterations,
         )
     )

@@ -11,6 +11,7 @@ from collections.abc import Callable, Sequence
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
+from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
 from typing import Protocol
@@ -27,6 +28,8 @@ from app.constants import (
     HTTP_READ_TIMEOUT,
     HTTP_WRITE_TIMEOUT,
     OUTLOOK_OL_MAIL_ITEM,
+    RENDER_PLATFORM_ENV,
+    TRUTHY_ENV_VALUES,
     OutlookMode,
     ParticipantStatus,
 )
@@ -289,7 +292,7 @@ def load_pins_from_invite_dir(invites_dir: Path | None) -> dict[str, str]:
     """Load previously generated Base62 PINs by giver_id from local invite .eml files."""
     if invites_dir is None or not invites_dir.exists():
         return {}
-    pins_by_id: dict[str, str] = {}
+    pins_by_giver_id: dict[str, str] = {}
     for eml_path in sorted(invites_dir.glob("*_invite.eml")):
         match = re.search(r"_(p_\d{3})_invite\.eml$", eml_path.name)
         if not match:
@@ -302,8 +305,8 @@ def load_pins_from_invite_dir(invites_dir: Path | None) -> dict[str, str]:
         content = str(plain_part.get_content())
         pin_match = re.search(r"Your Private PIN:\s*([A-Za-z0-9]+)", content)
         if pin_match:
-            pins_by_id[giver_id] = pin_match.group(1).strip()
-    return pins_by_id
+            pins_by_giver_id[giver_id] = pin_match.group(1).strip()
+    return pins_by_giver_id
 
 
 def _write_eml_sync(file_path: Path, payload: bytes) -> None:
@@ -408,7 +411,7 @@ async def draft_dispatch_reminder_eml_files(
 
 def _is_render_runtime() -> bool:
     """Return True when running inside the hosted Render web platform."""
-    return os.environ.get("RENDER", "").strip().lower() in {"1", "true", "yes"}
+    return os.environ.get(RENDER_PLATFORM_ENV, "").strip().lower() in TRUTHY_ENV_VALUES
 
 
 class OutlookMailItemProtocol(Protocol):
@@ -572,7 +575,7 @@ async def dispatch_messages_via_google_script(
         msg = f"Google Apps Script webhook network error ({type(exc).__name__})."
         raise RuntimeError(msg) from exc
 
-    if response.status_code != 200:
+    if response.status_code != HTTPStatus.OK:
         msg = f"Google Apps Script webhook failed with HTTP {response.status_code}."
         raise RuntimeError(msg)
 

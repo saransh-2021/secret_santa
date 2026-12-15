@@ -19,6 +19,7 @@ from app.constants import (
     PBKDF2_ITERATIONS,
     REDIS_KEY_PREFIX,
     AppEnv,
+    BufferTxOp,
 )
 from app.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
 from app.repositories.gist_store import (
@@ -219,14 +220,14 @@ class RedisBufferedRepository(BaseManifestRepository):
 
     def _apply_tx_dict(self, current: DrawManifest, tx: dict[str, Any]) -> DrawManifest:
         op = str(tx.get("op", ""))
-        if op == "reveal":
+        if op == BufferTxOp.REVEAL:
             updated, _ = _apply_reveal_mutation(
                 current,
                 str(tx["giver_id"]),
                 str(tx["timestamp"]),
             )
             return updated
-        if op == "dispatch_status":
+        if op == BufferTxOp.DISPATCH_STATUS:
             updated, _ = _apply_dispatch_status_mutation(
                 current,
                 str(tx["giver_id"]),
@@ -234,7 +235,7 @@ class RedisBufferedRepository(BaseManifestRepository):
                 updated_at_iso=str(tx["timestamp"]),
             )
             return updated
-        if op == "fallback_sent":
+        if op == BufferTxOp.FALLBACK_SENT:
             raw_ids = tx.get("giver_ids")
             giver_ids = [str(x) for x in raw_ids] if isinstance(raw_ids, list) else []
             return _apply_fallback_sent_mutation(
@@ -242,7 +243,7 @@ class RedisBufferedRepository(BaseManifestRepository):
                 giver_ids,
                 str(tx["timestamp"]),
             )
-        if op == "reset_status":
+        if op == BufferTxOp.RESET_STATUS:
             raw_ids = tx.get("giver_ids")
             giver_ids_opt = [str(x) for x in raw_ids] if isinstance(raw_ids, list) else None
             only_fb = bool(tx.get("only_fallback_sent", False))
@@ -326,7 +327,7 @@ class RedisBufferedRepository(BaseManifestRepository):
             validate_update_preserves_immutability(self._cached_manifest, updated)
             await self._enqueue_tx_and_cache_unlocked(
                 updated,
-                {"op": "reveal", "giver_id": giver_id, "timestamp": revealed_at_iso},
+                {"op": BufferTxOp.REVEAL.value, "giver_id": giver_id, "timestamp": revealed_at_iso},
             )
             return matched_entry
 
@@ -355,7 +356,7 @@ class RedisBufferedRepository(BaseManifestRepository):
             await self._enqueue_tx_and_cache_unlocked(
                 updated,
                 {
-                    "op": "dispatch_status",
+                    "op": BufferTxOp.DISPATCH_STATUS.value,
                     "giver_id": giver_id,
                     "dispatched": dispatched,
                     "timestamp": updated_at_iso,
@@ -385,7 +386,7 @@ class RedisBufferedRepository(BaseManifestRepository):
             await self._enqueue_tx_and_cache_unlocked(
                 updated,
                 {
-                    "op": "fallback_sent",
+                    "op": BufferTxOp.FALLBACK_SENT.value,
                     "giver_ids": list(giver_ids),
                     "timestamp": sent_at_iso,
                 },
@@ -416,7 +417,7 @@ class RedisBufferedRepository(BaseManifestRepository):
             await self._enqueue_tx_and_cache_unlocked(
                 updated,
                 {
-                    "op": "reset_status",
+                    "op": BufferTxOp.RESET_STATUS.value,
                     "giver_ids": list(giver_ids) if giver_ids is not None else None,
                     "only_fallback_sent": only_fallback_sent,
                 },

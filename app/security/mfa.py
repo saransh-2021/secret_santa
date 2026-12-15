@@ -16,6 +16,7 @@ from app.constants import (
     ADMIN_SESSION_SIGNER_SALT,
     DISPATCH_CLAIM_MAX_AGE_SECONDS,
     DISPATCH_SIGNER_SALT,
+    MAX_SIGNED_TOKEN_LENGTH,
     SHA256_HEX_LENGTH,
     TOTP_DIGITS,
     TOTP_INTERVAL_SECONDS,
@@ -43,7 +44,7 @@ def verify_dispatch_token(
     max_age_seconds: int = DISPATCH_CLAIM_MAX_AGE_SECONDS,
 ) -> bool:
     """Verify dispatch token signature, age, and exact draw_id:giver_id claim in constant time."""
-    if not token or len(token) > 256 or not secret_key:
+    if not token or len(token) > MAX_SIGNED_TOKEN_LENGTH or not secret_key:
         return False
     signer = TimestampSigner(secret_key, salt=DISPATCH_SIGNER_SALT)
     try:
@@ -79,7 +80,7 @@ class AdminSessionManager:
 
     def verify_session_token(self, token: str | None) -> bool:
         """Verify token signature, age, and server boot instance in constant time."""
-        if not token or len(token) > 256:
+        if not token or len(token) > MAX_SIGNED_TOKEN_LENGTH:
             return False
         try:
             unsigned: bytes = self._signer.unsign(

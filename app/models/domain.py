@@ -164,7 +164,7 @@ def compute_manifest_hash(
 
 
 class DrawManifest(BaseModel):
-    """Top-level immutable Secret Santa draw manifest persisted in GitHub Gist."""
+    """Top-level immutable Secret Santa draw manifest persisted across encrypted stores."""
 
     schema_version: int = Field(default=1)
     draw_id: str

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from app.constants import FORMULA_DANGEROUS_PREFIXES
+from app.constants import FORMULA_DANGEROUS_PREFIXES, MAX_PHONE_DIGITS, MIN_PHONE_DIGITS
 
 _EMAIL_PATTERN = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 _PHONE_ALLOWED_PATTERN = re.compile(r"^\+?[0-9][0-9\-\s()]{5,24}$")
@@ -59,8 +59,11 @@ def normalize_phone_number(raw: object) -> str:
         raise ValueError(msg)
 
     digit_count = sum(ch.isdigit() for ch in candidate)
-    if digit_count < 7 or digit_count > 15:
-        msg = f"Phone Number must contain between 7 and 15 digits (got {digit_count})."
+    if digit_count < MIN_PHONE_DIGITS or digit_count > MAX_PHONE_DIGITS:
+        msg = (
+            f"Phone Number must contain between {MIN_PHONE_DIGITS} and "
+            f"{MAX_PHONE_DIGITS} digits (got {digit_count})."
+        )
         raise ValueError(msg)
 
     return candidate

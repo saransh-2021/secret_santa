@@ -19,6 +19,7 @@ from app.constants import (
     HTTP_CONNECT_TIMEOUT,
     HTTP_READ_TIMEOUT,
     PBKDF2_ITERATIONS,
+    REGISTRATIONS_STORAGE_SUFFIX,
     AppEnv,
 )
 from app.models.domain import DrawManifest, ParticipantInput
@@ -153,7 +154,7 @@ class MongoManifestRepository(BaseManifestRepository):
             raise ManifestStorageError(msg) from exc
 
     async def _read_raw_registrations(self) -> list[ParticipantInput]:
-        reg_key = f"{self._environment.value}:reg"
+        reg_key = f"{self._environment.value}{REGISTRATIONS_STORAGE_SUFFIX}"
         try:
             doc = await self._collection.find_one({"_id": reg_key})
         except PyMongoError as exc:
@@ -187,7 +188,7 @@ class MongoManifestRepository(BaseManifestRepository):
             iterations=self._pbkdf2_iterations,
         )
         now_iso = datetime.now(UTC).isoformat()
-        reg_key = f"{self._environment.value}:reg"
+        reg_key = f"{self._environment.value}{REGISTRATIONS_STORAGE_SUFFIX}"
         try:
             await self._collection.update_one(
                 {"_id": reg_key},

@@ -69,7 +69,7 @@ def test_phone_normalization_handles_int_float_and_rejects_formulas() -> None:
     assert normalize_phone_number("+91 98765-43210") == "+91 98765-43210"
 
     for invalid in ("", "123", "=CMD|' /C calc'!A0", "+SUM(A1:A2)", "abc-def-ghij"):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="Phone Number"):
             normalize_phone_number(invalid)
 
 
@@ -83,7 +83,7 @@ def test_email_validation_blocks_crlf_and_malformed_addresses() -> None:
         "johndoe@example.com\nSubject:injected",
         "john doe@example.com",
     ):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="Email-id"):
             validate_and_normalize_email(bad)
 
 

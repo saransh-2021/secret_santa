@@ -1,4 +1,4 @@
-"""Bounded sliding-window rate limiter protecting /reveal and stealth admin login."""
+"""Bounded sliding-window rate limiter protecting stealth admin login."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ from collections import deque
 from collections.abc import Callable
 
 from fastapi import Request
+
+from app.constants import DEFAULT_RATE_LIMIT_MAX_KEYS, MAX_CLIENT_IP_LENGTH
 
 
 class SlidingWindowRateLimiter:
@@ -17,7 +19,7 @@ class SlidingWindowRateLimiter:
         *,
         max_attempts: int,
         window_seconds: float,
-        max_tracked_keys: int = 4096,
+        max_tracked_keys: int = DEFAULT_RATE_LIMIT_MAX_KEYS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if max_attempts < 1 or window_seconds <= 0:
@@ -79,7 +81,7 @@ def extract_client_ip(request: Request) -> str:
     if forwarded:
         first_hop = forwarded.split(",")[0].strip()
         if first_hop:
-            return first_hop[:64]
+            return first_hop[:MAX_CLIENT_IP_LENGTH]
     if request.client is not None and request.client.host:
-        return request.client.host[:64]
+        return request.client.host[:MAX_CLIENT_IP_LENGTH]
     return "unknown"

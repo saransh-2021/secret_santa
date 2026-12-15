@@ -45,7 +45,55 @@ class EmailCampaignKind(StrEnum):
     UNREVEALED_FALLBACK = "unrevealed_fallback"
 
 
+class DispatchAnswer(StrEnum):
+    """Participant gift-dispatch confirmation choice submitted via POST /dispatch-status."""
+
+    YES = "yes"
+    NO = "no"
+
+
+class DispatchExportLabel(StrEnum):
+    """Spreadsheet cell value representing a participant's gift-dispatch confirmation state."""
+
+    YES = "YES"
+    NO = "NO"
+    UNANSWERED = "UNANSWERED"
+
+
+class RegistrationAction(StrEnum):
+    """Organizer toggle action controlling public signup availability on /register."""
+
+    OPEN = "open"
+    CLOSE = "close"
+
+
+class EmailDeliveryMode(StrEnum):
+    """Admin portal campaign output delivery mode."""
+
+    ZIP = "zip"
+    WEBHOOK = "webhook"
+
+
+class ResetScope(StrEnum):
+    """Admin reveal-status reset target scope."""
+
+    SINGLE = "single"
+    ALL = "all"
+    FALLBACK_ONLY = "fallback_only"
+
+
+class BufferTxOp(StrEnum):
+    """Write-behind Redis transaction queue operation kinds."""
+
+    REVEAL = "reveal"
+    DISPATCH_STATUS = "dispatch_status"
+    FALLBACK_SENT = "fallback_sent"
+    RESET_STATUS = "reset_status"
+
+
 OUTLOOK_OL_MAIL_ITEM = 0
+TRUTHY_FORM_VALUES: frozenset[str] = frozenset({"1", "true", "on", "yes"})
+TRUTHY_ENV_VALUES: frozenset[str] = frozenset({"1", "true", "yes"})
 
 
 # Spreadsheet column headers (input workbook)
@@ -141,12 +189,24 @@ COMMITMENT_SALT_BYTES = 16
 UNIFORM_PAYLOAD_BYTES = 512
 MIN_SECRET_LENGTH = 32
 MIN_ADMIN_PIN_LENGTH = 6
+MIN_MFA_SECRET_BASE32_LENGTH = 26
 SHA256_HEX_LENGTH = 64
+ZERO_SHA256_HEX = "0" * SHA256_HEX_LENGTH
+COMMITMENT_DISPLAY_PREFIX_LENGTH = 12
 
 # Bounded input limits
 MIN_PARTICIPANTS = 2
 MAX_PARTICIPANTS = 500
 MAX_EXCEL_FILE_BYTES = 5 * 1024 * 1024
+MIN_PHONE_DIGITS = 7
+MAX_PHONE_DIGITS = 15
+MAX_CREDENTIAL_INPUT_LENGTH = 32
+MAX_DISPATCH_ANSWER_LENGTH = 8
+MAX_SIGNED_TOKEN_LENGTH = 256
+MAX_CLIENT_IP_LENGTH = 64
+DEFAULT_RATE_LIMIT_MAX_KEYS = 4096
+MAX_PAIRINGS_CACHE_ENTRIES = 4
+MAX_DOWNLOAD_SLUG_LENGTH = 48
 
 # GitHub Gist storage & HTTP client settings
 GITHUB_API_BASE_URL = "https://api.github.com"
@@ -162,6 +222,8 @@ PIN_VAULT_AAD_SUFFIX = ":pin"
 # Multi-database & Redis transaction buffer defaults
 DEFAULT_MONGODB_DATABASE = "secret_santa"
 DEFAULT_STORAGE_TABLE_OR_COLLECTION = "secret_santa_manifests"
+REGISTRATIONS_STORAGE_SUFFIX = ":reg"
+REGISTRATIONS_SENTINEL_DRAW_ID = "participant-registrations"
 REDIS_KEY_PREFIX = "secret_santa"
 MIN_WEBHOOK_SECRET_LENGTH = 16
 
@@ -174,6 +236,7 @@ GIST_MAX_RETRIES = 3
 GIST_RETRY_BASE_DELAY_SECONDS = 0.15
 GIST_BATCH_FLUSH_INTERVAL_SECONDS = 180.0
 SELF_PING_INTERVAL_SECONDS = 600.0
+RENDER_PLATFORM_ENV = "RENDER"
 RENDER_EXTERNAL_URL_ENV = "RENDER_EXTERNAL_URL"
 
 # HTTP routes & admin sub-routes
@@ -229,8 +292,6 @@ TOTP_INTERVAL_SECONDS = 30
 TOTP_DIGITS = 6
 TOTP_ISSUER_NAME = "SecretSantaAdmin"
 
-REVEAL_RATE_LIMIT_MAX_ATTEMPTS = 5
-REVEAL_RATE_LIMIT_WINDOW_SECONDS = 300
 ADMIN_RATE_LIMIT_MAX_ATTEMPTS = 5
 ADMIN_RATE_LIMIT_WINDOW_SECONDS = 300
 

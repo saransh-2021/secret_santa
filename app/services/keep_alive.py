@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from http import HTTPStatus
 from urllib.parse import urlsplit
 
 import httpx
@@ -125,7 +126,7 @@ class SelfPingKeepAliveService:
                 follow_redirects=False,
             ) as client:
                 response = await client.get(self._ping_url)
-            if response.status_code == 200:
+            if response.status_code == HTTPStatus.OK:
                 logger.info("Pinged %s — keep-alive active", self._ping_url)
                 return True
             logger.warning(

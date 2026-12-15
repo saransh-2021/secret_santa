@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import zipfile
 from email import policy
@@ -509,9 +510,12 @@ async def test_eml_zip_builder_and_google_apps_script_https_relay() -> None:
             transport=httpx.MockTransport(webhook_handler),
         )
 
-    code_gs = Path(__file__).resolve().parent.parent / "google_apps_script" / "Code.gs"
-    assert code_gs.is_file()
-    gs_text = code_gs.read_text(encoding="utf-8")
+    def _read_code_gs() -> str:
+        code_gs = Path(__file__).resolve().parent.parent / "google_apps_script" / "Code.gs"
+        assert code_gs.is_file()
+        return code_gs.read_text(encoding="utf-8")
+
+    gs_text = await asyncio.to_thread(_read_code_gs)
     assert "function doPost(e)" in gs_text
     assert "MailApp.sendEmail" in gs_text
 

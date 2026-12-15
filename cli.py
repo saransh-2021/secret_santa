@@ -289,10 +289,10 @@ async def run_send_reminders(
             continue
         to_remind.append(entry)
 
-    pins_by_id = load_pins_from_invite_dir(invites_dir)
+    pins_by_giver_id = load_pins_from_invite_dir(invites_dir)
     drafted = await draft_reminder_eml_files(
         entries=to_remind,
-        pins_by_giver_id=pins_by_id,
+        pins_by_giver_id=pins_by_giver_id,
         output_dir=output_dir,
         settings=active_settings,
     )
@@ -353,11 +353,11 @@ async def run_send_dispatch_reminders(
             continue
         to_remind.append(entry)
 
-    pins_by_id = load_pins_from_invite_dir(invites_dir)
+    pins_by_giver_id = load_pins_from_invite_dir(invites_dir)
     master_key = settings.master_encryption_key.get_secret_value()
     for entry in to_remind:
-        if entry.giver_id not in pins_by_id and entry.pin_encrypted_blob is not None:
-            pins_by_id[entry.giver_id] = await asyncio.to_thread(
+        if entry.giver_id not in pins_by_giver_id and entry.pin_encrypted_blob is not None:
+            pins_by_giver_id[entry.giver_id] = await asyncio.to_thread(
                 decrypt_participant_pin,
                 entry.pin_encrypted_blob,
                 master_key,
@@ -368,7 +368,7 @@ async def run_send_dispatch_reminders(
 
     drafted = await draft_dispatch_reminder_eml_files(
         entries=to_remind,
-        pins_by_giver_id=pins_by_id,
+        pins_by_giver_id=pins_by_giver_id,
         output_dir=output_dir,
         settings=active_settings,
     )

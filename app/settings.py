@@ -22,6 +22,7 @@ from app.constants import (
     GIST_BATCH_FLUSH_INTERVAL_SECONDS,
     GITHUB_API_BASE_URL,
     MIN_ADMIN_PIN_LENGTH,
+    MIN_MFA_SECRET_BASE32_LENGTH,
     MIN_SECRET_LENGTH,
     MIN_WEBHOOK_SECRET_LENGTH,
     RENDER_EXTERNAL_URL_ENV,
@@ -192,10 +193,10 @@ class AppSettings(BaseSettings):
                 raise ValueError(msg)
 
             mfa_val = self.admin_mfa_secret.get_secret_value().strip().replace(" ", "")
-            if len(mfa_val) < 26:
+            if len(mfa_val) < MIN_MFA_SECRET_BASE32_LENGTH:
                 msg = (
                     "ADMIN_MFA_SECRET must be a valid >=128-bit Base32 secret "
-                    "(at least 26 characters)."
+                    f"(at least {MIN_MFA_SECRET_BASE32_LENGTH} characters)."
                 )
                 raise ValueError(msg)
             try:

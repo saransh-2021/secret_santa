@@ -5,11 +5,16 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime
+from http import HTTPStatus
 
 from fastapi import APIRouter, Form, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 from app.constants import (
+    COMMITMENT_DISPLAY_PREFIX_LENGTH,
+    MAX_CREDENTIAL_INPUT_LENGTH,
+    MAX_DISPATCH_ANSWER_LENGTH,
+    MAX_SIGNED_TOKEN_LENGTH,
     PING_RESPONSE_TEXT,
     ROUTE_DISPATCH_STATUS,
     ROUTE_HEALTH,
@@ -17,6 +22,7 @@ from app.constants import (
     ROUTE_PING,
     ROUTE_REGISTER,
     ROUTE_REVEAL,
+    DispatchAnswer,
 )
 from app.models.domain import DrawManifest, EncryptedEntry
 from app.repositories.gist_store import (
@@ -32,7 +38,6 @@ from app.security.crypto import (
     verify_match_commitment_hash,
 )
 from app.security.mfa import create_dispatch_token, verify_dispatch_token
-from app.security.rate_limit import SlidingWindowRateLimiter
 from app.services.excel_io import ExcelValidationError
 from app.settings import AppSettings
 
@@ -43,11 +48,9 @@ def build_public_router(
     *,
     settings: AppSettings,
     repository: BaseManifestRepository,
-    rate_limiter: SlidingWindowRateLimiter | None = None,
     pbkdf2_iterations: int,
 ) -> APIRouter:
-    """Create participant SSR router bound to repository, settings, and rate limiter."""
-    _ = rate_limiter
+    """Create participant SSR router bound to repository and settings."""
     router = APIRouter()
     templates = create_jinja_templates()
 
@@ -58,12 +61,12 @@ def build_public_router(
 
     @router.get(ROUTE_PING, response_class=PlainTextResponse)
     async def keep_alive_ping() -> PlainTextResponse:
-        return PlainTextResponse(content=PING_RESPONSE_TEXT, status_code=200)
+        return PlainTextResponse(content=PING_RESPONSE_TEXT, status_code=HTTPStatus.OK)
 
     @router.get(ROUTE_HEALTH)
     async def health_check() -> JSONResponse:
         return JSONResponse(
-            status_code=200,
+            status_code=HTTPStatus.OK,
             content={
                 "status": "ok",
                 "environment": settings.app_env.value,
@@ -153,7 +156,7 @@ def build_public_router(
             return templates.TemplateResponse(
                 request=request,
                 name="register.html",
-                status_code=403,
+                status_code=HTTPStatus.FORBIDDEN,
                 context={
                     "settings": settings,
                     "registered_count": len(current_regs),
@@ -176,7 +179,7 @@ def build_public_router(
             return templates.TemplateResponse(
                 request=request,
                 name="register.html",
-                status_code=400,
+                status_code=HTTPStatus.BAD_REQUEST,
                 context={
                     "settings": settings,
                     "registered_count": len(current_regs),
@@ -195,7 +198,7 @@ def build_public_router(
             return templates.TemplateResponse(
                 request=request,
                 name="register.html",
-                status_code=503,
+                status_code=HTTPStatus.SERVICE_UNAVAILABLE,
                 context={
                     "settings": settings,
                     "registered_count": 0,
@@ -214,7 +217,7 @@ def build_public_router(
         return templates.TemplateResponse(
             request=request,
             name="register.html",
-            status_code=200,
+            status_code=HTTPStatus.OK,
             context={
                 "settings": settings,
                 "registered_count": len(updated_roster),
@@ -239,8 +242,8 @@ def build_public_router(
         giver_id: str = Form(default=""),
         pin: str = Form(default=""),
     ) -> Response:
-        cleaned_giver = giver_id.strip()[:32]
-        cleaned_pin = pin.strip()[:32]
+        cleaned_giver = giver_id.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
+        cleaned_pin = pin.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
 
         try:
             manifest = await repository.fetch_manifest()
@@ -249,7 +252,7 @@ def build_public_router(
             return templates.TemplateResponse(
                 request=request,
                 name="index.html",
-                status_code=503,
+                status_code=HTTPStatus.SERVICE_UNAVAILABLE,
                 context={
                     "settings": settings,
                     "participants": [],
@@ -265,7 +268,7 @@ def build_public_router(
             return templates.TemplateResponse(
                 request=request,
                 name="index.html",
-                status_code=404,
+                status_code=HTTPStatus.NOT_FOUND,
                 context={
                     "settings": settings,
                     "participants": [],
@@ -280,7 +283,7 @@ def build_public_router(
             return templates.TemplateResponse(
                 request=request,
                 name="index.html",
-                status_code=400,
+                status_code=HTTPStatus.BAD_REQUEST,
                 context={
                     "settings": settings,
                     "participants": options,
@@ -298,7 +301,7 @@ def build_public_router(
             return templates.TemplateResponse(
                 request=request,
                 name="index.html",
-                status_code=401,
+                status_code=HTTPStatus.UNAUTHORIZED,
                 context={
                     "settings": settings,
                     "participants": options,
@@ -323,7 +326,7 @@ def build_public_router(
             return templates.TemplateResponse(
                 request=request,
                 name="index.html",
-                status_code=401,
+                status_code=HTTPStatus.UNAUTHORIZED,
                 context={
                     "settings": settings,
                     "participants": options,
@@ -347,7 +350,7 @@ def build_public_router(
             return templates.TemplateResponse(
                 request=request,
                 name="index.html",
-                status_code=500,
+                status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
                 context={
                     "settings": settings,
                     "participants": options,
@@ -384,7 +387,7 @@ def build_public_router(
         return templates.TemplateResponse(
             request=request,
             name="reveal.html",
-            status_code=200,
+            status_code=HTTPStatus.OK,
             context={
                 "settings": settings,
                 "giver_id": entry.giver_id,
@@ -396,7 +399,7 @@ def build_public_router(
                 "dispatch_token": dispatch_token,
                 "dispatch_status_url": ROUTE_DISPATCH_STATUS,
                 "draw_id": manifest.draw_id,
-                "commitment_prefix": entry.match_commitment_hash[:12],
+                "commitment_prefix": entry.match_commitment_hash[:COMMITMENT_DISPLAY_PREFIX_LENGTH],
             },
         )
 
@@ -408,20 +411,20 @@ def build_public_router(
         dispatch_token: str = Form(default=""),
         pin: str = Form(default=""),
     ) -> Response:
-        cleaned_giver = giver_id.strip()[:32]
-        cleaned_answer = dispatched.strip().lower()[:8]
-        cleaned_token = dispatch_token.strip()[:256]
-        cleaned_pin = pin.strip()[:32]
+        cleaned_giver = giver_id.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
+        cleaned_answer = dispatched.strip().lower()[:MAX_DISPATCH_ANSWER_LENGTH]
+        cleaned_token = dispatch_token.strip()[:MAX_SIGNED_TOKEN_LENGTH]
+        cleaned_pin = pin.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
         wants_json = "application/json" in request.headers.get("accept", "").lower()
 
-        if cleaned_answer not in {"yes", "no"}:
+        if cleaned_answer not in {DispatchAnswer.YES, DispatchAnswer.NO}:
             err_msg = "Please select Yes or No to update your gift dispatch status."
             if wants_json:
-                return JSONResponse(status_code=400, content={"detail": err_msg})
+                return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"detail": err_msg})
             return templates.TemplateResponse(
                 request=request,
                 name="index.html",
-                status_code=400,
+                status_code=HTTPStatus.BAD_REQUEST,
                 context={
                     "settings": settings,
                     "participants": [],
@@ -437,11 +440,13 @@ def build_public_router(
         except ManifestStorageError:
             err_msg = "The Secret Santa vault is temporarily unreachable. Please try again."
             if wants_json:
-                return JSONResponse(status_code=503, content={"detail": err_msg})
+                return JSONResponse(
+                    status_code=HTTPStatus.SERVICE_UNAVAILABLE, content={"detail": err_msg}
+                )
             return templates.TemplateResponse(
                 request=request,
                 name="index.html",
-                status_code=503,
+                status_code=HTTPStatus.SERVICE_UNAVAILABLE,
                 context={
                     "settings": settings,
                     "participants": [],
@@ -455,11 +460,11 @@ def build_public_router(
         if manifest is None:
             err_msg = "The Secret Santa draw has not been initialized yet."
             if wants_json:
-                return JSONResponse(status_code=404, content={"detail": err_msg})
+                return JSONResponse(status_code=HTTPStatus.NOT_FOUND, content={"detail": err_msg})
             return templates.TemplateResponse(
                 request=request,
                 name="index.html",
-                status_code=404,
+                status_code=HTTPStatus.NOT_FOUND,
                 context={
                     "settings": settings,
                     "participants": [],
@@ -478,11 +483,11 @@ def build_public_router(
         if entry is None:
             err_msg = "Invalid participant or expired session. Please enter your PIN again."
             if wants_json:
-                return JSONResponse(status_code=403, content={"detail": err_msg})
+                return JSONResponse(status_code=HTTPStatus.FORBIDDEN, content={"detail": err_msg})
             return templates.TemplateResponse(
                 request=request,
                 name="index.html",
-                status_code=403,
+                status_code=HTTPStatus.FORBIDDEN,
                 context={
                     "settings": settings,
                     "participants": options,
@@ -516,11 +521,11 @@ def build_public_router(
         if not authorized:
             err_msg = "Session expired or unauthorized. Please enter your PIN again."
             if wants_json:
-                return JSONResponse(status_code=403, content={"detail": err_msg})
+                return JSONResponse(status_code=HTTPStatus.FORBIDDEN, content={"detail": err_msg})
             return templates.TemplateResponse(
                 request=request,
                 name="index.html",
-                status_code=403,
+                status_code=HTTPStatus.FORBIDDEN,
                 context={
                     "settings": settings,
                     "participants": options,
@@ -531,7 +536,7 @@ def build_public_router(
                 },
             )
 
-        is_dispatched = cleaned_answer == "yes"
+        is_dispatched = cleaned_answer == DispatchAnswer.YES
         now_iso = datetime.now(UTC).isoformat()
         try:
             updated_entry = await repository.record_dispatch_status(
@@ -542,11 +547,13 @@ def build_public_router(
         except ManifestStorageError:
             err_msg = "Unable to save gift dispatch status right now. Please try again."
             if wants_json:
-                return JSONResponse(status_code=503, content={"detail": err_msg})
+                return JSONResponse(
+                    status_code=HTTPStatus.SERVICE_UNAVAILABLE, content={"detail": err_msg}
+                )
             return templates.TemplateResponse(
                 request=request,
                 name="index.html",
-                status_code=503,
+                status_code=HTTPStatus.SERVICE_UNAVAILABLE,
                 context={
                     "settings": settings,
                     "participants": options,
@@ -567,7 +574,7 @@ def build_public_router(
         )
         if wants_json:
             return JSONResponse(
-                status_code=200,
+                status_code=HTTPStatus.OK,
                 content={
                     "status": "ok",
                     "giver_id": updated_entry.giver_id,
@@ -580,7 +587,7 @@ def build_public_router(
         return templates.TemplateResponse(
             request=request,
             name="index.html",
-            status_code=200,
+            status_code=HTTPStatus.OK,
             context={
                 "settings": settings,
                 "participants": options,

@@ -276,7 +276,7 @@ async def test_admin_dashboard_zk_proof_zero_spoilers_and_xlsx_download(tmp_path
         admin_authenticator=authenticator,
         pbkdf2_iterations=1_000,
     )
-    download_url = f"{TEST_SECRET_PATH}/download-unrevealed.xlsx"
+    unrevealed_download_url = f"{TEST_SECRET_PATH}/download-unrevealed.xlsx"
     logout_url = f"{TEST_SECRET_PATH}/logout"
 
     async with httpx.AsyncClient(
@@ -284,7 +284,7 @@ async def test_admin_dashboard_zk_proof_zero_spoilers_and_xlsx_download(tmp_path
         base_url="http://testserver",
     ) as client:
         # Unauthenticated download is blocked with 401
-        unauth_dl = await client.get(download_url)
+        unauth_dl = await client.get(unrevealed_download_url)
         assert unauth_dl.status_code == 401
 
         # Authenticate as organizer
@@ -312,7 +312,7 @@ async def test_admin_dashboard_zk_proof_zero_spoilers_and_xlsx_download(tmp_path
         assert "9876543210" not in dash_html
 
         # Download unrevealed .xlsx and verify contents via read_unrevealed_excel
-        dl_resp = await client.get(download_url)
+        dl_resp = await client.get(unrevealed_download_url)
         assert dl_resp.status_code == 200
         assert (
             dl_resp.headers["content-type"]
@@ -330,7 +330,7 @@ async def test_admin_dashboard_zk_proof_zero_spoilers_and_xlsx_download(tmp_path
         # Logout invalidates cookie so subsequent download returns 401
         logout_resp = await client.post(logout_url, follow_redirects=False)
         assert logout_resp.status_code == 303
-        after_logout = await client.get(download_url)
+        after_logout = await client.get(unrevealed_download_url)
         assert after_logout.status_code == 401
 
 

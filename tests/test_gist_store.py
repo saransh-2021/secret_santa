@@ -477,7 +477,8 @@ async def test_periodic_background_sync_refreshes_clean_cache_on_external_reinit
     )
     await server_repo.initialize_manifest(_sample_manifest(draw_id="draw-old", count=2))
     first = await server_repo.fetch_manifest()
-    assert first is not None and first.draw_id == "draw-old"
+    assert first is not None
+    assert first.draw_id == "draw-old"
 
     # External CLI replaces draw with 5 participants
     cli_repo = sim.make_repo(master_key=TEST_GIST_MASTER_KEY)
