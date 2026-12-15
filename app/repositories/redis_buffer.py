@@ -171,8 +171,20 @@ class RedisBufferedRepository(BaseManifestRepository):
                 )
         return primary_manifest
 
-    async def _write_raw_manifest(self, manifest: DrawManifest) -> None:
-        await self._primary._write_raw_manifest(manifest)
+    async def _write_raw_manifest(
+        self,
+        manifest: DrawManifest,
+        *,
+        expected_draw_id: str | None = None,
+        expected_manifest_hash: str | None = None,
+        allow_overwrite: bool = True,
+    ) -> None:
+        await self._primary._write_raw_manifest(
+            manifest,
+            expected_draw_id=expected_draw_id,
+            expected_manifest_hash=expected_manifest_hash,
+            allow_overwrite=allow_overwrite,
+        )
         try:
             await self._encrypt_to_redis_unlocked(manifest)
         except RedisError:
@@ -308,7 +320,10 @@ class RedisBufferedRepository(BaseManifestRepository):
                     "Pass force_reinitialize=True to replace it intentionally."
                 )
                 raise ManifestOverwriteError(msg)
-            await self._write_with_retries_unlocked(manifest)
+            await self._write_with_retries_unlocked(
+                manifest,
+                allow_overwrite=force_reinitialize,
+            )
             try:
                 await self._redis.delete(self._tx_queue_key)
             except RedisError:
@@ -476,7 +491,24 @@ class RedisBufferedRepository(BaseManifestRepository):
                     continue
 
         validate_update_preserves_immutability(self._cached_manifest, merged)
-        await self._write_with_retries_unlocked(merged)
+        try:
+            await self._write_with_retries_unlocked(
+                merged,
+                expected_draw_id=merged.draw_id,
+                expected_manifest_hash=merged.manifest_hash,
+            )
+        except ManifestOverwriteError:
+            self._cached_manifest = None
+            self._cache_loaded = False
+            self._dirty = False
+            try:
+                await self._redis.delete(self._manifest_key, self._tx_queue_key)
+            except RedisError:
+                logger.warning(
+                    "Unable to purge stale Redis buffer after concurrent draw replacement.",
+                    exc_info=True,
+                )
+            raise
         self._cached_manifest = merged
         self._dirty = False
 

@@ -147,6 +147,11 @@ async def test_self_ping_periodic_loop_render_fallback_and_fault_tolerance(
             await asyncio.sleep(0.02)
         assert len(ping_hits) >= 2
         assert all(url == "https://santa-render-auto.onrender.com/ping" for url in ping_hits)
+        pooled_client = service._client
+        assert pooled_client is not None
+        assert pooled_client.is_closed is False
 
-    # Lifespan exit stops background task cleanly
+    # Lifespan exit stops background task and closes pooled HTTP client cleanly
     assert service.is_running is False
+    assert pooled_client.is_closed is True
+    assert service._client is None

@@ -9,7 +9,13 @@ from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.constants import AppEnv, ParticipantStatus, StorageBackend
+from app.constants import (
+    SQL_COMMAND_TIMEOUT_SECONDS,
+    SQL_CONNECT_TIMEOUT_SECONDS,
+    AppEnv,
+    ParticipantStatus,
+    StorageBackend,
+)
 from app.models.domain import (
     DrawManifest,
     EncryptedBlob,
@@ -22,7 +28,11 @@ from app.repositories.gist_store import (
     ManifestOverwriteError,
     build_manifest_repository,
 )
-from app.repositories.sql_store import SqlManifestRepository, normalize_sql_database_url
+from app.repositories.sql_store import (
+    SqlManifestRepository,
+    build_sql_connect_args,
+    normalize_sql_database_url,
+)
 from app.settings import AppSettings
 
 
@@ -97,6 +107,13 @@ def test_normalize_sql_database_url_converts_neon_and_supabase_schemes() -> None
         == "postgresql+asyncpg://u:p@db.supabase.co:5432/postgres"
     )
     assert normalize_sql_database_url("sqlite:///local.db") == "sqlite+aiosqlite:///local.db"
+    assert build_sql_connect_args("postgresql+asyncpg://u:p@ep-xyz.neon.tech/neondb") == {
+        "timeout": SQL_CONNECT_TIMEOUT_SECONDS,
+        "command_timeout": SQL_COMMAND_TIMEOUT_SECONDS,
+    }
+    assert build_sql_connect_args("sqlite+aiosqlite:///local.db") == {
+        "timeout": SQL_CONNECT_TIMEOUT_SECONDS,
+    }
     with pytest.raises(ValueError, match="DATABASE_URL"):
         normalize_sql_database_url("   ")
 
@@ -192,3 +209,56 @@ async def test_build_manifest_repository_selects_sql_backend(tmp_path: Path) -> 
     repo = build_manifest_repository(settings)
     assert isinstance(repo, SqlManifestRepository)
     await repo.close()
+
+
+async def test_sql_compare_and_set_blocks_stale_worker_flush_and_atomic_insert_race(
+    tmp_path: Path,
+) -> None:
+    """Stale worker flush must never overwrite a newer draw_id; atomic INSERT blocks races."""
+    db_file = tmp_path / "cas_test.sqlite3"
+    db_url = f"sqlite+aiosqlite:///{db_file.as_posix()}"
+    master_key = "m" * 40
+
+    worker_stale = SqlManifestRepository(
+        database_url=db_url,
+        environment=AppEnv.TEST,
+        master_encryption_key=master_key,
+        pbkdf2_iterations=1_000,
+    )
+    worker_admin = SqlManifestRepository(
+        database_url=db_url,
+        environment=AppEnv.TEST,
+        master_encryption_key=master_key,
+        pbkdf2_iterations=1_000,
+    )
+    try:
+        draw_v1 = _sample_manifest("draw-sql-v1", count=3)
+        draw_v2 = _sample_manifest("draw-sql-v2", count=4)
+
+        await worker_stale.initialize_manifest(draw_v1)
+        await worker_stale.record_reveal("p_001", "2026-12-12T10:00:00+00:00")
+        assert worker_stale.is_dirty is True
+
+        # Admin force-reinitializes a brand-new draw before worker_stale flushes
+        await worker_admin.initialize_manifest(draw_v2, force_reinitialize=True)
+
+        # Compare-and-set rejects the stale flush instead of clobbering draw-sql-v2
+        with pytest.raises(ManifestOverwriteError, match="refusing stale flush"):
+            await worker_stale.flush()
+
+        # Stale worker drops obsolete dirty cache and loads draw-sql-v2 on next read
+        assert worker_stale.is_dirty is False
+        reloaded = await worker_stale.fetch_manifest()
+        assert reloaded is not None
+        assert reloaded.draw_id == "draw-sql-v2"
+        assert len(reloaded.entries) == 4
+
+        # Atomic DB primary-key check rejects non-force _write_raw_manifest even if pre-check raced
+        with pytest.raises(ManifestOverwriteError):
+            await worker_admin._write_raw_manifest(
+                _sample_manifest("draw-sql-v3", count=2),
+                allow_overwrite=False,
+            )
+    finally:
+        await worker_stale.close()
+        await worker_admin.close()

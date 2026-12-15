@@ -630,3 +630,11 @@ async def test_non_retryable_4xx_fails_fast_while_429_retries_and_shutdown_close
     with pytest.raises(asyncio.CancelledError):
         await cancelling_repo.stop_background_sync()
     assert closed_flag is True
+
+    # Pooled httpx.AsyncClient is reused across multiple Gist calls and closed on repo.close()
+    first_client = repo._get_client()
+    await repo.fetch_registrations()
+    assert repo._get_client() is first_client
+    assert first_client.is_closed is False
+    await repo.close()
+    assert first_client.is_closed is True

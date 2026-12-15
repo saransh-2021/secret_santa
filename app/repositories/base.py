@@ -65,7 +65,14 @@ class BaseManifestRepository(abc.ABC):
         """Read and parse raw manifest without holding lock."""
 
     @abc.abstractmethod
-    async def _write_raw_manifest(self, manifest: DrawManifest) -> None:
+    async def _write_raw_manifest(
+        self,
+        manifest: DrawManifest,
+        *,
+        expected_draw_id: str | None = None,
+        expected_manifest_hash: str | None = None,
+        allow_overwrite: bool = True,
+    ) -> None:
         """Write serialized manifest without holding lock."""
 
     async def _read_raw_registrations(self) -> list[ParticipantInput]:
@@ -138,11 +145,23 @@ class BaseManifestRepository(abc.ABC):
         self._dirty = False
         return self._cached_manifest
 
-    async def _write_with_retries_unlocked(self, manifest: DrawManifest) -> None:
+    async def _write_with_retries_unlocked(
+        self,
+        manifest: DrawManifest,
+        *,
+        expected_draw_id: str | None = None,
+        expected_manifest_hash: str | None = None,
+        allow_overwrite: bool = True,
+    ) -> None:
         last_error: ManifestStorageError | None = None
         for attempt in range(self._max_retries):
             try:
-                await self._write_raw_manifest(manifest)
+                await self._write_raw_manifest(
+                    manifest,
+                    expected_draw_id=expected_draw_id,
+                    expected_manifest_hash=expected_manifest_hash,
+                    allow_overwrite=allow_overwrite,
+                )
                 return
             except ManifestStorageError as exc:
                 if not exc.retryable:
@@ -159,7 +178,17 @@ class BaseManifestRepository(abc.ABC):
         if not self._cached_manifest.verify_integrity():
             msg = "Cached DrawManifest failed cryptographic integrity check prior to flush."
             raise ManifestImmutabilityError(msg)
-        await self._write_with_retries_unlocked(self._cached_manifest)
+        try:
+            await self._write_with_retries_unlocked(
+                self._cached_manifest,
+                expected_draw_id=self._cached_manifest.draw_id,
+                expected_manifest_hash=self._cached_manifest.manifest_hash,
+            )
+        except ManifestOverwriteError:
+            self._cached_manifest = None
+            self._cache_loaded = False
+            self._dirty = False
+            raise
         self._dirty = False
         return True
 
@@ -213,7 +242,10 @@ class BaseManifestRepository(abc.ABC):
                     "Pass force_reinitialize=True to replace it intentionally."
                 )
                 raise ManifestOverwriteError(msg)
-            await self._write_with_retries_unlocked(manifest)
+            await self._write_with_retries_unlocked(
+                manifest,
+                allow_overwrite=force_reinitialize,
+            )
             self._cached_manifest = manifest.model_copy(deep=True)
             self._cache_loaded = True
             self._dirty = False

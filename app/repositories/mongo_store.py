@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from pymongo import AsyncMongoClient
-from pymongo.errors import ConfigurationError, InvalidURI, PyMongoError
+from pymongo.errors import ConfigurationError, DuplicateKeyError, InvalidURI, PyMongoError
 
 from app.constants import (
     DEFAULT_MONGODB_DATABASE,
@@ -26,6 +26,7 @@ from app.models.domain import DrawManifest, ParticipantInput
 from app.repositories.base import BaseManifestRepository
 from app.repositories.exceptions import (
     ManifestImmutabilityError,
+    ManifestOverwriteError,
     ManifestStorageError,
 )
 from app.security.crypto import (
@@ -38,7 +39,7 @@ from app.security.crypto import (
 
 
 def _is_retryable_mongo_error(exc: PyMongoError) -> bool:
-    return not isinstance(exc, (ConfigurationError, InvalidURI))
+    return not isinstance(exc, (ConfigurationError, DuplicateKeyError, InvalidURI))
 
 
 class AsyncMongoCollectionProtocol(Protocol):
@@ -131,7 +132,14 @@ class MongoManifestRepository(BaseManifestRepository):
             msg = "Stored MongoDB envelope failed authenticated decryption or schema validation."
             raise ManifestImmutabilityError(msg) from exc
 
-    async def _write_raw_manifest(self, manifest: DrawManifest) -> None:
+    async def _write_raw_manifest(
+        self,
+        manifest: DrawManifest,
+        *,
+        expected_draw_id: str | None = None,
+        expected_manifest_hash: str | None = None,
+        allow_overwrite: bool = True,
+    ) -> None:
         encrypted_envelope = await asyncio.to_thread(
             encrypt_manifest_envelope,
             manifest,
@@ -139,20 +147,66 @@ class MongoManifestRepository(BaseManifestRepository):
             iterations=self._pbkdf2_iterations,
         )
         now_iso = datetime.now(UTC).isoformat()
-        update_doc = {
-            "$set": {
-                "draw_id": manifest.draw_id,
-                "manifest_hash": manifest.manifest_hash,
-                "encrypted_envelope": encrypted_envelope,
-                "updated_at": now_iso,
-            }
-        }
+        env_key = self._environment.value
         try:
-            await self._collection.update_one(
-                {"_id": self._environment.value},
-                update_doc,
-                upsert=True,
+            if expected_draw_id is not None and expected_manifest_hash is not None:
+                cas_result = await self._collection.update_one(
+                    {
+                        "_id": env_key,
+                        "draw_id": expected_draw_id,
+                        "manifest_hash": expected_manifest_hash,
+                    },
+                    {
+                        "$set": {
+                            "encrypted_envelope": encrypted_envelope,
+                            "updated_at": now_iso,
+                        }
+                    },
+                    upsert=False,
+                )
+                if getattr(cas_result, "matched_count", 0) != 1:
+                    msg = "Active DrawManifest changed concurrently; refusing stale flush."
+                    raise ManifestOverwriteError(msg)
+            elif not allow_overwrite:
+                init_result = await self._collection.update_one(
+                    {"_id": env_key, "draw_id": {"$exists": False}},
+                    {
+                        "$set": {
+                            "draw_id": manifest.draw_id,
+                            "manifest_hash": manifest.manifest_hash,
+                            "encrypted_envelope": encrypted_envelope,
+                            "updated_at": now_iso,
+                        }
+                    },
+                    upsert=True,
+                )
+                matched = getattr(init_result, "matched_count", 0)
+                upserted = getattr(init_result, "upserted_id", None)
+                if matched == 0 and upserted is None:
+                    msg = (
+                        "Active DrawManifest already exists in MongoDB storage. "
+                        "Pass force_reinitialize=True to replace it intentionally."
+                    )
+                    raise ManifestOverwriteError(msg)
+            else:
+                await self._collection.update_one(
+                    {"_id": env_key},
+                    {
+                        "$set": {
+                            "draw_id": manifest.draw_id,
+                            "manifest_hash": manifest.manifest_hash,
+                            "encrypted_envelope": encrypted_envelope,
+                            "updated_at": now_iso,
+                        }
+                    },
+                    upsert=True,
+                )
+        except DuplicateKeyError as exc:
+            msg = (
+                "Active DrawManifest already exists in MongoDB storage. "
+                "Pass force_reinitialize=True to replace it intentionally."
             )
+            raise ManifestOverwriteError(msg) from exc
         except PyMongoError as exc:
             msg = f"MongoDB write failed ({type(exc).__name__})."
             raise ManifestStorageError(msg, retryable=_is_retryable_mongo_error(exc)) from exc

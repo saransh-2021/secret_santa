@@ -101,6 +101,7 @@ class GitHubGistRepository(BaseManifestRepository):
             write=HTTP_WRITE_TIMEOUT,
             pool=HTTP_POOL_TIMEOUT,
         )
+        self._client: httpx.AsyncClient | None = None
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -114,15 +115,20 @@ class GitHubGistRepository(BaseManifestRepository):
     def _gist_url(self) -> str:
         return f"{self._api_base_url}/gists/{self._gist_id}"
 
-    async def _read_raw_manifest(self) -> DrawManifest | None:
-        try:
-            async with httpx.AsyncClient(
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
                 timeout=self.timeout,
                 transport=self._transport,
-            ) as client:
-                response = await client.get(self._gist_url(), headers=self._headers())
+            )
+        return self._client
+
+    async def _get_gist_file_content(self, filename: str, *, context_label: str) -> str | None:
+        client = self._get_client()
+        try:
+            response = await client.get(self._gist_url(), headers=self._headers())
         except httpx.HTTPError as exc:
-            msg = f"Network error reading GitHub Gist ({type(exc).__name__})."
+            msg = f"Network error reading {context_label} ({type(exc).__name__})."
             raise ManifestStorageError(msg, retryable=_is_retryable_httpx_error(exc)) from exc
 
         if response.status_code != HTTPStatus.OK:
@@ -132,12 +138,54 @@ class GitHubGistRepository(BaseManifestRepository):
                 retryable=is_retryable_http_status(response.status_code),
             )
 
-        payload = response.json()
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            msg = "GitHub Gist GET returned invalid JSON."
+            raise ManifestStorageError(msg, retryable=False) from exc
+
+        if not isinstance(payload, dict):
+            return None
         files = payload.get("files") or {}
-        file_obj = files.get(self._filename)
+        if not isinstance(files, dict):
+            return None
+        file_obj = files.get(filename)
         if not isinstance(file_obj, dict):
             return None
         raw_content = str(file_obj.get("content") or "").strip()
+        return raw_content or None
+
+    async def _patch_gist_file_content(
+        self,
+        filename: str,
+        content: str,
+        *,
+        context_label: str,
+    ) -> None:
+        client = self._get_client()
+        body = {"files": {filename: {"content": content}}}
+        try:
+            response = await client.patch(
+                self._gist_url(),
+                headers=self._headers(),
+                json=body,
+            )
+        except httpx.HTTPError as exc:
+            msg = f"Network error updating {context_label} ({type(exc).__name__})."
+            raise ManifestStorageError(msg, retryable=_is_retryable_httpx_error(exc)) from exc
+
+        if response.status_code != HTTPStatus.OK:
+            msg = f"GitHub Gist PATCH failed with HTTP {response.status_code}."
+            raise ManifestStorageError(
+                msg,
+                retryable=is_retryable_http_status(response.status_code),
+            )
+
+    async def _read_raw_manifest(self) -> DrawManifest | None:
+        raw_content = await self._get_gist_file_content(
+            self._filename,
+            context_label="GitHub Gist",
+        )
         if not raw_content or raw_content == "{}":
             return None
 
@@ -152,59 +200,32 @@ class GitHubGistRepository(BaseManifestRepository):
             msg = "Stored Gist envelope failed authenticated decryption or schema validation."
             raise ManifestImmutabilityError(msg) from exc
 
-    async def _write_raw_manifest(self, manifest: DrawManifest) -> None:
+    async def _write_raw_manifest(
+        self,
+        manifest: DrawManifest,
+        *,
+        expected_draw_id: str | None = None,
+        expected_manifest_hash: str | None = None,
+        allow_overwrite: bool = True,
+    ) -> None:
+        _ = (expected_draw_id, expected_manifest_hash, allow_overwrite)
         encrypted_envelope = await asyncio.to_thread(
             encrypt_manifest_envelope,
             manifest,
             self._master_encryption_key,
             iterations=self._pbkdf2_iterations,
         )
-        body = {"files": {self._filename: {"content": encrypted_envelope}}}
-        try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout,
-                transport=self._transport,
-            ) as client:
-                response = await client.patch(
-                    self._gist_url(),
-                    headers=self._headers(),
-                    json=body,
-                )
-        except httpx.HTTPError as exc:
-            msg = f"Network error updating GitHub Gist ({type(exc).__name__})."
-            raise ManifestStorageError(msg, retryable=_is_retryable_httpx_error(exc)) from exc
-
-        if response.status_code != HTTPStatus.OK:
-            msg = f"GitHub Gist PATCH failed with HTTP {response.status_code}."
-            raise ManifestStorageError(
-                msg,
-                retryable=is_retryable_http_status(response.status_code),
-            )
+        await self._patch_gist_file_content(
+            self._filename,
+            encrypted_envelope,
+            context_label="GitHub Gist",
+        )
 
     async def _read_raw_registrations(self) -> list[ParticipantInput]:
-        try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout,
-                transport=self._transport,
-            ) as client:
-                response = await client.get(self._gist_url(), headers=self._headers())
-        except httpx.HTTPError as exc:
-            msg = f"Network error reading GitHub Gist registrations ({type(exc).__name__})."
-            raise ManifestStorageError(msg, retryable=_is_retryable_httpx_error(exc)) from exc
-
-        if response.status_code != HTTPStatus.OK:
-            msg = f"GitHub Gist GET failed with HTTP {response.status_code}."
-            raise ManifestStorageError(
-                msg,
-                retryable=is_retryable_http_status(response.status_code),
-            )
-
-        payload = response.json()
-        files = payload.get("files") or {}
-        file_obj = files.get(GIST_REGISTRATIONS_FILENAME)
-        if not isinstance(file_obj, dict):
-            return []
-        raw_content = str(file_obj.get("content") or "").strip()
+        raw_content = await self._get_gist_file_content(
+            GIST_REGISTRATIONS_FILENAME,
+            context_label="GitHub Gist registrations",
+        )
         if not raw_content or raw_content in {"{}", "[]"}:
             return []
 
@@ -229,24 +250,17 @@ class GitHubGistRepository(BaseManifestRepository):
             registration_open=self._registration_open,
             iterations=self._pbkdf2_iterations,
         )
-        body = {"files": {GIST_REGISTRATIONS_FILENAME: {"content": encrypted_envelope}}}
-        try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout,
-                transport=self._transport,
-            ) as client:
-                response = await client.patch(
-                    self._gist_url(),
-                    headers=self._headers(),
-                    json=body,
-                )
-        except httpx.HTTPError as exc:
-            msg = f"Network error updating GitHub Gist registrations ({type(exc).__name__})."
-            raise ManifestStorageError(msg, retryable=_is_retryable_httpx_error(exc)) from exc
+        await self._patch_gist_file_content(
+            GIST_REGISTRATIONS_FILENAME,
+            encrypted_envelope,
+            context_label="GitHub Gist registrations",
+        )
 
-        if response.status_code != HTTPStatus.OK:
-            msg = f"GitHub Gist PATCH failed with HTTP {response.status_code}."
-            raise ManifestStorageError(
-                msg,
-                retryable=is_retryable_http_status(response.status_code),
-            )
+    async def close(self) -> None:
+        """Close persistent pooled HTTP client if initialized."""
+        client = self._client
+        if client is not None:
+            try:
+                await client.aclose()
+            finally:
+                self._client = None

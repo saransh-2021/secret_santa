@@ -84,8 +84,18 @@ class SelfPingKeepAliveService:
             write=HTTP_WRITE_TIMEOUT,
             pool=HTTP_POOL_TIMEOUT,
         )
+        self._client: httpx.AsyncClient | None = None
         self._stop_event: asyncio.Event | None = None
         self._task: asyncio.Task[None] | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                timeout=self._timeout,
+                transport=self._transport,
+                follow_redirects=False,
+            )
+        return self._client
 
     @classmethod
     def from_settings(
@@ -119,13 +129,9 @@ class SelfPingKeepAliveService:
         """Dispatch a single bounded GET request to /ping without following redirects."""
         if self._ping_url is None:
             return False
+        client = self._get_client()
         try:
-            async with httpx.AsyncClient(
-                timeout=self._timeout,
-                transport=self._transport,
-                follow_redirects=False,
-            ) as client:
-                response = await client.get(self._ping_url)
+            response = await client.get(self._ping_url)
             if response.status_code == HTTPStatus.OK:
                 logger.info("Pinged %s — keep-alive active", self._ping_url)
                 return True
@@ -166,12 +172,26 @@ class SelfPingKeepAliveService:
             self._ping_url,
         )
 
+    async def close(self) -> None:
+        """Close persistent pooled HTTP client if initialized."""
+        client = self._client
+        if client is not None:
+            try:
+                await client.aclose()
+            finally:
+                self._client = None
+
     async def stop(self) -> None:
-        """Cleanly cancel and await the periodic keep-alive task on shutdown."""
-        if self._stop_event is not None:
-            self._stop_event.set()
-        if self._task is not None:
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
-            self._task = None
-        self._stop_event = None
+        """Cleanly cancel periodic keep-alive task and close HTTP client in finally."""
+        try:
+            if self._stop_event is not None:
+                self._stop_event.set()
+            if self._task is not None:
+                try:
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await self._task
+                finally:
+                    self._task = None
+            self._stop_event = None
+        finally:
+            await self.close()

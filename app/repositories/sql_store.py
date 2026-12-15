@@ -19,6 +19,8 @@ from app.constants import (
     REGISTRATIONS_SENTINEL_DRAW_ID,
     REGISTRATIONS_STORAGE_SUFFIX,
     SHA256_HEX_LENGTH,
+    SQL_COMMAND_TIMEOUT_SECONDS,
+    SQL_CONNECT_TIMEOUT_SECONDS,
     ZERO_SHA256_HEX,
     AppEnv,
 )
@@ -26,6 +28,7 @@ from app.models.domain import DrawManifest, ParticipantInput
 from app.repositories.base import BaseManifestRepository
 from app.repositories.exceptions import (
     ManifestImmutabilityError,
+    ManifestOverwriteError,
     ManifestStorageError,
 )
 from app.security.crypto import (
@@ -68,6 +71,20 @@ def normalize_sql_database_url(raw_url: str) -> str:
     return cleaned
 
 
+def build_sql_connect_args(normalized_url: str) -> dict[str, object]:
+    """Build explicit driver-level connection and command timeouts for SQL engines."""
+    if normalized_url.startswith("postgresql+asyncpg://"):
+        return {
+            "timeout": SQL_CONNECT_TIMEOUT_SECONDS,
+            "command_timeout": SQL_COMMAND_TIMEOUT_SECONDS,
+        }
+    if normalized_url.startswith("sqlite+aiosqlite://"):
+        return {
+            "timeout": SQL_CONNECT_TIMEOUT_SECONDS,
+        }
+    return {}
+
+
 class SqlManifestRepository(BaseManifestRepository):
     """RDBMS / PostgreSQL (Neon, Supabase, SQLite) repository storing AES-256-GCM envelopes."""
 
@@ -99,6 +116,7 @@ class SqlManifestRepository(BaseManifestRepository):
         self._engine: AsyncEngine = engine or create_async_engine(
             normalized_url,
             pool_pre_ping=True,
+            connect_args=build_sql_connect_args(normalized_url),
         )
         self._schema_initialized = False
 
@@ -141,7 +159,14 @@ class SqlManifestRepository(BaseManifestRepository):
             msg = "Stored SQL envelope failed authenticated decryption or schema validation."
             raise ManifestImmutabilityError(msg) from exc
 
-    async def _write_raw_manifest(self, manifest: DrawManifest) -> None:
+    async def _write_raw_manifest(
+        self,
+        manifest: DrawManifest,
+        *,
+        expected_draw_id: str | None = None,
+        expected_manifest_hash: str | None = None,
+        allow_overwrite: bool = True,
+    ) -> None:
         await self._ensure_schema()
         encrypted_envelope = await asyncio.to_thread(
             encrypt_manifest_envelope,
@@ -154,12 +179,23 @@ class SqlManifestRepository(BaseManifestRepository):
 
         try:
             async with self._engine.begin() as conn:
-                existing = await conn.execute(
-                    select(MANIFESTS_TABLE.c.environment).where(
-                        MANIFESTS_TABLE.c.environment == env_key
+                if expected_draw_id is not None and expected_manifest_hash is not None:
+                    cas_result = await conn.execute(
+                        MANIFESTS_TABLE.update()
+                        .where(
+                            (MANIFESTS_TABLE.c.environment == env_key)
+                            & (MANIFESTS_TABLE.c.draw_id == expected_draw_id)
+                            & (MANIFESTS_TABLE.c.manifest_hash == expected_manifest_hash)
+                        )
+                        .values(
+                            encrypted_envelope=encrypted_envelope,
+                            updated_at=now_iso,
+                        )
                     )
-                )
-                if existing.first() is None:
+                    if cas_result.rowcount != 1:
+                        msg = "Active DrawManifest changed concurrently; refusing stale flush."
+                        raise ManifestOverwriteError(msg)
+                elif not allow_overwrite:
                     await conn.execute(
                         MANIFESTS_TABLE.insert().values(
                             environment=env_key,
@@ -170,7 +206,7 @@ class SqlManifestRepository(BaseManifestRepository):
                         )
                     )
                 else:
-                    await conn.execute(
+                    updated = await conn.execute(
                         MANIFESTS_TABLE.update()
                         .where(MANIFESTS_TABLE.c.environment == env_key)
                         .values(
@@ -180,6 +216,22 @@ class SqlManifestRepository(BaseManifestRepository):
                             updated_at=now_iso,
                         )
                     )
+                    if updated.rowcount == 0:
+                        await conn.execute(
+                            MANIFESTS_TABLE.insert().values(
+                                environment=env_key,
+                                draw_id=manifest.draw_id,
+                                manifest_hash=manifest.manifest_hash,
+                                encrypted_envelope=encrypted_envelope,
+                                updated_at=now_iso,
+                            )
+                        )
+        except IntegrityError as exc:
+            msg = (
+                "Active DrawManifest already exists in SQL storage. "
+                "Pass force_reinitialize=True to replace it intentionally."
+            )
+            raise ManifestOverwriteError(msg) from exc
         except SQLAlchemyError as exc:
             msg = f"SQL write failed ({type(exc).__name__})."
             raise ManifestStorageError(msg, retryable=_is_retryable_sql_error(exc)) from exc
@@ -227,26 +279,20 @@ class SqlManifestRepository(BaseManifestRepository):
 
         try:
             async with self._engine.begin() as conn:
-                existing = await conn.execute(
-                    select(MANIFESTS_TABLE.c.environment).where(
-                        MANIFESTS_TABLE.c.environment == reg_key
+                updated = await conn.execute(
+                    MANIFESTS_TABLE.update()
+                    .where(MANIFESTS_TABLE.c.environment == reg_key)
+                    .values(
+                        encrypted_envelope=encrypted_envelope,
+                        updated_at=now_iso,
                     )
                 )
-                if existing.first() is None:
+                if updated.rowcount == 0:
                     await conn.execute(
                         MANIFESTS_TABLE.insert().values(
                             environment=reg_key,
                             draw_id=REGISTRATIONS_SENTINEL_DRAW_ID,
                             manifest_hash=ZERO_SHA256_HEX,
-                            encrypted_envelope=encrypted_envelope,
-                            updated_at=now_iso,
-                        )
-                    )
-                else:
-                    await conn.execute(
-                        MANIFESTS_TABLE.update()
-                        .where(MANIFESTS_TABLE.c.environment == reg_key)
-                        .values(
                             encrypted_envelope=encrypted_envelope,
                             updated_at=now_iso,
                         )

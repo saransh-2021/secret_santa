@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
 from pydantic import SecretStr
-from pymongo.errors import PyMongoError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from app.constants import AppEnv, ParticipantStatus, StorageBackend
 from app.models.domain import (
@@ -26,8 +27,27 @@ from app.repositories.mongo_store import MongoManifestRepository
 from app.settings import AppSettings
 
 
+@dataclass(frozen=True)
+class FakeUpdateResult:
+    """Minimal UpdateResult double matching pymongo's matched_count and upserted_id fields."""
+
+    matched_count: int
+    upserted_id: str | None = None
+
+
+def _matches_filter(doc: dict[str, Any], filter_doc: dict[str, Any]) -> bool:
+    for key, expected in filter_doc.items():
+        if isinstance(expected, dict) and "$exists" in expected:
+            want_exists = bool(expected["$exists"])
+            if (key in doc) != want_exists:
+                return False
+        elif doc.get(key) != expected:
+            return False
+    return True
+
+
 class InMemoryAsyncMongoCollection:
-    """In-memory async MongoDB collection double supporting find_one and update_one."""
+    """In-memory async MongoDB collection double supporting find_one and atomic update_one."""
 
     def __init__(self) -> None:
         self.docs: dict[str, dict[str, Any]] = {}
@@ -40,7 +60,9 @@ class InMemoryAsyncMongoCollection:
             raise PyMongoError(msg)
         doc_id = str(filter_doc.get("_id", ""))
         found = self.docs.get(doc_id)
-        return dict(found) if found is not None else None
+        if found is None or not _matches_filter(found, filter_doc):
+            return None
+        return dict(found)
 
     async def update_one(
         self,
@@ -48,18 +70,23 @@ class InMemoryAsyncMongoCollection:
         update_doc: dict[str, Any],
         *,
         upsert: bool = False,
-    ) -> object:
+    ) -> FakeUpdateResult:
         if self.fail_writes:
             msg = "Simulated MongoDB write timeout"
             raise PyMongoError(msg)
         doc_id = str(filter_doc.get("_id", ""))
         set_fields = dict(update_doc.get("$set", {}))
-        if doc_id in self.docs:
-            self.docs[doc_id].update(set_fields)
-        elif upsert:
-            new_doc = {"_id": doc_id, **set_fields}
-            self.docs[doc_id] = new_doc
-        return object()
+        existing = self.docs.get(doc_id)
+        if existing is not None and _matches_filter(existing, filter_doc):
+            existing.update(set_fields)
+            return FakeUpdateResult(matched_count=1)
+        if upsert:
+            if existing is not None:
+                msg = f"E11000 duplicate key error collection: _id_ dup key: {{ _id: '{doc_id}' }}"
+                raise DuplicateKeyError(msg)
+            self.docs[doc_id] = {"_id": doc_id, **set_fields}
+            return FakeUpdateResult(matched_count=0, upserted_id=doc_id)
+        return FakeUpdateResult(matched_count=0)
 
 
 def _sample_manifest(draw_id: str = "draw-mongo-001", count: int = 4) -> DrawManifest:
@@ -217,3 +244,51 @@ async def test_build_manifest_repository_selects_mongodb_backend() -> None:
     repo = build_manifest_repository(settings)
     assert isinstance(repo, MongoManifestRepository)
     await repo.close()
+
+
+async def test_mongo_compare_and_set_blocks_stale_flush_and_duplicate_insert_race() -> None:
+    """Verify MongoDB compare-and-set rejects stale status flushes and duplicate _id races."""
+    collection = InMemoryAsyncMongoCollection()
+    master_key = "m" * 40
+
+    worker_stale = MongoManifestRepository(
+        mongodb_uri="mongodb://localhost:27017",
+        database_name="secret_santa_test",
+        environment=AppEnv.TEST,
+        master_encryption_key=master_key,
+        collection=collection,
+        pbkdf2_iterations=1_000,
+    )
+    worker_admin = MongoManifestRepository(
+        mongodb_uri="mongodb://localhost:27017",
+        database_name="secret_santa_test",
+        environment=AppEnv.TEST,
+        master_encryption_key=master_key,
+        collection=collection,
+        pbkdf2_iterations=1_000,
+    )
+
+    draw_v1 = _sample_manifest("draw-mongo-v1", count=3)
+    draw_v2 = _sample_manifest("draw-mongo-v2", count=4)
+
+    await worker_stale.initialize_manifest(draw_v1)
+    await worker_stale.record_reveal("p_001", "2026-12-12T10:00:00+00:00")
+
+    # Admin replaces draw with draw-mongo-v2 concurrently
+    await worker_admin.initialize_manifest(draw_v2, force_reinitialize=True)
+
+    # Stale worker flush fails closed instead of overwriting draw-mongo-v2
+    with pytest.raises(ManifestOverwriteError, match="refusing stale flush"):
+        await worker_stale.flush()
+
+    assert worker_stale.is_dirty is False
+    active = await worker_stale.fetch_manifest()
+    assert active is not None
+    assert active.draw_id == "draw-mongo-v2"
+
+    # Atomic DuplicateKeyError on non-force _write_raw_manifest translates to ManifestOverwriteError
+    with pytest.raises(ManifestOverwriteError):
+        await worker_admin._write_raw_manifest(
+            _sample_manifest("draw-mongo-v3", count=2),
+            allow_overwrite=False,
+        )
