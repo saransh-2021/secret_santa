@@ -13,5 +13,5 @@
 .dispatch-action:hover { filter: brightness(0.96); }
 .dispatch-action:active { transform: translateY(2px); box-shadow: none; }
 .dispatch-action:focus-visible { outline: 2px solid #292929; outline-offset: 3px; }
-.dispatch-yes { background: #e2efe7; border-color: var(--forest); }
-.dispatch-no { background: #f5e6e8; border-color: var(--crimson); }
+.dispatch-yes { background: {{ dispatch_yes_background }}; border-color: var(--forest); }
+.dispatch-no { background: {{ dispatch_no_background }}; border-color: var(--crimson); }

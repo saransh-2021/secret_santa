@@ -341,10 +341,9 @@ async def run_send_dispatch_reminders(
         else settings
     )
     entries = [entry for entry in manifest.entries if entry.dispatched is not True]
-    pins_by_id = await asyncio.to_thread(load_pins_from_invite_dir, invites_dir)
     drafted = await draft_dispatch_reminder_eml_files(
         entries=entries,
-        pins_by_giver_id=pins_by_id,
+        draw_id=manifest.draw_id,
         output_dir=output_dir,
         settings=active_settings,
     )

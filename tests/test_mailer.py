@@ -5,6 +5,7 @@ from __future__ import annotations
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import openpyxl
 import pytest
@@ -18,10 +19,12 @@ from app.constants import (
     DEFAULT_REVEAL_DATE,
     EXPECTED_INPUT_HEADERS,
     AppEnv,
+    DispatchAnswer,
     OutlookMode,
     ParticipantStatus,
 )
 from app.models.domain import RecipientPayload
+from app.security.dispatch_email import verify_dispatch_email_token
 from app.services.excel_io import export_unrevealed_excel_bytes
 from app.services.mailer import (
     build_direct_reveal_email,
@@ -75,6 +78,8 @@ async def test_dispatch_reminders_only_include_no_and_unanswered(tmp_path: Path)
         github_gist_id_test=gist.gist_id,
         master_encryption_key=SecretStr("m" * 40),
         deterministic_seed=2026,
+        test_safe_recipient_override="preview@example.com",
+        portal_base_url="https://example.com",
     )
     await run_init_draw(
         excel_path=_write_team_excel(tmp_path / "team.xlsx"),
@@ -104,6 +109,28 @@ async def test_dispatch_reminders_only_include_no_and_unanswered(tmp_path: Path)
     assert not any("p_001" in path.name for path in files)
     assert any("p_002" in path.name for path in files)
     assert all("Gift Dispatch Reminder" in _extract_html_body(path.read_bytes()) for path in files)
+    for path in files:
+        message = BytesParser(policy=policy.default).parsebytes(path.read_bytes())
+        assert message["To"] == settings.test_safe_recipient_override
+        plain_part = message.get_body(preferencelist=("plain",))
+        assert plain_part is not None
+        text = str(plain_part.get_content())
+        html = _extract_html_body(path.read_bytes())
+        assert "PIN" not in html + text
+        assert "TEST ENVIRONMENT" in html
+        assert settings.dispatch_date_label in html and settings.dispatch_date_label in text
+        links = [word for word in text.split() if word.startswith(settings.portal_base_url)]
+        assert len(links) == 2
+        for link, answer, label in zip(
+            links, (DispatchAnswer.YES, DispatchAnswer.NO), ("Dispatched!", "Not Yet"), strict=True
+        ):
+            assert f'href="{link}"' in html
+            assert label in text and label in html
+            claim = verify_dispatch_email_token(
+                urlsplit(link).fragment, settings=settings, draw_id=manifest.draw_id
+            )
+            assert claim is not None and claim.answer == answer
+            assert f"_{claim.giver_id}_" in path.name
 
 
 def test_invite_email_theme_content_and_xss_autoescaping() -> None:

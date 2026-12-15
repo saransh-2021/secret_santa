@@ -8,7 +8,14 @@ from pathlib import Path
 from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from app.constants import BRAND_CREAM, BRAND_CRIMSON, BRAND_FOREST, BRAND_GOLD
+from app.constants import (
+    BRAND_CREAM,
+    BRAND_CRIMSON,
+    BRAND_FOREST,
+    BRAND_GOLD,
+    DISPATCH_NO_BACKGROUND,
+    DISPATCH_YES_BACKGROUND,
+)
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 
@@ -39,6 +46,8 @@ def create_jinja_templates() -> Jinja2Templates:
             "brand_cream": BRAND_CREAM,
             "brand_forest": BRAND_FOREST,
             "brand_gold": BRAND_GOLD,
+            "dispatch_yes_background": DISPATCH_YES_BACKGROUND,
+            "dispatch_no_background": DISPATCH_NO_BACKGROUND,
         }
     )
     env.filters["activity_utc"] = format_activity_utc

@@ -8,9 +8,19 @@
     <div style="padding:26px;">
       <p>Hi <strong>{{ giver_name }}</strong>,</p>
       <p>{{ reminder }}</p>
+      <p style="font-size:18px;font-weight:bold;">{{ question }}</p>
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+        <tr>
+          {% for label, link, background, border in actions %}
+          {% if not loop.first %}<td width="12"></td>{% endif %}
+          <td align="center" bgcolor="{{ background }}" style="border:1px solid {{ border }};border-radius:6px;mso-padding-alt:12px 14px;">
+            <a href="{{ link }}" style="display:block;padding:12px 14px;font-size:14px;font-weight:bold;color:#292929;text-decoration:none;white-space:nowrap;">{{ label }}</a>
+          </td>
+          {% endfor %}
+        </tr>
+      </table>
       <p>Target arrival: <strong>{{ dispatch_date_label }}</strong>.</p>
-      {% if pin %}<p>Your Private PIN: <strong>{{ pin }}</strong></p>{% endif %}
-      <p><a href="{{ portal_url }}" style="color:{{ brand_forest }};font-weight:bold;">Open the Secret Santa portal</a> and confirm when you have sent your gift.</p>
+      <p style="font-size:13px;color:#6b584d;">Keep these links private. Your answer is saved only after you confirm it.</p>
     </div>
   </div>
 </body>

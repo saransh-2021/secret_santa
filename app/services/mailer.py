@@ -19,11 +19,15 @@ from app.constants import (
     BRAND_CREAM,
     BRAND_CRIMSON,
     BRAND_FOREST,
+    DISPATCH_NO_BACKGROUND,
+    DISPATCH_YES_BACKGROUND,
     OUTLOOK_OL_MAIL_ITEM,
+    DispatchAnswer,
     OutlookMode,
     ParticipantStatus,
 )
 from app.models.domain import EncryptedEntry, RecipientPayload
+from app.security.dispatch_email import create_dispatch_email_link
 from app.settings import AppSettings
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
@@ -212,47 +216,52 @@ def build_reminder_email(
 
 def build_dispatch_reminder_email(
     *,
-    giver_name: str,
-    giver_email: str,
-    pin: str | None,
-    has_revealed: bool,
-    dispatched: bool | None,
+    entry: EncryptedEntry,
+    draw_id: str,
     settings: AppSettings,
 ) -> EmailMessage:
     """Build a gift dispatch reminder without exposing the recipient's details."""
-    portal_url = settings.portal_base_url.rstrip("/") + "/"
-    if dispatched is False:
+    if entry.dispatched is False:
         reminder = "You marked your gift as not dispatched yet. Please send it soon."
-    elif has_revealed:
+    elif entry.status == ParticipantStatus.REVEALED:
         reminder = "We have not received your gift dispatch confirmation yet."
     else:
         reminder = "You have not unwrapped your match or confirmed dispatch yet."
+    actions = [
+        (
+            label,
+            create_dispatch_email_link(
+                settings=settings, draw_id=draw_id, giver_id=entry.giver_id, answer=answer
+            ),
+            background,
+            border,
+        )
+        for answer, label, background, border in (
+            (DispatchAnswer.YES, "Dispatched!", DISPATCH_YES_BACKGROUND, BRAND_FOREST),
+            (DispatchAnswer.NO, "Not Yet", DISPATCH_NO_BACKGROUND, BRAND_CRIMSON),
+        )
+    ]
+    question = "Have you dispatched your gift?"
     html_body = _EMAIL_JINJA_ENV.get_template("emails/dispatch_reminder.html").render(
         event_title=settings.event_title,
-        giver_name=giver_name,
+        giver_name=entry.giver_name,
         reminder=reminder,
-        pin=pin,
-        portal_url=portal_url,
+        actions=actions,
+        question=question,
         dispatch_date_label=settings.dispatch_date_label,
         brand_crimson=BRAND_CRIMSON,
         brand_cream=BRAND_CREAM,
-        brand_forest=BRAND_FOREST,
         is_test=settings.is_test,
     )
-    lines = [f"Hi {giver_name},", "", reminder]
-    if pin:
-        lines.append(f"Your Private PIN: {pin}")
+    lines = [f"Hi {entry.giver_name},", "", reminder, "", question, ""]
+    lines.extend(f"{label}: {link}" for label, link, _, _ in actions)
     lines.extend(
-        [
-            f"Portal Link: {portal_url}",
-            f"Target arrival deadline: {settings.dispatch_date_label}",
-            "Once sent, open the portal and confirm that you have dispatched your gift.",
-        ]
+        ["", f"Target arrival: {settings.dispatch_date_label}.", "Keep these links private."]
     )
     subject_prefix = "[TEST] " if settings.is_test else ""
     message = EmailMessage()
     message["Subject"] = f"{subject_prefix}{settings.event_title} - Urgent Gift Dispatch Reminder"
-    message["To"] = _resolve_target_recipient(giver_email, settings)
+    message["To"] = _resolve_target_recipient(entry.giver_email, settings)
     message["X-Unsent"] = "1"
     message.set_content("\n".join(lines))
     message.add_alternative(html_body, subtype="html")
@@ -358,21 +367,14 @@ async def draft_reminder_eml_files(
 async def draft_dispatch_reminder_eml_files(
     *,
     entries: Sequence[EncryptedEntry],
-    pins_by_giver_id: dict[str, str],
+    draw_id: str,
     output_dir: Path,
     settings: AppSettings,
 ) -> list[tuple[Path, EmailMessage]]:
     """Write gift dispatch reminder drafts for the supplied participants."""
     written: list[tuple[Path, EmailMessage]] = []
     for index, entry in enumerate(entries, start=1):
-        message = build_dispatch_reminder_email(
-            giver_name=entry.giver_name,
-            giver_email=entry.giver_email,
-            pin=pins_by_giver_id.get(entry.giver_id),
-            has_revealed=entry.status == ParticipantStatus.REVEALED,
-            dispatched=entry.dispatched,
-            settings=settings,
-        )
+        message = build_dispatch_reminder_email(entry=entry, draw_id=draw_id, settings=settings)
         path = (
             output_dir / f"{index:03d}_{_safe_filename_slug(entry.giver_id)}_dispatch_reminder.eml"
         )
