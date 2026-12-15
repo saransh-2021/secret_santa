@@ -256,11 +256,15 @@ class RedisBufferedRepository(BaseManifestRepository):
             )
             return updated
         if op == BufferTxOp.DISPATCH_STATUS:
+            email_draw_id = tx.get("email_draw_id")
+            if email_draw_id is not None and email_draw_id != current.draw_id:
+                return current
             updated, _ = apply_dispatch_status_mutation(
                 current,
                 str(tx["giver_id"]),
                 dispatched=bool(tx["dispatched"]),
                 updated_at_iso=str(tx["timestamp"]),
+                email_draw_id=email_draw_id,
             )
             return updated
         if op == BufferTxOp.FALLBACK_SENT:
@@ -373,6 +377,7 @@ class RedisBufferedRepository(BaseManifestRepository):
         *,
         dispatched: bool,
         updated_at_iso: str,
+        email_draw_id: str | None = None,
     ) -> EncryptedEntry:
         """Buffer participant dispatch confirmation in Redis (<1 ms) for batched sync."""
         async with self._lock:
@@ -387,12 +392,16 @@ class RedisBufferedRepository(BaseManifestRepository):
                 giver_id,
                 dispatched=dispatched,
                 updated_at_iso=updated_at_iso,
+                email_draw_id=email_draw_id,
             )
+            if updated is self._cached_manifest:
+                return matched_entry
             validate_update_preserves_immutability(self._cached_manifest, updated)
             await self._enqueue_tx_and_cache_unlocked(
                 updated,
                 {
                     "op": BufferTxOp.DISPATCH_STATUS.value,
+                    "email_draw_id": email_draw_id,
                     "giver_id": giver_id,
                     "dispatched": dispatched,
                     "timestamp": updated_at_iso,

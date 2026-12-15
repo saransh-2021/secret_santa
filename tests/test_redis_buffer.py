@@ -16,6 +16,7 @@ from app.models.domain import (
     ProofReport,
     compute_manifest_hash,
 )
+from app.repositories.exceptions import ManifestStorageError
 from app.repositories.gist_store import GitHubGistRepository, build_manifest_repository
 from app.repositories.redis_buffer import RedisBufferedRepository
 from app.settings import AppSettings
@@ -177,7 +178,16 @@ async def test_redis_buffer_queues_transactions_and_flushes_single_batch() -> No
         "p_002",
         dispatched=False,
         updated_at_iso="2026-12-12T10:06:00+00:00",
+        email_draw_id=manifest.draw_id,
     )
+    protected = await buffered_repo.record_dispatch_status(
+        "p_001", dispatched=False, updated_at_iso="later", email_draw_id=manifest.draw_id
+    )
+    assert protected.dispatched is True
+    with pytest.raises(ManifestStorageError):
+        await buffered_repo.record_dispatch_status(
+            "p_002", dispatched=True, updated_at_iso="later", email_draw_id="previous-draw"
+        )
 
     assert gist_sim.patch_calls == 1
     assert len(fake_redis.lists["secret_santa:test:tx_queue"]) == 6

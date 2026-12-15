@@ -19,7 +19,7 @@ from app.services.mailer import (
     PreparedEmail,
     load_pins_from_invite_dir,
     prepare_direct_reveal_email,
-    prepare_dispatch_reminder_email,
+    prepare_dispatch_email,
     prepare_invite_pin_email,
     prepare_reminder_email,
     safe_filename_slug,
@@ -294,46 +294,25 @@ async def build_campaign_batch(
             skipped_count=skipped_revealed,
         )
 
-    if kind == EmailCampaignKind.DISPATCH_REMINDERS:
-        to_nudge: list[EncryptedEntry] = []
-        skipped_dispatched = 0
-        for entry in manifest.entries:
-            if entry.dispatched is True:
-                skipped_dispatched += 1
-                continue
-            to_nudge.append(entry)
-
-        pins_by_giver_id = (
-            dict(pins_override)
-            if pins_override is not None
-            else await resolve_manifest_pins(
-                manifest,
-                master_key=master_key,
-                invites_dir=invites_dir,
-                pbkdf2_iterations=pbkdf2_iterations,
-                entries=to_nudge,
-            )
-        )
+    if kind in (EmailCampaignKind.DISPATCH_REQUEST, EmailCampaignKind.DISPATCH_REMINDERS):
+        initial = kind == EmailCampaignKind.DISPATCH_REQUEST
+        suffix = "dispatch_request" if initial else "dispatch_reminder"
+        to_nudge = [entry for entry in manifest.entries if initial or entry.dispatched is not True]
         named_dispatch = [
             (
-                f"{idx:03d}_{safe_filename_slug(entry.giver_id)}_dispatch_reminder.eml",
-                prepare_dispatch_reminder_email(
-                    giver_name=entry.giver_name,
-                    giver_email=entry.giver_email,
-                    pin=pins_by_giver_id.get(entry.giver_id),
-                    has_revealed=entry.status == ParticipantStatus.REVEALED,
-                    dispatched=entry.dispatched,
-                    settings=active_settings,
+                f"{idx:03d}_{safe_filename_slug(entry.giver_id)}_{suffix}.eml",
+                prepare_dispatch_email(
+                    entry=entry, draw_id=manifest.draw_id, initial=initial, settings=active_settings
                 ),
             )
             for idx, entry in enumerate(to_nudge, start=1)
         ]
         return CampaignBatch(
             kind=kind,
-            zip_filename=f"dispatch_reminders_{draw_slug}.zip",
+            zip_filename=f"{suffix}s_{draw_slug}.zip",
             named_emails=named_dispatch,
             pending_fallback_ids=[],
-            skipped_count=skipped_dispatched,
+            skipped_count=len(manifest.entries) - len(to_nudge),
         )
 
     if kind == EmailCampaignKind.UNREVEALED_FALLBACK:

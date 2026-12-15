@@ -9,12 +9,15 @@ from email import policy
 from email.parser import BytesParser
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import AsyncMock
+from urllib.parse import urlsplit
 
 import httpx
 import openpyxl
 import pytest
 from pydantic import SecretStr
 
+import cli
 from app.constants import (
     BRAND_CREAM,
     BRAND_CRIMSON,
@@ -23,19 +26,22 @@ from app.constants import (
     DEFAULT_REVEAL_DATE,
     EXPECTED_INPUT_HEADERS,
     AppEnv,
+    DispatchAnswer,
     OutlookMode,
     ParticipantStatus,
 )
-from app.models.domain import RecipientPayload
+from app.models.domain import DrawManifest, RecipientPayload
+from app.repositories.gist_store import GitHubGistRepository
+from app.security.dispatch_email import verify_dispatch_email_token
 from app.services.excel_io import export_unrevealed_excel_bytes
 from app.services.mailer import (
     build_direct_reveal_email,
-    build_dispatch_reminder_email,
     build_eml_zip_bytes,
     build_invite_pin_email,
     build_reminder_email,
     dispatch_messages_via_google_script,
     dispatch_messages_via_outlook,
+    prepare_dispatch_email,
 )
 from app.settings import AppSettings
 from cli import (
@@ -78,6 +84,112 @@ def _write_team_excel(path: Path) -> Path:
     wb.save(path)
     wb.close()
     return path
+
+
+async def _dispatch_draw(
+    tmp_path: Path,
+) -> tuple[AppSettings, GitHubGistRepository, DrawManifest]:
+    gist = MockGistBackend()
+    repo = gist.make_repo(master_key="m" * 40)
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        github_gist_id_test=gist.gist_id,
+        master_encryption_key=SecretStr("m" * 40),
+        deterministic_seed=2026,
+        test_safe_recipient_override="preview@example.com",
+        portal_base_url="https://example.com",
+    )
+    await run_init_draw(
+        excel_path=_write_team_excel(tmp_path / "team.xlsx"),
+        output_dir=tmp_path / "invites",
+        settings=settings,
+        draft_only=True,
+        pbkdf2_iterations=1_000,
+        repository=repo,
+    )
+    manifest = await repo.fetch_manifest()
+    assert manifest is not None
+    await repo.record_dispatch_status("p_001", dispatched=True, updated_at_iso="now")
+    await repo.record_dispatch_status("p_002", dispatched=False, updated_at_iso="now")
+    return settings, repo, manifest
+
+
+async def test_initial_dispatch_cli_drafts_for_everyone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, manifest = await _dispatch_draw(tmp_path)
+    settings.outlook_mode = OutlookMode.SEND
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "build_manifest_repository", lambda config: repo)
+    outlook = AsyncMock(return_value=0)
+    monkeypatch.setattr(cli, "dispatch_messages_via_outlook", outlook)
+    target = tmp_path / "requests"
+    arguments = ["send-dispatch-request", "--output-dir", str(target)]
+    assert await asyncio.to_thread(cli.main, arguments) == 0
+    outlook.assert_not_awaited()
+    files = list(target.glob("*_dispatch_request.eml"))
+    assert len(files) == len(manifest.entries)
+    for entry in manifest.entries:
+        path = next(path for path in files if entry.giver_id in path.name)
+        html = _extract_html_body(path.read_bytes())
+        assert entry.giver_name in html
+        assert "Have you dispatched your gift?" in html
+        assert "Reminder" not in html
+        assert "Your Private PIN" not in html
+        assert "Open Secret Santa Portal" in html
+    assert await asyncio.to_thread(cli.main, [*arguments, "--outlook-drafts"]) == 0
+    outlook.assert_awaited_once()
+    assert outlook.await_args is not None
+    assert outlook.await_args.kwargs["mode"] == OutlookMode.DRAFTS
+
+
+async def test_dispatch_reminders_only_include_no_and_unanswered(tmp_path: Path) -> None:
+    settings, repo, manifest = await _dispatch_draw(tmp_path)
+    result = await run_send_dispatch_reminders(
+        output_dir=tmp_path / "dispatch",
+        settings=settings,
+        draft_only=True,
+        invites_dir=tmp_path / "invites",
+        repository=repo,
+    )
+    assert result.drafted_count == 3
+    assert result.skipped_dispatched_count == 1
+    files = sorted((tmp_path / "dispatch").glob("*.eml"))
+    assert len(files) == 3
+    assert not any("p_001" in path.name for path in files)
+    assert any("p_002" in path.name for path in files)
+    assert all("Gift Dispatch Reminder" in _extract_html_body(path.read_bytes()) for path in files)
+    for path in files:
+        message = BytesParser(policy=policy.default).parsebytes(path.read_bytes())
+        assert message["To"] == settings.test_safe_recipient_override
+        plain_part = message.get_body(preferencelist=("plain",))
+        assert plain_part is not None
+        text = str(plain_part.get_content())
+        html = _extract_html_body(path.read_bytes())
+        assert "Your Private PIN" not in html + text
+        assert "TEST ENVIRONMENT" in html
+        for body in (html, text):
+            assert "Open Secret Santa Portal" in body
+            assert "7 days" in body
+            assert settings.dispatch_date_label in body
+        links = [
+            word
+            for word in text.split()
+            if word.startswith(settings.portal_base_url) and "#" in word
+        ]
+        assert len(links) == 2
+        for link, answer, label in zip(
+            links, (DispatchAnswer.YES, DispatchAnswer.NO), ("Dispatched!", "Not Yet"), strict=True
+        ):
+            assert f'href="{link}"' in html
+            assert label in text
+            assert label in html
+            claim = verify_dispatch_email_token(
+                urlsplit(link).fragment, settings=settings, draw_id=manifest.draw_id
+            )
+            assert claim is not None
+            assert claim.answer == answer
+            assert f"_{claim.giver_id}_" in path.name
 
 
 def test_invite_email_theme_content_and_xss_autoescaping() -> None:
@@ -579,13 +691,14 @@ async def test_cli_send_dispatch_reminders_skips_yes_and_reminds_no_or_unanswere
     assert "as soon as possible" in html_p002
     assert "19th Dec" in html_p002
 
-    # XSS check on build_dispatch_reminder_email
-    xss_msg = build_dispatch_reminder_email(
-        giver_name="johndoe <img src=x onerror=alert(1)>",
-        giver_email="johndoe@example.com",
-        pin="AbCd1234",
-        has_revealed=True,
-        dispatched=False,
+    active = await web_repo.fetch_manifest()
+    assert active is not None
+    xss_msg = prepare_dispatch_email(
+        entry=active.entries[0].model_copy(
+            update={"giver_name": "johndoe <img src=x onerror=alert(1)>"}
+        ),
+        draw_id=active.draw_id,
+        initial=False,
         settings=settings,
     )
     xss_html = _extract_html_body(xss_msg.as_bytes())

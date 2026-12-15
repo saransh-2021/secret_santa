@@ -2,21 +2,32 @@
 
 from __future__ import annotations
 
+import zipfile
+from email import policy
+from email.parser import BytesParser
+from http import HTTPStatus
+from io import BytesIO
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
+import openpyxl
 import pyotp
+import pytest
 from pydantic import SecretStr
 
 from app.constants import (
     ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
     ADMIN_SESSION_COOKIE_NAME,
     ADMIN_SESSION_MAX_AGE_SECONDS,
+    ROUTE_DISPATCH_EMAIL,
     AppEnv,
+    EmailCampaignKind,
 )
 from app.main import create_app
 from app.models.domain import ParticipantInput
 from app.repositories.gist_store import GitHubGistRepository
+from app.routes.templating import format_activity_utc
 from app.security.mfa import AdminAuthenticator, AdminSessionManager
 from app.services.excel_io import read_unrevealed_excel
 from app.services.matcher import DrawGenerationBundle, generate_verified_draw
@@ -78,6 +89,99 @@ async def _build_admin_env(
     repo = sim.make_repo(master_key="m" * 48)
     await repo.initialize_manifest(bundle.manifest)
     return settings, repo, bundle
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2026-12-15T14:12:57.300658+00:00", "Tue, 15 Dec, 2026 at 14:12"),
+        ("2026-12-15T19:42:57.987654+05:30", "Tue, 15 Dec, 2026 at 14:12"),
+        ("2026-12-15T14:12:57Z", "Tue, 15 Dec, 2026 at 14:12"),
+        ("2026-12-15T14:12:57", "2026-12-15T14:12:57"),
+        ("invalid timestamp", "invalid timestamp"),
+        (None, "—"),
+    ],
+)
+def test_format_activity_utc(value: str | None, expected: str) -> None:
+    assert format_activity_utc(value) == expected
+
+
+@pytest.mark.parametrize("from_email", [False, True])
+async def test_dispatch_dashboard_and_undispatched_export(tmp_path: Path, from_email: bool) -> None:
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    await repo.record_reveal("p_001", "2026-12-15T14:12:57.300658+00:00")
+    authenticator = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        repository=repo,
+        admin_authenticator=authenticator,
+        pbkdf2_iterations=1_000,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        if from_email:
+            client.cookies.set(
+                ADMIN_SESSION_COOKIE_NAME, authenticator.sessions.create_session_token()
+            )
+            actions = await client.get(f"{TEST_SECRET_PATH}/actions")
+            assert 'value="dispatch_request"' in actions.text
+            archive = await client.post(
+                f"{TEST_SECRET_PATH}/email-action",
+                data={"email_kind": EmailCampaignKind.DISPATCH_REQUEST, "delivery_mode": "zip"},
+            )
+            assert archive.status_code == HTTPStatus.OK
+            client.cookies.clear()
+            with zipfile.ZipFile(BytesIO(archive.content)) as files:
+                drafts = {name: files.read(name) for name in files.namelist()}
+            assert len(drafts) == len(bundle.manifest.entries)
+        for giver_id, dispatched in (("p_001", True), ("p_002", False)):
+            if not from_email:
+                await repo.record_dispatch_status(
+                    giver_id,
+                    dispatched=dispatched,
+                    updated_at_iso="now",
+                )
+                continue
+            draft = next(payload for name, payload in drafts.items() if giver_id in name)
+            message = BytesParser(policy=policy.default).parsebytes(draft)
+            body = message.get_body(preferencelist=("plain",))
+            assert body is not None
+            label = "Dispatched!: " if dispatched else "Not Yet: "
+            lines = str(body.get_content()).splitlines()
+            link = urlsplit(
+                next(line.removeprefix(label) for line in lines if line.startswith(label))
+            )
+            assert link.path == ROUTE_DISPATCH_EMAIL
+            assert not link.query
+            assert (await client.get(link.path)).status_code == HTTPStatus.OK
+            data = {"dispatch_token": link.fragment}
+            assert (await client.post(link.path, data=data)).status_code == HTTPStatus.OK
+            response = await client.post(link.path, data={**data, "confirm": "1"})
+            assert response.status_code == HTTPStatus.OK
+            assert "Thank you" in response.text
+        export_url = f"{TEST_SECRET_PATH}/download-undispatched.xlsx"
+        assert (await client.get(export_url)).status_code == 401
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, authenticator.sessions.create_session_token())
+        dashboard = await client.get(TEST_SECRET_PATH)
+        assert dashboard.status_code == 200
+        assert "Dispatched (Yes)" in dashboard.text
+        assert "Not Dispatched" in dashboard.text
+        assert "UNANSWERED" in dashboard.text
+        assert "Tue, 15 Dec, 2026 at 14:12" in dashboard.text
+        assert "Tue, 15 Dec, 2026 at 14:12:57" not in dashboard.text
+        assert "2026-12-15T14:12:57.300658+00:00" not in dashboard.text
+        response = await client.get(export_url)
+        assert response.status_code == 200
+        workbook = openpyxl.load_workbook(BytesIO(response.content), read_only=True)
+        try:
+            worksheet = workbook.active
+            assert worksheet is not None
+            rows = list(worksheet.values)
+        finally:
+            workbook.close()
+        assert [row[0] for row in rows[1:]] == ["p_002", "p_003"]
+        assert [row[4] for row in rows[1:]] == ["NO", "UNANSWERED"]
 
 
 async def test_stealth_admin_returns_404_on_all_unconfigured_paths(tmp_path: Path) -> None:

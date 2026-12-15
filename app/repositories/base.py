@@ -285,6 +285,7 @@ class BaseManifestRepository(abc.ABC):
         *,
         dispatched: bool,
         updated_at_iso: str,
+        email_draw_id: str | None = None,
     ) -> EncryptedEntry:
         """Record participant gift dispatch answer in memory (<1 ms) and mark dirty for sync."""
         async with self._lock:
@@ -299,7 +300,10 @@ class BaseManifestRepository(abc.ABC):
                 giver_id,
                 dispatched=dispatched,
                 updated_at_iso=updated_at_iso,
+                email_draw_id=email_draw_id,
             )
+            if updated is self._cached_manifest:
+                return matched_entry
             validate_update_preserves_immutability(self._cached_manifest, updated)
             self._cached_manifest = updated
             self._dirty = True

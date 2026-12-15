@@ -48,7 +48,8 @@
           <select id="email_kind" name="email_kind">
             <option value="invites">1. Initial Invite PIN Emails (All {{ total_count }} Participants)</option>
             <option value="reminders">2. Individualistic Reminders ({{ pending_count }} Pending Unwrap Only)</option>
-            <option value="dispatch_reminders">3. Urgent Gift Dispatch Reminders ({{ not_dispatched_count }} Not Dispatched Yet)</option>
+            <option value="dispatch_request">3a. Gift Dispatch Check-in (Everyone)</option>
+            <option value="dispatch_reminders">3b. Urgent Gift Dispatch Reminders ({{ not_dispatched_count }} Not Dispatched Yet)</option>
             <option value="unrevealed_fallback">4. Direct Reveal Fallback ({{ pending_count }} Pending Unwrap Only)</option>
           </select>
 

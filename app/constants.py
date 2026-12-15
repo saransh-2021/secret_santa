@@ -20,6 +20,13 @@ class ParticipantStatus(StrEnum):
     FALLBACK_SENT = "FALLBACK_SENT"
 
 
+class DispatchCampaign(StrEnum):
+    """Organizer commands for initial requests and pending-only follow-ups."""
+
+    REQUEST = "send-dispatch-request"
+    REMINDERS = "send-dispatch-reminders"
+
+
 class OutlookMode(StrEnum):
     """Desktop Outlook COM automation mode for the local organizer CLI."""
 
@@ -41,6 +48,7 @@ class EmailCampaignKind(StrEnum):
 
     INVITES = "invites"
     REMINDERS = "reminders"
+    DISPATCH_REQUEST = "dispatch_request"
     DISPATCH_REMINDERS = "dispatch_reminders"
     UNREVEALED_FALLBACK = "unrevealed_fallback"
 
@@ -177,6 +185,8 @@ BRAND_CRIMSON_DARK = "#7c1419"
 BRAND_CREAM = "#faf3e3"
 BRAND_FOREST = "#185c37"
 BRAND_GOLD = "#c89b3c"
+DISPATCH_YES_BACKGROUND = "#e2efe7"
+DISPATCH_NO_BACKGROUND = "#f5e6e8"
 
 # Cryptographic parameters (PBKDF2-HMAC-SHA256 + AES-256-GCM)
 BASE62_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -265,6 +275,7 @@ ROUTE_INDEX = "/"
 ROUTE_REGISTER = "/register"
 ROUTE_REVEAL = "/reveal"
 ROUTE_DISPATCH_STATUS = "/dispatch-status"
+ROUTE_DISPATCH_EMAIL = "/dispatch-confirm"
 ROUTE_HEALTH = "/health"
 ROUTE_PING = "/ping"
 PING_RESPONSE_TEXT = "pong"
@@ -292,7 +303,8 @@ FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
         "/login",
         "/logout",
         "/reveal",
-        "/dispatch-status",
+        ROUTE_DISPATCH_STATUS,
+        ROUTE_DISPATCH_EMAIL,
         "/health",
         "/ping",
         "/docs",
@@ -309,6 +321,8 @@ ADMIN_CLAIM_PREFIX = "admin"
 DISPATCH_SIGNER_SALT = "secret-santa-dispatch-signer-v1"
 DISPATCH_CLAIM_MAX_AGE_SECONDS = 3600
 DISPATCH_CLAIM_PREFIX = "dispatch"
+DISPATCH_EMAIL_SIGNER_SALT = "secret-santa-dispatch-email-v1"
+DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 SESSION_NONCE_BYTES = 16
 
 TOTP_VALID_WINDOW = 1

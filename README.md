@@ -478,7 +478,8 @@ Because free cloud hosts block outbound SMTP ports, the project includes [google
 | `POST` | `<ADMIN_SECRET_PATH>/init-draw` | Accepts uploaded `.xlsx` or `.csv` file, runs Hamiltonian matcher + ZK self-test, and saves encrypted manifest |
 | `POST` | `<ADMIN_SECRET_PATH>/init-draw-from-registrations` | Closes registration and generates a verified single-loop draw from the encrypted `/register` roster |
 | `GET` | `<ADMIN_SECRET_PATH>/download-registrations.xlsx` | Exports all collected `/register` signups as a formula-safe `.xlsx` workbook |
-| `POST` | `<ADMIN_SECRET_PATH>/email-action` | Builds `invites`, `reminders`, `dispatch_reminders`, or `unrevealed_fallback` emails and dispatches via Google Apps Script or returns `.zip` |
+| `POST` | `<ADMIN_SECRET_PATH>/email-action` | Builds `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, or `unrevealed_fallback` emails and dispatches via Google Apps Script or returns `.zip` |
+| `GET`, `POST` | `/dispatch-confirm` | Preview a signed email choice. Only explicit confirmation updates the active draw. |
 | `POST` | `<ADMIN_SECRET_PATH>/reset-status` | Resets `FALLBACK_SENT` or individual participant status back to `PENDING` (`reveal_count = 0`) |
 | `GET` | `<ADMIN_SECRET_PATH>/pairings` | Renders the interactive Reveal Day click-to-reveal pairings board (requires `REVEAL_DAY_PAIRINGS_ENABLED=true`) |
 | `GET` | `<ADMIN_SECRET_PATH>/download-unrevealed.xlsx` | Exports formula-safe `.xlsx` of currently `PENDING` participants |

@@ -14,6 +14,7 @@ from app.constants import (
     DEFAULT_ADMIN_SECRET_PATH,
     DEFAULT_BUDGET_LABEL,
     DEFAULT_DISPATCH_DATE,
+    DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS,
     DEFAULT_EVENT_TITLE,
     DEFAULT_MONGODB_DATABASE,
     DEFAULT_PORTAL_BASE_URL,
@@ -85,6 +86,9 @@ class AppSettings(BaseSettings):
     event_title: str = Field(default=DEFAULT_EVENT_TITLE)
     budget_label: str = Field(default=DEFAULT_BUDGET_LABEL)
     dispatch_date_label: str = Field(default=DEFAULT_DISPATCH_DATE)
+    dispatch_email_max_age_seconds: int = Field(
+        default=DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS, gt=0
+    )
     reveal_date_label: str = Field(default=DEFAULT_REVEAL_DATE)
     portal_base_url: str = Field(default=DEFAULT_PORTAL_BASE_URL)
     app_url: str = Field(default="")

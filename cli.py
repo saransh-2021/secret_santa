@@ -12,7 +12,13 @@ from pathlib import Path
 
 import pyotp
 
-from app.constants import PBKDF2_ITERATIONS, TOTP_ISSUER_NAME, EmailCampaignKind, OutlookMode
+from app.constants import (
+    PBKDF2_ITERATIONS,
+    TOTP_ISSUER_NAME,
+    DispatchCampaign,
+    EmailCampaignKind,
+    OutlookMode,
+)
 from app.repositories.base import BaseManifestRepository
 from app.repositories.factory import build_manifest_repository
 from app.services.campaigns import (
@@ -296,6 +302,7 @@ async def run_send_dispatch_reminders(
     *,
     output_dir: Path,
     settings: AppSettings,
+    campaign: DispatchCampaign = DispatchCampaign.REMINDERS,
     invites_dir: Path | None = Path("drafts/invites"),
     arrival_date_label: str | None = None,
     outlook_mode: OutlookMode | None = None,
@@ -304,7 +311,8 @@ async def run_send_dispatch_reminders(
     outlook_app_factory: OutlookAppFactory | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> SendDispatchRemindersResult:
-    """Draft/send urgent gift-dispatch reminders to participants who have not dispatched yet."""
+    """Draft initial dispatch requests or follow-ups without accessing PINs."""
+    initial = campaign == DispatchCampaign.REQUEST
     async with _managed_repository(settings, repository) as repo:
         manifest = await repo.fetch_manifest()
         if manifest is None:
@@ -314,12 +322,15 @@ async def run_send_dispatch_reminders(
     active_settings = apply_arrival_date_override(settings, arrival_date_label)
     batch = await build_campaign_batch(
         manifest=manifest,
-        kind=EmailCampaignKind.DISPATCH_REMINDERS,
+        kind=EmailCampaignKind.DISPATCH_REQUEST
+        if initial
+        else EmailCampaignKind.DISPATCH_REMINDERS,
         settings=active_settings,
-        invites_dir=invites_dir,
         pbkdf2_iterations=pbkdf2_iterations,
     )
-    effective_outlook = _resolve_outlook_mode(outlook_mode, active_settings, draft_only=draft_only)
+    effective_outlook = _resolve_outlook_mode(
+        outlook_mode, active_settings, draft_only=draft_only or (initial and outlook_mode is None)
+    )
     drafted_count, outlook_count = await _deliver_cli_batch(
         batch,
         output_dir=output_dir,
@@ -328,7 +339,7 @@ async def run_send_dispatch_reminders(
     )
 
     print(
-        f"Processed urgent dispatch reminders for draw '{manifest.draw_id}': "
+        f"Processed {campaign.value} for draw '{manifest.draw_id}': "
         f"drafted={drafted_count}, outlook_{effective_outlook.value}={outlook_count}, "
         f"skipped_already_dispatched={batch.skipped_count}."
     )
@@ -427,44 +438,19 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Write .eml files only without invoking Desktop Outlook",
     )
 
-    disp_rem_cmd = sub.add_parser(
-        "send-dispatch-reminders",
-        help="Draft/send urgent reminders ONLY to participants who have not dispatched their gift",
-    )
-    disp_rem_cmd.add_argument(
-        "--invites-dir",
-        type=Path,
-        default=Path("drafts/invites"),
-        help="Optional local invite .eml directory (falls back to encrypted PIN vault)",
-    )
-    disp_rem_cmd.add_argument(
-        "--output-dir",
-        type=Path,
-        default=Path("drafts/dispatch_reminders"),
-        help="Directory for generated dispatch reminder .eml drafts",
-    )
-    disp_rem_cmd.add_argument(
-        "--arrival-date",
-        type=str,
-        default=None,
-        help="Optional arrival deadline label override (e.g. '20th Dec')",
-    )
-    disp_rem_outlook = disp_rem_cmd.add_mutually_exclusive_group()
-    disp_rem_outlook.add_argument(
-        "--outlook-drafts",
-        action="store_true",
-        help="Also populate dispatch reminder items inside Desktop Outlook Drafts folder",
-    )
-    disp_rem_outlook.add_argument(
-        "--outlook-send",
-        action="store_true",
-        help="Automatically send dispatch reminder emails via signed-in Desktop Outlook",
-    )
-    disp_rem_cmd.add_argument(
-        "--draft-only",
-        action="store_true",
-        help="Write .eml files only without invoking Desktop Outlook",
-    )
+    for campaign in DispatchCampaign:
+        initial = campaign == DispatchCampaign.REQUEST
+        audience = "everyone" if initial else "participants without a confirmed dispatch"
+        folder = "dispatch_requests" if initial else "dispatch_reminders"
+        dispatch = sub.add_parser(campaign.value, help=f"Prepare dispatch emails for {audience}")
+        if not initial:
+            dispatch.add_argument("--invites-dir", type=Path, help=argparse.SUPPRESS)
+        dispatch.add_argument("--output-dir", type=Path, default=Path("drafts") / folder)
+        dispatch.add_argument("--arrival-date")
+        delivery = dispatch.add_mutually_exclusive_group()
+        delivery.add_argument("--outlook-drafts", action="store_true")
+        delivery.add_argument("--outlook-send", action="store_true")
+        delivery.add_argument("--draft-only", action="store_true")
 
     fallback_cmd = sub.add_parser(
         "send-unrevealed",
@@ -571,12 +557,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    if args.command == "send-dispatch-reminders":
+    if args.command in DispatchCampaign:
         asyncio.run(
             run_send_dispatch_reminders(
                 output_dir=args.output_dir,
                 settings=settings,
-                invites_dir=args.invites_dir,
+                campaign=DispatchCampaign(args.command),
                 arrival_date_label=args.arrival_date,
                 outlook_mode=cli_outlook_mode,
                 draft_only=bool(args.draft_only),

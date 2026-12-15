@@ -24,6 +24,8 @@ from app.constants import (
     BRAND_CREAM,
     BRAND_CRIMSON,
     BRAND_FOREST,
+    DISPATCH_NO_BACKGROUND,
+    DISPATCH_YES_BACKGROUND,
     HTTP_CONNECT_TIMEOUT,
     HTTP_POOL_TIMEOUT,
     HTTP_READ_TIMEOUT,
@@ -32,10 +34,12 @@ from app.constants import (
     OUTLOOK_OL_MAIL_ITEM,
     RENDER_PLATFORM_ENV,
     TRUTHY_ENV_VALUES,
+    DispatchAnswer,
     OutlookMode,
     ParticipantStatus,
 )
 from app.models.domain import EncryptedEntry, RecipientPayload
+from app.security.dispatch_email import create_dispatch_email_link
 from app.security.sanitize import validate_https_webhook_url
 from app.settings import AppSettings
 
@@ -301,81 +305,74 @@ def build_reminder_email(
     ).to_email_message()
 
 
-def prepare_dispatch_reminder_email(
+def prepare_dispatch_email(
     *,
-    giver_name: str,
-    giver_email: str,
-    pin: str | None,
-    has_revealed: bool,
-    dispatched: bool | None,
+    entry: EncryptedEntry,
+    draw_id: str,
     settings: AppSettings,
+    initial: bool,
 ) -> PreparedEmail:
-    """Prepare an urgent gift-dispatch reminder email for undispatched participants."""
-    portal_url = settings.portal_base_url.rstrip("/") + "/"
-    lines = [f"Hi {giver_name},", ""]
-    if dispatched is False:
-        lines.append(
-            "You marked your Secret Santa gift status as 'No, Not Dispatched Yet'. "
-            "Please send your gift as soon as possible!"
-        )
-    elif has_revealed:
-        lines.append(
-            "We haven't received your gift dispatch confirmation yet! "
-            "Please send your Secret Santa gift as soon as possible."
-        )
+    """Build a dispatch request or reminder without exposing the recipient's details."""
+    title = "Gift Dispatch Check-in" if initial else "Urgent Gift Dispatch Reminder"
+    if initial:
+        reminder = "Please let us know how your Secret Santa gift is coming along."
+    elif entry.dispatched is False:
+        reminder = "You chose Not Dispatched Yet (No). Please send your gift as soon as possible."
+    elif entry.status == ParticipantStatus.REVEALED:
+        reminder = "We have not received your gift dispatch confirmation yet."
     else:
-        lines.append(
-            "You haven't unwrapped your Secret Santa match or confirmed dispatch yet! "
-            "Please open your match right away and send your gift as soon as possible."
+        reminder = "You have not unwrapped your match or confirmed dispatch yet."
+    actions = [
+        (
+            label,
+            create_dispatch_email_link(
+                settings=settings, draw_id=draw_id, giver_id=entry.giver_id, answer=answer
+            ),
+            background,
+            border,
         )
-
-    if pin:
-        lines.append(f"Your Private PIN: {pin}")
+        for answer, label, background, border in (
+            (DispatchAnswer.YES, "Dispatched!", DISPATCH_YES_BACKGROUND, BRAND_FOREST),
+            (DispatchAnswer.NO, "Not Yet", DISPATCH_NO_BACKGROUND, BRAND_CRIMSON),
+        )
+    ]
+    question = "Have you dispatched your gift?"
+    portal = settings.portal_base_url.rstrip("/") + "/"
+    seconds = settings.dispatch_email_max_age_seconds
+    days, remainder = divmod(seconds, 86400)
+    lifetime = f"{seconds} seconds" if remainder else f"{days} day{'s' if days != 1 else ''}"
+    notice = f"Links expire after {lifetime}. Please do not forward this email."
+    fallback = "For corrections or expired links, use your original invitation PIN in the portal."
+    lines = [f"Hi {entry.giver_name},", "", reminder, "", question, ""]
+    lines.extend(f"{label}: {link}" for label, link, _, _ in actions)
     lines.extend(
         [
-            f"Portal Link: {portal_url}",
             "",
-            f"Target arrival deadline: {settings.dispatch_date_label} — please ship ASAP!",
-            "Once sent, open the portal and click 'Yes, I've Dispatched It!' to confirm.",
+            f"Target arrival: {settings.dispatch_date_label}.",
+            notice,
             "",
-            "Happy gifting!",
+            fallback,
+            f"Open Secret Santa Portal: {portal}",
         ]
     )
     return _render_prepared_email(
-        giver_email=giver_email,
-        subject_suffix="Urgent: Please Dispatch Your Gift ASAP",
+        giver_email=entry.giver_email,
+        subject_suffix=question if initial else title,
         plain_body="\n".join(lines),
         template_name="emails/dispatch_reminder.html",
         context={
-            "giver_name": giver_name,
-            "pin": pin,
-            "has_revealed": has_revealed,
-            "dispatched": dispatched,
-            "portal_url": portal_url,
+            "title": title,
+            "giver_name": entry.giver_name,
+            "reminder": reminder,
+            "actions": actions,
+            "question": question,
+            "notice": notice,
+            "fallback": fallback,
+            "portal_url": portal,
             "dispatch_date_label": settings.dispatch_date_label,
         },
         settings=settings,
     )
-
-
-def build_dispatch_reminder_email(
-    *,
-    giver_name: str,
-    giver_email: str,
-    pin: str | None,
-    has_revealed: bool,
-    dispatched: bool | None,
-    settings: AppSettings,
-) -> EmailMessage:
-    """Build an urgent gift-dispatch reminder EmailMessage for undispatched participants."""
-    return prepare_dispatch_reminder_email(
-        giver_name=giver_name,
-        giver_email=giver_email,
-        pin=pin,
-        has_revealed=has_revealed,
-        dispatched=dispatched,
-        settings=settings,
-    ).to_email_message()
 
 
 def load_pins_from_invite_dir(invites_dir: Path | None) -> dict[str, str]:
@@ -485,31 +482,6 @@ async def draft_reminder_eml_files(
                 giver_email=entry.giver_email,
                 pin=pins_by_giver_id.get(entry.giver_id),
                 has_revealed=entry.status == ParticipantStatus.REVEALED,
-                settings=settings,
-            ),
-        )
-        for idx, entry in enumerate(entries, start=1)
-    ]
-    return await write_prepared_eml_files(named, output_dir)
-
-
-async def draft_dispatch_reminder_eml_files(
-    *,
-    entries: Sequence[EncryptedEntry],
-    pins_by_giver_id: Mapping[str, str],
-    output_dir: Path,
-    settings: AppSettings,
-) -> list[tuple[Path, EmailMessage]]:
-    """Write urgent gift-dispatch reminder .eml draft files for undispatched participants."""
-    named = [
-        (
-            f"{idx:03d}_{safe_filename_slug(entry.giver_id)}_dispatch_reminder.eml",
-            prepare_dispatch_reminder_email(
-                giver_name=entry.giver_name,
-                giver_email=entry.giver_email,
-                pin=pins_by_giver_id.get(entry.giver_id),
-                has_revealed=entry.status == ParticipantStatus.REVEALED,
-                dispatched=entry.dispatched,
                 settings=settings,
             ),
         )

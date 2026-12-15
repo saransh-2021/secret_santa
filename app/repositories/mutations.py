@@ -7,7 +7,7 @@ from collections.abc import Sequence
 
 from app.constants import ParticipantStatus
 from app.models.domain import DrawManifest, EncryptedEntry
-from app.repositories.exceptions import ManifestImmutabilityError
+from app.repositories.exceptions import ManifestImmutabilityError, ManifestStorageError
 
 
 def validate_update_preserves_immutability(
@@ -83,12 +83,17 @@ def apply_dispatch_status_mutation(
     *,
     dispatched: bool,
     updated_at_iso: str,
+    email_draw_id: str | None = None,
 ) -> tuple[DrawManifest, EncryptedEntry]:
-    """Produce a copy of manifest with updated gift dispatch confirmation for giver_id."""
+    """Return the original manifest for duplicate or backward email confirmations."""
+    if email_draw_id is not None and email_draw_id != manifest.draw_id:
+        raise ManifestStorageError("The active draw has changed.", retryable=False)
     updated_manifest = manifest.model_copy(deep=True)
     matched_entry: EncryptedEntry | None = None
     for entry in updated_manifest.entries:
         if entry.giver_id == giver_id:
+            if email_draw_id is not None and (entry.dispatched or entry.dispatched is dispatched):
+                return manifest, entry
             entry.dispatched = dispatched
             entry.dispatched_at = updated_at_iso
             matched_entry = entry.model_copy(deep=True)

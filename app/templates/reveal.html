@@ -177,28 +177,7 @@
     gap: 10px;
     margin-top: 12px;
   }
-  .btn-dispatch-yes {
-    background: var(--forest);
-    color: #ffffff;
-    border: 2px solid var(--forest);
-    border-radius: 10px;
-    padding: 11px 16px;
-    font-size: 14px;
-    font-weight: 700;
-    cursor: pointer;
-    font-family: inherit;
-  }
-  .btn-dispatch-no {
-    background: #ffffff;
-    color: #7c1419;
-    border: 2px solid #e2b8ba;
-    border-radius: 10px;
-    padding: 11px 16px;
-    font-size: 14px;
-    font-weight: 700;
-    cursor: pointer;
-    font-family: inherit;
-  }
+  {% include "dispatch_buttons.css" %}
   .btn-dispatch-active {
     box-shadow: 0 0 0 3px rgba(200, 155, 60, 0.45);
   }
@@ -294,19 +273,13 @@
             name="dispatched"
             value="yes"
             id="dispatchYesBtn"
-            class="btn-dispatch-yes {% if dispatched is sameas true %}btn-dispatch-active{% endif %}"
-          >
-            &#9989; Yes, I've Dispatched It!
-          </button>
+            class="dispatch-action dispatch-yes{% if dispatched is sameas true %} btn-dispatch-active{% endif %}">Dispatched!</button>
           <button
             type="submit"
             name="dispatched"
             value="no"
             id="dispatchNoBtn"
-            class="btn-dispatch-no {% if dispatched is sameas false %}btn-dispatch-active{% endif %}"
-          >
-            &#9203; No, Not Yet
-          </button>
+            class="dispatch-action dispatch-no{% if dispatched is sameas false %} btn-dispatch-active{% endif %}">Not Yet</button>
         </div>
       </form>
       <div id="dispatchFeedbackMsg" role="status" style="display:none;margin-top:10px;font-size:13px;font-weight:700;"></div>
