@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
+from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
 import openpyxl
 import pytest
 from pydantic import SecretStr
 
+import cli
 from app.constants import (
     BRAND_CREAM,
     BRAND_CRIMSON,
@@ -23,7 +26,8 @@ from app.constants import (
     OutlookMode,
     ParticipantStatus,
 )
-from app.models.domain import RecipientPayload
+from app.models.domain import DrawManifest, RecipientPayload
+from app.repositories.gist_store import GitHubGistRepository
 from app.security.dispatch_email import verify_dispatch_email_token
 from app.services.excel_io import export_unrevealed_excel_bytes
 from app.services.mailer import (
@@ -70,7 +74,9 @@ def _write_team_excel(path: Path) -> Path:
     return path
 
 
-async def test_dispatch_reminders_only_include_no_and_unanswered(tmp_path: Path) -> None:
+async def _dispatch_draw(
+    tmp_path: Path,
+) -> tuple[AppSettings, GitHubGistRepository, DrawManifest]:
     gist = MockGistBackend()
     repo = gist.make_repo(master_key="m" * 40)
     settings = AppSettings(
@@ -85,6 +91,7 @@ async def test_dispatch_reminders_only_include_no_and_unanswered(tmp_path: Path)
         excel_path=_write_team_excel(tmp_path / "team.xlsx"),
         output_dir=tmp_path / "invites",
         settings=settings,
+        draft_only=True,
         pbkdf2_iterations=1_000,
         repository=repo,
     )
@@ -96,9 +103,43 @@ async def test_dispatch_reminders_only_include_no_and_unanswered(tmp_path: Path)
     await repo.record_dispatch_status(
         "p_002", draw_id=manifest.draw_id, dispatched=False, updated_at_iso="now"
     )
+    return settings, repo, manifest
+
+
+async def test_initial_dispatch_cli_drafts_for_everyone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, manifest = await _dispatch_draw(tmp_path)
+    settings.outlook_mode = OutlookMode.SEND
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "build_manifest_repository", lambda config: repo)
+    outlook = AsyncMock(return_value=0)
+    monkeypatch.setattr(cli, "dispatch_messages_via_outlook", outlook)
+    target = tmp_path / "requests"
+    arguments = ["send-dispatch-request", "--output-dir", str(target)]
+    assert await asyncio.to_thread(cli.main, arguments) == 0
+    outlook.assert_not_awaited()
+    files = list(target.glob("*_dispatch_request.eml"))
+    assert len(files) == len(manifest.entries)
+    for entry in manifest.entries:
+        path = next(path for path in files if entry.giver_id in path.name)
+        html = _extract_html_body(path.read_bytes())
+        assert entry.giver_name in html
+        assert "Have you dispatched your gift?" in html
+        assert "Reminder" not in html
+        assert "PIN" not in html
+    assert await asyncio.to_thread(cli.main, [*arguments, "--outlook-drafts"]) == 0
+    outlook.assert_awaited_once()
+    assert outlook.await_args is not None
+    assert outlook.await_args.kwargs["mode"] == OutlookMode.DRAFTS
+
+
+async def test_dispatch_reminders_only_include_no_and_unanswered(tmp_path: Path) -> None:
+    settings, repo, manifest = await _dispatch_draw(tmp_path)
     result = await run_send_dispatch_reminders(
         output_dir=tmp_path / "dispatch",
         settings=settings,
+        draft_only=True,
         invites_dir=tmp_path / "invites",
         repository=repo,
     )

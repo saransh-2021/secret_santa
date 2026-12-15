@@ -27,6 +27,13 @@ class DispatchAnswer(StrEnum):
     NO = "no"
 
 
+class DispatchCampaign(StrEnum):
+    """Organizer commands for initial requests and pending-only follow-ups."""
+
+    REQUEST = "send-dispatch-request"
+    REMINDERS = "send-dispatch-reminders"
+
+
 class OutlookMode(StrEnum):
     """Desktop Outlook COM automation mode for the local organizer CLI."""
 

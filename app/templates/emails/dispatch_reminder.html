@@ -1,10 +1,10 @@
 <!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>{{ event_title }} - Gift Dispatch Reminder</title></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>{{ event_title }} - {{ title }}</title></head>
 <body style="margin:0;padding:24px;background:#2b1114;font-family:'Segoe UI',Arial,sans-serif;color:#2c1d1a;">
   {% if is_test %}<div style="max-width:620px;margin:0 auto 12px;padding:8px;background:#f59e0b;text-align:center;">TEST ENVIRONMENT - SANDBOX DRAW (NOT LIVE)</div>{% endif %}
   <div style="max-width:620px;margin:auto;background:{{ brand_cream }};">
-    <h1 style="margin:0;padding:24px;background:{{ brand_crimson }};color:#ffffff;text-align:center;">Gift Dispatch Reminder</h1>
+    <h1 style="margin:0;padding:24px;background:{{ brand_crimson }};color:#ffffff;text-align:center;font-size:24px;">{{ title }}</h1>
     <div style="padding:26px;">
       <p>Hi <strong>{{ giver_name }}</strong>,</p>
       <p>{{ reminder }}</p>

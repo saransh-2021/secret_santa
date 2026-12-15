@@ -23,6 +23,7 @@ from app.constants import (
     DISPATCH_YES_BACKGROUND,
     OUTLOOK_OL_MAIL_ITEM,
     DispatchAnswer,
+    DispatchCampaign,
     OutlookMode,
     ParticipantStatus,
 )
@@ -214,14 +215,19 @@ def build_reminder_email(
     return msg
 
 
-def build_dispatch_reminder_email(
+def build_dispatch_email(
     *,
     entry: EncryptedEntry,
     draw_id: str,
     settings: AppSettings,
+    campaign: DispatchCampaign,
 ) -> EmailMessage:
-    """Build a gift dispatch reminder without exposing the recipient's details."""
-    if entry.dispatched is False:
+    """Build a dispatch request or reminder without exposing the recipient's details."""
+    initial = campaign == DispatchCampaign.REQUEST
+    title = "Gift Dispatch Check-in" if initial else "Gift Dispatch Reminder"
+    if initial:
+        reminder = "Please let us know how your Secret Santa gift is coming along."
+    elif entry.dispatched is False:
         reminder = "You marked your gift as not dispatched yet. Please send it soon."
     elif entry.status == ParticipantStatus.REVEALED:
         reminder = "We have not received your gift dispatch confirmation yet."
@@ -244,6 +250,7 @@ def build_dispatch_reminder_email(
     question = "Have you dispatched your gift?"
     html_body = _EMAIL_JINJA_ENV.get_template("emails/dispatch_reminder.html").render(
         event_title=settings.event_title,
+        title=title,
         giver_name=entry.giver_name,
         reminder=reminder,
         actions=actions,
@@ -260,7 +267,8 @@ def build_dispatch_reminder_email(
     )
     subject_prefix = "[TEST] " if settings.is_test else ""
     message = EmailMessage()
-    message["Subject"] = f"{subject_prefix}{settings.event_title} - Urgent Gift Dispatch Reminder"
+    subject = question if initial else f"Urgent {title}"
+    message["Subject"] = f"{subject_prefix}{settings.event_title} - {subject}"
     message["To"] = _resolve_target_recipient(entry.giver_email, settings)
     message["X-Unsent"] = "1"
     message.set_content("\n".join(lines))
@@ -364,20 +372,22 @@ async def draft_reminder_eml_files(
     return written
 
 
-async def draft_dispatch_reminder_eml_files(
+async def draft_dispatch_eml_files(
     *,
     entries: Sequence[EncryptedEntry],
     draw_id: str,
+    campaign: DispatchCampaign,
     output_dir: Path,
     settings: AppSettings,
 ) -> list[tuple[Path, EmailMessage]]:
-    """Write gift dispatch reminder drafts for the supplied participants."""
+    """Write gift dispatch drafts for the supplied participants."""
+    suffix = "dispatch_request" if campaign == DispatchCampaign.REQUEST else "dispatch_reminder"
     written: list[tuple[Path, EmailMessage]] = []
     for index, entry in enumerate(entries, start=1):
-        message = build_dispatch_reminder_email(entry=entry, draw_id=draw_id, settings=settings)
-        path = (
-            output_dir / f"{index:03d}_{_safe_filename_slug(entry.giver_id)}_dispatch_reminder.eml"
+        message = build_dispatch_email(
+            entry=entry, draw_id=draw_id, settings=settings, campaign=campaign
         )
+        path = output_dir / f"{index:03d}_{_safe_filename_slug(entry.giver_id)}_{suffix}.eml"
         await asyncio.to_thread(_write_eml_sync, path, message.as_bytes())
         written.append((path, message))
     return written
