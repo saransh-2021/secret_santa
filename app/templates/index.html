@@ -13,6 +13,9 @@
     {% if error_message %}
     <div class="alert-error" role="alert">{{ error_message }}</div>
     {% endif %}
+    {% if success_message %}
+    <div class="info-pill" role="status">{{ success_message }}</div>
+    {% endif %}
 
     {% if not draw_ready %}
     <div class="info-pill">

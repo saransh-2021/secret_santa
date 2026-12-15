@@ -14,12 +14,35 @@ from itsdangerous import BadSignature, SignatureExpired, TimestampSigner
 from app.constants import (
     ADMIN_SESSION_MAX_AGE_SECONDS,
     ADMIN_SESSION_SIGNER_SALT,
+    DISPATCH_CLAIM_MAX_AGE_SECONDS,
+    DISPATCH_SIGNER_SALT,
+    MAX_DISPATCH_TOKEN_LENGTH,
     SHA256_HEX_LENGTH,
     TOTP_DIGITS,
     TOTP_INTERVAL_SECONDS,
     TOTP_VALID_WINDOW,
 )
 from app.settings import AppSettings
+
+
+def create_dispatch_token(*, secret_key: str, draw_id: str, giver_id: str) -> str:
+    """Sign a short-lived claim authorizing one participant's dispatch updates."""
+    if not secret_key:
+        raise ValueError("Dispatch token secret must not be empty.")
+    signer = TimestampSigner(secret_key, salt=DISPATCH_SIGNER_SALT)
+    return signer.sign(f"dispatch:{draw_id}:{giver_id}".encode()).decode()
+
+
+def verify_dispatch_token(token: str, *, secret_key: str, draw_id: str, giver_id: str) -> bool:
+    """Check the participant, draw, signature and age of a dispatch claim."""
+    if not token or len(token) > MAX_DISPATCH_TOKEN_LENGTH or not secret_key:
+        return False
+    signer = TimestampSigner(secret_key, salt=DISPATCH_SIGNER_SALT)
+    try:
+        claim = signer.unsign(token.encode(), max_age=DISPATCH_CLAIM_MAX_AGE_SECONDS)
+        return hmac.compare_digest(claim, f"dispatch:{draw_id}:{giver_id}".encode())
+    except (BadSignature, SignatureExpired, UnicodeDecodeError):
+        return False
 
 
 class AdminSessionManager:

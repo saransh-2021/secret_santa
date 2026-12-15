@@ -27,6 +27,7 @@ from app.services.mailer import (
     OutlookAppFactory,
     dispatch_messages_via_outlook,
     draft_direct_reveal_eml_files,
+    draft_dispatch_reminder_eml_files,
     draft_invite_eml_files,
     draft_reminder_eml_files,
     load_pins_from_invite_dir,
@@ -53,6 +54,16 @@ class SendRemindersResult:
     draw_id: str
     drafted_count: int
     skipped_revealed_count: int
+    outlook_count: int = 0
+
+
+@dataclass(frozen=True)
+class SendDispatchRemindersResult:
+    """Non-sensitive summary of a dispatch reminder run."""
+
+    draw_id: str
+    drafted_count: int
+    skipped_dispatched_count: int
     outlook_count: int = 0
 
 
@@ -308,6 +319,52 @@ async def run_send_reminders(
     )
 
 
+async def run_send_dispatch_reminders(
+    *,
+    output_dir: Path,
+    settings: AppSettings,
+    invites_dir: Path | None = Path("drafts/invites"),
+    arrival_date_label: str | None = None,
+    outlook_mode: OutlookMode | None = None,
+    draft_only: bool = False,
+    repository: BaseManifestRepository | None = None,
+    outlook_app_factory: OutlookAppFactory | None = None,
+) -> SendDispatchRemindersResult:
+    """Draft or send reminders to participants without a confirmed dispatch."""
+    repo = repository or build_manifest_repository(settings)
+    manifest = await repo.refresh_if_clean()
+    if manifest is None:
+        raise RuntimeError("No active DrawManifest found in repository.")
+    active_settings = (
+        settings.model_copy(update={"dispatch_date_label": arrival_date_label.strip()})
+        if arrival_date_label and arrival_date_label.strip()
+        else settings
+    )
+    entries = [entry for entry in manifest.entries if entry.dispatched is not True]
+    pins_by_id = await asyncio.to_thread(load_pins_from_invite_dir, invites_dir)
+    drafted = await draft_dispatch_reminder_eml_files(
+        entries=entries,
+        pins_by_giver_id=pins_by_id,
+        output_dir=output_dir,
+        settings=active_settings,
+    )
+    effective_outlook = _resolve_outlook_mode(outlook_mode, active_settings, draft_only=draft_only)
+    outlook_count = 0
+    if effective_outlook != OutlookMode.NONE and drafted:
+        outlook_count = await dispatch_messages_via_outlook(
+            [message for _, message in drafted],
+            mode=effective_outlook,
+            app_factory=outlook_app_factory,
+        )
+    skipped = len(manifest.entries) - len(entries)
+    print(
+        f"Processed dispatch reminders for draw '{manifest.draw_id}': "
+        f"drafted={len(drafted)}, outlook_{effective_outlook.value}={outlook_count}, "
+        f"skipped_already_dispatched={skipped}."
+    )
+    return SendDispatchRemindersResult(manifest.draw_id, len(drafted), skipped, outlook_count)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Zero-Knowledge Secret Santa Organizer CLI (local .eml drafting by default)."
@@ -394,6 +451,18 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Write .eml files only without invoking Desktop Outlook",
     )
+
+    dispatch_cmd = sub.add_parser(
+        "send-dispatch-reminders",
+        help="Draft/send reminders to participants without dispatch confirmation",
+    )
+    dispatch_cmd.add_argument("--invites-dir", type=Path, default=Path("drafts/invites"))
+    dispatch_cmd.add_argument("--output-dir", type=Path, default=Path("drafts/dispatch_reminders"))
+    dispatch_cmd.add_argument("--arrival-date", type=str, default=None)
+    dispatch_outlook = dispatch_cmd.add_mutually_exclusive_group()
+    dispatch_outlook.add_argument("--outlook-drafts", action="store_true")
+    dispatch_outlook.add_argument("--outlook-send", action="store_true")
+    dispatch_cmd.add_argument("--draft-only", action="store_true")
 
     fallback_cmd = sub.add_parser(
         "send-unrevealed",
@@ -493,6 +562,19 @@ def main(argv: list[str] | None = None) -> int:
                 unrevealed_excel_path=args.unrevealed_file,
                 invites_dir=args.invites_dir,
                 include_revealed=bool(args.include_revealed),
+                arrival_date_label=args.arrival_date,
+                outlook_mode=cli_outlook_mode,
+                draft_only=bool(args.draft_only),
+            )
+        )
+        return 0
+
+    if args.command == "send-dispatch-reminders":
+        asyncio.run(
+            run_send_dispatch_reminders(
+                output_dir=args.output_dir,
+                settings=settings,
+                invites_dir=args.invites_dir,
                 arrival_date_label=args.arrival_date,
                 outlook_mode=cli_outlook_mode,
                 draft_only=bool(args.draft_only),

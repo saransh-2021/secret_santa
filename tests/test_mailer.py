@@ -30,7 +30,7 @@ from app.services.mailer import (
     dispatch_messages_via_outlook,
 )
 from app.settings import AppSettings
-from cli import run_init_draw, run_send_reminders, run_send_unrevealed
+from cli import run_init_draw, run_send_dispatch_reminders, run_send_reminders, run_send_unrevealed
 from tests.conftest import MockGistBackend
 
 
@@ -65,6 +65,45 @@ def _write_team_excel(path: Path) -> Path:
     wb.save(path)
     wb.close()
     return path
+
+
+async def test_dispatch_reminders_only_include_no_and_unanswered(tmp_path: Path) -> None:
+    gist = MockGistBackend()
+    repo = gist.make_repo(master_key="m" * 40)
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        github_gist_id_test=gist.gist_id,
+        master_encryption_key=SecretStr("m" * 40),
+        deterministic_seed=2026,
+    )
+    await run_init_draw(
+        excel_path=_write_team_excel(tmp_path / "team.xlsx"),
+        output_dir=tmp_path / "invites",
+        settings=settings,
+        pbkdf2_iterations=1_000,
+        repository=repo,
+    )
+    manifest = await repo.fetch_manifest()
+    assert manifest is not None
+    await repo.record_dispatch_status(
+        "p_001", draw_id=manifest.draw_id, dispatched=True, updated_at_iso="now"
+    )
+    await repo.record_dispatch_status(
+        "p_002", draw_id=manifest.draw_id, dispatched=False, updated_at_iso="now"
+    )
+    result = await run_send_dispatch_reminders(
+        output_dir=tmp_path / "dispatch",
+        settings=settings,
+        invites_dir=tmp_path / "invites",
+        repository=repo,
+    )
+    assert result.drafted_count == 3
+    assert result.skipped_dispatched_count == 1
+    files = sorted((tmp_path / "dispatch").glob("*.eml"))
+    assert len(files) == 3
+    assert not any("p_001" in path.name for path in files)
+    assert any("p_002" in path.name for path in files)
+    assert all("Gift Dispatch Reminder" in _extract_html_body(path.read_bytes()) for path in files)
 
 
 def test_invite_email_theme_content_and_xss_autoescaping() -> None:

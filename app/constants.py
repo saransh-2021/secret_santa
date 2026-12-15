@@ -20,6 +20,13 @@ class ParticipantStatus(StrEnum):
     FALLBACK_SENT = "FALLBACK_SENT"
 
 
+class DispatchAnswer(StrEnum):
+    """Participant answers to the gift dispatch question."""
+
+    YES = "yes"
+    NO = "no"
+
+
 class OutlookMode(StrEnum):
     """Desktop Outlook COM automation mode for the local organizer CLI."""
 
@@ -63,6 +70,7 @@ EXPORT_COL_SANTA_NAME = "Secret Santa (Giver)"
 EXPORT_COL_RECIPIENT_NAME = "Gifted To (Recipient)"
 EXPORT_COL_EMAIL = COL_EMAIL
 EXPORT_COL_STATUS = "Status"
+EXPORT_COL_DISPATCH_STATUS = "Gift Dispatched"
 EXPORT_COL_DRAW_ID = "Draw ID"
 
 UNREVEALED_EXPORT_HEADERS: tuple[str, ...] = (
@@ -70,6 +78,15 @@ UNREVEALED_EXPORT_HEADERS: tuple[str, ...] = (
     EXPORT_COL_NAME,
     EXPORT_COL_EMAIL,
     EXPORT_COL_STATUS,
+    EXPORT_COL_DRAW_ID,
+)
+
+UNDISPATCHED_EXPORT_HEADERS: tuple[str, ...] = (
+    EXPORT_COL_GIVER_ID,
+    EXPORT_COL_NAME,
+    EXPORT_COL_EMAIL,
+    EXPORT_COL_STATUS,
+    EXPORT_COL_DISPATCH_STATUS,
     EXPORT_COL_DRAW_ID,
 )
 
@@ -84,6 +101,7 @@ PAIRINGS_EXPORT_HEADERS: tuple[str, ...] = (
 
 PARTICIPANTS_DEFAULT_SHEET_NAME = "Participants"
 UNREVEALED_SHEET_NAME = "Unrevealed"
+UNDISPATCHED_SHEET_NAME = "Undispatched"
 PAIRINGS_SHEET_NAME = "Pairings"
 
 # Spreadsheet formula injection dangerous leading characters
@@ -142,6 +160,7 @@ RENDER_EXTERNAL_URL_ENV = "RENDER_EXTERNAL_URL"
 # HTTP routes & admin sub-routes
 ROUTE_INDEX = "/"
 ROUTE_REVEAL = "/reveal"
+ROUTE_DISPATCH_STATUS = "/dispatch-status"
 ROUTE_HEALTH = "/health"
 ROUTE_PING = "/ping"
 PING_RESPONSE_TEXT = "pong"
@@ -149,6 +168,7 @@ DEFAULT_ADMIN_SECRET_PATH = "/reveal_yourself/admin/superuser"  # noqa: S105
 ADMIN_SUBROUTE_LOGOUT = "/logout"
 ADMIN_SUBROUTE_PAIRINGS_PAGE = "/pairings"
 ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED = "/download-unrevealed.xlsx"
+ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED = "/download-undispatched.xlsx"
 ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS = "/download-pairings.xlsx"
 
 FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
@@ -158,6 +178,7 @@ FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
         "/login",
         "/logout",
         "/reveal",
+        ROUTE_DISPATCH_STATUS,
         "/health",
         "/ping",
         "/docs",
@@ -170,6 +191,10 @@ FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
 ADMIN_SESSION_COOKIE_NAME = "ss_admin_session"
 ADMIN_SESSION_MAX_AGE_SECONDS = 3600
 ADMIN_SESSION_SIGNER_SALT = "secret-santa-admin-session-v1"
+DISPATCH_SIGNER_SALT = "secret-santa-dispatch-v1"
+DISPATCH_CLAIM_MAX_AGE_SECONDS = 3600
+MAX_DISPATCH_TOKEN_LENGTH = 256
+MAX_PARTICIPANT_INPUT_LENGTH = 32
 
 TOTP_VALID_WINDOW = 1
 TOTP_INTERVAL_SECONDS = 30

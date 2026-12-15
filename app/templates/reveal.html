@@ -208,6 +208,17 @@
         <div class="detail-value" id="recipientPhoneText">{{ recipient.phone }}</div>
       </div>
 
+      <div class="detail-section">
+        <div class="detail-label">Have you dispatched your gift?</div>
+        <p id="dispatchStatus" role="status">{% if dispatched is sameas true %}Yes, dispatched{% elif dispatched is sameas false %}No, not yet{% else %}Awaiting confirmation{% endif %}</p>
+        <form id="dispatchStatusForm" method="post" action="{{ dispatch_status_url }}">
+          <input type="hidden" name="giver_id" value="{{ giver_id }}">
+          <input type="hidden" name="dispatch_token" value="{{ dispatch_token }}">
+          <button type="submit" name="dispatched" value="yes" class="btn-secondary">Yes, dispatched</button>
+          <button type="submit" name="dispatched" value="no" class="btn-secondary">No, not yet</button>
+        </form>
+      </div>
+
       <div style="margin-top:20px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
         <a href="/" class="btn-secondary">&larr; Lock &amp; Return</a>
         <span style="font-size:12px;color:#6e5a4f;">
@@ -246,6 +257,20 @@
           copyBtn.textContent = "Copied \u2713";
           setTimeout(function () { copyBtn.textContent = "Copy Address"; }, 2000);
         });
+      });
+    }
+    var dispatchForm = document.getElementById("dispatchStatusForm");
+    var dispatchStatus = document.getElementById("dispatchStatus");
+    if (dispatchForm && dispatchStatus && window.fetch && window.FormData) {
+      dispatchForm.addEventListener("submit", function (event) {
+        if (!event.submitter) return;
+        event.preventDefault();
+        var data = new FormData(dispatchForm);
+        data.set("dispatched", event.submitter.value);
+        fetch(dispatchForm.action, {method: "POST", body: data, headers: {Accept: "application/json"}})
+          .then(function (response) { return response.json(); })
+          .then(function (result) { dispatchStatus.textContent = result.message; })
+          .catch(function () { dispatchStatus.textContent = "Unable to save. Please try again."; });
       });
     }
   })();

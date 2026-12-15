@@ -13,6 +13,7 @@ from app.constants import (
     ADMIN_SESSION_COOKIE_NAME,
     ADMIN_SESSION_MAX_AGE_SECONDS,
     ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS,
+    ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED,
     ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
     ADMIN_SUBROUTE_LOGOUT,
     ADMIN_SUBROUTE_PAIRINGS_PAGE,
@@ -32,6 +33,7 @@ from app.security.mfa import AdminAuthenticator
 from app.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
 from app.services.excel_io import (
     export_pairings_excel_bytes,
+    export_undispatched_excel_bytes,
     export_unrevealed_excel_bytes,
 )
 from app.settings import AppSettings
@@ -53,6 +55,9 @@ def build_admin_router(
     router = APIRouter(prefix=settings.admin_secret_path)
     templates = create_jinja_templates()
     download_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED}"
+    undispatched_download_url = (
+        f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED}"
+    )
     pairings_page_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_PAIRINGS_PAGE}"
     pairings_download_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS}"
     logout_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_LOGOUT}"
@@ -147,8 +152,19 @@ def build_admin_router(
                 "revealed_count": revealed_count,
                 "pending_count": pending_count,
                 "fallback_count": fallback_count,
+                "dispatched_yes_count": sum(
+                    1 for entry in manifest.entries if entry.dispatched is True
+                )
+                if manifest
+                else 0,
+                "not_dispatched_count": sum(
+                    1 for entry in manifest.entries if entry.dispatched is not True
+                )
+                if manifest
+                else 0,
                 "integrity_ok": integrity_ok,
                 "download_url": download_url,
+                "undispatched_download_url": undispatched_download_url,
                 "pairings_page_url": pairings_page_url,
                 "pairings_download_url": pairings_download_url,
                 "logout_url": logout_url,
@@ -250,6 +266,23 @@ def build_admin_router(
             media_type=_XLSX_MEDIA_TYPE,
             headers={
                 "Content-Disposition": f'attachment; filename="{filename}"',
+            },
+        )
+
+    @router.get(ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED)
+    async def download_undispatched_xlsx(request: Request) -> Response:
+        if not _is_authenticated(request):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        manifest = await _sync_and_get_live_manifest()
+        if manifest is None:
+            return JSONResponse(status_code=404, content={"detail": "No active draw manifest"})
+        xlsx_bytes = await asyncio.to_thread(export_undispatched_excel_bytes, manifest)
+        safe_draw = _SAFE_DRAW_RE.sub("_", manifest.draw_id)[:48]
+        return Response(
+            content=xlsx_bytes,
+            media_type=_XLSX_MEDIA_TYPE,
+            headers={
+                "Content-Disposition": f'attachment; filename="undispatched_{safe_draw}.xlsx"'
             },
         )
 

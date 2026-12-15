@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import httpx
 import pytest
+from itsdangerous import TimestampSigner
 from pydantic import SecretStr
 
 from app.constants import (
@@ -24,6 +26,7 @@ from app.repositories.gist_store import (
     GitHubGistRepository,
     ManifestStorageError,
 )
+from app.security.mfa import create_dispatch_token, verify_dispatch_token
 from app.services.matcher import DrawGenerationBundle, generate_verified_draw
 from app.settings import AppSettings
 from tests.conftest import MockGistBackend
@@ -80,6 +83,69 @@ async def _setup_draw(
     repo = sim.make_repo(master_key="m" * 40)
     await repo.initialize_manifest(bundle.manifest)
     return settings, repo, bundle, sim
+
+
+def test_dispatch_claim_expires_and_is_bound_to_the_draw(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: 100)
+    token = create_dispatch_token(secret_key="k" * 40, draw_id="draw-1", giver_id="p_001")
+    assert verify_dispatch_token(token, secret_key="k" * 40, draw_id="draw-1", giver_id="p_001")
+    assert not verify_dispatch_token(token, secret_key="k" * 40, draw_id="draw-2", giver_id="p_001")
+    monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: 3701)
+    assert not verify_dispatch_token(token, secret_key="k" * 40, draw_id="draw-1", giver_id="p_001")
+
+
+async def test_dispatch_confirmation_is_bound_to_the_authenticated_participant(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        reveal = await client.post(
+            "/reveal", data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]}
+        )
+        token_match = re.search(r'name="dispatch_token" value="([^"]+)"', reveal.text)
+        assert token_match is not None
+        token = token_match.group(1)
+        data = {"giver_id": "p_001", "dispatched": "yes", "dispatch_token": token}
+        headers = {"Accept": "application/json"}
+        assert (
+            await client.post("/dispatch-status", data={**data, "dispatched": "maybe"})
+        ).status_code == 400
+        assert (
+            await client.post("/dispatch-status", data={**data, "giver_id": "p_002"})
+        ).status_code == 403
+        assert (
+            await client.post("/dispatch-status", data={**data, "dispatch_token": token + "x"})
+        ).status_code == 403
+        assert (
+            await client.post("/dispatch-status", data=data, headers=headers)
+        ).status_code == 200
+        manifest = await repo.fetch_manifest()
+        assert manifest is not None
+        assert manifest.entries[0].dispatched is True
+        assert manifest.entries[1].dispatched is None
+        assert (
+            await client.post("/dispatch-status", data={**data, "dispatched": "no"})
+        ).status_code == 200
+        manifest = await repo.fetch_manifest()
+        assert manifest is not None
+        assert manifest.entries[0].dispatched is False
+
+        async def fail_dispatch_update(
+            giver_id: str, *, draw_id: str, dispatched: bool, updated_at_iso: str
+        ) -> EncryptedEntry:
+            raise ManifestStorageError("storage unavailable")
+
+        monkeypatch.setattr(repo, "record_dispatch_status", fail_dispatch_update)
+        response = await client.post("/dispatch-status", data=data, headers=headers)
+        assert response.status_code == 503
+        assert "storage unavailable" not in response.text
+        manifest = await repo.fetch_manifest()
+        assert manifest is not None
+        assert manifest.entries[0].dispatched is False
 
 
 async def test_health_and_index_security_headers_and_zero_spoilers(tmp_path: Path) -> None:

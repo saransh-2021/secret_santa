@@ -121,6 +121,14 @@
         <div class="stat-num" style="color:#1d4ed8;">{{ fallback_count }}</div>
         <div class="stat-lbl">Fallback Sent</div>
       </div>
+      <div class="stat-card">
+        <div class="stat-num" style="color:var(--forest);">{{ dispatched_yes_count }}</div>
+        <div class="stat-lbl">Dispatched (Yes)</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-num" style="color:var(--crimson);">{{ not_dispatched_count }}</div>
+        <div class="stat-lbl">Not Dispatched</div>
+      </div>
     </div>
 
     <div class="zk-card">
@@ -163,6 +171,7 @@
           &#127873; Download Pairings (.xlsx)
         </a>
         {% endif %}
+        <a href="{{ undispatched_download_url }}" class="btn-secondary">Download Undispatched List (.xlsx)</a>
         <a href="{{ download_url }}" class="btn-primary" style="width:auto;padding:11px 18px;font-size:14px;">
           &#11015; Download Unrevealed List (.xlsx)
         </a>
@@ -177,6 +186,7 @@
             <th>Participant</th>
             <th>Email-id</th>
             <th>Status</th>
+            <th>Gift Dispatched</th>
             <th>Reveals</th>
             <th>Last Activity (UTC)</th>
           </tr>
@@ -195,6 +205,11 @@
               {% else %}
               <span class="pill pill-pending">PENDING</span>
               {% endif %}
+            </td>
+            <td>
+              {% if entry.dispatched is sameas true %}<span class="pill pill-revealed">YES</span>
+              {% elif entry.dispatched is sameas false %}<span class="pill pill-pending">NO</span>
+              {% else %}<span class="pill pill-pending">UNANSWERED</span>{% endif %}
             </td>
             <td>{{ entry.reveal_count }}</td>
             <td>{{ entry.last_revealed_at or "—" }}</td>

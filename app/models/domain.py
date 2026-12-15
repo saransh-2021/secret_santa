@@ -109,6 +109,8 @@ class EncryptedEntry(BaseModel):
     first_revealed_at: str | None = Field(default=None)
     last_revealed_at: str | None = Field(default=None)
     reveal_count: int = Field(default=0, ge=0)
+    dispatched: bool | None = Field(default=None)
+    dispatched_at: str | None = Field(default=None)
 
     def immutable_fingerprint(self) -> tuple[str, str, str, EncryptedBlob, EncryptedBlob, str, str]:
         """Return tuple of all fields that must remain 100% immutable after draw creation."""

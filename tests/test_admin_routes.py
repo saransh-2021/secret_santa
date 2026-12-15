@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 
 import httpx
+import openpyxl
 import pyotp
 from pydantic import SecretStr
 
@@ -78,6 +80,43 @@ async def _build_admin_env(
     repo = sim.make_repo(master_key="m" * 48)
     await repo.initialize_manifest(bundle.manifest)
     return settings, repo, bundle
+
+
+async def test_dispatch_dashboard_and_undispatched_export(tmp_path: Path) -> None:
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    for giver_id, dispatched in (("p_001", True), ("p_002", False)):
+        await repo.record_dispatch_status(
+            giver_id, draw_id=bundle.manifest.draw_id, dispatched=dispatched, updated_at_iso="now"
+        )
+    authenticator = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        repository=repo,
+        admin_authenticator=authenticator,
+        pbkdf2_iterations=1_000,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        export_url = f"{TEST_SECRET_PATH}/download-undispatched.xlsx"
+        assert (await client.get(export_url)).status_code == 401
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, authenticator.sessions.create_session_token())
+        dashboard = await client.get(TEST_SECRET_PATH)
+        assert dashboard.status_code == 200
+        assert "Dispatched (Yes)" in dashboard.text
+        assert "Not Dispatched" in dashboard.text
+        assert "UNANSWERED" in dashboard.text
+        response = await client.get(export_url)
+        assert response.status_code == 200
+        workbook = openpyxl.load_workbook(BytesIO(response.content), read_only=True)
+        try:
+            worksheet = workbook.active
+            assert worksheet is not None
+            rows = list(worksheet.values)
+        finally:
+            workbook.close()
+        assert [row[0] for row in rows[1:]] == ["p_002", "p_003"]
+        assert [row[4] for row in rows[1:]] == ["NO", "UNANSWERED"]
 
 
 async def test_stealth_admin_returns_404_on_all_unconfigured_paths(tmp_path: Path) -> None:
