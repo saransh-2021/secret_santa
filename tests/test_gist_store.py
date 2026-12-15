@@ -24,6 +24,7 @@ from app.models.domain import (
     ProofReport,
     compute_manifest_hash,
 )
+from app.repositories.exceptions import is_retryable_http_status
 from app.repositories.gist_store import (
     GitHubGistRepository,
     ManifestImmutabilityError,
@@ -558,3 +559,74 @@ async def test_mark_fallback_sent_only_updates_pending_entries() -> None:
     assert statuses["p_003"] == ParticipantStatus.PENDING
     validate_update_preserves_immutability(manifest, updated)
     _ = AppSettings(github_gist_id_test="gist_test_1", admin_pin=SecretStr("123456"))
+
+
+async def test_non_retryable_4xx_fails_fast_while_429_retries_and_shutdown_closes() -> None:
+    """Permanent 401/403/404 errors fail on attempt 1; 429 retries; shutdown always closes."""
+    assert is_retryable_http_status(401) is False
+    assert is_retryable_http_status(403) is False
+    assert is_retryable_http_status(404) is False
+    assert is_retryable_http_status(408) is True
+    assert is_retryable_http_status(429) is True
+    assert is_retryable_http_status(503) is True
+
+    patch_calls = 0
+    mode = "401"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal patch_calls
+        if request.method == "GET":
+            return httpx.Response(200, json={"id": "gist_cls", "files": {}})
+        patch_calls += 1
+        if mode == "401":
+            return httpx.Response(401, json={"message": "Bad credentials"})
+        if mode == "429" and patch_calls == 1:
+            return httpx.Response(429, json={"message": "Rate limit"})
+        return httpx.Response(200, json={"id": "gist_cls", "files": {}})
+
+    repo = GitHubGistRepository(
+        gist_id="gist_cls",
+        github_token="ghp_bad",
+        master_encryption_key=TEST_GIST_MASTER_KEY,
+        pbkdf2_iterations=1_000,
+        transport=httpx.MockTransport(handler),
+        max_retries=3,
+        retry_base_delay=0.01,
+    )
+    manifest = _sample_manifest(count=2)
+
+    # 401 fails fast on first attempt without retrying
+    with pytest.raises(ManifestStorageError, match="HTTP 401") as exc_info:
+        await repo.initialize_manifest(manifest)
+    assert exc_info.value.retryable is False
+    assert patch_calls == 1
+
+    # 429 retries and succeeds on attempt 2
+    mode = "429"
+    patch_calls = 0
+    await repo.initialize_manifest(manifest)
+    assert patch_calls == 2
+
+    # Cancellation during final flush in stop_background_sync still invokes close() in finally
+    closed_flag = False
+
+    class ClosingTrackingRepo(GitHubGistRepository):
+        async def flush(self) -> bool:
+            raise asyncio.CancelledError
+
+        async def close(self) -> None:
+            nonlocal closed_flag
+            closed_flag = True
+
+    cancelling_repo = ClosingTrackingRepo(
+        gist_id="gist_cls",
+        github_token="ghp_ok",
+        master_encryption_key=TEST_GIST_MASTER_KEY,
+        pbkdf2_iterations=1_000,
+        transport=httpx.MockTransport(handler),
+    )
+    await cancelling_repo.initialize_manifest(manifest, force_reinitialize=True)
+    await cancelling_repo.record_reveal("p_001", "2026-12-12T10:00:00+00:00")
+    with pytest.raises(asyncio.CancelledError):
+        await cancelling_repo.stop_background_sync()
+    assert closed_flag is True

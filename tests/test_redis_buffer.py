@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from pydantic import SecretStr
+from redis.exceptions import RedisError
 
 from app.constants import AppEnv, ParticipantStatus, StorageBackend
 from app.models.domain import (
@@ -13,7 +16,7 @@ from app.models.domain import (
     ProofReport,
     compute_manifest_hash,
 )
-from app.repositories.gist_store import build_manifest_repository
+from app.repositories.gist_store import GitHubGistRepository, build_manifest_repository
 from app.repositories.redis_buffer import RedisBufferedRepository
 from app.settings import AppSettings
 from tests.conftest import MockGistBackend
@@ -235,3 +238,63 @@ async def test_build_manifest_repository_wraps_with_redis_buffer_when_configured
     )
     repo = build_manifest_repository(settings)
     assert isinstance(repo, RedisBufferedRepository)
+    await repo.close()
+
+
+async def test_redis_buffer_close_guarantees_primary_cleanup_on_error_or_cancel() -> None:
+    """Verify primary.close() runs in finally even if redis.aclose() raises or cancels."""
+    gist_sim = MockGistBackend()
+    master_key = "m" * 40
+
+    primary_closed = 0
+
+    class TrackingPrimary(GitHubGistRepository):
+        async def close(self) -> None:
+            nonlocal primary_closed
+            primary_closed += 1
+
+    class FailingCloseRedis(InMemoryAsyncRedisClient):
+        def __init__(self, *, cancel: bool = False) -> None:
+            super().__init__()
+            self._cancel = cancel
+
+        async def aclose(self) -> None:
+            if self._cancel:
+                raise asyncio.CancelledError
+            msg = "Redis socket reset during close"
+            raise RedisError(msg)
+
+    primary_1 = TrackingPrimary(
+        gist_id=gist_sim.gist_id,
+        github_token="ghp_mock",
+        master_encryption_key=master_key,
+        pbkdf2_iterations=1_000,
+    )
+    buffered_err = RedisBufferedRepository(
+        primary=primary_1,
+        redis_url="redis://localhost:6379/0",
+        environment=AppEnv.TEST,
+        master_encryption_key=master_key,
+        redis_client=FailingCloseRedis(cancel=False),
+        pbkdf2_iterations=1_000,
+    )
+    await buffered_err.close()
+    assert primary_closed == 1
+
+    primary_2 = TrackingPrimary(
+        gist_id=gist_sim.gist_id,
+        github_token="ghp_mock",
+        master_encryption_key=master_key,
+        pbkdf2_iterations=1_000,
+    )
+    buffered_cancel = RedisBufferedRepository(
+        primary=primary_2,
+        redis_url="redis://localhost:6379/0",
+        environment=AppEnv.TEST,
+        master_encryption_key=master_key,
+        redis_client=FailingCloseRedis(cancel=True),
+        pbkdf2_iterations=1_000,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await buffered_cancel.close()
+    assert primary_closed == 2

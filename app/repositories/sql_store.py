@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from sqlalchemy import Column, MetaData, String, Table, Text, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DataError, IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.constants import (
@@ -23,8 +23,8 @@ from app.constants import (
     AppEnv,
 )
 from app.models.domain import DrawManifest, ParticipantInput
-from app.repositories.gist_store import (
-    BaseManifestRepository,
+from app.repositories.base import BaseManifestRepository
+from app.repositories.exceptions import (
     ManifestImmutabilityError,
     ManifestStorageError,
 )
@@ -47,6 +47,10 @@ MANIFESTS_TABLE = Table(
     Column("encrypted_envelope", Text, nullable=False),
     Column("updated_at", String(64), nullable=False),
 )
+
+
+def _is_retryable_sql_error(exc: SQLAlchemyError) -> bool:
+    return not isinstance(exc, (DataError, IntegrityError, ProgrammingError))
 
 
 def normalize_sql_database_url(raw_url: str) -> str:
@@ -107,7 +111,7 @@ class SqlManifestRepository(BaseManifestRepository):
             self._schema_initialized = True
         except SQLAlchemyError as exc:
             msg = f"Database schema initialization failed ({type(exc).__name__})."
-            raise ManifestStorageError(msg) from exc
+            raise ManifestStorageError(msg, retryable=_is_retryable_sql_error(exc)) from exc
 
     async def _read_raw_manifest(self) -> DrawManifest | None:
         await self._ensure_schema()
@@ -120,7 +124,7 @@ class SqlManifestRepository(BaseManifestRepository):
                 row = result.first()
         except SQLAlchemyError as exc:
             msg = f"SQL read failed ({type(exc).__name__})."
-            raise ManifestStorageError(msg) from exc
+            raise ManifestStorageError(msg, retryable=_is_retryable_sql_error(exc)) from exc
 
         if row is None or not row[0]:
             return None
@@ -178,7 +182,7 @@ class SqlManifestRepository(BaseManifestRepository):
                     )
         except SQLAlchemyError as exc:
             msg = f"SQL write failed ({type(exc).__name__})."
-            raise ManifestStorageError(msg) from exc
+            raise ManifestStorageError(msg, retryable=_is_retryable_sql_error(exc)) from exc
 
     async def _read_raw_registrations(self) -> list[ParticipantInput]:
         await self._ensure_schema()
@@ -192,7 +196,7 @@ class SqlManifestRepository(BaseManifestRepository):
                 row = result.first()
         except SQLAlchemyError as exc:
             msg = f"SQL registrations read failed ({type(exc).__name__})."
-            raise ManifestStorageError(msg) from exc
+            raise ManifestStorageError(msg, retryable=_is_retryable_sql_error(exc)) from exc
 
         if row is None or not row[0]:
             return []
@@ -249,13 +253,8 @@ class SqlManifestRepository(BaseManifestRepository):
                     )
         except SQLAlchemyError as exc:
             msg = f"SQL registrations write failed ({type(exc).__name__})."
-            raise ManifestStorageError(msg) from exc
+            raise ManifestStorageError(msg, retryable=_is_retryable_sql_error(exc)) from exc
 
     async def close(self) -> None:
         """Dispose underlying SQLAlchemy async engine connection pool."""
         await self._engine.dispose()
-
-    async def stop_background_sync(self) -> None:
-        """Stop periodic flush worker, flush dirty state, and dispose SQL pool."""
-        await super().stop_background_sync()
-        await self.close()

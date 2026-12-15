@@ -40,8 +40,8 @@ from app.constants import (
     ResetScope,
 )
 from app.models.domain import DrawManifest
-from app.repositories.gist_store import (
-    BaseManifestRepository,
+from app.repositories.base import BaseManifestRepository
+from app.repositories.exceptions import (
     ManifestOverwriteError,
     ManifestStorageError,
 )

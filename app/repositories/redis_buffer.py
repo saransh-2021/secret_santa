@@ -22,16 +22,18 @@ from app.constants import (
     BufferTxOp,
 )
 from app.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
-from app.repositories.gist_store import (
-    BaseManifestRepository,
+from app.repositories.base import BaseManifestRepository
+from app.repositories.exceptions import (
     ManifestImmutabilityError,
     ManifestNotFoundError,
     ManifestOverwriteError,
     ManifestStorageError,
-    _apply_dispatch_status_mutation,
-    _apply_fallback_sent_mutation,
-    _apply_reset_status_mutation,
-    _apply_reveal_mutation,
+)
+from app.repositories.mutations import (
+    apply_dispatch_status_mutation,
+    apply_fallback_sent_mutation,
+    apply_reset_status_mutation,
+    apply_reveal_mutation,
     validate_update_preserves_immutability,
 )
 from app.security.crypto import (
@@ -153,7 +155,9 @@ class RedisBufferedRepository(BaseManifestRepository):
                 return cached
         except RedisError as exc:
             logger.warning(
-                "Redis read failed (%s); falling back to primary store.", type(exc).__name__
+                "Redis read failed (%s); falling back to primary store.",
+                type(exc).__name__,
+                exc_info=True,
             )
 
         primary_manifest = await self._primary._read_raw_manifest()
@@ -161,7 +165,10 @@ class RedisBufferedRepository(BaseManifestRepository):
             try:
                 await self._encrypt_to_redis_unlocked(primary_manifest)
             except RedisError:
-                logger.warning("Unable to populate Redis cache from primary store.")
+                logger.warning(
+                    "Unable to populate Redis cache from primary store.",
+                    exc_info=True,
+                )
         return primary_manifest
 
     async def _write_raw_manifest(self, manifest: DrawManifest) -> None:
@@ -169,7 +176,10 @@ class RedisBufferedRepository(BaseManifestRepository):
         try:
             await self._encrypt_to_redis_unlocked(manifest)
         except RedisError:
-            logger.warning("Unable to update Redis manifest cache after primary write.")
+            logger.warning(
+                "Unable to update Redis manifest cache after primary write.",
+                exc_info=True,
+            )
 
     async def _read_raw_registrations(self) -> list[ParticipantInput]:
         try:
@@ -185,7 +195,10 @@ class RedisBufferedRepository(BaseManifestRepository):
                 self._primary._registration_open = is_open
                 return participants
         except (RedisError, CryptoDecryptionError):
-            logger.warning("Unable to read registrations from Redis; falling back to primary.")
+            logger.warning(
+                "Unable to read registrations from Redis; falling back to primary.",
+                exc_info=True,
+            )
 
         items = await self._primary._read_raw_registrations()
         self._registration_open = self._primary._registration_open
@@ -200,7 +213,7 @@ class RedisBufferedRepository(BaseManifestRepository):
                 )
                 await self._redis.set(self._registrations_key, env)
             except RedisError:
-                logger.warning("Unable to populate Redis registrations cache.")
+                logger.warning("Unable to populate Redis registrations cache.", exc_info=True)
         return items
 
     async def _write_raw_registrations(self, participants: Sequence[ParticipantInput]) -> None:
@@ -216,19 +229,22 @@ class RedisBufferedRepository(BaseManifestRepository):
             )
             await self._redis.set(self._registrations_key, env)
         except RedisError:
-            logger.warning("Unable to update Redis registrations cache after primary write.")
+            logger.warning(
+                "Unable to update Redis registrations cache after primary write.",
+                exc_info=True,
+            )
 
     def _apply_tx_dict(self, current: DrawManifest, tx: dict[str, Any]) -> DrawManifest:
         op = str(tx.get("op", ""))
         if op == BufferTxOp.REVEAL:
-            updated, _ = _apply_reveal_mutation(
+            updated, _ = apply_reveal_mutation(
                 current,
                 str(tx["giver_id"]),
                 str(tx["timestamp"]),
             )
             return updated
         if op == BufferTxOp.DISPATCH_STATUS:
-            updated, _ = _apply_dispatch_status_mutation(
+            updated, _ = apply_dispatch_status_mutation(
                 current,
                 str(tx["giver_id"]),
                 dispatched=bool(tx["dispatched"]),
@@ -238,7 +254,7 @@ class RedisBufferedRepository(BaseManifestRepository):
         if op == BufferTxOp.FALLBACK_SENT:
             raw_ids = tx.get("giver_ids")
             giver_ids = [str(x) for x in raw_ids] if isinstance(raw_ids, list) else []
-            return _apply_fallback_sent_mutation(
+            return apply_fallback_sent_mutation(
                 current,
                 giver_ids,
                 str(tx["timestamp"]),
@@ -247,7 +263,7 @@ class RedisBufferedRepository(BaseManifestRepository):
             raw_ids = tx.get("giver_ids")
             giver_ids_opt = [str(x) for x in raw_ids] if isinstance(raw_ids, list) else None
             only_fb = bool(tx.get("only_fallback_sent", False))
-            return _apply_reset_status_mutation(
+            return apply_reset_status_mutation(
                 current,
                 giver_ids=giver_ids_opt,
                 only_fallback_sent=only_fb,
@@ -270,6 +286,7 @@ class RedisBufferedRepository(BaseManifestRepository):
             logger.warning(
                 "Redis buffer write failed (%s); retaining in-memory dirty state.",
                 type(exc).__name__,
+                exc_info=True,
             )
 
     async def initialize_manifest(
@@ -295,7 +312,10 @@ class RedisBufferedRepository(BaseManifestRepository):
             try:
                 await self._redis.delete(self._tx_queue_key)
             except RedisError:
-                logger.warning("Unable to clear Redis tx_queue during initialize_manifest.")
+                logger.warning(
+                    "Unable to clear Redis tx_queue during initialize_manifest.",
+                    exc_info=True,
+                )
             self._cached_manifest = manifest.model_copy(deep=True)
             self._cache_loaded = True
             self._dirty = False
@@ -306,7 +326,8 @@ class RedisBufferedRepository(BaseManifestRepository):
                     await self._write_raw_registrations(self._cached_registrations)
                 except ManifestStorageError:
                     logger.warning(
-                        "Unable to persist closed registration state during draw initialization."
+                        "Unable to persist closed registration state during draw initialization.",
+                        exc_info=True,
                     )
             return manifest.model_copy(deep=True)
 
@@ -319,7 +340,7 @@ class RedisBufferedRepository(BaseManifestRepository):
                 msg = "No active DrawManifest found in repository."
                 raise ManifestNotFoundError(msg)
 
-            updated, matched_entry = _apply_reveal_mutation(
+            updated, matched_entry = apply_reveal_mutation(
                 self._cached_manifest,
                 giver_id,
                 revealed_at_iso,
@@ -346,7 +367,7 @@ class RedisBufferedRepository(BaseManifestRepository):
                 msg = "No active DrawManifest found in repository."
                 raise ManifestNotFoundError(msg)
 
-            updated, matched_entry = _apply_dispatch_status_mutation(
+            updated, matched_entry = apply_dispatch_status_mutation(
                 self._cached_manifest,
                 giver_id,
                 dispatched=dispatched,
@@ -377,7 +398,7 @@ class RedisBufferedRepository(BaseManifestRepository):
                 msg = "No active DrawManifest found in repository."
                 raise ManifestNotFoundError(msg)
 
-            updated = _apply_fallback_sent_mutation(
+            updated = apply_fallback_sent_mutation(
                 self._cached_manifest,
                 giver_ids,
                 sent_at_iso,
@@ -408,7 +429,7 @@ class RedisBufferedRepository(BaseManifestRepository):
                 msg = "No active DrawManifest found in repository."
                 raise ManifestNotFoundError(msg)
 
-            updated = _apply_reset_status_mutation(
+            updated = apply_reset_status_mutation(
                 self._cached_manifest,
                 giver_ids=giver_ids,
                 only_fallback_sent=only_fallback_sent,
@@ -430,7 +451,7 @@ class RedisBufferedRepository(BaseManifestRepository):
         try:
             queued_raw = await self._redis.lrange(self._tx_queue_key, 0, -1)
         except RedisError:
-            logger.warning("Unable to read Redis tx_queue during flush.")
+            logger.warning("Unable to read Redis tx_queue during flush.", exc_info=True)
 
         if not self._dirty and not queued_raw:
             return False
@@ -448,6 +469,10 @@ class RedisBufferedRepository(BaseManifestRepository):
                     if isinstance(tx, dict):
                         merged = self._apply_tx_dict(merged, tx)
                 except (ValueError, KeyError):
+                    logger.warning(
+                        "Skipping malformed buffered transaction entry during Redis flush.",
+                        exc_info=True,
+                    )
                     continue
 
         validate_update_preserves_immutability(self._cached_manifest, merged)
@@ -459,19 +484,18 @@ class RedisBufferedRepository(BaseManifestRepository):
             try:
                 await self._redis.ltrim(self._tx_queue_key, len(queued_raw), -1)
             except RedisError:
-                logger.warning("Unable to trim flushed items from Redis tx_queue.")
+                logger.warning(
+                    "Unable to trim flushed items from Redis tx_queue.",
+                    exc_info=True,
+                )
 
         return True
 
     async def close(self) -> None:
-        """Close Redis client and underlying primary repository."""
+        """Close Redis client and guarantee primary repository closes on every exit path."""
         try:
             await self._redis.aclose()
         except RedisError:
-            logger.warning("Error while closing Redis client.")
-        await self._primary.close()
-
-    async def stop_background_sync(self) -> None:
-        """Stop background poller, flush pending Redis transactions, and close connections."""
-        await super().stop_background_sync()
-        await self.close()
+            logger.warning("Error while closing Redis client.", exc_info=True)
+        finally:
+            await self._primary.close()

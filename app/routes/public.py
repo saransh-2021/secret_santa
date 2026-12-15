@@ -26,8 +26,8 @@ from app.constants import (
     DispatchAnswer,
 )
 from app.models.domain import DrawManifest, EncryptedEntry
-from app.repositories.gist_store import (
-    BaseManifestRepository,
+from app.repositories.base import BaseManifestRepository
+from app.repositories.exceptions import (
     ManifestStorageError,
     RegistrationClosedError,
 )

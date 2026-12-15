@@ -13,7 +13,8 @@ from app.constants import (
     PBKDF2_ITERATIONS,
     SECURITY_RESPONSE_HEADERS,
 )
-from app.repositories.gist_store import BaseManifestRepository, build_manifest_repository
+from app.repositories.base import BaseManifestRepository
+from app.repositories.factory import build_manifest_repository
 from app.routes.admin import build_admin_router
 from app.routes.public import build_public_router
 from app.security.mfa import AdminAuthenticator
@@ -46,11 +47,13 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await active_repo.start_background_sync()
-        await active_keep_alive.start()
         try:
-            yield
+            await active_keep_alive.start()
+            try:
+                yield
+            finally:
+                await active_keep_alive.stop()
         finally:
-            await active_keep_alive.stop()
             await active_repo.stop_background_sync()
 
     app = FastAPI(

@@ -12,7 +12,8 @@ import pyotp
 
 from app.constants import PBKDF2_ITERATIONS, TOTP_ISSUER_NAME, OutlookMode, ParticipantStatus
 from app.models.domain import EncryptedEntry, RecipientPayload
-from app.repositories.gist_store import BaseManifestRepository, build_manifest_repository
+from app.repositories.base import BaseManifestRepository
+from app.repositories.factory import build_manifest_repository
 from app.security.crypto import (
     build_entry_aad,
     decrypt_participant_pin,

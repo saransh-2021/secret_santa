@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from pymongo import AsyncMongoClient
-from pymongo.errors import PyMongoError
+from pymongo.errors import ConfigurationError, InvalidURI, PyMongoError
 
 from app.constants import (
     DEFAULT_MONGODB_DATABASE,
@@ -23,8 +23,8 @@ from app.constants import (
     AppEnv,
 )
 from app.models.domain import DrawManifest, ParticipantInput
-from app.repositories.gist_store import (
-    BaseManifestRepository,
+from app.repositories.base import BaseManifestRepository
+from app.repositories.exceptions import (
     ManifestImmutabilityError,
     ManifestStorageError,
 )
@@ -35,6 +35,10 @@ from app.security.crypto import (
     encrypt_manifest_envelope,
     encrypt_registrations_envelope,
 )
+
+
+def _is_retryable_mongo_error(exc: PyMongoError) -> bool:
+    return not isinstance(exc, (ConfigurationError, InvalidURI))
 
 
 class AsyncMongoCollectionProtocol(Protocol):
@@ -108,7 +112,7 @@ class MongoManifestRepository(BaseManifestRepository):
             doc = await self._collection.find_one({"_id": self._environment.value})
         except PyMongoError as exc:
             msg = f"MongoDB read failed ({type(exc).__name__})."
-            raise ManifestStorageError(msg) from exc
+            raise ManifestStorageError(msg, retryable=_is_retryable_mongo_error(exc)) from exc
 
         if not isinstance(doc, dict):
             return None
@@ -151,7 +155,7 @@ class MongoManifestRepository(BaseManifestRepository):
             )
         except PyMongoError as exc:
             msg = f"MongoDB write failed ({type(exc).__name__})."
-            raise ManifestStorageError(msg) from exc
+            raise ManifestStorageError(msg, retryable=_is_retryable_mongo_error(exc)) from exc
 
     async def _read_raw_registrations(self) -> list[ParticipantInput]:
         reg_key = f"{self._environment.value}{REGISTRATIONS_STORAGE_SUFFIX}"
@@ -159,7 +163,7 @@ class MongoManifestRepository(BaseManifestRepository):
             doc = await self._collection.find_one({"_id": reg_key})
         except PyMongoError as exc:
             msg = f"MongoDB registrations read failed ({type(exc).__name__})."
-            raise ManifestStorageError(msg) from exc
+            raise ManifestStorageError(msg, retryable=_is_retryable_mongo_error(exc)) from exc
 
         if not isinstance(doc, dict):
             return []
@@ -197,15 +201,13 @@ class MongoManifestRepository(BaseManifestRepository):
             )
         except PyMongoError as exc:
             msg = f"MongoDB registrations write failed ({type(exc).__name__})."
-            raise ManifestStorageError(msg) from exc
+            raise ManifestStorageError(msg, retryable=_is_retryable_mongo_error(exc)) from exc
 
     async def close(self) -> None:
         """Close underlying AsyncMongoClient if owned by this repository."""
-        if self._client is not None:
-            await self._client.close()
-            self._client = None
-
-    async def stop_background_sync(self) -> None:
-        """Stop periodic flush worker, flush dirty state, and close Mongo client."""
-        await super().stop_background_sync()
-        await self.close()
+        client = self._client
+        if client is not None:
+            try:
+                await client.close()
+            finally:
+                self._client = None
