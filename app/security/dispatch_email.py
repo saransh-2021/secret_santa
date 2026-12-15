@@ -38,10 +38,8 @@ def _serializer(settings: AppSettings, draw_id: str) -> URLSafeTimedSerializer:
     )
 
 
-def create_dispatch_email_link(
-    *, settings: AppSettings, draw_id: str, giver_id: str, answer: DispatchAnswer
-) -> str:
-    """Build a link whose signed fragment stays out of the initial HTTP request."""
+def email_portal_base(settings: AppSettings) -> str:
+    """Validate the configured origin before composing private participant links."""
     base = HttpUrl(settings.portal_base_url)
     if (
         base.username is not None
@@ -50,7 +48,15 @@ def create_dispatch_email_link(
         or base.fragment is not None
         or (settings.is_live and base.scheme != "https")
     ):
-        raise ValueError("Invalid portal base URL for dispatch email links.")
+        raise ValueError("Invalid portal base URL for participant links.")
+    return str(base).rstrip("/")
+
+
+def create_dispatch_email_link(
+    *, settings: AppSettings, draw_id: str, giver_id: str, answer: DispatchAnswer
+) -> str:
+    """Build a link whose signed fragment stays out of the initial HTTP request."""
+    base = email_portal_base(settings)
     claim = DispatchEmailClaim(
         giver_id=giver_id,
         answer=answer,
@@ -59,7 +65,7 @@ def create_dispatch_email_link(
     token = _serializer(settings, draw_id).dumps(claim.model_dump(mode="json"))
     if len(token) > MAX_SIGNED_TOKEN_LENGTH:
         raise ValueError("Dispatch email link exceeds the allowed token length.")
-    return f"{str(base).rstrip('/')}{ROUTE_DISPATCH_EMAIL}#{token}"
+    return f"{base}{ROUTE_DISPATCH_EMAIL}#{token}"
 
 
 def _read_signed_claim(

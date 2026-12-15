@@ -140,6 +140,14 @@ Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS` (default seven days
 
 ---
 
+### 1.7 Participant PIN recovery
+
+**Forgot PIN?** sends a separate one-use recovery link to the registered address through the configured Google Apps Script relay. The email never contains the PIN. In TEST, set `TEST_SAFE_RECIPIENT_OVERRIDE` to a designated test inbox before trying real delivery. Use a synthetic draw and HTTPS for hosted testing.
+
+Open the link in a browser with JavaScript and select **Show My PIN**. The link expires after 15 minutes and is consumed on redemption. This recovers the existing PIN; it does not regenerate the draw, change dispatch status or count as a reveal. The request page does not confirm membership. With no relay, no encrypted PIN in an older draw, or no email after a few minutes, contact the organizer.
+
+Use **one web worker and one running instance** for self-service recovery. Pending recovery links and request limits are process-local, even when draw storage uses Redis. Restarts invalidate pending PIN links. Each recovery action has a five-minute cooldown per participant; a client can make ten recovery requests in five minutes across both actions. A shared one-use store would be required before enabling multiple instances.
+
 ## Part 2: Deploying the Web Portal on Render
 
 The hosted Render web service serves the zero-knowledge web portal (`GET /`, `GET /register`, `POST /reveal`, `POST /dispatch-status`, `GET /health`, and your hidden `ADMIN_SECRET_PATH`). Email delivery stays disabled on the web portal unless you explicitly configure the optional Google Apps Script HTTPS relay (`GOOGLE_SCRIPT_WEBHOOK_URL` + `GOOGLE_SCRIPT_SECRET`).

@@ -276,6 +276,8 @@ ROUTE_REGISTER = "/register"
 ROUTE_REVEAL = "/reveal"
 ROUTE_DISPATCH_STATUS = "/dispatch-status"
 ROUTE_DISPATCH_EMAIL = "/dispatch-confirm"
+ROUTE_FORGOT_PIN = "/forgot-pin"
+ROUTE_RECOVER_PIN = "/recover-pin"
 ROUTE_HEALTH = "/health"
 ROUTE_PING = "/ping"
 PING_RESPONSE_TEXT = "pong"
@@ -305,6 +307,8 @@ FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
         "/reveal",
         ROUTE_DISPATCH_STATUS,
         ROUTE_DISPATCH_EMAIL,
+        ROUTE_FORGOT_PIN,
+        ROUTE_RECOVER_PIN,
         "/health",
         "/ping",
         "/docs",
@@ -325,6 +329,9 @@ DISPATCH_EMAIL_SIGNER_SALT = "secret-santa-dispatch-email-v1"
 DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 RECOVERY_EMAIL_COOLDOWN_SECONDS = 300
 RECOVERY_IP_MAX_REQUESTS = 10
+PIN_RECOVERY_MINUTES = 15
+PIN_RECOVERY_TOKEN_BYTES = 32
+MAX_RECOVERY_EMAIL_LENGTH = 254
 SESSION_NONCE_BYTES = 16
 
 TOTP_VALID_WINDOW = 1

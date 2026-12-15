@@ -21,6 +21,7 @@ from app.constants import (
     PING_RESPONSE_TEXT,
     ROUTE_DISPATCH_EMAIL,
     ROUTE_DISPATCH_STATUS,
+    ROUTE_FORGOT_PIN,
     ROUTE_HEALTH,
     ROUTE_INDEX,
     ROUTE_PING,
@@ -34,6 +35,7 @@ from app.repositories.exceptions import (
     ManifestStorageError,
     RegistrationClosedError,
 )
+from app.routes.pin_recovery import build_pin_recovery_router
 from app.routes.templating import create_jinja_templates
 from app.security.crypto import (
     CryptoDecryptionError,
@@ -44,7 +46,6 @@ from app.security.crypto import (
 from app.security.dispatch_email import dispatch_resend_recipient, verify_dispatch_email_token
 from app.security.mfa import create_dispatch_token, parse_dispatch_token
 from app.services.excel_io import ExcelValidationError
-from app.services.mailer import prepare_dispatch_email
 from app.services.recovery import RecoveryMailer
 from app.settings import AppSettings
 
@@ -67,6 +68,14 @@ def build_public_router(
     router = APIRouter()
     templates = create_jinja_templates()
     recovery = RecoveryMailer(settings)
+    router.include_router(
+        build_pin_recovery_router(
+            repository=repository,
+            recovery=recovery,
+            templates=templates,
+            pbkdf2_iterations=pbkdf2_iterations,
+        )
+    )
 
     def _render_index(
         request: Request,
@@ -87,6 +96,7 @@ def build_public_router(
             context={
                 "settings": settings,
                 "participants": _participant_options(manifest),
+                "forgot_pin_url": ROUTE_FORGOT_PIN,
                 "draw_ready": manifest is not None,
                 "registered_count": registered_count,
                 "registration_open": registration_open,
@@ -634,13 +644,9 @@ def build_public_router(
                     return page(
                         HTTPStatus.SERVICE_UNAVAILABLE, "Contact your organizer for a new link."
                     )
-                if not recovery.allow_recipient(f"{ROUTE_DISPATCH_EMAIL}:{entry.giver_id}"):
-                    return page(HTTPStatus.TOO_MANY_REQUESTS, limited)
                 try:
-                    message_to_send = prepare_dispatch_email(
-                        entry=entry, draw_id=manifest.draw_id, initial=True, settings=settings
-                    )
-                    await recovery.send(message_to_send)
+                    if not await recovery.resend_dispatch(manifest, entry):
+                        return page(HTTPStatus.TOO_MANY_REQUESTS, limited)
                 except (RuntimeError, ValueError):
                     logger.info("Dispatch link delivery failed")
                     return page(

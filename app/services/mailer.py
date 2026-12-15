@@ -32,14 +32,17 @@ from app.constants import (
     HTTP_WRITE_TIMEOUT,
     MAX_DOWNLOAD_SLUG_LENGTH,
     OUTLOOK_OL_MAIL_ITEM,
+    PIN_RECOVERY_MINUTES,
     RENDER_PLATFORM_ENV,
+    ROUTE_FORGOT_PIN,
+    ROUTE_RECOVER_PIN,
     TRUTHY_ENV_VALUES,
     DispatchAnswer,
     OutlookMode,
     ParticipantStatus,
 )
 from app.models.domain import EncryptedEntry, RecipientPayload
-from app.security.dispatch_email import create_dispatch_email_link
+from app.security.dispatch_email import create_dispatch_email_link, email_portal_base
 from app.security.sanitize import validate_https_webhook_url
 from app.settings import AppSettings
 
@@ -305,6 +308,25 @@ def build_reminder_email(
     ).to_email_message()
 
 
+def prepare_pin_recovery_email(
+    *, entry: EncryptedEntry, token: str, settings: AppSettings
+) -> PreparedEmail:
+    """Send a one-use recovery URL, never the participant's PIN or match."""
+    link = f"{email_portal_base(settings)}{ROUTE_RECOVER_PIN}#{token}"
+    notice = (
+        f"This link works once and expires in {PIN_RECOVERY_MINUTES} minutes. "
+        "Do not forward it. If you did not request it, ignore this message."
+    )
+    return _render_prepared_email(
+        giver_email=entry.giver_email,
+        subject_suffix="Recover your private PIN",
+        plain_body=f"Recover your private PIN:\n{link}\n\n{notice}",
+        template_name="emails/recover_pin.html",
+        context={"link": link, "notice": notice},
+        settings=settings,
+    )
+
+
 def prepare_dispatch_email(
     *,
     entry: EncryptedEntry,
@@ -337,7 +359,9 @@ def prepare_dispatch_email(
         )
     ]
     question = "Have you dispatched your gift?"
-    portal = settings.portal_base_url.rstrip("/") + "/"
+    base = email_portal_base(settings)
+    portal = base + "/"
+    forgot_pin = base + ROUTE_FORGOT_PIN
     seconds = settings.dispatch_email_max_age_seconds
     days, remainder = divmod(seconds, 86400)
     lifetime = f"{seconds} seconds" if remainder else f"{days} day{'s' if days != 1 else ''}"
@@ -353,6 +377,7 @@ def prepare_dispatch_email(
             "",
             fallback,
             f"Open Secret Santa Portal: {portal}",
+            f"Forgot PIN? {forgot_pin}",
         ]
     )
     return _render_prepared_email(
@@ -368,6 +393,7 @@ def prepare_dispatch_email(
             "question": question,
             "notice": notice,
             "fallback": fallback,
+            "forgot_pin": forgot_pin,
             "portal_url": portal,
             "dispatch_date_label": settings.dispatch_date_label,
         },

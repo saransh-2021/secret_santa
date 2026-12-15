@@ -205,6 +205,107 @@ async def test_expired_link_requests_fresh_choices_only_on_explicit_action(
     assert await repo.fetch_manifest() == bundle.manifest
 
 
+async def test_pin_recovery_uses_registered_inbox_and_requires_one_time_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    relay = _mock_relay(settings, monkeypatch)
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    entry = bundle.manifest.entries[0]
+    pin = bundle.pins_by_giver_id[entry.giver_id]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        assert "Forgot PIN?" in (await client.get("/")).text
+        form = await client.get("/forgot-pin")
+        assert 'name="email"' in form.text
+        unknown = await client.post("/forgot-pin", data={"email": "notregistered@example.com"})
+        relay.assert_not_awaited()
+        data = {"email": entry.giver_email.upper(), "giver_id": "p_002"}
+        accepted = await client.post("/forgot-pin", data=data)
+        duplicate = await client.post("/forgot-pin", data=data)
+        assert accepted.status_code == HTTPStatus.ACCEPTED
+        assert unknown.text == accepted.text == duplicate.text
+        assert pin not in accepted.text
+        assert entry.giver_email not in accepted.text
+        relay.assert_awaited_once()
+        assert relay.await_args is not None
+        (email,) = relay.await_args.args[0]
+        assert email.to == entry.giver_email
+        assert pin not in email.html_body + email.plain_body
+        assert "15 minutes" in email.plain_body
+        url = next(word for word in email.plain_body.split() if word.startswith("https://"))
+        assert url in email.html_body
+        link = urlsplit(url)
+        assert link.fragment
+        assert not link.query
+        landing = await client.get(link.path)
+        assert "Show My PIN" in landing.text
+        assert pin not in landing.text
+        invalid = await client.post(link.path, data={"token": "bad"})
+        assert invalid.status_code == HTTPStatus.FORBIDDEN
+        assert pin not in invalid.text
+        result = await client.post(link.path, data={"token": link.fragment})
+        assert result.status_code == HTTPStatus.OK
+        assert "no-store" in result.headers[HEADER_CACHE_CONTROL]
+        assert pin in result.text
+        assert link.fragment not in result.text
+        assert not any(person.address in result.text for person in _sample_participants())
+        replay = await client.post(link.path, data={"token": link.fragment})
+        assert replay.status_code == HTTPStatus.FORBIDDEN
+        assert pin not in replay.text
+    assert await repo.fetch_manifest() == bundle.manifest
+
+
+@pytest.mark.parametrize("reason", ["expired", "replaced", "undelivered"])
+async def test_pin_recovery_invalidation_and_test_recipient(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    relay = _mock_relay(settings, monkeypatch)
+    if reason == "undelivered":
+        relay.return_value = 0
+    settings.test_safe_recipient_override = "preview@example.com"
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    now = 100.0
+    monkeypatch.setattr("app.services.recovery.monotonic", lambda: now)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        await client.post("/forgot-pin", data={"email": bundle.manifest.entries[0].giver_email})
+        assert relay.await_args is not None
+        (email,) = relay.await_args.args[0]
+        assert email.to == settings.test_safe_recipient_override
+        link = urlsplit(
+            next(word for word in email.plain_body.split() if word.startswith("https://"))
+        )
+        if reason == "expired":
+            now += 15 * 60 + 1
+        elif reason == "replaced":
+            replacement = generate_verified_draw(
+                _sample_participants(),
+                settings.model_copy(update={"deterministic_seed": 101}),
+                pbkdf2_iterations=1_000,
+            )
+            await repo.initialize_manifest(replacement.manifest, force_reinitialize=True)
+        result = await client.post(link.path, data={"token": link.fragment})
+        assert result.status_code == HTTPStatus.FORBIDDEN
+        assert bundle.pins_by_giver_id["p_001"] not in result.text
+
+
+async def test_pin_recovery_without_relay_has_an_organizer_fallback(tmp_path: Path) -> None:
+    settings, repo, _, _ = await _setup_draw(tmp_path)
+    settings.google_script_webhook_url = ""
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.get("/forgot-pin")
+        assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        assert "organizer" in response.text
+        assert 'name="email"' not in response.text
+
+
 async def test_confirm_email_response_preserves_first_yes(tmp_path: Path) -> None:
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
