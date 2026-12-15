@@ -132,7 +132,7 @@ async def test_initial_dispatch_cli_drafts_for_everyone(
     for entry in manifest.entries:
         path = next(path for path in files if entry.giver_id in path.name)
         html = _extract_html_body(path.read_bytes())
-        assert entry.giver_name in html
+        assert html.count(f"Hi <strong>{entry.giver_name}</strong>,") == 1
         assert "Have you dispatched your gift?" in html
         assert "Reminder" not in html
         assert "Your Private PIN" not in html
@@ -166,6 +166,7 @@ async def test_dispatch_reminders_only_include_no_and_unanswered(tmp_path: Path)
         assert plain_part is not None
         text = str(plain_part.get_content())
         html = _extract_html_body(path.read_bytes())
+        assert html.count("Hi <strong>") == 1
         assert "Your Private PIN" not in html + text
         assert "TEST ENVIRONMENT" in html
         for body in (html, text):
