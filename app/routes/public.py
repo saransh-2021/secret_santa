@@ -1,10 +1,11 @@
-"""Participant-facing SSR routes: GET /, POST /reveal, and GET /health."""
+"""Participant-facing SSR routes: GET /, GET|POST /register, POST /reveal, POST /dispatch-status."""
 
 from __future__ import annotations
 
 import asyncio
 import hmac
 import logging
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from http import HTTPStatus
 
@@ -45,6 +46,12 @@ from app.settings import AppSettings
 logger = logging.getLogger(__name__)
 
 
+def _participant_options(manifest: DrawManifest | None) -> list[dict[str, str]]:
+    if manifest is None:
+        return []
+    return [{"giver_id": e.giver_id, "name": e.giver_name} for e in manifest.entries]
+
+
 def build_public_router(
     *,
     settings: AppSettings,
@@ -55,10 +62,132 @@ def build_public_router(
     router = APIRouter()
     templates = create_jinja_templates()
 
-    def _participant_options(manifest: DrawManifest | None) -> list[dict[str, str]]:
-        if manifest is None:
-            return []
-        return [{"giver_id": e.giver_id, "name": e.giver_name} for e in manifest.entries]
+    def _render_index(
+        request: Request,
+        *,
+        manifest: DrawManifest | None = None,
+        status_code: int = HTTPStatus.OK,
+        registered_count: int = 0,
+        registration_open: bool = True,
+        error_message: str | None = None,
+        success_message: str | None = None,
+        selected_giver_id: str = "",
+    ) -> Response:
+        return templates.TemplateResponse(
+            request=request,
+            name="index.html",
+            status_code=status_code,
+            context={
+                "settings": settings,
+                "participants": _participant_options(manifest),
+                "draw_ready": manifest is not None,
+                "registered_count": registered_count,
+                "registration_open": registration_open,
+                "error_message": error_message,
+                "success_message": success_message,
+                "selected_giver_id": selected_giver_id,
+            },
+        )
+
+    def _render_register(
+        request: Request,
+        *,
+        status_code: int = HTTPStatus.OK,
+        registered_count: int = 0,
+        registration_open: bool = True,
+        error_message: str | None = None,
+        success_message: str | None = None,
+        form_values: Mapping[str, str] | None = None,
+    ) -> Response:
+        vals = form_values or {}
+        return templates.TemplateResponse(
+            request=request,
+            name="register.html",
+            status_code=status_code,
+            context={
+                "settings": settings,
+                "registered_count": registered_count,
+                "registration_open": registration_open,
+                "error_message": error_message,
+                "success_message": success_message,
+                "form_name": vals.get("name", ""),
+                "form_email": vals.get("email", ""),
+                "form_address": vals.get("address", ""),
+                "form_phone": vals.get("phone", ""),
+                "form_interests": vals.get("interests", ""),
+                "form_please_avoid": vals.get("please_avoid", ""),
+            },
+        )
+
+    def _dispatch_error_response(
+        request: Request,
+        *,
+        wants_json: bool,
+        status_code: int,
+        message: str,
+        manifest: DrawManifest | None = None,
+        selected_giver_id: str = "",
+    ) -> Response:
+        if wants_json:
+            return JSONResponse(status_code=status_code, content={"detail": message})
+        return _render_index(
+            request,
+            manifest=manifest,
+            status_code=status_code,
+            error_message=message,
+            selected_giver_id=selected_giver_id,
+        )
+
+    async def _safe_registration_count() -> int:
+        try:
+            return len(await repository.fetch_registrations())
+        except ManifestStorageError:
+            return 0
+
+    async def _authenticate_dispatch_entry(
+        manifest: DrawManifest,
+        *,
+        cleaned_giver: str,
+        cleaned_token: str,
+        cleaned_pin: str,
+    ) -> EncryptedEntry | None:
+        token_claim = parse_dispatch_token(
+            cleaned_token,
+            secret_key=settings.admin_session_secret.get_secret_value(),
+        )
+        if token_claim is not None:
+            draw_matches = hmac.compare_digest(token_claim.draw_id, manifest.draw_id)
+            giver_matches = not cleaned_giver or hmac.compare_digest(
+                token_claim.giver_id,
+                cleaned_giver,
+            )
+            if draw_matches and giver_matches:
+                matched = next(
+                    (e for e in manifest.entries if e.giver_id == token_claim.giver_id),
+                    None,
+                )
+                if matched is not None:
+                    return matched
+
+        if cleaned_pin and cleaned_giver:
+            candidate_entry = next(
+                (e for e in manifest.entries if e.giver_id == cleaned_giver),
+                None,
+            )
+            if candidate_entry is not None:
+                aad = build_entry_aad(manifest.draw_id, candidate_entry.giver_id)
+                try:
+                    _ = await asyncio.to_thread(
+                        decrypt_recipient_payload,
+                        candidate_entry.user_encrypted_blob,
+                        cleaned_pin,
+                        iterations=pbkdf2_iterations,
+                        associated_data=aad,
+                    )
+                    return candidate_entry
+                except CryptoDecryptionError:
+                    return None
+        return None
 
     @router.get(ROUTE_PING, response_class=PlainTextResponse)
     async def keep_alive_ping() -> PlainTextResponse:
@@ -68,10 +197,7 @@ def build_public_router(
     async def health_check() -> JSONResponse:
         return JSONResponse(
             status_code=HTTPStatus.OK,
-            content={
-                "status": "ok",
-                "environment": settings.app_env.value,
-            },
+            content={"status": "ok", "environment": settings.app_env.value},
         )
 
     @router.get(ROUTE_INDEX, response_class=HTMLResponse)
@@ -89,18 +215,11 @@ def build_public_router(
             registrations = []
             registration_open = True
 
-        return templates.TemplateResponse(
-            request=request,
-            name="index.html",
-            context={
-                "settings": settings,
-                "participants": _participant_options(manifest),
-                "draw_ready": manifest is not None,
-                "registered_count": len(registrations),
-                "registration_open": registration_open,
-                "error_message": None,
-                "selected_giver_id": "",
-            },
+        return _render_index(
+            request,
+            manifest=manifest,
+            registered_count=len(registrations),
+            registration_open=registration_open,
         )
 
     @router.get(ROUTE_REGISTER, response_class=HTMLResponse)
@@ -112,22 +231,10 @@ def build_public_router(
             registrations = []
             registration_open = True
 
-        return templates.TemplateResponse(
-            request=request,
-            name="register.html",
-            context={
-                "settings": settings,
-                "registered_count": len(registrations),
-                "registration_open": registration_open,
-                "error_message": None,
-                "success_message": None,
-                "form_name": "",
-                "form_email": "",
-                "form_address": "",
-                "form_phone": "",
-                "form_interests": "",
-                "form_please_avoid": "",
-            },
+        return _render_register(
+            request,
+            registered_count=len(registrations),
+            registration_open=registration_open,
         )
 
     @router.post(ROUTE_REGISTER, response_class=HTMLResponse)
@@ -140,6 +247,14 @@ def build_public_router(
         interests: str = Form(default=""),
         please_avoid: str = Form(default=""),
     ) -> Response:
+        submitted_form = {
+            "name": name,
+            "email": email,
+            "address": address,
+            "phone": phone,
+            "interests": interests,
+            "please_avoid": please_avoid,
+        }
         try:
             updated_roster = await repository.add_registration(
                 name=name,
@@ -150,91 +265,42 @@ def build_public_router(
                 please_avoid=please_avoid,
             )
         except RegistrationClosedError as exc:
-            try:
-                current_regs = await repository.fetch_registrations()
-            except ManifestStorageError:
-                current_regs = []
-            return templates.TemplateResponse(
-                request=request,
-                name="register.html",
+            return _render_register(
+                request,
                 status_code=HTTPStatus.FORBIDDEN,
-                context={
-                    "settings": settings,
-                    "registered_count": len(current_regs),
-                    "registration_open": False,
-                    "error_message": str(exc),
-                    "success_message": None,
-                    "form_name": name,
-                    "form_email": email,
-                    "form_address": address,
-                    "form_phone": phone,
-                    "form_interests": interests,
-                    "form_please_avoid": please_avoid,
-                },
+                registered_count=await _safe_registration_count(),
+                registration_open=False,
+                error_message=str(exc),
+                form_values=submitted_form,
             )
         except ExcelValidationError as exc:
-            try:
-                current_regs = await repository.fetch_registrations()
-            except ManifestStorageError:
-                current_regs = []
-            return templates.TemplateResponse(
-                request=request,
-                name="register.html",
+            return _render_register(
+                request,
                 status_code=HTTPStatus.BAD_REQUEST,
-                context={
-                    "settings": settings,
-                    "registered_count": len(current_regs),
-                    "registration_open": True,
-                    "error_message": str(exc),
-                    "success_message": None,
-                    "form_name": name,
-                    "form_email": email,
-                    "form_address": address,
-                    "form_phone": phone,
-                    "form_interests": interests,
-                    "form_please_avoid": please_avoid,
-                },
+                registered_count=await _safe_registration_count(),
+                registration_open=True,
+                error_message=str(exc),
+                form_values=submitted_form,
             )
         except ManifestStorageError:
-            return templates.TemplateResponse(
-                request=request,
-                name="register.html",
+            return _render_register(
+                request,
                 status_code=HTTPStatus.SERVICE_UNAVAILABLE,
-                context={
-                    "settings": settings,
-                    "registered_count": 0,
-                    "registration_open": True,
-                    "error_message": "Registration vault is temporarily unreachable. Try again.",
-                    "success_message": None,
-                    "form_name": name,
-                    "form_email": email,
-                    "form_address": address,
-                    "form_phone": phone,
-                    "form_interests": interests,
-                    "form_please_avoid": please_avoid,
-                },
+                registered_count=0,
+                registration_open=True,
+                error_message="Registration vault is temporarily unreachable. Try again.",
+                form_values=submitted_form,
             )
 
-        return templates.TemplateResponse(
-            request=request,
-            name="register.html",
+        return _render_register(
+            request,
             status_code=HTTPStatus.OK,
-            context={
-                "settings": settings,
-                "registered_count": len(updated_roster),
-                "registration_open": True,
-                "error_message": None,
-                "success_message": (
-                    f"You are registered, {name.strip()}! "
-                    f"({len(updated_roster)} participant(s) in the encrypted vault)."
-                ),
-                "form_name": "",
-                "form_email": "",
-                "form_address": "",
-                "form_phone": "",
-                "form_interests": "",
-                "form_please_avoid": "",
-            },
+            registered_count=len(updated_roster),
+            registration_open=True,
+            success_message=(
+                f"You are registered, {name.strip()}! "
+                f"({len(updated_roster)} participant(s) in the encrypted vault)."
+            ),
         )
 
     @router.post(ROUTE_REVEAL, response_class=HTMLResponse)
@@ -250,68 +316,38 @@ def build_public_router(
             manifest = await repository.fetch_manifest()
         except ManifestStorageError:
             logger.error("Manifest store unreachable during POST /reveal")
-            return templates.TemplateResponse(
-                request=request,
-                name="index.html",
+            return _render_index(
+                request,
                 status_code=HTTPStatus.SERVICE_UNAVAILABLE,
-                context={
-                    "settings": settings,
-                    "participants": [],
-                    "draw_ready": False,
-                    "error_message": (
-                        "The Secret Santa vault is temporarily unreachable. Please try again."
-                    ),
-                    "selected_giver_id": cleaned_giver,
-                },
+                error_message=(
+                    "The Secret Santa vault is temporarily unreachable. Please try again."
+                ),
+                selected_giver_id=cleaned_giver,
             )
 
         if manifest is None:
-            return templates.TemplateResponse(
-                request=request,
-                name="index.html",
+            return _render_index(
+                request,
                 status_code=HTTPStatus.NOT_FOUND,
-                context={
-                    "settings": settings,
-                    "participants": [],
-                    "draw_ready": False,
-                    "error_message": "The Secret Santa draw has not been initialized yet.",
-                    "selected_giver_id": "",
-                },
+                error_message="The Secret Santa draw has not been initialized yet.",
             )
 
-        options = _participant_options(manifest)
         if not cleaned_giver or not cleaned_pin:
-            return templates.TemplateResponse(
-                request=request,
-                name="index.html",
+            return _render_index(
+                request,
+                manifest=manifest,
                 status_code=HTTPStatus.BAD_REQUEST,
-                context={
-                    "settings": settings,
-                    "participants": options,
-                    "draw_ready": True,
-                    "error_message": "Please select your name and enter your PIN.",
-                    "selected_giver_id": cleaned_giver,
-                },
+                error_message="Please select your name and enter your PIN.",
+                selected_giver_id=cleaned_giver,
             )
 
-        entry: EncryptedEntry | None = next(
-            (e for e in manifest.entries if e.giver_id == cleaned_giver),
-            None,
-        )
+        entry = next((e for e in manifest.entries if e.giver_id == cleaned_giver), None)
         if entry is None:
-            return templates.TemplateResponse(
-                request=request,
-                name="index.html",
+            return _render_index(
+                request,
+                manifest=manifest,
                 status_code=HTTPStatus.UNAUTHORIZED,
-                context={
-                    "settings": settings,
-                    "participants": options,
-                    "draw_ready": True,
-                    "error_message": (
-                        "Invalid selection or PIN. Please check your invitation email."
-                    ),
-                    "selected_giver_id": "",
-                },
+                error_message="Invalid selection or PIN. Please check your invitation email.",
             )
 
         aad = build_entry_aad(manifest.draw_id, entry.giver_id)
@@ -324,58 +360,48 @@ def build_public_router(
                 associated_data=aad,
             )
         except CryptoDecryptionError:
-            return templates.TemplateResponse(
-                request=request,
-                name="index.html",
+            return _render_index(
+                request,
+                manifest=manifest,
                 status_code=HTTPStatus.UNAUTHORIZED,
-                context={
-                    "settings": settings,
-                    "participants": options,
-                    "draw_ready": True,
-                    "error_message": (
-                        "That PIN is not correct. Please check the private invite sent to you."
-                    ),
-                    "selected_giver_id": cleaned_giver,
-                },
+                error_message=(
+                    "That PIN is not correct. Please check the private invite sent to you."
+                ),
+                selected_giver_id=cleaned_giver,
             )
 
-        commitment_ok = verify_match_commitment_hash(
+        if not verify_match_commitment_hash(
             expected_hash=entry.match_commitment_hash,
             draw_id=manifest.draw_id,
             giver_id=entry.giver_id,
             payload=recipient,
             salt_hex=entry.commitment_salt_hex,
-        )
-        if not commitment_ok:
+        ):
             logger.error("Commitment hash mismatch detected for giver_id=%s", entry.giver_id)
-            return templates.TemplateResponse(
-                request=request,
-                name="index.html",
+            return _render_index(
+                request,
+                manifest=manifest,
                 status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-                context={
-                    "settings": settings,
-                    "participants": options,
-                    "draw_ready": True,
-                    "error_message": (
-                        "Cryptographic commitment check failed. Please contact the organizer."
-                    ),
-                    "selected_giver_id": cleaned_giver,
-                },
+                error_message=(
+                    "Cryptographic commitment check failed. Please contact the organizer."
+                ),
+                selected_giver_id=cleaned_giver,
             )
 
-        now_iso = datetime.now(UTC).isoformat()
         reveal_count = entry.reveal_count + 1
         dispatched_state = entry.dispatched
         dispatched_at_state = entry.dispatched_at
         try:
-            updated_entry = await repository.record_reveal(entry.giver_id, now_iso)
+            updated_entry = await repository.record_reveal(
+                entry.giver_id,
+                datetime.now(UTC).isoformat(),
+            )
             reveal_count = updated_entry.reveal_count
             dispatched_state = updated_entry.dispatched
             dispatched_at_state = updated_entry.dispatched_at
         except ManifestStorageError:
-            # Graceful reveal invariant: still render verified match if Gist write fails transiently
             logger.warning(
-                "Transient Gist status update error after verified decrypt for giver_id=%s",
+                "Transient status update error after verified decrypt for giver_id=%s",
                 entry.giver_id,
             )
 
@@ -384,7 +410,6 @@ def build_public_router(
             draw_id=manifest.draw_id,
             giver_id=entry.giver_id,
         )
-
         return templates.TemplateResponse(
             request=request,
             name="reveal.html",
@@ -419,145 +444,64 @@ def build_public_router(
         wants_json = "application/json" in request.headers.get("accept", "").lower()
 
         if cleaned_answer not in {DispatchAnswer.YES, DispatchAnswer.NO}:
-            err_msg = "Please select Yes or No to update your gift dispatch status."
-            if wants_json:
-                return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"detail": err_msg})
-            return templates.TemplateResponse(
-                request=request,
-                name="index.html",
+            return _dispatch_error_response(
+                request,
+                wants_json=wants_json,
                 status_code=HTTPStatus.BAD_REQUEST,
-                context={
-                    "settings": settings,
-                    "participants": [],
-                    "draw_ready": False,
-                    "error_message": err_msg,
-                    "success_message": None,
-                    "selected_giver_id": cleaned_giver,
-                },
+                message="Please select Yes or No to update your gift dispatch status.",
+                selected_giver_id=cleaned_giver,
             )
 
         try:
             manifest = await repository.fetch_manifest()
         except ManifestStorageError:
-            err_msg = "The Secret Santa vault is temporarily unreachable. Please try again."
-            if wants_json:
-                return JSONResponse(
-                    status_code=HTTPStatus.SERVICE_UNAVAILABLE, content={"detail": err_msg}
-                )
-            return templates.TemplateResponse(
-                request=request,
-                name="index.html",
+            return _dispatch_error_response(
+                request,
+                wants_json=wants_json,
                 status_code=HTTPStatus.SERVICE_UNAVAILABLE,
-                context={
-                    "settings": settings,
-                    "participants": [],
-                    "draw_ready": False,
-                    "error_message": err_msg,
-                    "success_message": None,
-                    "selected_giver_id": cleaned_giver,
-                },
+                message="The Secret Santa vault is temporarily unreachable. Please try again.",
+                selected_giver_id=cleaned_giver,
             )
 
         if manifest is None:
-            err_msg = "The Secret Santa draw has not been initialized yet."
-            if wants_json:
-                return JSONResponse(status_code=HTTPStatus.NOT_FOUND, content={"detail": err_msg})
-            return templates.TemplateResponse(
-                request=request,
-                name="index.html",
+            return _dispatch_error_response(
+                request,
+                wants_json=wants_json,
                 status_code=HTTPStatus.NOT_FOUND,
-                context={
-                    "settings": settings,
-                    "participants": [],
-                    "draw_ready": False,
-                    "error_message": err_msg,
-                    "success_message": None,
-                    "selected_giver_id": "",
-                },
+                message="The Secret Santa draw has not been initialized yet.",
             )
 
-        options = _participant_options(manifest)
-        authenticated_entry: EncryptedEntry | None = None
-
-        token_claim = parse_dispatch_token(
-            cleaned_token,
-            secret_key=settings.admin_session_secret.get_secret_value(),
+        authenticated_entry = await _authenticate_dispatch_entry(
+            manifest,
+            cleaned_giver=cleaned_giver,
+            cleaned_token=cleaned_token,
+            cleaned_pin=cleaned_pin,
         )
-        if token_claim is not None:
-            draw_matches = hmac.compare_digest(token_claim.draw_id, manifest.draw_id)
-            giver_matches = not cleaned_giver or hmac.compare_digest(
-                token_claim.giver_id,
-                cleaned_giver,
-            )
-            if draw_matches and giver_matches:
-                authenticated_entry = next(
-                    (e for e in manifest.entries if e.giver_id == token_claim.giver_id),
-                    None,
-                )
-
-        if authenticated_entry is None and cleaned_pin and cleaned_giver:
-            candidate_entry: EncryptedEntry | None = next(
-                (e for e in manifest.entries if e.giver_id == cleaned_giver),
-                None,
-            )
-            if candidate_entry is not None:
-                aad = build_entry_aad(manifest.draw_id, candidate_entry.giver_id)
-                try:
-                    _ = await asyncio.to_thread(
-                        decrypt_recipient_payload,
-                        candidate_entry.user_encrypted_blob,
-                        cleaned_pin,
-                        iterations=pbkdf2_iterations,
-                        associated_data=aad,
-                    )
-                    authenticated_entry = candidate_entry
-                except CryptoDecryptionError:
-                    authenticated_entry = None
-
         if authenticated_entry is None:
-            err_msg = "Session expired or unauthorized. Please enter your PIN again."
-            if wants_json:
-                return JSONResponse(status_code=HTTPStatus.FORBIDDEN, content={"detail": err_msg})
-            return templates.TemplateResponse(
-                request=request,
-                name="index.html",
+            return _dispatch_error_response(
+                request,
+                wants_json=wants_json,
                 status_code=HTTPStatus.FORBIDDEN,
-                context={
-                    "settings": settings,
-                    "participants": options,
-                    "draw_ready": True,
-                    "error_message": err_msg,
-                    "success_message": None,
-                    "selected_giver_id": cleaned_giver,
-                },
+                message="Session expired or unauthorized. Please enter your PIN again.",
+                manifest=manifest,
+                selected_giver_id=cleaned_giver,
             )
 
         is_dispatched = cleaned_answer == DispatchAnswer.YES
-        now_iso = datetime.now(UTC).isoformat()
         try:
             updated_entry = await repository.record_dispatch_status(
                 authenticated_entry.giver_id,
                 dispatched=is_dispatched,
-                updated_at_iso=now_iso,
+                updated_at_iso=datetime.now(UTC).isoformat(),
             )
         except ManifestStorageError:
-            err_msg = "Unable to save gift dispatch status right now. Please try again."
-            if wants_json:
-                return JSONResponse(
-                    status_code=HTTPStatus.SERVICE_UNAVAILABLE, content={"detail": err_msg}
-                )
-            return templates.TemplateResponse(
-                request=request,
-                name="index.html",
+            return _dispatch_error_response(
+                request,
+                wants_json=wants_json,
                 status_code=HTTPStatus.SERVICE_UNAVAILABLE,
-                context={
-                    "settings": settings,
-                    "participants": options,
-                    "draw_ready": True,
-                    "error_message": err_msg,
-                    "success_message": None,
-                    "selected_giver_id": authenticated_entry.giver_id,
-                },
+                message="Unable to save gift dispatch status right now. Please try again.",
+                manifest=manifest,
+                selected_giver_id=authenticated_entry.giver_id,
             )
 
         feedback = (
@@ -580,18 +524,12 @@ def build_public_router(
                 },
             )
 
-        return templates.TemplateResponse(
-            request=request,
-            name="index.html",
+        return _render_index(
+            request,
+            manifest=manifest,
             status_code=HTTPStatus.OK,
-            context={
-                "settings": settings,
-                "participants": options,
-                "draw_ready": True,
-                "error_message": None,
-                "success_message": feedback,
-                "selected_giver_id": updated_entry.giver_id,
-            },
+            success_message=feedback,
+            selected_giver_id=updated_entry.giver_id,
         )
 
     return router
