@@ -217,6 +217,74 @@ def build_reminder_email(
     return msg
 
 
+def build_dispatch_reminder_email(
+    *,
+    giver_name: str,
+    giver_email: str,
+    pin: str | None,
+    has_revealed: bool,
+    dispatched: bool | None,
+    settings: AppSettings,
+) -> EmailMessage:
+    """Build an urgent gift-dispatch reminder EmailMessage for undispatched participants."""
+    template = _EMAIL_JINJA_ENV.get_template("emails/dispatch_reminder.html")
+    portal_url = settings.portal_base_url.rstrip("/") + "/"
+    html_body = template.render(
+        event_title=settings.event_title,
+        giver_name=giver_name,
+        pin=pin,
+        has_revealed=has_revealed,
+        dispatched=dispatched,
+        portal_url=portal_url,
+        dispatch_date_label=settings.dispatch_date_label,
+        brand_crimson=BRAND_CRIMSON,
+        brand_cream=BRAND_CREAM,
+        brand_forest=BRAND_FOREST,
+        is_test=settings.is_test,
+    )
+
+    lines = [f"Hi {giver_name},", ""]
+    if dispatched is False:
+        lines.append(
+            "You marked your Secret Santa gift status as 'No, Not Dispatched Yet'. "
+            "Please send your gift as soon as possible!"
+        )
+    elif has_revealed:
+        lines.append(
+            "We haven't received your gift dispatch confirmation yet! "
+            "Please send your Secret Santa gift as soon as possible."
+        )
+    else:
+        lines.append(
+            "You haven't unwrapped your Secret Santa match or confirmed dispatch yet! "
+            "Please open your match right away and send your gift as soon as possible."
+        )
+
+    if pin:
+        lines.append(f"Your Private PIN: {pin}")
+    lines.extend(
+        [
+            f"Portal Link: {portal_url}",
+            "",
+            f"Target arrival deadline: {settings.dispatch_date_label} — please ship ASAP!",
+            "Once sent, open the portal and click 'Yes, I've Dispatched It!' to confirm.",
+            "",
+            "Happy gifting!",
+        ]
+    )
+
+    subject_prefix = "[TEST] " if settings.is_test else ""
+    msg = EmailMessage()
+    msg["Subject"] = (
+        f"{subject_prefix}{settings.event_title} — Urgent: Please Dispatch Your Gift ASAP"
+    )
+    msg["To"] = _resolve_target_recipient(giver_email, settings)
+    msg["X-Unsent"] = "1"
+    msg.set_content("\n".join(lines))
+    msg.add_alternative(html_body, subtype="html")
+    return msg
+
+
 def load_pins_from_invite_dir(invites_dir: Path | None) -> dict[str, str]:
     """Load previously generated Base62 PINs by giver_id from local invite .eml files."""
     if invites_dir is None or not invites_dir.exists():
@@ -308,6 +376,31 @@ async def draft_reminder_eml_files(
         )
         slug = _safe_filename_slug(entry.giver_id)
         eml_path = output_dir / f"{idx:03d}_{slug}_reminder.eml"
+        await asyncio.to_thread(_write_eml_sync, eml_path, msg.as_bytes())
+        written.append((eml_path, msg))
+    return written
+
+
+async def draft_dispatch_reminder_eml_files(
+    *,
+    entries: Sequence[EncryptedEntry],
+    pins_by_giver_id: dict[str, str],
+    output_dir: Path,
+    settings: AppSettings,
+) -> list[tuple[Path, EmailMessage]]:
+    """Write urgent gift-dispatch reminder .eml draft files for undispatched participants."""
+    written: list[tuple[Path, EmailMessage]] = []
+    for idx, entry in enumerate(entries, start=1):
+        msg = build_dispatch_reminder_email(
+            giver_name=entry.giver_name,
+            giver_email=entry.giver_email,
+            pin=pins_by_giver_id.get(entry.giver_id),
+            has_revealed=entry.status == ParticipantStatus.REVEALED,
+            dispatched=entry.dispatched,
+            settings=settings,
+        )
+        slug = _safe_filename_slug(entry.giver_id)
+        eml_path = output_dir / f"{idx:03d}_{slug}_dispatch_reminder.eml"
         await asyncio.to_thread(_write_eml_sync, eml_path, msg.as_bytes())
         written.append((eml_path, msg))
     return written

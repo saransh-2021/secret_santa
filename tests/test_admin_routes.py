@@ -844,3 +844,55 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
         )
         assert csv_init_resp.status_code == 200
         assert "VERIFIED" in csv_init_resp.text
+
+        # 10) Gift Dispatch tracking + Undispatched .xlsx export + Urgent Dispatch Reminders (.zip)
+        # p_001 marks Dispatched = True ("Yes"), p_002 marks Dispatched = False ("No")
+        await repo.record_reveal("p_001", "2026-12-14T09:00:00+00:00")
+        await repo.record_dispatch_status(
+            "p_001",
+            dispatched=True,
+            updated_at_iso="2026-12-14T09:05:00+00:00",
+        )
+        await repo.record_reveal("p_002", "2026-12-14T10:00:00+00:00")
+        await repo.record_dispatch_status(
+            "p_002",
+            dispatched=False,
+            updated_at_iso="2026-12-14T10:05:00+00:00",
+        )
+
+        dash_resp = await client.get(TEST_SECRET_PATH)
+        assert dash_resp.status_code == 200
+        assert "Dispatched (Yes)" in dash_resp.text
+        assert "Not Dispatched" in dash_resp.text
+        assert "YES &#10003;" in dash_resp.text or "YES ✓" in dash_resp.text
+        assert "NO" in dash_resp.text
+
+        undisp_xlsx_resp = await client.get(f"{TEST_SECRET_PATH}/download-undispatched.xlsx")
+        assert undisp_xlsx_resp.status_code == 200
+        wb_undisp = openpyxl.load_workbook(BytesIO(undisp_xlsx_resp.content))
+        ws_undisp = wb_undisp.active
+        assert ws_undisp is not None
+        exported_rows = list(ws_undisp.iter_rows(values_only=True))
+        wb_undisp.close()
+        # Header + 1 undispatched participant (p_002 who answered NO; p_001 answered YES so skipped)
+        assert len(exported_rows) == 2
+        assert exported_rows[1][0] == "p_002"
+        assert exported_rows[1][4] == "NO"
+
+        disp_rem_zip = await client.post(
+            f"{TEST_SECRET_PATH}/email-action",
+            data={
+                "email_kind": "dispatch_reminders",
+                "delivery_mode": "zip",
+                "arrival_date": "18th Dec",
+            },
+        )
+        assert disp_rem_zip.status_code == 200
+        assert disp_rem_zip.headers["content-type"] == "application/zip"
+        with zipfile.ZipFile(BytesIO(disp_rem_zip.content), "r") as zf:
+            names = zf.namelist()
+            assert len(names) == 1
+            assert "p_002_dispatch_reminder.eml" in names[0]
+            eml_raw = zf.read(names[0]).decode("utf-8", errors="replace")
+            assert "Urgent Gift Dispatch Reminder" in eml_raw
+            assert "18th Dec" in eml_raw

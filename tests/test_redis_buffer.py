@@ -160,14 +160,24 @@ async def test_redis_buffer_queues_transactions_and_flushes_single_batch() -> No
     assert "Participant 1" not in cached_envelope
     assert '"ciphertext_hex"' in cached_envelope
 
-    # Perform 4 rapid reveals -> buffered in Redis tx_queue with 0 primary Gist PATCH calls
+    # Perform 4 rapid reveals + 2 dispatch answers -> buffered in Redis tx_queue with 0 Gist PATCHes
     await buffered_repo.record_reveal("p_001", "2026-12-12T10:01:00+00:00")
     await buffered_repo.record_reveal("p_002", "2026-12-12T10:02:00+00:00")
     await buffered_repo.record_reveal("p_003", "2026-12-12T10:03:00+00:00")
     await buffered_repo.record_reveal("p_001", "2026-12-12T10:04:00+00:00")
+    await buffered_repo.record_dispatch_status(
+        "p_001",
+        dispatched=True,
+        updated_at_iso="2026-12-12T10:05:00+00:00",
+    )
+    await buffered_repo.record_dispatch_status(
+        "p_002",
+        dispatched=False,
+        updated_at_iso="2026-12-12T10:06:00+00:00",
+    )
 
     assert gist_sim.patch_calls == 1
-    assert len(fake_redis.lists["secret_santa:test:tx_queue"]) == 4
+    assert len(fake_redis.lists["secret_santa:test:tx_queue"]) == 6
     assert buffered_repo.is_dirty is True
 
     # Simulate another worker reading from Redis buffer before primary DB flush
@@ -183,8 +193,11 @@ async def test_redis_buffer_queues_transactions_and_flushes_single_batch() -> No
     assert live_state is not None
     assert live_state.entries[0].status == ParticipantStatus.REVEALED
     assert live_state.entries[0].reveal_count == 2
+    assert live_state.entries[0].dispatched is True
     assert live_state.entries[1].status == ParticipantStatus.REVEALED
+    assert live_state.entries[1].dispatched is False
     assert live_state.entries[2].status == ParticipantStatus.REVEALED
+    assert live_state.entries[2].dispatched is None
 
     # Flush drains the Redis tx_queue and writes to the primary DB in 1 single PATCH call
     flushed = await buffered_repo.flush()
@@ -193,13 +206,15 @@ async def test_redis_buffer_queues_transactions_and_flushes_single_batch() -> No
     assert fake_redis.lists.get("secret_santa:test:tx_queue", []) == []
     assert buffered_repo.is_dirty is False
 
-    # Verify primary DB has all 4 transactions persisted
+    # Verify primary DB has all 6 transactions persisted
     direct_loaded = await gist_sim.make_repo(
         master_key=master_key, pbkdf2_iterations=1_000
     ).fetch_manifest()
     assert direct_loaded is not None
     assert direct_loaded.entries[0].reveal_count == 2
+    assert direct_loaded.entries[0].dispatched is True
     assert direct_loaded.entries[1].status == ParticipantStatus.REVEALED
+    assert direct_loaded.entries[1].dispatched is False
     assert direct_loaded.entries[2].status == ParticipantStatus.REVEALED
 
     await buffered_repo.stop_background_sync()

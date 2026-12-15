@@ -29,6 +29,7 @@ from app.models.domain import RecipientPayload
 from app.services.excel_io import export_unrevealed_excel_bytes
 from app.services.mailer import (
     build_direct_reveal_email,
+    build_dispatch_reminder_email,
     build_eml_zip_bytes,
     build_invite_pin_email,
     build_reminder_email,
@@ -36,7 +37,12 @@ from app.services.mailer import (
     dispatch_messages_via_outlook,
 )
 from app.settings import AppSettings
-from cli import run_init_draw, run_send_reminders, run_send_unrevealed
+from cli import (
+    run_init_draw,
+    run_send_dispatch_reminders,
+    run_send_reminders,
+    run_send_unrevealed,
+)
 from tests.conftest import MockGistBackend
 
 
@@ -508,3 +514,76 @@ async def test_eml_zip_builder_and_google_apps_script_https_relay() -> None:
     gs_text = code_gs.read_text(encoding="utf-8")
     assert "function doPost(e)" in gs_text
     assert "MailApp.sendEmail" in gs_text
+
+
+async def test_cli_send_dispatch_reminders_skips_yes_and_reminds_no_or_unanswered(
+    tmp_path: Path,
+) -> None:
+    """Verify send-dispatch-reminders only emails participants where dispatched is not True."""
+    excel_path = _write_team_excel(tmp_path / "team_disp.xlsx")
+    invite_dir = tmp_path / "invites_disp"
+    disp_rem_dir = tmp_path / "dispatch_reminders"
+
+    master_key = "m" * 40
+    gist_sim = MockGistBackend()
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        github_gist_id_test=gist_sim.gist_id,
+        master_encryption_key=SecretStr(master_key),
+        deterministic_seed=2026,
+    )
+
+    await run_init_draw(
+        excel_path=excel_path,
+        output_dir=invite_dir,
+        settings=settings,
+        pbkdf2_iterations=1_000,
+        repository=gist_sim.make_repo(master_key=master_key, pbkdf2_iterations=1_000),
+    )
+
+    web_repo = gist_sim.make_repo(master_key=master_key, pbkdf2_iterations=1_000)
+    await web_repo.record_reveal("p_001", "2026-12-14T09:00:00+00:00")
+    await web_repo.record_dispatch_status(
+        "p_001",
+        dispatched=True,
+        updated_at_iso="2026-12-14T09:10:00+00:00",
+    )
+    await web_repo.record_reveal("p_002", "2026-12-14T10:00:00+00:00")
+    await web_repo.record_dispatch_status(
+        "p_002",
+        dispatched=False,
+        updated_at_iso="2026-12-14T10:10:00+00:00",
+    )
+    await web_repo.flush()
+
+    res = await run_send_dispatch_reminders(
+        output_dir=disp_rem_dir,
+        invites_dir=None,  # Verify automatic fallback to encrypted PIN vault!
+        arrival_date_label="19th Dec",
+        settings=settings,
+        repository=gist_sim.make_repo(master_key=master_key, pbkdf2_iterations=1_000),
+        pbkdf2_iterations=1_000,
+    )
+    assert res.skipped_dispatched_count == 1
+    assert res.drafted_count == 3
+
+    eml_files = sorted(disp_rem_dir.glob("*_dispatch_reminder.eml"))
+    assert len(eml_files) == 3
+    # p_002 explicitly answered No -> email acknowledges "Not Dispatched Yet (No)"
+    html_p002 = _extract_html_body(eml_files[0].read_bytes())
+    assert "Not Dispatched Yet (No)" in html_p002
+    assert "as soon as possible" in html_p002
+    assert "19th Dec" in html_p002
+
+    # XSS check on build_dispatch_reminder_email
+    xss_msg = build_dispatch_reminder_email(
+        giver_name="johndoe <img src=x onerror=alert(1)>",
+        giver_email="johndoe@example.com",
+        pin="AbCd1234",
+        has_revealed=True,
+        dispatched=False,
+        settings=settings,
+    )
+    xss_html = _extract_html_body(xss_msg.as_bytes())
+    assert "<img src=x" not in xss_html
+    assert "&lt;img src=x" in xss_html

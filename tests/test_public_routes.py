@@ -457,3 +457,81 @@ async def test_self_service_participant_registration_form() -> None:
         assert len(loaded_regs) == 2
         assert loaded_regs[0].name == "Jane Smith"
         assert loaded_regs[1].name == "John Doe"
+
+
+async def test_gift_dispatch_yes_no_confirmation_and_anti_idor(tmp_path: Path) -> None:
+    """Verify participants can answer Yes/No on gift dispatch while blocking IDOR spoofing."""
+    import re
+
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    pin_p001 = bundle.pins_by_giver_id["p_001"]
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        # 1) Unauthenticated or forged dispatch-status request is blocked (403)
+        unauth_resp = await client.post(
+            "/dispatch-status",
+            data={"giver_id": "p_001", "dispatched": "yes", "dispatch_token": "forged.token"},
+            headers={"Accept": "application/json"},
+        )
+        assert unauth_resp.status_code == 403
+
+        # 2) Invalid dispatched value is rejected (400)
+        bad_val_resp = await client.post(
+            "/dispatch-status",
+            data={"giver_id": "p_001", "dispatched": "maybe", "dispatch_token": "forged.token"},
+            headers={"Accept": "application/json"},
+        )
+        assert bad_val_resp.status_code == 400
+
+        # 3) Participant p_001 unwraps their match -> page renders Yes/No dispatch prompt + token
+        rev_resp = await client.post(
+            "/reveal",
+            data={"giver_id": "p_001", "pin": pin_p001},
+        )
+        assert rev_resp.status_code == 200
+        assert "Have you dispatched your Secret Santa gift yet?" in rev_resp.text
+        assert "Awaiting Confirmation" in rev_resp.text
+
+        token_match = re.search(r'name="dispatch_token"\s+value="([^"]+)"', rev_resp.text)
+        assert token_match is not None
+        p001_token = token_match.group(1)
+
+        # 4) IDOR check: p_001 cannot use their token to mark p_002 as dispatched!
+        idor_resp = await client.post(
+            "/dispatch-status",
+            data={"giver_id": "p_002", "dispatched": "yes", "dispatch_token": p001_token},
+            headers={"Accept": "application/json"},
+        )
+        assert idor_resp.status_code == 403
+
+        # 5) p_001 answers "No, Not Yet" via JSON fetch
+        no_resp = await client.post(
+            "/dispatch-status",
+            data={"giver_id": "p_001", "dispatched": "no", "dispatch_token": p001_token},
+            headers={"Accept": "application/json"},
+        )
+        assert no_resp.status_code == 200
+        assert no_resp.json()["dispatched"] is False
+
+        manifest_after_no = await repo.fetch_manifest()
+        assert manifest_after_no is not None
+        assert manifest_after_no.entries[0].dispatched is False
+        assert manifest_after_no.entries[0].dispatched_at is not None
+        assert manifest_after_no.entries[1].dispatched is None
+
+        # 6) Later, p_001 answers "Yes, I've Dispatched It!" via standard HTML SSR form
+        yes_ssr_resp = await client.post(
+            "/dispatch-status",
+            data={"giver_id": "p_001", "dispatched": "yes", "dispatch_token": p001_token},
+        )
+        assert yes_ssr_resp.status_code == 200
+        assert "Dispatched (Yes)" in yes_ssr_resp.text
+
+        manifest_after_yes = await repo.fetch_manifest()
+        assert manifest_after_yes is not None
+        assert manifest_after_yes.entries[0].dispatched is True
+        assert manifest_after_yes.manifest_hash == bundle.manifest.manifest_hash

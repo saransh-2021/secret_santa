@@ -129,6 +129,31 @@ def _apply_fallback_sent_mutation(
     return updated_manifest
 
 
+def _apply_dispatch_status_mutation(
+    manifest: DrawManifest,
+    giver_id: str,
+    *,
+    dispatched: bool,
+    updated_at_iso: str,
+) -> tuple[DrawManifest, EncryptedEntry]:
+    """Produce a copy of manifest with updated gift dispatch confirmation for giver_id."""
+    updated_manifest = manifest.model_copy(deep=True)
+    matched_entry: EncryptedEntry | None = None
+    for entry in updated_manifest.entries:
+        if entry.giver_id == giver_id:
+            entry.dispatched = dispatched
+            entry.dispatched_at = updated_at_iso
+            matched_entry = entry.model_copy(deep=True)
+            break
+
+    if matched_entry is None:
+        msg = f"Unknown participant giver_id '{giver_id}'."
+        raise KeyError(msg)
+
+    validate_update_preserves_immutability(manifest, updated_manifest)
+    return updated_manifest, matched_entry
+
+
 def _apply_reset_status_mutation(
     manifest: DrawManifest,
     *,
@@ -156,6 +181,9 @@ def _apply_reset_status_mutation(
         entry.first_revealed_at = None
         entry.last_revealed_at = None
         entry.reveal_count = 0
+        if not only_fallback_sent:
+            entry.dispatched = None
+            entry.dispatched_at = None
 
     validate_update_preserves_immutability(manifest, updated_manifest)
     return updated_manifest
@@ -364,6 +392,32 @@ class BaseManifestRepository(abc.ABC):
                 self._cached_manifest,
                 giver_id,
                 revealed_at_iso,
+            )
+            validate_update_preserves_immutability(self._cached_manifest, updated)
+            self._cached_manifest = updated
+            self._dirty = True
+            return matched_entry
+
+    async def record_dispatch_status(
+        self,
+        giver_id: str,
+        *,
+        dispatched: bool,
+        updated_at_iso: str,
+    ) -> EncryptedEntry:
+        """Record participant gift dispatch answer in memory (<1 ms) and mark dirty for sync."""
+        async with self._lock:
+            if not self._cache_loaded:
+                await self._load_into_cache_unlocked()
+            if self._cached_manifest is None:
+                msg = "No active DrawManifest found in repository."
+                raise ManifestNotFoundError(msg)
+
+            updated, matched_entry = _apply_dispatch_status_mutation(
+                self._cached_manifest,
+                giver_id,
+                dispatched=dispatched,
+                updated_at_iso=updated_at_iso,
             )
             validate_update_preserves_immutability(self._cached_manifest, updated)
             self._cached_manifest = updated

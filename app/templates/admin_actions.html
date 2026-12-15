@@ -93,14 +93,15 @@
       <div class="action-panel">
         <h2>&#128232; Automated Email Dispatch</h2>
         <p>
-          Build and dispatch emails for active draw <code>{{ manifest.draw_id }}</code> ({{ revealed_count }} revealed, {{ pending_count }} pending, {{ fallback_count }} fallback sent).
+          Build and dispatch emails for active draw <code>{{ manifest.draw_id }}</code> ({{ revealed_count }} revealed, {{ pending_count }} pending, {{ dispatched_yes_count }} dispatched, {{ not_dispatched_count }} not dispatched yet).
         </p>
         <form method="post" action="{{ email_action_url }}">
           <label for="email_kind">Email Campaign Type</label>
           <select id="email_kind" name="email_kind">
             <option value="invites">1. Initial Invite PIN Emails (All {{ total_count }} Participants)</option>
-            <option value="reminders">2. Individualistic Reminders ({{ pending_count }} Pending Only)</option>
-            <option value="unrevealed_fallback">3. Direct Reveal Fallback ({{ pending_count }} Pending Only)</option>
+            <option value="reminders">2. Individualistic Reminders ({{ pending_count }} Pending Unwrap Only)</option>
+            <option value="dispatch_reminders">3. Urgent Gift Dispatch Reminders ({{ not_dispatched_count }} Not Dispatched Yet)</option>
+            <option value="unrevealed_fallback">4. Direct Reveal Fallback ({{ pending_count }} Pending Unwrap Only)</option>
           </select>
 
           <label for="delivery_mode">Delivery Channel</label>

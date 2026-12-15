@@ -14,12 +14,44 @@ from itsdangerous import BadSignature, SignatureExpired, TimestampSigner
 from app.constants import (
     ADMIN_SESSION_MAX_AGE_SECONDS,
     ADMIN_SESSION_SIGNER_SALT,
+    DISPATCH_CLAIM_MAX_AGE_SECONDS,
+    DISPATCH_SIGNER_SALT,
     SHA256_HEX_LENGTH,
     TOTP_DIGITS,
     TOTP_INTERVAL_SECONDS,
     TOTP_VALID_WINDOW,
 )
 from app.settings import AppSettings
+
+
+def create_dispatch_token(*, secret_key: str, draw_id: str, giver_id: str) -> str:
+    """Mint a bounded-lifetime signed token authorizing dispatch updates for giver_id."""
+    if not secret_key:
+        msg = "Dispatch token secret_key must not be empty."
+        raise ValueError(msg)
+    signer = TimestampSigner(secret_key, salt=DISPATCH_SIGNER_SALT)
+    claim = f"dispatch:{draw_id}:{giver_id}"
+    return signer.sign(claim.encode("utf-8")).decode("utf-8")
+
+
+def verify_dispatch_token(
+    token: str | None,
+    *,
+    secret_key: str,
+    draw_id: str,
+    giver_id: str,
+    max_age_seconds: int = DISPATCH_CLAIM_MAX_AGE_SECONDS,
+) -> bool:
+    """Verify dispatch token signature, age, and exact draw_id:giver_id claim in constant time."""
+    if not token or len(token) > 256 or not secret_key:
+        return False
+    signer = TimestampSigner(secret_key, salt=DISPATCH_SIGNER_SALT)
+    try:
+        unsigned: bytes = signer.unsign(token.encode("utf-8"), max_age=max_age_seconds)
+        expected = f"dispatch:{draw_id}:{giver_id}"
+        return hmac.compare_digest(unsigned.decode("utf-8"), expected)
+    except (BadSignature, SignatureExpired, UnicodeDecodeError):
+        return False
 
 
 class AdminSessionManager:

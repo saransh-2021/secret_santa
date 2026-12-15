@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 from app.constants import (
     PING_RESPONSE_TEXT,
+    ROUTE_DISPATCH_STATUS,
     ROUTE_HEALTH,
     ROUTE_INDEX,
     ROUTE_PING,
@@ -30,6 +31,7 @@ from app.security.crypto import (
     decrypt_recipient_payload,
     verify_match_commitment_hash,
 )
+from app.security.mfa import create_dispatch_token, verify_dispatch_token
 from app.security.rate_limit import SlidingWindowRateLimiter
 from app.services.excel_io import ExcelValidationError
 from app.settings import AppSettings
@@ -359,9 +361,13 @@ def build_public_router(
 
         now_iso = datetime.now(UTC).isoformat()
         reveal_count = entry.reveal_count + 1
+        dispatched_state = entry.dispatched
+        dispatched_at_state = entry.dispatched_at
         try:
             updated_entry = await repository.record_reveal(entry.giver_id, now_iso)
             reveal_count = updated_entry.reveal_count
+            dispatched_state = updated_entry.dispatched
+            dispatched_at_state = updated_entry.dispatched_at
         except ManifestStorageError:
             # Graceful reveal invariant: still render verified match if Gist write fails transiently
             logger.warning(
@@ -369,17 +375,219 @@ def build_public_router(
                 entry.giver_id,
             )
 
+        dispatch_token = create_dispatch_token(
+            secret_key=settings.admin_session_secret.get_secret_value(),
+            draw_id=manifest.draw_id,
+            giver_id=entry.giver_id,
+        )
+
         return templates.TemplateResponse(
             request=request,
             name="reveal.html",
             status_code=200,
             context={
                 "settings": settings,
+                "giver_id": entry.giver_id,
                 "giver_name": entry.giver_name,
                 "recipient": recipient,
                 "reveal_count": reveal_count,
+                "dispatched": dispatched_state,
+                "dispatched_at": dispatched_at_state,
+                "dispatch_token": dispatch_token,
+                "dispatch_status_url": ROUTE_DISPATCH_STATUS,
                 "draw_id": manifest.draw_id,
                 "commitment_prefix": entry.match_commitment_hash[:12],
+            },
+        )
+
+    @router.post(ROUTE_DISPATCH_STATUS)
+    async def update_dispatch_status(
+        request: Request,
+        giver_id: str = Form(default=""),
+        dispatched: str = Form(default=""),
+        dispatch_token: str = Form(default=""),
+        pin: str = Form(default=""),
+    ) -> Response:
+        cleaned_giver = giver_id.strip()[:32]
+        cleaned_answer = dispatched.strip().lower()[:8]
+        cleaned_token = dispatch_token.strip()[:256]
+        cleaned_pin = pin.strip()[:32]
+        wants_json = "application/json" in request.headers.get("accept", "").lower()
+
+        if cleaned_answer not in {"yes", "no"}:
+            err_msg = "Please select Yes or No to update your gift dispatch status."
+            if wants_json:
+                return JSONResponse(status_code=400, content={"detail": err_msg})
+            return templates.TemplateResponse(
+                request=request,
+                name="index.html",
+                status_code=400,
+                context={
+                    "settings": settings,
+                    "participants": [],
+                    "draw_ready": False,
+                    "error_message": err_msg,
+                    "success_message": None,
+                    "selected_giver_id": cleaned_giver,
+                },
+            )
+
+        try:
+            manifest = await repository.fetch_manifest()
+        except ManifestStorageError:
+            err_msg = "The Secret Santa vault is temporarily unreachable. Please try again."
+            if wants_json:
+                return JSONResponse(status_code=503, content={"detail": err_msg})
+            return templates.TemplateResponse(
+                request=request,
+                name="index.html",
+                status_code=503,
+                context={
+                    "settings": settings,
+                    "participants": [],
+                    "draw_ready": False,
+                    "error_message": err_msg,
+                    "success_message": None,
+                    "selected_giver_id": cleaned_giver,
+                },
+            )
+
+        if manifest is None:
+            err_msg = "The Secret Santa draw has not been initialized yet."
+            if wants_json:
+                return JSONResponse(status_code=404, content={"detail": err_msg})
+            return templates.TemplateResponse(
+                request=request,
+                name="index.html",
+                status_code=404,
+                context={
+                    "settings": settings,
+                    "participants": [],
+                    "draw_ready": False,
+                    "error_message": err_msg,
+                    "success_message": None,
+                    "selected_giver_id": "",
+                },
+            )
+
+        options = _participant_options(manifest)
+        entry: EncryptedEntry | None = next(
+            (e for e in manifest.entries if e.giver_id == cleaned_giver),
+            None,
+        )
+        if entry is None:
+            err_msg = "Invalid participant or expired session. Please enter your PIN again."
+            if wants_json:
+                return JSONResponse(status_code=403, content={"detail": err_msg})
+            return templates.TemplateResponse(
+                request=request,
+                name="index.html",
+                status_code=403,
+                context={
+                    "settings": settings,
+                    "participants": options,
+                    "draw_ready": True,
+                    "error_message": err_msg,
+                    "success_message": None,
+                    "selected_giver_id": "",
+                },
+            )
+
+        authorized = verify_dispatch_token(
+            cleaned_token,
+            secret_key=settings.admin_session_secret.get_secret_value(),
+            draw_id=manifest.draw_id,
+            giver_id=entry.giver_id,
+        )
+        if not authorized and cleaned_pin:
+            aad = build_entry_aad(manifest.draw_id, entry.giver_id)
+            try:
+                _ = await asyncio.to_thread(
+                    decrypt_recipient_payload,
+                    entry.user_encrypted_blob,
+                    cleaned_pin,
+                    iterations=pbkdf2_iterations,
+                    associated_data=aad,
+                )
+                authorized = True
+            except CryptoDecryptionError:
+                authorized = False
+
+        if not authorized:
+            err_msg = "Session expired or unauthorized. Please enter your PIN again."
+            if wants_json:
+                return JSONResponse(status_code=403, content={"detail": err_msg})
+            return templates.TemplateResponse(
+                request=request,
+                name="index.html",
+                status_code=403,
+                context={
+                    "settings": settings,
+                    "participants": options,
+                    "draw_ready": True,
+                    "error_message": err_msg,
+                    "success_message": None,
+                    "selected_giver_id": cleaned_giver,
+                },
+            )
+
+        is_dispatched = cleaned_answer == "yes"
+        now_iso = datetime.now(UTC).isoformat()
+        try:
+            updated_entry = await repository.record_dispatch_status(
+                entry.giver_id,
+                dispatched=is_dispatched,
+                updated_at_iso=now_iso,
+            )
+        except ManifestStorageError:
+            err_msg = "Unable to save gift dispatch status right now. Please try again."
+            if wants_json:
+                return JSONResponse(status_code=503, content={"detail": err_msg})
+            return templates.TemplateResponse(
+                request=request,
+                name="index.html",
+                status_code=503,
+                context={
+                    "settings": settings,
+                    "participants": options,
+                    "draw_ready": True,
+                    "error_message": err_msg,
+                    "success_message": None,
+                    "selected_giver_id": cleaned_giver,
+                },
+            )
+
+        feedback = (
+            "Saved! Your gift is marked as Dispatched (Yes) — thank you!"
+            if is_dispatched
+            else (
+                "Saved! Marked as Not Dispatched Yet (No). "
+                f"Please send your gift soon so it arrives by {settings.dispatch_date_label}!"
+            )
+        )
+        if wants_json:
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "status": "ok",
+                    "giver_id": updated_entry.giver_id,
+                    "dispatched": updated_entry.dispatched,
+                    "dispatched_at": updated_entry.dispatched_at,
+                    "message": feedback,
+                },
+            )
+
+        return templates.TemplateResponse(
+            request=request,
+            name="index.html",
+            status_code=200,
+            context={
+                "settings": settings,
+                "participants": options,
+                "draw_ready": True,
+                "error_message": None,
+                "success_message": feedback,
+                "selected_giver_id": cleaned_giver,
             },
         )
 

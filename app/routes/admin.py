@@ -18,6 +18,7 @@ from app.constants import (
     ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS,
     ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS,
     ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE,
+    ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED,
     ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
     ADMIN_SUBROUTE_EMAIL_ACTION,
     ADMIN_SUBROUTE_INIT_DRAW,
@@ -28,6 +29,7 @@ from app.constants import (
     ADMIN_SUBROUTE_SETUP_PAGE,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
     PBKDF2_ITERATIONS,
+    EmailCampaignKind,
     ParticipantStatus,
 )
 from app.models.domain import DrawManifest
@@ -50,12 +52,14 @@ from app.services.excel_io import (
     ExcelValidationError,
     export_pairings_excel_bytes,
     export_registrations_excel_bytes,
+    export_undispatched_excel_bytes,
     export_unrevealed_excel_bytes,
     generate_sample_template_bytes,
     read_participants_tabular_bytes,
 )
 from app.services.mailer import (
     build_direct_reveal_email,
+    build_dispatch_reminder_email,
     build_eml_zip_bytes,
     build_invite_pin_email,
     build_reminder_email,
@@ -85,6 +89,9 @@ def build_admin_router(
     setup_page_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_SETUP_PAGE}"
     actions_page_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_ACTIONS_PAGE}"
     download_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED}"
+    undispatched_download_url = (
+        f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED}"
+    )
     pairings_page_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_PAIRINGS_PAGE}"
     pairings_download_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS}"
     registrations_download_url = (
@@ -192,6 +199,15 @@ def build_admin_router(
             if manifest
             else 0
         )
+        dispatched_yes_count = (
+            sum(1 for e in manifest.entries if e.dispatched is True) if manifest else 0
+        )
+        dispatched_no_count = (
+            sum(1 for e in manifest.entries if e.dispatched is False) if manifest else 0
+        )
+        not_dispatched_count = (
+            sum(1 for e in manifest.entries if e.dispatched is not True) if manifest else 0
+        )
         integrity_ok = manifest.verify_integrity() if manifest else False
 
         return templates.TemplateResponse(
@@ -208,11 +224,15 @@ def build_admin_router(
                 "revealed_count": revealed_count,
                 "pending_count": pending_count,
                 "fallback_count": fallback_count,
+                "dispatched_yes_count": dispatched_yes_count,
+                "dispatched_no_count": dispatched_no_count,
+                "not_dispatched_count": not_dispatched_count,
                 "integrity_ok": integrity_ok,
                 "dashboard_url": dashboard_url,
                 "setup_page_url": setup_page_url,
                 "actions_page_url": actions_page_url,
                 "download_url": download_url,
+                "undispatched_download_url": undispatched_download_url,
                 "pairings_page_url": pairings_page_url,
                 "pairings_download_url": pairings_download_url,
                 "registrations_download_url": registrations_download_url,
@@ -347,6 +367,26 @@ def build_admin_router(
         xlsx_bytes = await asyncio.to_thread(export_unrevealed_excel_bytes, manifest)
         safe_draw = _SAFE_DRAW_RE.sub("_", manifest.draw_id)[:48]
         filename = f"unrevealed_{safe_draw}.xlsx"
+        return Response(
+            content=xlsx_bytes,
+            media_type=_XLSX_MEDIA_TYPE,
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+            },
+        )
+
+    @router.get(ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED)
+    async def download_undispatched_xlsx(request: Request) -> Response:
+        if not _is_authenticated(request):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+
+        manifest = await _sync_and_get_live_manifest()
+        if manifest is None:
+            return JSONResponse(status_code=404, content={"detail": "No active draw manifest"})
+
+        xlsx_bytes = await asyncio.to_thread(export_undispatched_excel_bytes, manifest)
+        safe_draw = _SAFE_DRAW_RE.sub("_", manifest.draw_id)[:48]
+        filename = f"undispatched_{safe_draw}.xlsx"
         return Response(
             content=xlsx_bytes,
             media_type=_XLSX_MEDIA_TYPE,
@@ -542,7 +582,7 @@ def build_admin_router(
     @router.post(ADMIN_SUBROUTE_EMAIL_ACTION)
     async def admin_email_action(
         request: Request,
-        email_kind: str = Form(default="invites"),
+        email_kind: str = Form(default=EmailCampaignKind.INVITES),
         delivery_mode: str = Form(default="zip"),
         arrival_date: str = Form(default=""),
         include_revealed: str = Form(default=""),
@@ -568,7 +608,7 @@ def build_admin_router(
         named_messages: list[tuple[str, EmailMessage]] = []
         pending_fallback_ids: list[str] = []
 
-        if email_kind == "invites":
+        if email_kind == EmailCampaignKind.INVITES:
             pins_by_id = await asyncio.to_thread(_decrypt_pins_sync, manifest)
             for idx, entry in enumerate(manifest.entries, start=1):
                 pin = pins_by_id.get(entry.giver_id)
@@ -587,7 +627,7 @@ def build_admin_router(
                 named_messages.append((f"{idx:03d}_{entry.giver_id}_invite.eml", msg))
             zip_filename = f"invites_{_SAFE_DRAW_RE.sub('_', manifest.draw_id)[:40]}.zip"
 
-        elif email_kind == "reminders":
+        elif email_kind == EmailCampaignKind.REMINDERS:
             pins_by_id = await asyncio.to_thread(_decrypt_pins_sync, manifest)
             for idx, entry in enumerate(manifest.entries, start=1):
                 if not include_rev_flag and entry.status == ParticipantStatus.REVEALED:
@@ -602,7 +642,23 @@ def build_admin_router(
                 named_messages.append((f"{idx:03d}_{entry.giver_id}_reminder.eml", msg))
             zip_filename = f"reminders_{_SAFE_DRAW_RE.sub('_', manifest.draw_id)[:40]}.zip"
 
-        elif email_kind == "unrevealed_fallback":
+        elif email_kind == EmailCampaignKind.DISPATCH_REMINDERS:
+            pins_by_id = await asyncio.to_thread(_decrypt_pins_sync, manifest)
+            for idx, entry in enumerate(manifest.entries, start=1):
+                if entry.dispatched is True:
+                    continue
+                msg = build_dispatch_reminder_email(
+                    giver_name=entry.giver_name,
+                    giver_email=entry.giver_email,
+                    pin=pins_by_id.get(entry.giver_id),
+                    has_revealed=entry.status == ParticipantStatus.REVEALED,
+                    dispatched=entry.dispatched,
+                    settings=active_settings,
+                )
+                named_messages.append((f"{idx:03d}_{entry.giver_id}_dispatch_reminder.eml", msg))
+            zip_filename = f"dispatch_reminders_{_SAFE_DRAW_RE.sub('_', manifest.draw_id)[:40]}.zip"
+
+        elif email_kind == EmailCampaignKind.UNREVEALED_FALLBACK:
             master_key = settings.master_encryption_key.get_secret_value()
             for idx, entry in enumerate(manifest.entries, start=1):
                 if entry.status != ParticipantStatus.PENDING:

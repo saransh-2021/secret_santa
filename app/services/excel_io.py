@@ -23,6 +23,8 @@ from app.constants import (
     PAIRINGS_EXPORT_HEADERS,
     PAIRINGS_SHEET_NAME,
     PARTICIPANTS_DEFAULT_SHEET_NAME,
+    UNDISPATCHED_EXPORT_HEADERS,
+    UNDISPATCHED_SHEET_NAME,
     UNREVEALED_EXPORT_HEADERS,
     UNREVEALED_SHEET_NAME,
     ParticipantStatus,
@@ -469,6 +471,42 @@ def export_unrevealed_excel_bytes(
                 ),
             )
             row_idx += 1
+
+    buffer = BytesIO()
+    wb.save(buffer)
+    wb.close()
+    return buffer.getvalue()
+
+
+def export_undispatched_excel_bytes(manifest: DrawManifest) -> bytes:
+    """Export participants who have not yet confirmed gift dispatch (.xlsx, zero spoilers)."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    if ws is None:
+        ws = wb.create_sheet(title=UNDISPATCHED_SHEET_NAME)
+    else:
+        ws.title = UNDISPATCHED_SHEET_NAME
+
+    _write_safe_string_row(ws, 1, UNDISPATCHED_EXPORT_HEADERS)
+
+    row_idx = 2
+    for entry in manifest.entries:
+        if entry.dispatched is True:
+            continue
+        dispatch_label = "NO" if entry.dispatched is False else "UNANSWERED"
+        _write_safe_string_row(
+            ws,
+            row_idx,
+            (
+                entry.giver_id,
+                entry.giver_name,
+                entry.giver_email,
+                entry.status.value,
+                dispatch_label,
+                manifest.draw_id,
+            ),
+        )
+        row_idx += 1
 
     buffer = BytesIO()
     wb.save(buffer)

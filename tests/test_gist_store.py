@@ -97,6 +97,21 @@ def _sample_manifest(draw_id: str = "draw-2026-001", count: int = 5) -> DrawMani
     )
 
 
+def test_dispatch_answer_is_compatible_with_existing_manifests() -> None:
+    """Keep old manifests readable and dispatch answers outside pairing integrity."""
+    manifest = _sample_manifest()
+    legacy = manifest.model_dump(mode="json")
+    for entry in legacy["entries"]:
+        del entry["dispatched"]
+    restored = DrawManifest.model_validate(legacy)
+    assert restored.entries[0].dispatched is None
+    restored.entries[0].dispatched = True
+    assert restored.verify_integrity()
+    assert (
+        DrawManifest.model_validate_json(restored.model_dump_json()).entries[0].dispatched is True
+    )
+
+
 async def test_github_gist_repository_timeouts_and_roundtrip() -> None:
     """Verify explicit HTTP timeouts and clean Gist read/write roundtrip."""
     gist_state: dict[str, str] = {}

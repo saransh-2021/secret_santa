@@ -142,6 +142,66 @@
     background: #fef2f2;
     border-color: #fecaca;
   }
+  .dispatch-card {
+    background: #ffffff;
+    border: 1.5px solid #e4d4b7;
+    border-radius: 14px;
+    padding: 16px 18px;
+    margin-top: 16px;
+  }
+  .dispatch-pill {
+    display: inline-block;
+    padding: 4px 11px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .dispatch-pill-yes {
+    background: #dcfce7;
+    color: #166534;
+    border: 1px solid #86efac;
+  }
+  .dispatch-pill-no {
+    background: #fef2f2;
+    color: #991b1b;
+    border: 1px solid #fecaca;
+  }
+  .dispatch-pill-unset {
+    background: #fef3c7;
+    color: #92400e;
+    border: 1px solid #fde68a;
+  }
+  .dispatch-btn-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 10px;
+    margin-top: 12px;
+  }
+  .btn-dispatch-yes {
+    background: var(--forest);
+    color: #ffffff;
+    border: 2px solid var(--forest);
+    border-radius: 10px;
+    padding: 11px 16px;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .btn-dispatch-no {
+    background: #ffffff;
+    color: #7c1419;
+    border: 2px solid #e2b8ba;
+    border-radius: 10px;
+    padding: 11px 16px;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .btn-dispatch-active {
+    box-shadow: 0 0 0 3px rgba(200, 155, 60, 0.45);
+  }
 </style>
 {% endblock %}
 
@@ -207,13 +267,56 @@
         <div class="detail-label">&#128222; Phone Number</div>
         <div class="detail-value" id="recipientPhoneText">{{ recipient.phone }}</div>
       </div>
+    </div>
 
-      <div style="margin-top:20px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
-        <a href="/" class="btn-secondary">&larr; Lock &amp; Return</a>
-        <span style="font-size:12px;color:#6e5a4f;">
-          Draw {{ draw_id }} &bull; Commitment {{ commitment_prefix }}&hellip; &bull; Unwrapped {{ reveal_count }}x
-        </span>
+    <div class="dispatch-card" id="dispatchStatusCard">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <div style="font-size:15px;font-weight:800;color:#3b261f;">
+          &#128230; Have you dispatched your Secret Santa gift yet?
+        </div>
+        {% if dispatched is sameas true %}
+        <span id="dispatchStatusPill" class="dispatch-pill dispatch-pill-yes">&#10003; Yes — Dispatched</span>
+        {% elif dispatched is sameas false %}
+        <span id="dispatchStatusPill" class="dispatch-pill dispatch-pill-no">&#9203; No — Not Dispatched Yet</span>
+        {% else %}
+        <span id="dispatchStatusPill" class="dispatch-pill dispatch-pill-unset">&#128236; Awaiting Confirmation</span>
+        {% endif %}
       </div>
+      <p style="margin:6px 0 0 0;font-size:13px;color:#6b584d;line-height:1.5;">
+        Let the organizer know so reminders only go to folks who haven't sent their gift yet (target arrival: <strong>{{ settings.dispatch_date_label }}</strong>).
+      </p>
+      <form id="dispatchStatusForm" method="post" action="{{ dispatch_status_url }}">
+        <input type="hidden" name="giver_id" value="{{ giver_id }}">
+        <input type="hidden" name="dispatch_token" value="{{ dispatch_token }}">
+        <div class="dispatch-btn-row">
+          <button
+            type="submit"
+            name="dispatched"
+            value="yes"
+            id="dispatchYesBtn"
+            class="btn-dispatch-yes {% if dispatched is sameas true %}btn-dispatch-active{% endif %}"
+          >
+            &#9989; Yes, I've Dispatched It!
+          </button>
+          <button
+            type="submit"
+            name="dispatched"
+            value="no"
+            id="dispatchNoBtn"
+            class="btn-dispatch-no {% if dispatched is sameas false %}btn-dispatch-active{% endif %}"
+          >
+            &#9203; No, Not Yet
+          </button>
+        </div>
+      </form>
+      <div id="dispatchFeedbackMsg" role="status" style="display:none;margin-top:10px;font-size:13px;font-weight:700;"></div>
+    </div>
+
+    <div style="margin-top:20px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+      <a href="/" class="btn-secondary">&larr; Lock &amp; Return</a>
+      <span style="font-size:12px;color:#6e5a4f;">
+        Draw {{ draw_id }} &bull; Commitment {{ commitment_prefix }}&hellip; &bull; Unwrapped {{ reveal_count }}x
+      </span>
     </div>
   </div>
 
@@ -246,6 +349,51 @@
           copyBtn.textContent = "Copied \u2713";
           setTimeout(function () { copyBtn.textContent = "Copy Address"; }, 2000);
         });
+      });
+    }
+    var dispForm = document.getElementById("dispatchStatusForm");
+    var yesBtn = document.getElementById("dispatchYesBtn");
+    var noBtn = document.getElementById("dispatchNoBtn");
+    var pill = document.getElementById("dispatchStatusPill");
+    var msgEl = document.getElementById("dispatchFeedbackMsg");
+    if (dispForm && yesBtn && noBtn && window.fetch) {
+      var submitChoice = function (choice) {
+        var fd = new FormData(dispForm);
+        fd.set("dispatched", choice);
+        fetch(dispForm.action, {
+          method: "POST",
+          headers: { "Accept": "application/json" },
+          body: fd
+        })
+          .then(function (resp) { return resp.json().then(function (data) { return { ok: resp.ok, data: data }; }); })
+          .then(function (res) {
+            if (!res.ok) {
+              if (msgEl) {
+                msgEl.style.display = "block";
+                msgEl.style.color = "#991b1b";
+                msgEl.textContent = res.data.detail || "Unable to update status.";
+              }
+              return;
+            }
+            var isYes = res.data.dispatched === true;
+            if (pill) {
+              pill.className = "dispatch-pill " + (isYes ? "dispatch-pill-yes" : "dispatch-pill-no");
+              pill.textContent = isYes ? "\u2713 Yes \u2014 Dispatched" : "\u23F3 No \u2014 Not Dispatched Yet";
+            }
+            yesBtn.classList.toggle("btn-dispatch-active", isYes);
+            noBtn.classList.toggle("btn-dispatch-active", !isYes);
+            if (msgEl) {
+              msgEl.style.display = "block";
+              msgEl.style.color = isYes ? "#166534" : "#92400e";
+              msgEl.textContent = res.data.message || "";
+            }
+          });
+      };
+      dispForm.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        var submitter = ev.submitter;
+        var val = submitter && submitter.value ? submitter.value : "yes";
+        submitChoice(val);
       });
     }
   })();

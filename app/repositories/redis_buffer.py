@@ -27,6 +27,7 @@ from app.repositories.gist_store import (
     ManifestNotFoundError,
     ManifestOverwriteError,
     ManifestStorageError,
+    _apply_dispatch_status_mutation,
     _apply_fallback_sent_mutation,
     _apply_reset_status_mutation,
     _apply_reveal_mutation,
@@ -225,6 +226,14 @@ class RedisBufferedRepository(BaseManifestRepository):
                 str(tx["timestamp"]),
             )
             return updated
+        if op == "dispatch_status":
+            updated, _ = _apply_dispatch_status_mutation(
+                current,
+                str(tx["giver_id"]),
+                dispatched=bool(tx["dispatched"]),
+                updated_at_iso=str(tx["timestamp"]),
+            )
+            return updated
         if op == "fallback_sent":
             raw_ids = tx.get("giver_ids")
             giver_ids = [str(x) for x in raw_ids] if isinstance(raw_ids, list) else []
@@ -318,6 +327,39 @@ class RedisBufferedRepository(BaseManifestRepository):
             await self._enqueue_tx_and_cache_unlocked(
                 updated,
                 {"op": "reveal", "giver_id": giver_id, "timestamp": revealed_at_iso},
+            )
+            return matched_entry
+
+    async def record_dispatch_status(
+        self,
+        giver_id: str,
+        *,
+        dispatched: bool,
+        updated_at_iso: str,
+    ) -> EncryptedEntry:
+        """Buffer participant dispatch confirmation in Redis (<1 ms) for batched sync."""
+        async with self._lock:
+            if not self._cache_loaded:
+                await self._load_into_cache_unlocked()
+            if self._cached_manifest is None:
+                msg = "No active DrawManifest found in repository."
+                raise ManifestNotFoundError(msg)
+
+            updated, matched_entry = _apply_dispatch_status_mutation(
+                self._cached_manifest,
+                giver_id,
+                dispatched=dispatched,
+                updated_at_iso=updated_at_iso,
+            )
+            validate_update_preserves_immutability(self._cached_manifest, updated)
+            await self._enqueue_tx_and_cache_unlocked(
+                updated,
+                {
+                    "op": "dispatch_status",
+                    "giver_id": giver_id,
+                    "dispatched": dispatched,
+                    "timestamp": updated_at_iso,
+                },
             )
             return matched_entry
 
