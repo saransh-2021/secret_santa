@@ -591,3 +591,95 @@ async def test_cli_send_dispatch_reminders_skips_yes_and_reminds_no_or_unanswere
     xss_html = _extract_html_body(xss_msg.as_bytes())
     assert "<img src=x" not in xss_html
     assert "&lt;img src=x" in xss_html
+
+
+async def test_prepared_email_shared_campaign_commitment_guard_and_cli_repo_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify PreparedEmail, shared fallback commitment verification, and CLI repo close()."""
+    import cli as cli_module
+    from app.constants import EmailCampaignKind
+    from app.models.domain import compute_manifest_hash
+    from app.repositories.gist_store import GitHubGistRepository
+    from app.services.campaigns import build_campaign_batch
+    from app.services.excel_io import read_participants_excel
+    from app.services.mailer import PreparedEmail, prepare_invite_pin_email
+    from app.services.matcher import ZeroKnowledgeProofError, generate_verified_draw
+
+    excel_path = _write_team_excel(tmp_path / "team_shared.xlsx")
+    master_key = "m" * 40
+    gist_sim = MockGistBackend()
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        github_gist_id_test=gist_sim.gist_id,
+        master_encryption_key=SecretStr(master_key),
+        deterministic_seed=2026,
+    )
+
+    prepared = prepare_invite_pin_email(
+        giver_name="johndoe",
+        giver_email="johndoe@example.com",
+        pin="AbCdEf12",
+        settings=settings,
+    )
+    assert isinstance(prepared, PreparedEmail)
+    assert "AbCdEf12" in prepared.plain_body
+    assert "AbCdEf12" in prepared.html_body
+
+    participants = read_participants_excel(excel_path)
+    bundle = generate_verified_draw(participants, settings, pbkdf2_iterations=1_000)
+
+    # Tamper match_commitment_hash while recomputing outer manifest_hash:
+    # build_campaign_batch(UNREVEALED_FALLBACK) must fail closed on commitment verification!
+    tampered_entry = bundle.manifest.entries[0].model_copy(
+        update={"match_commitment_hash": "f" * 64}
+    )
+    tampered_entries = [tampered_entry, *bundle.manifest.entries[1:]]
+    tampered_manifest = bundle.manifest.model_copy(
+        update={
+            "entries": tampered_entries,
+            "manifest_hash": compute_manifest_hash(
+                draw_id=bundle.manifest.draw_id,
+                environment=bundle.manifest.environment,
+                created_at=bundle.manifest.created_at,
+                entries=tampered_entries,
+            ),
+        }
+    )
+    with pytest.raises(ZeroKnowledgeProofError, match="Commitment hash mismatch"):
+        await build_campaign_batch(
+            manifest=tampered_manifest,
+            kind=EmailCampaignKind.UNREVEALED_FALLBACK,
+            settings=settings,
+            pbkdf2_iterations=1_000,
+        )
+
+    # Verify CLI closes its owned repository in finally even when fetch_manifest finds None
+    close_calls = 0
+
+    class TrackingRepo(GitHubGistRepository):
+        async def close(self) -> None:
+            nonlocal close_calls
+            close_calls += 1
+            await super().close()
+
+    def fake_factory(app_settings: AppSettings) -> GitHubGistRepository:
+        return TrackingRepo(
+            gist_id=app_settings.active_gist_id,
+            github_token="ghp_mock",
+            master_encryption_key=master_key,
+            transport=httpx.MockTransport(gist_sim.handler),
+            pbkdf2_iterations=1_000,
+        )
+
+    monkeypatch.setattr(cli_module, "build_manifest_repository", fake_factory)
+
+    with pytest.raises(RuntimeError, match="No active DrawManifest"):
+        await run_send_reminders(
+            output_dir=tmp_path / "rem_empty",
+            settings=settings,
+            repository=None,
+            pbkdf2_iterations=1_000,
+        )
+    assert close_calls == 1

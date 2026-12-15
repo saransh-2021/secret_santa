@@ -1,0 +1,382 @@
+"""Shared organizer PIN/fallback decryption and campaign builder for Web and CLI."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from app.constants import PBKDF2_ITERATIONS, EmailCampaignKind, ParticipantStatus
+from app.models.domain import DrawManifest, EncryptedEntry, RecipientPayload, UnrevealedExportRow
+from app.security.crypto import (
+    build_entry_aad,
+    decrypt_participant_pin,
+    decrypt_recipient_payload,
+    verify_match_commitment_hash,
+)
+from app.services.mailer import (
+    PreparedEmail,
+    load_pins_from_invite_dir,
+    prepare_direct_reveal_email,
+    prepare_dispatch_reminder_email,
+    prepare_invite_pin_email,
+    prepare_reminder_email,
+    safe_filename_slug,
+)
+from app.services.matcher import ZeroKnowledgeProofError
+from app.settings import AppSettings
+
+
+@dataclass(frozen=True)
+class CampaignBatch:
+    """Prepared organizer email campaign ready for .eml files, .zip, Outlook, or Webhook."""
+
+    kind: EmailCampaignKind
+    zip_filename: str
+    named_emails: list[tuple[str, PreparedEmail]]
+    pending_fallback_ids: list[str]
+    skipped_count: int = 0
+
+
+def apply_arrival_date_override(
+    settings: AppSettings,
+    arrival_date_label: str | None,
+) -> AppSettings:
+    """Return a copy of settings with dispatch_date_label overridden if non-blank."""
+    cleaned = (arrival_date_label or "").strip()
+    if not cleaned:
+        return settings
+    return settings.model_copy(update={"dispatch_date_label": cleaned})
+
+
+def validate_unrevealed_rows_for_manifest(
+    imported_rows: Sequence[UnrevealedExportRow],
+    manifest: DrawManifest,
+) -> list[str]:
+    """Validate exported unrevealed rows against the active DrawManifest and return giver_ids."""
+    known_ids = {entry.giver_id for entry in manifest.entries}
+    ordered_ids: list[str] = []
+    for row in imported_rows:
+        if row.draw_id != manifest.draw_id:
+            msg = (
+                f"Unrevealed file draw_id '{row.draw_id}' does not match active "
+                f"DrawManifest '{manifest.draw_id}'."
+            )
+            raise RuntimeError(msg)
+        if row.giver_id not in known_ids:
+            msg = f"Unknown giver_id '{row.giver_id}' in unrevealed Excel."
+            raise RuntimeError(msg)
+        ordered_ids.append(row.giver_id)
+    return ordered_ids
+
+
+def decrypt_verified_fallback_payload_sync(
+    manifest: DrawManifest,
+    entry: EncryptedEntry,
+    *,
+    master_key: str,
+    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+) -> RecipientPayload:
+    """Decrypt an entry's fallback lock and verify its SHA-256 commitment hash."""
+    aad = build_entry_aad(manifest.draw_id, entry.giver_id)
+    payload = decrypt_recipient_payload(
+        entry.fallback_encrypted_blob,
+        master_key,
+        iterations=pbkdf2_iterations,
+        associated_data=aad,
+    )
+    if not verify_match_commitment_hash(
+        expected_hash=entry.match_commitment_hash,
+        draw_id=manifest.draw_id,
+        giver_id=entry.giver_id,
+        payload=payload,
+        salt_hex=entry.commitment_salt_hex,
+    ):
+        msg = f"Commitment hash mismatch for giver '{entry.giver_id}'."
+        raise ZeroKnowledgeProofError(msg)
+    return payload
+
+
+def _decrypt_pairings_sync(
+    manifest: DrawManifest,
+    *,
+    master_key: str,
+    pbkdf2_iterations: int,
+) -> dict[str, str]:
+    resolved: dict[str, str] = {}
+    for entry in manifest.entries:
+        payload = decrypt_verified_fallback_payload_sync(
+            manifest,
+            entry,
+            master_key=master_key,
+            pbkdf2_iterations=pbkdf2_iterations,
+        )
+        resolved[entry.giver_id] = payload.name
+    return resolved
+
+
+async def decrypt_pairings_map(
+    manifest: DrawManifest,
+    *,
+    master_key: str,
+    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+) -> dict[str, str]:
+    """Decrypt and commitment-verify Santa -> Recipient display names off the event loop."""
+    return await asyncio.to_thread(
+        _decrypt_pairings_sync,
+        manifest,
+        master_key=master_key,
+        pbkdf2_iterations=pbkdf2_iterations,
+    )
+
+
+def _resolve_pins_sync(
+    manifest: DrawManifest,
+    *,
+    master_key: str,
+    invites_dir: Path | None,
+    pbkdf2_iterations: int,
+    entries: Sequence[EncryptedEntry],
+) -> dict[str, str]:
+    pins_by_giver_id = load_pins_from_invite_dir(invites_dir)
+    for entry in entries:
+        if entry.giver_id not in pins_by_giver_id and entry.pin_encrypted_blob is not None:
+            pins_by_giver_id[entry.giver_id] = decrypt_participant_pin(
+                entry.pin_encrypted_blob,
+                master_key,
+                draw_id=manifest.draw_id,
+                giver_id=entry.giver_id,
+                iterations=pbkdf2_iterations,
+            )
+    return pins_by_giver_id
+
+
+async def resolve_manifest_pins(
+    manifest: DrawManifest,
+    *,
+    master_key: str,
+    invites_dir: Path | None = None,
+    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+    entries: Sequence[EncryptedEntry] | None = None,
+) -> dict[str, str]:
+    """Resolve participant PINs from optional local invite .emls and encrypted PIN vault blobs."""
+    target_entries = entries if entries is not None else manifest.entries
+    return await asyncio.to_thread(
+        _resolve_pins_sync,
+        manifest,
+        master_key=master_key,
+        invites_dir=invites_dir,
+        pbkdf2_iterations=pbkdf2_iterations,
+        entries=target_entries,
+    )
+
+
+def _decrypt_fallback_entries_sync(
+    manifest: DrawManifest,
+    entries: Sequence[EncryptedEntry],
+    *,
+    master_key: str,
+    pbkdf2_iterations: int,
+) -> list[tuple[EncryptedEntry, RecipientPayload]]:
+    return [
+        (
+            entry,
+            decrypt_verified_fallback_payload_sync(
+                manifest,
+                entry,
+                master_key=master_key,
+                pbkdf2_iterations=pbkdf2_iterations,
+            ),
+        )
+        for entry in entries
+    ]
+
+
+async def build_campaign_batch(
+    *,
+    manifest: DrawManifest,
+    kind: EmailCampaignKind,
+    settings: AppSettings,
+    arrival_date_label: str | None = None,
+    include_revealed: bool = False,
+    pins_override: Mapping[str, str] | None = None,
+    invites_dir: Path | None = None,
+    candidate_giver_ids: set[str] | None = None,
+    ordered_giver_ids: Sequence[str] | None = None,
+    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+) -> CampaignBatch:
+    """Build a complete, commitment-verified campaign batch for Web (.zip/Webhook) or CLI."""
+    active_settings = apply_arrival_date_override(settings, arrival_date_label)
+    master_key = settings.master_encryption_key.get_secret_value()
+    draw_slug = safe_filename_slug(manifest.draw_id)
+
+    if kind == EmailCampaignKind.INVITES:
+        pins_by_giver_id = (
+            dict(pins_override)
+            if pins_override is not None
+            else await resolve_manifest_pins(
+                manifest,
+                master_key=master_key,
+                invites_dir=invites_dir,
+                pbkdf2_iterations=pbkdf2_iterations,
+            )
+        )
+        named_invites: list[tuple[str, PreparedEmail]] = []
+        for idx, entry in enumerate(manifest.entries, start=1):
+            pin = pins_by_giver_id.get(entry.giver_id)
+            if not pin:
+                msg = "Manifest does not contain encrypted PIN vault blobs."
+                raise ValueError(msg)
+            slug = safe_filename_slug(entry.giver_id)
+            named_invites.append(
+                (
+                    f"{idx:03d}_{slug}_invite.eml",
+                    prepare_invite_pin_email(
+                        giver_name=entry.giver_name,
+                        giver_email=entry.giver_email,
+                        pin=pin,
+                        settings=active_settings,
+                    ),
+                )
+            )
+        return CampaignBatch(
+            kind=kind,
+            zip_filename=f"invites_{draw_slug}.zip",
+            named_emails=named_invites,
+            pending_fallback_ids=[],
+        )
+
+    if kind == EmailCampaignKind.REMINDERS:
+        to_remind: list[EncryptedEntry] = []
+        skipped_revealed = 0
+        for entry in manifest.entries:
+            if candidate_giver_ids is not None and entry.giver_id not in candidate_giver_ids:
+                continue
+            if not include_revealed and entry.status == ParticipantStatus.REVEALED:
+                skipped_revealed += 1
+                continue
+            to_remind.append(entry)
+
+        pins_by_giver_id = (
+            dict(pins_override)
+            if pins_override is not None
+            else await resolve_manifest_pins(
+                manifest,
+                master_key=master_key,
+                invites_dir=invites_dir,
+                pbkdf2_iterations=pbkdf2_iterations,
+                entries=to_remind,
+            )
+        )
+        named_reminders = [
+            (
+                f"{idx:03d}_{safe_filename_slug(entry.giver_id)}_reminder.eml",
+                prepare_reminder_email(
+                    giver_name=entry.giver_name,
+                    giver_email=entry.giver_email,
+                    pin=pins_by_giver_id.get(entry.giver_id),
+                    has_revealed=entry.status == ParticipantStatus.REVEALED,
+                    settings=active_settings,
+                ),
+            )
+            for idx, entry in enumerate(to_remind, start=1)
+        ]
+        return CampaignBatch(
+            kind=kind,
+            zip_filename=f"reminders_{draw_slug}.zip",
+            named_emails=named_reminders,
+            pending_fallback_ids=[],
+            skipped_count=skipped_revealed,
+        )
+
+    if kind == EmailCampaignKind.DISPATCH_REMINDERS:
+        to_nudge: list[EncryptedEntry] = []
+        skipped_dispatched = 0
+        for entry in manifest.entries:
+            if entry.dispatched is True:
+                skipped_dispatched += 1
+                continue
+            to_nudge.append(entry)
+
+        pins_by_giver_id = (
+            dict(pins_override)
+            if pins_override is not None
+            else await resolve_manifest_pins(
+                manifest,
+                master_key=master_key,
+                invites_dir=invites_dir,
+                pbkdf2_iterations=pbkdf2_iterations,
+                entries=to_nudge,
+            )
+        )
+        named_dispatch = [
+            (
+                f"{idx:03d}_{safe_filename_slug(entry.giver_id)}_dispatch_reminder.eml",
+                prepare_dispatch_reminder_email(
+                    giver_name=entry.giver_name,
+                    giver_email=entry.giver_email,
+                    pin=pins_by_giver_id.get(entry.giver_id),
+                    has_revealed=entry.status == ParticipantStatus.REVEALED,
+                    dispatched=entry.dispatched,
+                    settings=active_settings,
+                ),
+            )
+            for idx, entry in enumerate(to_nudge, start=1)
+        ]
+        return CampaignBatch(
+            kind=kind,
+            zip_filename=f"dispatch_reminders_{draw_slug}.zip",
+            named_emails=named_dispatch,
+            pending_fallback_ids=[],
+            skipped_count=skipped_dispatched,
+        )
+
+    if kind == EmailCampaignKind.UNREVEALED_FALLBACK:
+        entry_by_id = {entry.giver_id: entry for entry in manifest.entries}
+        target_ids = (
+            list(ordered_giver_ids)
+            if ordered_giver_ids is not None
+            else [e.giver_id for e in manifest.entries]
+        )
+        pending_entries: list[EncryptedEntry] = []
+        skipped_non_pending = 0
+        for giver_id in target_ids:
+            found_entry = entry_by_id.get(giver_id)
+            if found_entry is None:
+                msg = f"Unknown giver_id '{giver_id}' in unrevealed Excel."
+                raise RuntimeError(msg)
+            if found_entry.status != ParticipantStatus.PENDING:
+                skipped_non_pending += 1
+                continue
+            pending_entries.append(found_entry)
+
+        decrypted_pairs = await asyncio.to_thread(
+            _decrypt_fallback_entries_sync,
+            manifest,
+            pending_entries,
+            master_key=master_key,
+            pbkdf2_iterations=pbkdf2_iterations,
+        )
+        named_fallbacks = [
+            (
+                f"{idx:03d}_{safe_filename_slug(entry.giver_id)}_direct_reveal.eml",
+                prepare_direct_reveal_email(
+                    giver_name=entry.giver_name,
+                    giver_email=entry.giver_email,
+                    recipient=recipient,
+                    settings=active_settings,
+                ),
+            )
+            for idx, (entry, recipient) in enumerate(decrypted_pairs, start=1)
+        ]
+        return CampaignBatch(
+            kind=kind,
+            zip_filename=f"unrevealed_fallback_{draw_slug}.zip",
+            named_emails=named_fallbacks,
+            pending_fallback_ids=[entry.giver_id for entry, _ in decrypted_pairs],
+            skipped_count=skipped_non_pending,
+        )
+
+    msg = f"Unsupported email campaign kind: '{kind}'."
+    raise ValueError(msg)

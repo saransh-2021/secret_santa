@@ -4,21 +4,22 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pyotp
 
-from app.constants import PBKDF2_ITERATIONS, TOTP_ISSUER_NAME, OutlookMode, ParticipantStatus
-from app.models.domain import EncryptedEntry, RecipientPayload
+from app.constants import PBKDF2_ITERATIONS, TOTP_ISSUER_NAME, EmailCampaignKind, OutlookMode
 from app.repositories.base import BaseManifestRepository
 from app.repositories.factory import build_manifest_repository
-from app.security.crypto import (
-    build_entry_aad,
-    decrypt_participant_pin,
-    decrypt_recipient_payload,
-    verify_match_commitment_hash,
+from app.services.campaigns import (
+    CampaignBatch,
+    apply_arrival_date_override,
+    build_campaign_batch,
+    validate_unrevealed_rows_for_manifest,
 )
 from app.services.excel_io import (
     generate_sample_template_bytes,
@@ -28,13 +29,9 @@ from app.services.excel_io import (
 from app.services.mailer import (
     OutlookAppFactory,
     dispatch_messages_via_outlook,
-    draft_direct_reveal_eml_files,
-    draft_dispatch_reminder_eml_files,
-    draft_invite_eml_files,
-    draft_reminder_eml_files,
-    load_pins_from_invite_dir,
+    write_prepared_eml_files,
 )
-from app.services.matcher import ZeroKnowledgeProofError, generate_verified_draw
+from app.services.matcher import generate_verified_draw
 from app.settings import AppSettings, get_settings
 
 
@@ -90,6 +87,40 @@ def _resolve_outlook_mode(
     return explicit_mode if explicit_mode is not None else settings.outlook_mode
 
 
+@asynccontextmanager
+async def _managed_repository(
+    settings: AppSettings,
+    repository: BaseManifestRepository | None,
+) -> AsyncIterator[BaseManifestRepository]:
+    """Yield caller-supplied repository or construct and guarantee close() in finally."""
+    owns_repo = repository is None
+    active_repo = repository if repository is not None else build_manifest_repository(settings)
+    try:
+        yield active_repo
+    finally:
+        if owns_repo:
+            await active_repo.close()
+
+
+async def _deliver_cli_batch(
+    batch: CampaignBatch,
+    *,
+    output_dir: Path,
+    effective_outlook: OutlookMode,
+    outlook_app_factory: OutlookAppFactory | None,
+) -> tuple[int, int]:
+    """Write .eml drafts to output_dir and optionally dispatch via Desktop Outlook."""
+    drafted = await write_prepared_eml_files(batch.named_emails, output_dir)
+    outlook_count = 0
+    if effective_outlook != OutlookMode.NONE and batch.named_emails:
+        outlook_count = await dispatch_messages_via_outlook(
+            [prepared for _, prepared in batch.named_emails],
+            mode=effective_outlook,
+            app_factory=outlook_app_factory,
+        )
+    return len(drafted), outlook_count
+
+
 async def run_init_draw(
     *,
     excel_path: Path,
@@ -104,44 +135,47 @@ async def run_init_draw(
     outlook_app_factory: OutlookAppFactory | None = None,
 ) -> InitDrawResult:
     """Read Excel, run single-loop matcher + ZK self-test, save manifest, and draft/send mails."""
-    participants = read_participants_excel(excel_path, sheet_name=sheet_name)
-    bundle = generate_verified_draw(
+    participants = await asyncio.to_thread(
+        read_participants_excel,
+        excel_path,
+        sheet_name=sheet_name,
+    )
+    bundle = await asyncio.to_thread(
+        generate_verified_draw,
         participants,
         settings,
         pbkdf2_iterations=pbkdf2_iterations,
     )
 
-    repo = repository or build_manifest_repository(settings)
-    await repo.initialize_manifest(bundle.manifest, force_reinitialize=force_reinitialize)
+    async with _managed_repository(settings, repository) as repo:
+        await repo.initialize_manifest(bundle.manifest, force_reinitialize=force_reinitialize)
 
-    drafted = await draft_invite_eml_files(
-        entries=bundle.manifest.entries,
-        pins_by_giver_id=bundle.pins_by_giver_id,
-        output_dir=output_dir,
+    batch = await build_campaign_batch(
+        manifest=bundle.manifest,
+        kind=EmailCampaignKind.INVITES,
         settings=settings,
+        pins_override=bundle.pins_by_giver_id,
+        pbkdf2_iterations=pbkdf2_iterations,
     )
-    email_objects = [msg for _, msg in drafted]
-
     effective_outlook = _resolve_outlook_mode(outlook_mode, settings, draft_only=draft_only)
-    outlook_count = 0
-    if effective_outlook != OutlookMode.NONE and email_objects:
-        outlook_count = await dispatch_messages_via_outlook(
-            email_objects,
-            mode=effective_outlook,
-            app_factory=outlook_app_factory,
-        )
+    drafted_count, outlook_count = await _deliver_cli_batch(
+        batch,
+        output_dir=output_dir,
+        effective_outlook=effective_outlook,
+        outlook_app_factory=outlook_app_factory,
+    )
 
     print(
         f"Initialized draw '{bundle.manifest.draw_id}' ({settings.app_env.value}) "
         f"for {len(participants)} participants | ZK Proof: PASSED | "
-        f"Drafted {len(drafted)} .eml files in '{output_dir}' | "
+        f"Drafted {drafted_count} .eml files in '{output_dir}' | "
         f"Outlook ({effective_outlook.value}): {outlook_count}."
     )
     return InitDrawResult(
         draw_id=bundle.manifest.draw_id,
         manifest_hash=bundle.manifest.manifest_hash,
         participant_count=len(participants),
-        drafted_count=len(drafted),
+        drafted_count=drafted_count,
         outlook_count=outlook_count,
     )
 
@@ -158,86 +192,45 @@ async def run_send_unrevealed(
     outlook_app_factory: OutlookAppFactory | None = None,
 ) -> SendUnrevealedResult:
     """Decrypt still-PENDING rows from unrevealed .xlsx and draft/send direct-reveal mails."""
-    imported_rows = read_unrevealed_excel(unrevealed_excel_path)
-    repo = repository or build_manifest_repository(settings)
-    manifest = await repo.fetch_manifest()
-    if manifest is None:
-        msg = "No active DrawManifest found in repository."
-        raise RuntimeError(msg)
+    imported_rows = await asyncio.to_thread(read_unrevealed_excel, unrevealed_excel_path)
+    async with _managed_repository(settings, repository) as repo:
+        manifest = await repo.fetch_manifest()
+        if manifest is None:
+            msg = "No active DrawManifest found in repository."
+            raise RuntimeError(msg)
 
-    for row in imported_rows:
-        if row.draw_id != manifest.draw_id:
-            msg = (
-                f"Unrevealed file draw_id '{row.draw_id}' does not match active "
-                f"DrawManifest '{manifest.draw_id}'."
+        ordered_ids = validate_unrevealed_rows_for_manifest(imported_rows, manifest)
+        batch = await build_campaign_batch(
+            manifest=manifest,
+            kind=EmailCampaignKind.UNREVEALED_FALLBACK,
+            settings=settings,
+            ordered_giver_ids=ordered_ids,
+            pbkdf2_iterations=pbkdf2_iterations,
+        )
+
+        effective_outlook = _resolve_outlook_mode(outlook_mode, settings, draft_only=draft_only)
+        drafted_count, outlook_count = await _deliver_cli_batch(
+            batch,
+            output_dir=output_dir,
+            effective_outlook=effective_outlook,
+            outlook_app_factory=outlook_app_factory,
+        )
+
+        if batch.pending_fallback_ids:
+            await repo.mark_fallback_sent(
+                giver_ids=batch.pending_fallback_ids,
+                sent_at_iso=datetime.now(UTC).isoformat(),
             )
-            raise RuntimeError(msg)
-
-    entry_by_id = {entry.giver_id: entry for entry in manifest.entries}
-    master_key = settings.master_encryption_key.get_secret_value()
-
-    to_draft: list[tuple[EncryptedEntry, RecipientPayload]] = []
-    skipped_revealed = 0
-
-    for row in imported_rows:
-        entry = entry_by_id.get(row.giver_id)
-        if entry is None:
-            msg = f"Unknown giver_id '{row.giver_id}' in unrevealed Excel."
-            raise RuntimeError(msg)
-        if entry.status != ParticipantStatus.PENDING:
-            skipped_revealed += 1
-            continue
-
-        aad = build_entry_aad(manifest.draw_id, entry.giver_id)
-        payload = decrypt_recipient_payload(
-            entry.fallback_encrypted_blob,
-            master_key,
-            iterations=pbkdf2_iterations,
-            associated_data=aad,
-        )
-        if not verify_match_commitment_hash(
-            expected_hash=entry.match_commitment_hash,
-            draw_id=manifest.draw_id,
-            giver_id=entry.giver_id,
-            payload=payload,
-            salt_hex=entry.commitment_salt_hex,
-        ):
-            msg = f"Commitment hash mismatch for giver '{entry.giver_id}'."
-            raise ZeroKnowledgeProofError(msg)
-
-        to_draft.append((entry, payload))
-
-    drafted = await draft_direct_reveal_eml_files(
-        items=to_draft,
-        output_dir=output_dir,
-        settings=settings,
-    )
-    email_objects = [msg for _, msg in drafted]
-
-    effective_outlook = _resolve_outlook_mode(outlook_mode, settings, draft_only=draft_only)
-    outlook_count = 0
-    if effective_outlook != OutlookMode.NONE and email_objects:
-        outlook_count = await dispatch_messages_via_outlook(
-            email_objects,
-            mode=effective_outlook,
-            app_factory=outlook_app_factory,
-        )
-
-    if to_draft:
-        await repo.mark_fallback_sent(
-            giver_ids=[entry.giver_id for entry, _ in to_draft],
-            sent_at_iso=datetime.now(UTC).isoformat(),
-        )
 
     print(
         f"Processed unrevealed fallback for draw '{manifest.draw_id}': "
-        f"drafted={len(drafted)}, outlook_{effective_outlook.value}={outlook_count}, "
-        f"skipped_already_revealed={skipped_revealed}."
+        f"drafted={drafted_count}, outlook_{effective_outlook.value}={outlook_count}, "
+        f"skipped_already_revealed={batch.skipped_count}."
     )
     return SendUnrevealedResult(
         draw_id=manifest.draw_id,
-        drafted_count=len(drafted),
-        skipped_already_revealed=skipped_revealed,
+        drafted_count=drafted_count,
+        skipped_already_revealed=batch.skipped_count,
         outlook_count=outlook_count,
     )
 
@@ -254,69 +247,47 @@ async def run_send_reminders(
     draft_only: bool = False,
     repository: BaseManifestRepository | None = None,
     outlook_app_factory: OutlookAppFactory | None = None,
+    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> SendRemindersResult:
     """Draft/send individualistic reminder emails without decrypting matches or altering status."""
-    repo = repository or build_manifest_repository(settings)
-    manifest = await repo.fetch_manifest()
-    if manifest is None:
-        msg = "No active DrawManifest found in repository."
-        raise RuntimeError(msg)
+    async with _managed_repository(settings, repository) as repo:
+        manifest = await repo.fetch_manifest()
+        if manifest is None:
+            msg = "No active DrawManifest found in repository."
+            raise RuntimeError(msg)
 
-    active_settings = (
-        settings.model_copy(update={"dispatch_date_label": arrival_date_label.strip()})
-        if arrival_date_label and arrival_date_label.strip()
-        else settings
-    )
-
+    active_settings = apply_arrival_date_override(settings, arrival_date_label)
     candidate_ids: set[str] | None = None
     if unrevealed_excel_path is not None:
-        imported_rows = read_unrevealed_excel(unrevealed_excel_path)
-        for row in imported_rows:
-            if row.draw_id != manifest.draw_id:
-                msg = (
-                    f"Unrevealed file draw_id '{row.draw_id}' does not match active "
-                    f"DrawManifest '{manifest.draw_id}'."
-                )
-                raise RuntimeError(msg)
-        candidate_ids = {row.giver_id for row in imported_rows}
+        imported_rows = await asyncio.to_thread(read_unrevealed_excel, unrevealed_excel_path)
+        candidate_ids = set(validate_unrevealed_rows_for_manifest(imported_rows, manifest))
 
-    to_remind: list[EncryptedEntry] = []
-    skipped_revealed = 0
-    for entry in manifest.entries:
-        if candidate_ids is not None and entry.giver_id not in candidate_ids:
-            continue
-        if not include_revealed and entry.status == ParticipantStatus.REVEALED:
-            skipped_revealed += 1
-            continue
-        to_remind.append(entry)
-
-    pins_by_giver_id = load_pins_from_invite_dir(invites_dir)
-    drafted = await draft_reminder_eml_files(
-        entries=to_remind,
-        pins_by_giver_id=pins_by_giver_id,
-        output_dir=output_dir,
+    batch = await build_campaign_batch(
+        manifest=manifest,
+        kind=EmailCampaignKind.REMINDERS,
         settings=active_settings,
+        include_revealed=include_revealed,
+        invites_dir=invites_dir,
+        candidate_giver_ids=candidate_ids,
+        pbkdf2_iterations=pbkdf2_iterations,
     )
-    email_objects = [msg for _, msg in drafted]
-
     effective_outlook = _resolve_outlook_mode(outlook_mode, active_settings, draft_only=draft_only)
-    outlook_count = 0
-    if effective_outlook != OutlookMode.NONE and email_objects:
-        outlook_count = await dispatch_messages_via_outlook(
-            email_objects,
-            mode=effective_outlook,
-            app_factory=outlook_app_factory,
-        )
+    drafted_count, outlook_count = await _deliver_cli_batch(
+        batch,
+        output_dir=output_dir,
+        effective_outlook=effective_outlook,
+        outlook_app_factory=outlook_app_factory,
+    )
 
     print(
         f"Processed individualistic reminders for draw '{manifest.draw_id}': "
-        f"drafted={len(drafted)}, outlook_{effective_outlook.value}={outlook_count}, "
-        f"skipped_already_revealed={skipped_revealed}."
+        f"drafted={drafted_count}, outlook_{effective_outlook.value}={outlook_count}, "
+        f"skipped_already_revealed={batch.skipped_count}."
     )
     return SendRemindersResult(
         draw_id=manifest.draw_id,
-        drafted_count=len(drafted),
-        skipped_revealed_count=skipped_revealed,
+        drafted_count=drafted_count,
+        skipped_revealed_count=batch.skipped_count,
         outlook_count=outlook_count,
     )
 
@@ -334,65 +305,37 @@ async def run_send_dispatch_reminders(
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> SendDispatchRemindersResult:
     """Draft/send urgent gift-dispatch reminders to participants who have not dispatched yet."""
-    repo = repository or build_manifest_repository(settings)
-    manifest = await repo.fetch_manifest()
-    if manifest is None:
-        msg = "No active DrawManifest found in repository."
-        raise RuntimeError(msg)
+    async with _managed_repository(settings, repository) as repo:
+        manifest = await repo.fetch_manifest()
+        if manifest is None:
+            msg = "No active DrawManifest found in repository."
+            raise RuntimeError(msg)
 
-    active_settings = (
-        settings.model_copy(update={"dispatch_date_label": arrival_date_label.strip()})
-        if arrival_date_label and arrival_date_label.strip()
-        else settings
-    )
-
-    to_remind: list[EncryptedEntry] = []
-    skipped_dispatched = 0
-    for entry in manifest.entries:
-        if entry.dispatched is True:
-            skipped_dispatched += 1
-            continue
-        to_remind.append(entry)
-
-    pins_by_giver_id = load_pins_from_invite_dir(invites_dir)
-    master_key = settings.master_encryption_key.get_secret_value()
-    for entry in to_remind:
-        if entry.giver_id not in pins_by_giver_id and entry.pin_encrypted_blob is not None:
-            pins_by_giver_id[entry.giver_id] = await asyncio.to_thread(
-                decrypt_participant_pin,
-                entry.pin_encrypted_blob,
-                master_key,
-                draw_id=manifest.draw_id,
-                giver_id=entry.giver_id,
-                iterations=pbkdf2_iterations,
-            )
-
-    drafted = await draft_dispatch_reminder_eml_files(
-        entries=to_remind,
-        pins_by_giver_id=pins_by_giver_id,
-        output_dir=output_dir,
+    active_settings = apply_arrival_date_override(settings, arrival_date_label)
+    batch = await build_campaign_batch(
+        manifest=manifest,
+        kind=EmailCampaignKind.DISPATCH_REMINDERS,
         settings=active_settings,
+        invites_dir=invites_dir,
+        pbkdf2_iterations=pbkdf2_iterations,
     )
-    email_objects = [msg for _, msg in drafted]
-
     effective_outlook = _resolve_outlook_mode(outlook_mode, active_settings, draft_only=draft_only)
-    outlook_count = 0
-    if effective_outlook != OutlookMode.NONE and email_objects:
-        outlook_count = await dispatch_messages_via_outlook(
-            email_objects,
-            mode=effective_outlook,
-            app_factory=outlook_app_factory,
-        )
+    drafted_count, outlook_count = await _deliver_cli_batch(
+        batch,
+        output_dir=output_dir,
+        effective_outlook=effective_outlook,
+        outlook_app_factory=outlook_app_factory,
+    )
 
     print(
         f"Processed urgent dispatch reminders for draw '{manifest.draw_id}': "
-        f"drafted={len(drafted)}, outlook_{effective_outlook.value}={outlook_count}, "
-        f"skipped_already_dispatched={skipped_dispatched}."
+        f"drafted={drafted_count}, outlook_{effective_outlook.value}={outlook_count}, "
+        f"skipped_already_dispatched={batch.skipped_count}."
     )
     return SendDispatchRemindersResult(
         draw_id=manifest.draw_id,
-        drafted_count=len(drafted),
-        skipped_dispatched_count=skipped_dispatched,
+        drafted_count=drafted_count,
+        skipped_dispatched_count=batch.skipped_count,
         outlook_count=outlook_count,
     )
 

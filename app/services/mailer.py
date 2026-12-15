@@ -7,7 +7,8 @@ import importlib
 import os
 import re
 import zipfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
@@ -27,6 +28,7 @@ from app.constants import (
     HTTP_POOL_TIMEOUT,
     HTTP_READ_TIMEOUT,
     HTTP_WRITE_TIMEOUT,
+    MAX_DOWNLOAD_SLUG_LENGTH,
     OUTLOOK_OL_MAIL_ITEM,
     RENDER_PLATFORM_ENV,
     TRUTHY_ENV_VALUES,
@@ -46,15 +48,104 @@ _EMAIL_JINJA_ENV = Environment(
 _SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
-def _safe_filename_slug(raw: str) -> str:
+@dataclass(frozen=True)
+class PreparedEmail:
+    """Structured plain/HTML email payload avoiding redundant MIME serialization/parsing."""
+
+    to: str
+    subject: str
+    plain_body: str
+    html_body: str
+
+    def to_email_message(self) -> EmailMessage:
+        """Construct an RFC-compliant multipart EmailMessage (marked X-Unsent: 1)."""
+        msg = EmailMessage()
+        msg["Subject"] = self.subject
+        msg["To"] = self.to
+        msg["X-Unsent"] = "1"
+        msg.set_content(self.plain_body)
+        msg.add_alternative(self.html_body, subtype="html")
+        return msg
+
+    def as_bytes(self) -> bytes:
+        """Serialize as RFC-compliant .eml bytes."""
+        return self.to_email_message().as_bytes()
+
+
+type MailMessageInput = PreparedEmail | EmailMessage
+
+
+def safe_filename_slug(raw: str) -> str:
+    """Sanitize an identifier into a filesystem- and zip-safe filename slug."""
     cleaned = _SAFE_SLUG_RE.sub("_", raw).strip("_")
-    return cleaned[:48] or "participant"
+    return cleaned[:MAX_DOWNLOAD_SLUG_LENGTH] or "participant"
 
 
 def _resolve_target_recipient(original_email: str, settings: AppSettings) -> str:
     if settings.is_test and settings.test_safe_recipient_override.strip():
         return settings.test_safe_recipient_override.strip()
     return original_email
+
+
+def _render_prepared_email(
+    *,
+    giver_email: str,
+    subject_suffix: str,
+    plain_body: str,
+    template_name: str,
+    context: Mapping[str, object],
+    settings: AppSettings,
+) -> PreparedEmail:
+    template = _EMAIL_JINJA_ENV.get_template(template_name)
+    html_body = template.render(
+        event_title=settings.event_title,
+        brand_crimson=BRAND_CRIMSON,
+        brand_cream=BRAND_CREAM,
+        brand_forest=BRAND_FOREST,
+        is_test=settings.is_test,
+        **context,
+    )
+    subject_prefix = "[TEST] " if settings.is_test else ""
+    return PreparedEmail(
+        to=_resolve_target_recipient(giver_email, settings),
+        subject=f"{subject_prefix}{settings.event_title} — {subject_suffix}",
+        plain_body=plain_body,
+        html_body=html_body,
+    )
+
+
+def prepare_invite_pin_email(
+    *,
+    giver_name: str,
+    giver_email: str,
+    pin: str,
+    settings: AppSettings,
+) -> PreparedEmail:
+    """Prepare a participant's initial PIN invitation email."""
+    portal_url = settings.portal_base_url.rstrip("/") + "/"
+    plain_body = (
+        f"Hi {giver_name},\n\n"
+        f"Welcome to {settings.event_title}!\n"
+        f"Your Private PIN: {pin}\n"
+        f"Unwrap your match at: {portal_url}\n\n"
+        f"Budget: {settings.budget_label}\n"
+        f"Dispatch by: {settings.dispatch_date_label} | Reveal: {settings.reveal_date_label}\n"
+    )
+    return _render_prepared_email(
+        giver_email=giver_email,
+        subject_suffix="Your Private Reveal PIN",
+        plain_body=plain_body,
+        template_name="emails/invite_pin.html",
+        context={
+            "giver_name": giver_name,
+            "pin": pin,
+            "portal_url": portal_url,
+            "budget_label": settings.budget_label,
+            "dispatch_date_label": settings.dispatch_date_label,
+            "reveal_date_label": settings.reveal_date_label,
+        },
+        settings=settings,
+    )
 
 
 def build_invite_pin_email(
@@ -64,64 +155,23 @@ def build_invite_pin_email(
     pin: str,
     settings: AppSettings,
 ) -> EmailMessage:
-    """Build an RFC-compliant multipart EmailMessage with the participant's Base62 PIN."""
-    template = _EMAIL_JINJA_ENV.get_template("emails/invite_pin.html")
-    portal_url = settings.portal_base_url.rstrip("/") + "/"
-    html_body = template.render(
-        event_title=settings.event_title,
+    """Build an RFC-compliant multipart EmailMessage with the participant's PIN."""
+    return prepare_invite_pin_email(
         giver_name=giver_name,
+        giver_email=giver_email,
         pin=pin,
-        portal_url=portal_url,
-        budget_label=settings.budget_label,
-        dispatch_date_label=settings.dispatch_date_label,
-        reveal_date_label=settings.reveal_date_label,
-        brand_crimson=BRAND_CRIMSON,
-        brand_cream=BRAND_CREAM,
-        brand_forest=BRAND_FOREST,
-        is_test=settings.is_test,
-    )
-
-    plain_body = (
-        f"Hi {giver_name},\n\n"
-        f"Welcome to {settings.event_title}!\n"
-        f"Your Private PIN: {pin}\n"
-        f"Unwrap your match at: {portal_url}\n\n"
-        f"Budget: {settings.budget_label}\n"
-        f"Dispatch by: {settings.dispatch_date_label} | Reveal: {settings.reveal_date_label}\n"
-    )
-
-    subject_prefix = "[TEST] " if settings.is_test else ""
-    msg = EmailMessage()
-    msg["Subject"] = f"{subject_prefix}{settings.event_title} — Your Private Reveal PIN"
-    msg["To"] = _resolve_target_recipient(giver_email, settings)
-    msg["X-Unsent"] = "1"
-    msg.set_content(plain_body)
-    msg.add_alternative(html_body, subtype="html")
-    return msg
+        settings=settings,
+    ).to_email_message()
 
 
-def build_direct_reveal_email(
+def prepare_direct_reveal_email(
     *,
     giver_name: str,
     giver_email: str,
     recipient: RecipientPayload,
     settings: AppSettings,
-) -> EmailMessage:
-    """Build a direct fallback reveal EmailMessage for an unrevealed participant."""
-    template = _EMAIL_JINJA_ENV.get_template("emails/direct_reveal.html")
-    html_body = template.render(
-        event_title=settings.event_title,
-        giver_name=giver_name,
-        recipient=recipient,
-        budget_label=settings.budget_label,
-        dispatch_date_label=settings.dispatch_date_label,
-        reveal_date_label=settings.reveal_date_label,
-        brand_crimson=BRAND_CRIMSON,
-        brand_cream=BRAND_CREAM,
-        brand_forest=BRAND_FOREST,
-        is_test=settings.is_test,
-    )
-
+) -> PreparedEmail:
+    """Prepare a direct fallback reveal email for an unrevealed participant."""
     lines = [
         f"Hi {giver_name},",
         "",
@@ -141,41 +191,48 @@ def build_direct_reveal_email(
             f"Reveal: {settings.reveal_date_label}",
         ]
     )
+    return _render_prepared_email(
+        giver_email=giver_email,
+        subject_suffix="Your Secret Santa Match",
+        plain_body="\n".join(lines),
+        template_name="emails/direct_reveal.html",
+        context={
+            "giver_name": giver_name,
+            "recipient": recipient,
+            "budget_label": settings.budget_label,
+            "dispatch_date_label": settings.dispatch_date_label,
+            "reveal_date_label": settings.reveal_date_label,
+        },
+        settings=settings,
+    )
 
-    subject_prefix = "[TEST] " if settings.is_test else ""
-    msg = EmailMessage()
-    msg["Subject"] = f"{subject_prefix}{settings.event_title} — Your Secret Santa Match"
-    msg["To"] = _resolve_target_recipient(giver_email, settings)
-    msg["X-Unsent"] = "1"
-    msg.set_content("\n".join(lines))
-    msg.add_alternative(html_body, subtype="html")
-    return msg
+
+def build_direct_reveal_email(
+    *,
+    giver_name: str,
+    giver_email: str,
+    recipient: RecipientPayload,
+    settings: AppSettings,
+) -> EmailMessage:
+    """Build a direct fallback reveal EmailMessage for an unrevealed participant."""
+    return prepare_direct_reveal_email(
+        giver_name=giver_name,
+        giver_email=giver_email,
+        recipient=recipient,
+        settings=settings,
+    ).to_email_message()
 
 
-def build_reminder_email(
+def prepare_reminder_email(
     *,
     giver_name: str,
     giver_email: str,
     pin: str | None,
     has_revealed: bool,
     settings: AppSettings,
-) -> EmailMessage:
-    """Build an individualistic Secret Santa reminder EmailMessage."""
-    template = _EMAIL_JINJA_ENV.get_template("emails/reminder.html")
+) -> PreparedEmail:
+    """Prepare an individualistic Secret Santa reminder email."""
     portal_url = settings.portal_base_url.rstrip("/") + "/"
-    html_body = template.render(
-        event_title=settings.event_title,
-        giver_name=giver_name,
-        pin=pin,
-        has_revealed=has_revealed,
-        portal_url=portal_url,
-        dispatch_date_label=settings.dispatch_date_label,
-        brand_crimson=BRAND_CRIMSON,
-        brand_cream=BRAND_CREAM,
-        brand_forest=BRAND_FOREST,
-        is_test=settings.is_test,
-    )
-
     lines = [f"Hi {giver_name},", ""]
     if has_revealed:
         lines.extend(
@@ -209,18 +266,41 @@ def build_reminder_email(
             "Happy gifting!",
         ]
     )
+    return _render_prepared_email(
+        giver_email=giver_email,
+        subject_suffix="Secret Santa Reminder",
+        plain_body="\n".join(lines),
+        template_name="emails/reminder.html",
+        context={
+            "giver_name": giver_name,
+            "pin": pin,
+            "has_revealed": has_revealed,
+            "portal_url": portal_url,
+            "dispatch_date_label": settings.dispatch_date_label,
+        },
+        settings=settings,
+    )
 
-    subject_prefix = "[TEST] " if settings.is_test else ""
-    msg = EmailMessage()
-    msg["Subject"] = f"{subject_prefix}{settings.event_title} — Secret Santa Reminder"
-    msg["To"] = _resolve_target_recipient(giver_email, settings)
-    msg["X-Unsent"] = "1"
-    msg.set_content("\n".join(lines))
-    msg.add_alternative(html_body, subtype="html")
-    return msg
+
+def build_reminder_email(
+    *,
+    giver_name: str,
+    giver_email: str,
+    pin: str | None,
+    has_revealed: bool,
+    settings: AppSettings,
+) -> EmailMessage:
+    """Build an individualistic Secret Santa reminder EmailMessage."""
+    return prepare_reminder_email(
+        giver_name=giver_name,
+        giver_email=giver_email,
+        pin=pin,
+        has_revealed=has_revealed,
+        settings=settings,
+    ).to_email_message()
 
 
-def build_dispatch_reminder_email(
+def prepare_dispatch_reminder_email(
     *,
     giver_name: str,
     giver_email: str,
@@ -228,24 +308,9 @@ def build_dispatch_reminder_email(
     has_revealed: bool,
     dispatched: bool | None,
     settings: AppSettings,
-) -> EmailMessage:
-    """Build an urgent gift-dispatch reminder EmailMessage for undispatched participants."""
-    template = _EMAIL_JINJA_ENV.get_template("emails/dispatch_reminder.html")
+) -> PreparedEmail:
+    """Prepare an urgent gift-dispatch reminder email for undispatched participants."""
     portal_url = settings.portal_base_url.rstrip("/") + "/"
-    html_body = template.render(
-        event_title=settings.event_title,
-        giver_name=giver_name,
-        pin=pin,
-        has_revealed=has_revealed,
-        dispatched=dispatched,
-        portal_url=portal_url,
-        dispatch_date_label=settings.dispatch_date_label,
-        brand_crimson=BRAND_CRIMSON,
-        brand_cream=BRAND_CREAM,
-        brand_forest=BRAND_FOREST,
-        is_test=settings.is_test,
-    )
-
     lines = [f"Hi {giver_name},", ""]
     if dispatched is False:
         lines.append(
@@ -275,21 +340,45 @@ def build_dispatch_reminder_email(
             "Happy gifting!",
         ]
     )
-
-    subject_prefix = "[TEST] " if settings.is_test else ""
-    msg = EmailMessage()
-    msg["Subject"] = (
-        f"{subject_prefix}{settings.event_title} — Urgent: Please Dispatch Your Gift ASAP"
+    return _render_prepared_email(
+        giver_email=giver_email,
+        subject_suffix="Urgent: Please Dispatch Your Gift ASAP",
+        plain_body="\n".join(lines),
+        template_name="emails/dispatch_reminder.html",
+        context={
+            "giver_name": giver_name,
+            "pin": pin,
+            "has_revealed": has_revealed,
+            "dispatched": dispatched,
+            "portal_url": portal_url,
+            "dispatch_date_label": settings.dispatch_date_label,
+        },
+        settings=settings,
     )
-    msg["To"] = _resolve_target_recipient(giver_email, settings)
-    msg["X-Unsent"] = "1"
-    msg.set_content("\n".join(lines))
-    msg.add_alternative(html_body, subtype="html")
-    return msg
+
+
+def build_dispatch_reminder_email(
+    *,
+    giver_name: str,
+    giver_email: str,
+    pin: str | None,
+    has_revealed: bool,
+    dispatched: bool | None,
+    settings: AppSettings,
+) -> EmailMessage:
+    """Build an urgent gift-dispatch reminder EmailMessage for undispatched participants."""
+    return prepare_dispatch_reminder_email(
+        giver_name=giver_name,
+        giver_email=giver_email,
+        pin=pin,
+        has_revealed=has_revealed,
+        dispatched=dispatched,
+        settings=settings,
+    ).to_email_message()
 
 
 def load_pins_from_invite_dir(invites_dir: Path | None) -> dict[str, str]:
-    """Load previously generated Base62 PINs by giver_id from local invite .eml files."""
+    """Load previously generated PINs by giver_id from local invite .eml files."""
     if invites_dir is None or not invites_dir.exists():
         return {}
     pins_by_giver_id: dict[str, str] = {}
@@ -309,33 +398,52 @@ def load_pins_from_invite_dir(invites_dir: Path | None) -> dict[str, str]:
     return pins_by_giver_id
 
 
-def _write_eml_sync(file_path: Path, payload: bytes) -> None:
-    file_path.parent.mkdir(parents=True, exist_ok=True)
-    file_path.write_bytes(payload)
+def _write_eml_batch_sync(
+    named_emails: Sequence[tuple[str, PreparedEmail]],
+    output_dir: Path,
+) -> list[tuple[Path, EmailMessage]]:
+    if not named_emails:
+        return []
+    output_dir.mkdir(parents=True, exist_ok=True)
+    written: list[tuple[Path, EmailMessage]] = []
+    for filename, prepared in named_emails:
+        safe_name = Path(filename).name
+        eml_path = output_dir / safe_name
+        msg = prepared.to_email_message()
+        eml_path.write_bytes(msg.as_bytes())
+        written.append((eml_path, msg))
+    return written
+
+
+async def write_prepared_eml_files(
+    named_emails: Sequence[tuple[str, PreparedEmail]],
+    output_dir: Path,
+) -> list[tuple[Path, EmailMessage]]:
+    """Write a batch of PreparedEmail items to output_dir off the async event loop."""
+    return await asyncio.to_thread(_write_eml_batch_sync, named_emails, output_dir)
 
 
 async def draft_invite_eml_files(
     *,
     entries: Sequence[EncryptedEntry],
-    pins_by_giver_id: dict[str, str],
+    pins_by_giver_id: Mapping[str, str],
     output_dir: Path,
     settings: AppSettings,
 ) -> list[tuple[Path, EmailMessage]]:
-    """Write initial Base62 PIN invite .eml files locally without sending network mail."""
-    written: list[tuple[Path, EmailMessage]] = []
-    for idx, entry in enumerate(entries, start=1):
-        pin = pins_by_giver_id[entry.giver_id]
-        msg = build_invite_pin_email(
-            giver_name=entry.giver_name,
-            giver_email=entry.giver_email,
-            pin=pin,
-            settings=settings,
+    """Write initial PIN invite .eml files locally without sending network mail."""
+    named = [
+        (
+            f"{idx:03d}_{safe_filename_slug(entry.giver_id)}_invite.eml",
+            prepare_invite_pin_email(
+                giver_name=entry.giver_name,
+                giver_email=entry.giver_email,
+                pin=pins_by_giver_id[entry.giver_id],
+                settings=settings,
+            ),
         )
-        slug = _safe_filename_slug(entry.giver_id)
-        eml_path = output_dir / f"{idx:03d}_{slug}_invite.eml"
-        await asyncio.to_thread(_write_eml_sync, eml_path, msg.as_bytes())
-        written.append((eml_path, msg))
-    return written
+        for idx, entry in enumerate(entries, start=1)
+    ]
+    return await write_prepared_eml_files(named, output_dir)
 
 
 async def draft_direct_reveal_eml_files(
@@ -345,68 +453,68 @@ async def draft_direct_reveal_eml_files(
     settings: AppSettings,
 ) -> list[tuple[Path, EmailMessage]]:
     """Write direct reveal .eml draft files ONLY for targeted unrevealed participants."""
-    written: list[tuple[Path, EmailMessage]] = []
-    for idx, (entry, recipient) in enumerate(items, start=1):
-        msg = build_direct_reveal_email(
-            giver_name=entry.giver_name,
-            giver_email=entry.giver_email,
-            recipient=recipient,
-            settings=settings,
+    named = [
+        (
+            f"{idx:03d}_{safe_filename_slug(entry.giver_id)}_direct_reveal.eml",
+            prepare_direct_reveal_email(
+                giver_name=entry.giver_name,
+                giver_email=entry.giver_email,
+                recipient=recipient,
+                settings=settings,
+            ),
         )
-        slug = _safe_filename_slug(entry.giver_id)
-        eml_path = output_dir / f"{idx:03d}_{slug}_direct_reveal.eml"
-        await asyncio.to_thread(_write_eml_sync, eml_path, msg.as_bytes())
-        written.append((eml_path, msg))
-    return written
+        for idx, (entry, recipient) in enumerate(items, start=1)
+    ]
+    return await write_prepared_eml_files(named, output_dir)
 
 
 async def draft_reminder_eml_files(
     *,
     entries: Sequence[EncryptedEntry],
-    pins_by_giver_id: dict[str, str],
+    pins_by_giver_id: Mapping[str, str],
     output_dir: Path,
     settings: AppSettings,
 ) -> list[tuple[Path, EmailMessage]]:
     """Write individualistic reminder .eml draft files without altering reveal status."""
-    written: list[tuple[Path, EmailMessage]] = []
-    for idx, entry in enumerate(entries, start=1):
-        msg = build_reminder_email(
-            giver_name=entry.giver_name,
-            giver_email=entry.giver_email,
-            pin=pins_by_giver_id.get(entry.giver_id),
-            has_revealed=entry.status == ParticipantStatus.REVEALED,
-            settings=settings,
+    named = [
+        (
+            f"{idx:03d}_{safe_filename_slug(entry.giver_id)}_reminder.eml",
+            prepare_reminder_email(
+                giver_name=entry.giver_name,
+                giver_email=entry.giver_email,
+                pin=pins_by_giver_id.get(entry.giver_id),
+                has_revealed=entry.status == ParticipantStatus.REVEALED,
+                settings=settings,
+            ),
         )
-        slug = _safe_filename_slug(entry.giver_id)
-        eml_path = output_dir / f"{idx:03d}_{slug}_reminder.eml"
-        await asyncio.to_thread(_write_eml_sync, eml_path, msg.as_bytes())
-        written.append((eml_path, msg))
-    return written
+        for idx, entry in enumerate(entries, start=1)
+    ]
+    return await write_prepared_eml_files(named, output_dir)
 
 
 async def draft_dispatch_reminder_eml_files(
     *,
     entries: Sequence[EncryptedEntry],
-    pins_by_giver_id: dict[str, str],
+    pins_by_giver_id: Mapping[str, str],
     output_dir: Path,
     settings: AppSettings,
 ) -> list[tuple[Path, EmailMessage]]:
     """Write urgent gift-dispatch reminder .eml draft files for undispatched participants."""
-    written: list[tuple[Path, EmailMessage]] = []
-    for idx, entry in enumerate(entries, start=1):
-        msg = build_dispatch_reminder_email(
-            giver_name=entry.giver_name,
-            giver_email=entry.giver_email,
-            pin=pins_by_giver_id.get(entry.giver_id),
-            has_revealed=entry.status == ParticipantStatus.REVEALED,
-            dispatched=entry.dispatched,
-            settings=settings,
+    named = [
+        (
+            f"{idx:03d}_{safe_filename_slug(entry.giver_id)}_dispatch_reminder.eml",
+            prepare_dispatch_reminder_email(
+                giver_name=entry.giver_name,
+                giver_email=entry.giver_email,
+                pin=pins_by_giver_id.get(entry.giver_id),
+                has_revealed=entry.status == ParticipantStatus.REVEALED,
+                dispatched=entry.dispatched,
+                settings=settings,
+            ),
         )
-        slug = _safe_filename_slug(entry.giver_id)
-        eml_path = output_dir / f"{idx:03d}_{slug}_dispatch_reminder.eml"
-        await asyncio.to_thread(_write_eml_sync, eml_path, msg.as_bytes())
-        written.append((eml_path, msg))
-    return written
+        for idx, entry in enumerate(entries, start=1)
+    ]
+    return await write_prepared_eml_files(named, output_dir)
 
 
 def _is_render_runtime() -> bool:
@@ -439,17 +547,23 @@ class OutlookApplicationProtocol(Protocol):
 OutlookAppFactory = Callable[[], OutlookApplicationProtocol]
 
 
-def _extract_plain_and_html(message: EmailMessage) -> tuple[str, str]:
+def _coerce_prepared_email(message: MailMessageInput) -> PreparedEmail:
+    """Return PreparedEmail directly, or extract fields once if given a legacy EmailMessage."""
+    if isinstance(message, PreparedEmail):
+        return message
     parsed = BytesParser(policy=policy.default).parsebytes(message.as_bytes())
     plain_part = parsed.get_body(preferencelist=("plain",))
     html_part = parsed.get_body(preferencelist=("html",))
-    plain_text = str(plain_part.get_content()) if plain_part is not None else ""
-    html_text = str(html_part.get_content()) if html_part is not None else ""
-    return plain_text, html_text
+    return PreparedEmail(
+        to=str(message["To"] or ""),
+        subject=str(message["Subject"] or ""),
+        plain_body=str(plain_part.get_content()) if plain_part is not None else "",
+        html_body=str(html_part.get_content()) if html_part is not None else "",
+    )
 
 
 def _dispatch_outlook_sync(
-    messages: Sequence[EmailMessage],
+    messages: Sequence[MailMessageInput],
     mode: OutlookMode,
     app_factory: OutlookAppFactory | None,
 ) -> int:
@@ -477,14 +591,14 @@ def _dispatch_outlook_sync(
 
     try:
         processed = 0
-        for email_msg in messages:
-            plain_body, html_body = _extract_plain_and_html(email_msg)
+        for raw_msg in messages:
+            prepared = _coerce_prepared_email(raw_msg)
             item = outlook_app.CreateItem(OUTLOOK_OL_MAIL_ITEM)
-            item.To = str(email_msg["To"] or "")
-            item.Subject = str(email_msg["Subject"] or "")
-            item.Body = plain_body
-            if html_body:
-                item.HTMLBody = html_body
+            item.To = prepared.to
+            item.Subject = prepared.subject
+            item.Body = prepared.plain_body
+            if prepared.html_body:
+                item.HTMLBody = prepared.html_body
 
             if mode == OutlookMode.DRAFTS:
                 item.Save()
@@ -500,7 +614,7 @@ def _dispatch_outlook_sync(
 
 
 async def dispatch_messages_via_outlook(
-    messages: Sequence[EmailMessage],
+    messages: Sequence[MailMessageInput],
     *,
     mode: OutlookMode,
     app_factory: OutlookAppFactory | None = None,
@@ -515,9 +629,9 @@ async def dispatch_messages_via_outlook(
 
 
 def build_eml_zip_bytes(
-    named_messages: Sequence[tuple[str, EmailMessage]],
+    named_messages: Sequence[tuple[str, MailMessageInput]],
 ) -> bytes:
-    """Bundle named EmailMessage objects into an in-memory .zip archive for browser download."""
+    """Bundle named PreparedEmail or EmailMessage objects into an in-memory .zip archive."""
     buffer = BytesIO()
     with zipfile.ZipFile(buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         for filename, email_msg in named_messages:
@@ -527,7 +641,7 @@ def build_eml_zip_bytes(
 
 
 async def dispatch_messages_via_google_script(
-    messages: Sequence[EmailMessage],
+    messages: Sequence[MailMessageInput],
     *,
     webhook_url: str,
     webhook_secret: str,
@@ -543,14 +657,14 @@ async def dispatch_messages_via_google_script(
         return 0
 
     serialized_msgs: list[dict[str, str]] = []
-    for email_msg in messages:
-        plain_body, html_body = _extract_plain_and_html(email_msg)
+    for raw_msg in messages:
+        prepared = _coerce_prepared_email(raw_msg)
         serialized_msgs.append(
             {
-                "to": str(email_msg["To"] or ""),
-                "subject": str(email_msg["Subject"] or ""),
-                "plain_body": plain_body,
-                "html_body": html_body,
+                "to": prepared.to,
+                "subject": prepared.subject,
+                "plain_body": prepared.plain_body,
+                "html_body": prepared.html_body,
             }
         )
 

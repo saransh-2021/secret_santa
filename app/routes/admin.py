@@ -6,7 +6,6 @@ import asyncio
 import logging
 import re
 from datetime import UTC, datetime
-from email.message import EmailMessage
 from http import HTTPStatus
 
 from fastapi import APIRouter, File, Form, Request, Response, UploadFile
@@ -46,15 +45,10 @@ from app.repositories.exceptions import (
     ManifestStorageError,
 )
 from app.routes.templating import create_jinja_templates
-from app.security.crypto import (
-    CryptoDecryptionError,
-    build_entry_aad,
-    decrypt_participant_pin,
-    decrypt_recipient_payload,
-    verify_match_commitment_hash,
-)
+from app.security.crypto import CryptoDecryptionError
 from app.security.mfa import AdminAuthenticator
 from app.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
+from app.services.campaigns import build_campaign_batch, decrypt_pairings_map
 from app.services.excel_io import (
     ExcelValidationError,
     export_pairings_excel_bytes,
@@ -65,14 +59,10 @@ from app.services.excel_io import (
     read_participants_tabular_bytes,
 )
 from app.services.mailer import (
-    build_direct_reveal_email,
-    build_dispatch_reminder_email,
     build_eml_zip_bytes,
-    build_invite_pin_email,
-    build_reminder_email,
     dispatch_messages_via_google_script,
 )
-from app.services.matcher import generate_verified_draw
+from app.services.matcher import ZeroKnowledgeProofError, generate_verified_draw
 from app.settings import AppSettings
 
 logger = logging.getLogger(__name__)
@@ -113,49 +103,15 @@ def build_admin_router(
     logout_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_LOGOUT}"
     cached_pairings: dict[str, dict[str, str]] = {}
 
-    def _decrypt_pairings_sync(manifest: DrawManifest) -> dict[str, str]:
-        master_key = settings.master_encryption_key.get_secret_value()
-        resolved: dict[str, str] = {}
-        for entry in manifest.entries:
-            aad = build_entry_aad(manifest.draw_id, entry.giver_id)
-            payload = decrypt_recipient_payload(
-                entry.fallback_encrypted_blob,
-                master_key,
-                iterations=pbkdf2_iterations,
-                associated_data=aad,
-            )
-            if not verify_match_commitment_hash(
-                expected_hash=entry.match_commitment_hash,
-                draw_id=manifest.draw_id,
-                giver_id=entry.giver_id,
-                payload=payload,
-                salt_hex=entry.commitment_salt_hex,
-            ):
-                msg = f"Commitment verification failed for giver '{entry.giver_id}'."
-                raise CryptoDecryptionError(msg)
-            resolved[entry.giver_id] = payload.name
-        return resolved
-
-    def _decrypt_pins_sync(manifest: DrawManifest) -> dict[str, str]:
-        master_key = settings.master_encryption_key.get_secret_value()
-        pins: dict[str, str] = {}
-        for entry in manifest.entries:
-            if entry.pin_encrypted_blob is None:
-                continue
-            pins[entry.giver_id] = decrypt_participant_pin(
-                entry.pin_encrypted_blob,
-                master_key,
-                draw_id=manifest.draw_id,
-                giver_id=entry.giver_id,
-                iterations=pbkdf2_iterations,
-            )
-        return pins
-
     async def _resolve_pairings(manifest: DrawManifest) -> dict[str, str]:
         existing = cached_pairings.get(manifest.manifest_hash)
         if existing is not None:
             return existing
-        decrypted = await asyncio.to_thread(_decrypt_pairings_sync, manifest)
+        decrypted = await decrypt_pairings_map(
+            manifest,
+            master_key=settings.master_encryption_key.get_secret_value(),
+            pbkdf2_iterations=pbkdf2_iterations,
+        )
         if len(cached_pairings) >= MAX_PAIRINGS_CACHE_ENTRIES:
             cached_pairings.clear()
         cached_pairings[manifest.manifest_hash] = decrypted
@@ -652,100 +608,36 @@ def build_admin_router(
                 error_message="No active DrawManifest found.",
             )
 
-        active_settings = (
-            settings.model_copy(update={"dispatch_date_label": arrival_date.strip()})
-            if arrival_date.strip()
-            else settings
-        )
-        include_rev_flag = include_revealed.strip().lower() in TRUTHY_FORM_VALUES
-        draw_slug = _SAFE_DRAW_RE.sub("_", manifest.draw_id)[:MAX_DOWNLOAD_SLUG_LENGTH]
-
-        named_messages: list[tuple[str, EmailMessage]] = []
-        pending_fallback_ids: list[str] = []
-
-        if email_kind == EmailCampaignKind.INVITES:
-            pins_by_giver_id = await asyncio.to_thread(_decrypt_pins_sync, manifest)
-            for idx, entry in enumerate(manifest.entries, start=1):
-                pin = pins_by_giver_id.get(entry.giver_id)
-                if not pin:
-                    return await _render_dashboard(
-                        request,
-                        status_code=HTTPStatus.BAD_REQUEST,
-                        error_message="Manifest does not contain encrypted PIN vault blobs.",
-                    )
-                msg = build_invite_pin_email(
-                    giver_name=entry.giver_name,
-                    giver_email=entry.giver_email,
-                    pin=pin,
-                    settings=active_settings,
-                )
-                named_messages.append((f"{idx:03d}_{entry.giver_id}_invite.eml", msg))
-            zip_filename = f"invites_{draw_slug}.zip"
-
-        elif email_kind == EmailCampaignKind.REMINDERS:
-            pins_by_giver_id = await asyncio.to_thread(_decrypt_pins_sync, manifest)
-            for idx, entry in enumerate(manifest.entries, start=1):
-                if not include_rev_flag and entry.status == ParticipantStatus.REVEALED:
-                    continue
-                msg = build_reminder_email(
-                    giver_name=entry.giver_name,
-                    giver_email=entry.giver_email,
-                    pin=pins_by_giver_id.get(entry.giver_id),
-                    has_revealed=entry.status == ParticipantStatus.REVEALED,
-                    settings=active_settings,
-                )
-                named_messages.append((f"{idx:03d}_{entry.giver_id}_reminder.eml", msg))
-            zip_filename = f"reminders_{draw_slug}.zip"
-
-        elif email_kind == EmailCampaignKind.DISPATCH_REMINDERS:
-            pins_by_giver_id = await asyncio.to_thread(_decrypt_pins_sync, manifest)
-            for idx, entry in enumerate(manifest.entries, start=1):
-                if entry.dispatched is True:
-                    continue
-                msg = build_dispatch_reminder_email(
-                    giver_name=entry.giver_name,
-                    giver_email=entry.giver_email,
-                    pin=pins_by_giver_id.get(entry.giver_id),
-                    has_revealed=entry.status == ParticipantStatus.REVEALED,
-                    dispatched=entry.dispatched,
-                    settings=active_settings,
-                )
-                named_messages.append((f"{idx:03d}_{entry.giver_id}_dispatch_reminder.eml", msg))
-            zip_filename = f"dispatch_reminders_{draw_slug}.zip"
-
-        elif email_kind == EmailCampaignKind.UNREVEALED_FALLBACK:
-            master_key = settings.master_encryption_key.get_secret_value()
-            for idx, entry in enumerate(manifest.entries, start=1):
-                if entry.status != ParticipantStatus.PENDING:
-                    continue
-                aad = build_entry_aad(manifest.draw_id, entry.giver_id)
-                payload = await asyncio.to_thread(
-                    decrypt_recipient_payload,
-                    entry.fallback_encrypted_blob,
-                    master_key,
-                    iterations=pbkdf2_iterations,
-                    associated_data=aad,
-                )
-                msg = build_direct_reveal_email(
-                    giver_name=entry.giver_name,
-                    giver_email=entry.giver_email,
-                    recipient=payload,
-                    settings=active_settings,
-                )
-                named_messages.append((f"{idx:03d}_{entry.giver_id}_direct_reveal.eml", msg))
-                pending_fallback_ids.append(entry.giver_id)
-            zip_filename = f"unrevealed_fallback_{draw_slug}.zip"
-        else:
+        try:
+            parsed_kind = EmailCampaignKind(email_kind.strip())
+        except ValueError:
             return await _render_dashboard(
                 request,
                 status_code=HTTPStatus.BAD_REQUEST,
                 error_message="Unsupported email_kind.",
             )
 
+        include_rev_flag = include_revealed.strip().lower() in TRUTHY_FORM_VALUES
+        try:
+            batch = await build_campaign_batch(
+                manifest=manifest,
+                kind=parsed_kind,
+                settings=settings,
+                arrival_date_label=arrival_date,
+                include_revealed=include_rev_flag,
+                pbkdf2_iterations=pbkdf2_iterations,
+            )
+        except (ValueError, CryptoDecryptionError, ZeroKnowledgeProofError) as exc:
+            return await _render_dashboard(
+                request,
+                status_code=HTTPStatus.BAD_REQUEST,
+                error_message=str(exc),
+            )
+
         if delivery_mode == EmailDeliveryMode.WEBHOOK:
             try:
                 sent_count = await dispatch_messages_via_google_script(
-                    [m for _, m in named_messages],
+                    [prepared for _, prepared in batch.named_emails],
                     webhook_url=settings.google_script_webhook_url,
                     webhook_secret=settings.google_script_secret.get_secret_value(),
                 )
@@ -755,29 +647,29 @@ def build_admin_router(
                     status_code=HTTPStatus.BAD_REQUEST,
                     error_message=str(exc),
                 )
-            if pending_fallback_ids:
+            if batch.pending_fallback_ids:
                 await repository.mark_fallback_sent(
-                    giver_ids=pending_fallback_ids,
+                    giver_ids=batch.pending_fallback_ids,
                     sent_at_iso=datetime.now(UTC).isoformat(),
                 )
             return await _render_dashboard(
                 request,
                 flash_message=(
-                    f"Dispatched {sent_count} '{email_kind}' emails via Google Apps Script."
+                    f"Dispatched {sent_count} '{parsed_kind.value}' emails via Google Apps Script."
                 ),
             )
 
-        zip_bytes = await asyncio.to_thread(build_eml_zip_bytes, named_messages)
-        if pending_fallback_ids:
+        zip_bytes = await asyncio.to_thread(build_eml_zip_bytes, batch.named_emails)
+        if batch.pending_fallback_ids:
             await repository.mark_fallback_sent(
-                giver_ids=pending_fallback_ids,
+                giver_ids=batch.pending_fallback_ids,
                 sent_at_iso=datetime.now(UTC).isoformat(),
             )
         return Response(
             content=zip_bytes,
             media_type=_ZIP_MEDIA_TYPE,
             headers={
-                "Content-Disposition": f'attachment; filename="{zip_filename}"',
+                "Content-Disposition": f'attachment; filename="{batch.zip_filename}"',
             },
         )
 
