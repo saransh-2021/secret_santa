@@ -142,6 +142,42 @@
     background: #fef2f2;
     border-color: #fecaca;
   }
+  .dispatch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+  }
+  .dispatch-summary {
+    flex: 1 1 200px;
+    min-width: 0;
+  }
+  .dispatch-summary p {
+    margin: 4px 0 0;
+    font-size: 14px;
+  }
+  .dispatch-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 12px;
+    margin-left: auto;
+  }
+  .dispatch-action {
+    min-height: 40px;
+    padding: 4px 2px;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .dispatch-action:hover { text-decoration: underline; }
+  .dispatch-action:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+  .dispatch-yes { color: var(--forest); }
+  .dispatch-no { color: var(--crimson); }
 </style>
 {% endblock %}
 
@@ -208,14 +244,16 @@
         <div class="detail-value" id="recipientPhoneText">{{ recipient.phone }}</div>
       </div>
 
-      <div class="detail-section">
-        <div class="detail-label">Have you dispatched your gift?</div>
-        <p id="dispatchStatus" role="status">{% if dispatched is sameas true %}Yes, dispatched{% elif dispatched is sameas false %}No, not yet{% else %}Awaiting confirmation{% endif %}</p>
-        <form id="dispatchStatusForm" method="post" action="{{ dispatch_status_url }}">
+      <div class="detail-section dispatch-row">
+        <div class="dispatch-summary">
+          <div class="detail-label">Have you dispatched your gift?</div>
+          <p id="dispatchStatus" role="status">{% if dispatched is sameas true %}Yes, dispatched{% elif dispatched is sameas false %}No, not yet{% else %}Awaiting confirmation{% endif %}</p>
+        </div>
+        <form id="dispatchStatusForm" class="dispatch-actions" method="post" action="{{ dispatch_status_url }}">
           <input type="hidden" name="giver_id" value="{{ giver_id }}">
           <input type="hidden" name="dispatch_token" value="{{ dispatch_token }}">
-          <button type="submit" name="dispatched" value="yes" class="btn-secondary">Yes, dispatched</button>
-          <button type="submit" name="dispatched" value="no" class="btn-secondary">No, not yet</button>
+          <button type="submit" name="dispatched" value="yes" class="dispatch-action dispatch-yes">Dispatched!</button>
+          <button type="submit" name="dispatched" value="no" class="dispatch-action dispatch-no">Not Yet</button>
         </form>
       </div>
 

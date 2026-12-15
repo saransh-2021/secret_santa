@@ -106,6 +106,8 @@ async def test_dispatch_confirmation_is_bound_to_the_authenticated_participant(
         reveal = await client.post(
             "/reveal", data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]}
         )
+        assert 'class="dispatch-action dispatch-yes">Dispatched!</button>' in reveal.text
+        assert 'class="dispatch-action dispatch-no">Not Yet</button>' in reveal.text
         token_match = re.search(r'name="dispatch_token" value="([^"]+)"', reveal.text)
         assert token_match is not None
         token = token_match.group(1)
