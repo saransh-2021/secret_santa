@@ -1,33 +1,11 @@
-{% extends "base.html" %}
+{% extends "admin_base.html" %}
 {% block title %}Participant Setup &amp; Draw Initialization — {{ settings.event_title }}{% endblock %}
+{% block active_nav %}setup{% endblock %}
+{% block admin_heading %}&#128221; {{ settings.event_title }} — Participant Setup &amp; Draw{% endblock %}
+{% block admin_subheading %}Collect participant signups via web form or upload an Excel / CSV sheet to initialize the draw{% endblock %}
 
-{% block extra_head %}
+{% block admin_extra_head %}
 <style>
-  .shell { max-width: 1120px; }
-  .festive-card { width: 100%; }
-  .admin-nav {
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-    background: #f5ebd6;
-    padding: 12px 24px;
-    border-bottom: 1px solid #e4d4b7;
-  }
-  .admin-nav a {
-    text-decoration: none;
-    padding: 8px 14px;
-    border-radius: 8px;
-    font-size: 13px;
-    font-weight: 700;
-    color: #5c463b;
-    background: rgba(255, 255, 255, 0.65);
-    border: 1px solid #dfd0b4;
-  }
-  .admin-nav a.active {
-    background: var(--crimson);
-    color: #ffffff;
-    border-color: var(--crimson);
-  }
   .setup-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
@@ -78,63 +56,13 @@
     accent-color: var(--crimson);
     cursor: pointer;
   }
-  .status-table-wrap {
-    overflow-x: auto;
-    background: #ffffff;
-    border-radius: 12px;
-    border: 1px solid #e4d4b7;
-  }
-  table.status-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 14px;
-  }
   table.status-table th, table.status-table td {
     padding: 10px 13px;
-    text-align: left;
-    border-bottom: 1px solid #f1e6d0;
-  }
-  table.status-table th {
-    background: #f5ebd6;
-    font-size: 12px;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    color: #5c463b;
   }
 </style>
 {% endblock %}
 
-{% block content %}
-<div class="festive-card">
-  <div class="festive-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;text-align:left;">
-    <div>
-      <h1 style="margin:0;font-size:24px;">&#128221; {{ settings.event_title }} — Participant Setup &amp; Draw</h1>
-      <p style="margin:4px 0 0 0;">Collect participant signups via web form or upload an Excel / CSV sheet to initialize the draw</p>
-    </div>
-    <form method="post" action="{{ logout_url }}" style="margin:0;">
-      <button type="submit" class="btn-secondary">Sign Out</button>
-    </form>
-  </div>
-
-  <nav class="admin-nav" aria-label="Admin Navigation">
-    <a href="{{ dashboard_url }}">&#128202; Live Status Dashboard</a>
-    <a href="{{ setup_page_url }}" class="active">&#128221; Participant Setup &amp; Draw</a>
-    <a href="{{ actions_page_url }}">&#9993; Email &amp; Status Actions</a>
-    {% if settings.reveal_day_pairings_enabled %}
-    <a href="{{ pairings_page_url }}">&#127881; Reveal Day Board</a>
-    {% endif %}
-  </nav>
-
-  <div class="festive-body">
-    {% if error_message %}
-    <div class="alert-error" role="alert">{{ error_message }}</div>
-    {% endif %}
-    {% if flash_message %}
-    <div style="background:#dcfce7;color:#166534;border:1px solid #86efac;padding:12px 14px;border-radius:10px;margin-bottom:18px;font-size:14px;font-weight:600;" role="status">
-      {{ flash_message }}
-    </div>
-    {% endif %}
-
+{% block admin_body %}
     <div class="setup-grid">
       <div class="setup-panel">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:8px;">
@@ -229,10 +157,8 @@
       </table>
     </div>
     {% endif %}
-  </div>
+{% endblock %}
 
-  <div class="festive-footer">
+{% block admin_footer %}
     Zero-Knowledge Setup &bull; Every draw is verified by a 6-point Hamiltonian &amp; AES-256-GCM self-test before saving
-  </div>
-</div>
 {% endblock %}

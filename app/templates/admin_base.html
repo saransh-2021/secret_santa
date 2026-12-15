@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+
+{% block extra_head %}
+<style>
+  .shell { max-width: 1120px; }
+  .festive-card { width: 100%; }
+  .festive-header.admin-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    text-align: left;
+  }
+  .festive-header.admin-header h1 {
+    margin: 0;
+    font-size: 24px;
+  }
+  .festive-header.admin-header p {
+    margin: 4px 0 0 0;
+  }
+  .admin-header-actions {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+  }
+  .admin-logout-form {
+    margin: 0;
+  }
+  .admin-nav {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    background: #f5ebd6;
+    padding: 12px 24px;
+    border-bottom: 1px solid #e4d4b7;
+  }
+  .admin-nav a {
+    text-decoration: none;
+    padding: 8px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #5c463b;
+    background: rgba(255, 255, 255, 0.65);
+    border: 1px solid #dfd0b4;
+  }
+  .admin-nav a.active {
+    background: var(--crimson);
+    color: #ffffff;
+    border-color: var(--crimson);
+  }
+  .alert-flash {
+    background: #dcfce7;
+    color: #166534;
+    border: 1px solid #86efac;
+    padding: 12px 14px;
+    border-radius: 10px;
+    margin-bottom: 18px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .status-table-wrap {
+    overflow-x: auto;
+    background: #ffffff;
+    border-radius: 12px;
+    border: 1px solid #e4d4b7;
+  }
+  table.status-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+  }
+  table.status-table th, table.status-table td {
+    padding: 11px 13px;
+    text-align: left;
+    border-bottom: 1px solid #f1e6d0;
+  }
+  table.status-table th {
+    background: #f5ebd6;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: #5c463b;
+  }
+  .pill {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 800;
+  }
+  .pill-revealed { background: #dcfce7; color: #166534; }
+  .pill-pending { background: #fef3c7; color: #92400e; }
+  .pill-fallback { background: #dbeafe; color: #1e40af; }
+  .pill-no { background: #fee2e2; color: #991b1b; }
+</style>
+{% block admin_extra_head %}{% endblock %}
+{% endblock %}
+
+{% block content %}
+{% set current_nav %}{% block active_nav %}dashboard{% endblock %}{% endset %}
+{% set active_tab = current_nav | trim %}
+<div class="festive-card">
+  <div class="festive-header admin-header">
+    <div>
+      <h1>{% block admin_heading %}{% endblock %}</h1>
+      <p>{% block admin_subheading %}{% endblock %}</p>
+    </div>
+    <div class="admin-header-actions">
+      {% block admin_header_actions %}{% endblock %}
+      <form method="post" action="{{ logout_url }}" class="admin-logout-form">
+        <button type="submit" class="btn-secondary">Sign Out</button>
+      </form>
+    </div>
+  </div>
+
+  <nav class="admin-nav" aria-label="Admin Navigation">
+    <a href="{{ dashboard_url }}"{% if active_tab == "dashboard" %} class="active"{% endif %}>&#128202; Live Status Dashboard</a>
+    <a href="{{ setup_page_url }}"{% if active_tab == "setup" %} class="active"{% endif %}>&#128221; Participant Setup &amp; Draw</a>
+    <a href="{{ actions_page_url }}"{% if active_tab == "actions" %} class="active"{% endif %}>&#9993; Email &amp; Status Actions</a>
+    {% if settings.reveal_day_pairings_enabled %}
+    <a href="{{ pairings_page_url }}"{% if active_tab == "pairings" %} class="active"{% endif %}>&#127881; Reveal Day Board</a>
+    {% endif %}
+  </nav>
+
+  <div class="festive-body">
+    {% if error_message %}
+    <div class="alert-error" role="alert">{{ error_message }}</div>
+    {% endif %}
+    {% if flash_message %}
+    <div class="alert-flash" role="status">{{ flash_message }}</div>
+    {% endif %}
+    {% block admin_body %}{% endblock %}
+  </div>
+
+  <div class="festive-footer">
+    {% block admin_footer %}{% endblock %}
+  </div>
+</div>
+{% block admin_scripts %}{% endblock %}
+{% endblock %}

@@ -1,68 +1,47 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{{ event_title }} — Your Secret Santa Invite</title>
-</head>
-<body style="margin:0;padding:24px;background-color:#2b1114;font-family:'Segoe UI',Arial,Helvetica,sans-serif;color:#2c1d1a;">
-  {% if is_test %}
-  <div style="max-width:620px;margin:0 auto 12px auto;background:#f59e0b;color:#1c1917;padding:8px 14px;border-radius:8px;font-weight:bold;text-align:center;font-size:13px;letter-spacing:0.6px;">
-    TEST ENVIRONMENT — SANDBOX DRAW (NOT LIVE)
+{% extends "emails/base_email.html" %}
+{% block email_title %}{{ event_title }} — Your Secret Santa Invite{% endblock %}
+
+{% block email_header %}
+  <div style="font-size:36px;line-height:1;">&#127876; &#127873; &#10024;</div>
+  <h1 style="margin:10px 0 4px 0;font-size:26px;letter-spacing:0.5px;">{{ event_title }}</h1>
+  <p style="margin:0;font-size:14px;color:#fde8e8;">Ho Ho Ho! The Festive Gift Exchange Is Officially Open</p>
+{% endblock %}
+
+{% block email_body %}
+  <p style="margin:0 0 20px 0;font-size:15px;line-height:1.55;">
+    Your Secret Santa match has been sealed inside our zero-knowledge vault! Use your private PIN below to unwrap your match on the Secret Santa portal.
+  </p>
+
+  <div style="background:#ffffff;border:2px dashed {{ brand_crimson }};border-radius:12px;padding:18px;text-align:center;margin:0 0 22px 0;">
+    <div style="font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#7a5a52;margin-bottom:6px;">Your Private PIN</div>
+    <div><code id="invitePinCode" style="user-select:all;-webkit-user-select:all;-moz-user-select:all;cursor:pointer;font-family:Consolas,'Courier New',monospace;font-size:28px;font-weight:bold;color:{{ brand_crimson }};background:#fff8f6;padding:6px 14px;border-radius:8px;border:1px solid #f2d0d2;display:inline-block;">{{ pin }}</code></div>
+    <div style="margin-top:6px;font-size:11px;color:#7a5a52;">Double-click the PIN above to copy</div>
+    <div style="margin-top:16px;">
+      <a href="{{ portal_url }}" style="display:inline-block;background-color:{{ brand_forest }};color:#ffffff;text-decoration:none;padding:12px 26px;border-radius:8px;font-weight:bold;font-size:15px;">
+        Unwrap My Secret Santa Match &#127873;
+      </a>
+    </div>
+    <div style="margin-top:10px;font-size:12px;color:#6b5b53;">
+      Portal Link: <a href="{{ portal_url }}" style="color:{{ brand_crimson }};">{{ portal_url }}</a>
+    </div>
   </div>
-  {% endif %}
-  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:620px;margin:0 auto;background-color:{{ brand_cream }};border-radius:16px;overflow:hidden;border:2px solid #e6d5b8;">
-    <tr>
-      <td style="background-color:{{ brand_crimson }};padding:28px 24px;text-align:center;color:#ffffff;">
-        <div style="font-size:36px;line-height:1;">&#127876; &#127873; &#10024;</div>
-        <h1 style="margin:10px 0 4px 0;font-size:26px;letter-spacing:0.5px;">{{ event_title }}</h1>
-        <p style="margin:0;font-size:14px;color:#fde8e8;">Ho Ho Ho! The Festive Gift Exchange Is Officially Open</p>
-      </td>
-    </tr>
-    <tr>
-      <td style="padding:28px 26px;">
-        <p style="margin:0 0 14px 0;font-size:16px;">Hi <strong>{{ giver_name }}</strong>,</p>
-        <p style="margin:0 0 20px 0;font-size:15px;line-height:1.55;">
-          Your Secret Santa match has been sealed inside our zero-knowledge vault! Use your private PIN below to unwrap your match on the Secret Santa portal.
-        </p>
 
-        <div style="background:#ffffff;border:2px dashed {{ brand_crimson }};border-radius:12px;padding:18px;text-align:center;margin:0 0 22px 0;">
-          <div style="font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#7a5a52;margin-bottom:6px;">Your Private PIN</div>
-          <div><code id="invitePinCode" style="user-select:all;-webkit-user-select:all;-moz-user-select:all;cursor:pointer;font-family:Consolas,'Courier New',monospace;font-size:28px;font-weight:bold;color:{{ brand_crimson }};background:#fff8f6;padding:6px 14px;border-radius:8px;border:1px solid #f2d0d2;display:inline-block;">{{ pin }}</code></div>
-          <div style="margin-top:6px;font-size:11px;color:#7a5a52;">Double-click the PIN above to copy</div>
-          <div style="margin-top:16px;">
-            <a href="{{ portal_url }}" style="display:inline-block;background-color:{{ brand_forest }};color:#ffffff;text-decoration:none;padding:12px 26px;border-radius:8px;font-weight:bold;font-size:15px;">
-              Unwrap My Secret Santa Match &#127873;
-            </a>
-          </div>
-          <div style="margin-top:10px;font-size:12px;color:#6b5b53;">
-            Portal Link: <a href="{{ portal_url }}" style="color:{{ brand_crimson }};">{{ portal_url }}</a>
-          </div>
-        </div>
+  <div style="background:#f4ead3;border-left:4px solid {{ brand_crimson }};border-radius:8px;padding:14px 16px;margin:0 0 16px 0;">
+    <div style="font-weight:bold;font-size:14px;color:{{ brand_crimson }};margin-bottom:6px;">&#127873; Gift Guidelines</div>
+    <ul style="margin:0;padding-left:18px;font-size:14px;line-height:1.6;">
+      <li>Recommended Gift Budget: <strong>{{ budget_label }}</strong></li>
+      <li>Any listed interests or preferences are <em>optional helpful hints</em> and never restrict your creativity!</li>
+      <li>Keep your match strictly secret until the big celebration.</li>
+    </ul>
+  </div>
 
-        <div style="background:#f4ead3;border-left:4px solid {{ brand_crimson }};border-radius:8px;padding:14px 16px;margin:0 0 16px 0;">
-          <div style="font-weight:bold;font-size:14px;color:{{ brand_crimson }};margin-bottom:6px;">&#127873; Gift Guidelines</div>
-          <ul style="margin:0;padding-left:18px;font-size:14px;line-height:1.6;">
-            <li>Recommended Gift Budget: <strong>{{ budget_label }}</strong></li>
-            <li>Any listed interests or preferences are <em>optional helpful hints</em> and never restrict your creativity!</li>
-            <li>Keep your match strictly secret until the big celebration.</li>
-          </ul>
-        </div>
+  <div style="background:#eaf4ee;border-left:4px solid {{ brand_forest }};border-radius:8px;padding:14px 16px;">
+    <div style="font-weight:bold;font-size:14px;color:{{ brand_forest }};margin-bottom:6px;">&#128197; Key Festive Dates</div>
+    <ul style="margin:0;padding-left:18px;font-size:14px;line-height:1.6;">
+      <li>Gift Dispatch Target: <strong>{{ dispatch_date_label }}</strong></li>
+      <li>Big Team Reveal: <strong>{{ reveal_date_label }}</strong></li>
+    </ul>
+  </div>
+{% endblock %}
 
-        <div style="background:#eaf4ee;border-left:4px solid {{ brand_forest }};border-radius:8px;padding:14px 16px;">
-          <div style="font-weight:bold;font-size:14px;color:{{ brand_forest }};margin-bottom:6px;">&#128197; Key Festive Dates</div>
-          <ul style="margin:0;padding-left:18px;font-size:14px;line-height:1.6;">
-            <li>Gift Dispatch Target: <strong>{{ dispatch_date_label }}</strong></li>
-            <li>Big Team Reveal: <strong>{{ reveal_date_label }}</strong></li>
-          </ul>
-        </div>
-      </td>
-    </tr>
-    <tr>
-      <td style="background:#efe3c8;padding:14px 24px;text-align:center;font-size:12px;color:#6e5d53;">
-        Zero-Knowledge Secret Santa &bull; Every repeat visit with your PIN reveals the exact same match.
-      </td>
-    </tr>
-  </table>
-</body>
-</html>
+{% block email_footer_text %}Zero-Knowledge Secret Santa &bull; Every repeat visit with your PIN reveals the exact same match.{% endblock %}

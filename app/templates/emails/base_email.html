@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block email_title %}{{ event_title }}{% endblock %}</title>
+</head>
+<body style="margin:0;padding:24px;background-color:#2b1114;font-family:'Segoe UI',Arial,Helvetica,sans-serif;color:#2c1d1a;">
+  {% if is_test %}
+  <div style="max-width:620px;margin:0 auto 12px auto;background:#f59e0b;color:#1c1917;padding:8px 14px;border-radius:8px;font-weight:bold;text-align:center;font-size:13px;letter-spacing:0.6px;">
+    TEST ENVIRONMENT — SANDBOX DRAW (NOT LIVE)
+  </div>
+  {% endif %}
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:620px;margin:0 auto;background-color:{{ brand_cream }};border-radius:16px;overflow:hidden;border:2px solid #e6d5b8;">
+    <tr>
+      <td style="background-color:{{ brand_crimson }};padding:28px 24px;text-align:center;color:#ffffff;">
+        {% block email_header %}{% endblock %}
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:28px 26px;">
+        <p style="margin:0 0 14px 0;font-size:16px;">Hi <strong>{{ giver_name }}</strong>,</p>
+        {% block email_body %}{% endblock %}
+      </td>
+    </tr>
+    {% block email_footer %}
+    <tr>
+      <td style="background:#efe3c8;padding:14px 24px;text-align:center;font-size:12px;color:#6e5d53;">
+        {% block email_footer_text %}Zero-Knowledge Secret Santa &bull; {{ event_title }}{% endblock %}
+      </td>
+    </tr>
+    {% endblock %}
+  </table>
+</body>
+</html>

@@ -528,6 +528,7 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
         # Visit the dedicated pairings page
         pairings_page = await client_on.get(pairings_page_url)
         assert pairings_page.status_code == 200
+        assert f'<a href="{pairings_page_url}" class="active">' in pairings_page.text
         assert "max-width: 1120px" in pairings_page.text
         assert "table-layout: fixed" in pairings_page.text
         assert "Gifted To (Recipient)" in pairings_page.text
@@ -634,16 +635,19 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
             follow_redirects=True,
         )
         assert login_resp.status_code == 200
+        assert f'<a href="{TEST_SECRET_PATH}" class="active">' in login_resp.text
 
         # Dedicated Setup and Actions pages render cleanly
         setup_resp = await client.get(f"{TEST_SECRET_PATH}/setup")
         assert setup_resp.status_code == 200
+        assert f'<a href="{TEST_SECRET_PATH}/setup" class="active">' in setup_resp.text
         assert "Option A: Self-Service Registration Form" in setup_resp.text
         assert "Option B: Upload Excel (.xlsx) or CSV (.csv)" in setup_resp.text
         assert "Phase" not in setup_resp.text
 
         actions_resp = await client.get(f"{TEST_SECRET_PATH}/actions")
         assert actions_resp.status_code == 200
+        assert f'<a href="{TEST_SECRET_PATH}/actions" class="active">' in actions_resp.text
         assert "Email &amp; Status Actions" in actions_resp.text
 
         # 1) Download sample .xlsx template online

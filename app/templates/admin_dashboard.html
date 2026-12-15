@@ -1,33 +1,11 @@
-{% extends "base.html" %}
+{% extends "admin_base.html" %}
 {% block title %}Admin Dashboard — {{ settings.event_title }}{% endblock %}
+{% block active_nav %}dashboard{% endblock %}
+{% block admin_heading %}&#127876; {{ settings.event_title }} — Zero-Knowledge Admin{% endblock %}
+{% block admin_subheading %}Live reveal progress &amp; cryptographic proof (zero recipient spoilers){% endblock %}
 
-{% block extra_head %}
+{% block admin_extra_head %}
 <style>
-  .shell { max-width: 1120px; }
-  .festive-card { width: 100%; }
-  .admin-nav {
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-    background: #f5ebd6;
-    padding: 12px 24px;
-    border-bottom: 1px solid #e4d4b7;
-  }
-  .admin-nav a {
-    text-decoration: none;
-    padding: 8px 14px;
-    border-radius: 8px;
-    font-size: 13px;
-    font-weight: 700;
-    color: #5c463b;
-    background: rgba(255, 255, 255, 0.65);
-    border: 1px solid #dfd0b4;
-  }
-  .admin-nav a.active {
-    background: var(--crimson);
-    color: #ffffff;
-    border-color: var(--crimson);
-  }
   .stats-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -73,74 +51,10 @@
     color: #1f3b2c;
     word-break: break-all;
   }
-  .status-table-wrap {
-    overflow-x: auto;
-    background: #ffffff;
-    border-radius: 12px;
-    border: 1px solid #e4d4b7;
-  }
-  table.status-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 14px;
-  }
-  table.status-table th, table.status-table td {
-    padding: 11px 13px;
-    text-align: left;
-    border-bottom: 1px solid #f1e6d0;
-  }
-  table.status-table th {
-    background: #f5ebd6;
-    font-size: 12px;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    color: #5c463b;
-  }
-  .pill {
-    display: inline-block;
-    padding: 3px 9px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 800;
-  }
-  .pill-revealed { background: #dcfce7; color: #166534; }
-  .pill-pending { background: #fef3c7; color: #92400e; }
-  .pill-fallback { background: #dbeafe; color: #1e40af; }
-  .pill-no { background: #fee2e2; color: #991b1b; }
 </style>
 {% endblock %}
 
-{% block content %}
-<div class="festive-card">
-  <div class="festive-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;text-align:left;">
-    <div>
-      <h1 style="margin:0;font-size:24px;">&#127876; {{ settings.event_title }} — Zero-Knowledge Admin</h1>
-      <p style="margin:4px 0 0 0;">Live reveal progress &amp; cryptographic proof (zero recipient spoilers)</p>
-    </div>
-    <form method="post" action="{{ logout_url }}" style="margin:0;">
-      <button type="submit" class="btn-secondary">Sign Out</button>
-    </form>
-  </div>
-
-  <nav class="admin-nav" aria-label="Admin Navigation">
-    <a href="{{ dashboard_url }}" class="active">&#128202; Live Status Dashboard</a>
-    <a href="{{ setup_page_url }}">&#128221; Participant Setup &amp; Draw</a>
-    <a href="{{ actions_page_url }}">&#9993; Email &amp; Status Actions</a>
-    {% if settings.reveal_day_pairings_enabled %}
-    <a href="{{ pairings_page_url }}">&#127881; Reveal Day Board</a>
-    {% endif %}
-  </nav>
-
-  <div class="festive-body">
-    {% if error_message %}
-    <div class="alert-error" role="alert">{{ error_message }}</div>
-    {% endif %}
-    {% if flash_message %}
-    <div style="background:#dcfce7;color:#166534;border:1px solid #86efac;padding:12px 14px;border-radius:10px;margin-bottom:18px;font-size:14px;font-weight:600;" role="status">
-      {{ flash_message }}
-    </div>
-    {% endif %}
-
+{% block admin_body %}
     {% if not manifest %}
     <div class="info-pill" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
       <div>
@@ -270,10 +184,8 @@
       </table>
     </div>
     {% endif %}
-  </div>
+{% endblock %}
 
-  <div class="festive-footer">
+{% block admin_footer %}
     Recipient pairings remain encrypted end-to-end &bull; Feed the downloaded .xlsx into <code>cli.py send-unrevealed</code> locally
-  </div>
-</div>
 {% endblock %}
