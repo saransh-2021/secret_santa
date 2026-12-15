@@ -30,13 +30,20 @@ A zero-knowledge Secret Santa gift-exchange platform built with **FastAPI (SSR)*
 
 After revealing their match, participants can mark their gift as dispatched or not yet dispatched. The admin dashboard shows each answer and offers an undispatched spreadsheet. The pending count includes both "No" and unanswered; these are self-reported, not delivery verification.
 
-Draft dispatch reminders with:
+Participants can also answer from a personal email without logging in or revealing their match. Draft the initial request for everyone, then follow up only with people who answered **Not Yet** or have not responded:
 
 ```powershell
-python cli.py send-dispatch-reminders --invites-dir drafts/invites --output-dir drafts/dispatch_reminders --draft-only
+python cli.py send-dispatch-request --draft-only
+python cli.py send-dispatch-reminders --draft-only
 ```
 
-Existing invite drafts supply PINs when available. Without them, reminders do not include PINs. Like reveals, dispatch updates are buffered in memory and normally reach Gist on the next batch flush. A separate CLI process may therefore read stale statuses; check the dashboard and allow time for a successful flush before preparing reminders. A failed flush leaves updates pending for retry.
+The commands write to `drafts/dispatch_requests` and `drafts/dispatch_reminders` respectively. Use a fresh `--output-dir` per run to avoid mixing old and new lists. Review the drafts before using `--outlook-drafts` or `--outlook-send` instead of `--draft-only`. The initial request never invokes Outlook without an explicit flag. Reminders still honor `OUTLOOK_MODE` when no flag is given. Neither command needs invitation drafts or PINs.
+
+Set `PORTAL_BASE_URL` to the deployed portal (HTTPS in LIVE). The CLI and server must use the same environment, draw and `ADMIN_SESSION_SECRET`. Keep these emails private: anyone with a link can confirm that answer. Links expire seven days after drafting by default (`DISPATCH_EMAIL_MAX_AGE_SECONDS`); a shorter server lifetime takes precedence. Regenerate expired drafts.
+
+Opening a link only previews the signed answer in a browser with JavaScript. A separate confirmation saves it. Participants can later switch from **Not Yet** to **Dispatched!** using the same email. Email links cannot undo a confirmed dispatch. For corrections, use the PIN-protected portal.
+
+Like reveals, dispatch updates are buffered in memory and normally reach Gist on the next batch flush. A separate CLI process may therefore read stale statuses; check the dashboard and allow time for a successful flush before preparing reminders. A failed flush leaves updates pending for retry.
 
 ---
 

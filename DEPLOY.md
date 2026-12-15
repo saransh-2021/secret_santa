@@ -112,9 +112,26 @@ If a few participants have not unwrapped their match online as the dispatch date
 
 ---
 
+### 1.6 Preview the dispatch emails before sending
+
+Use a synthetic TEST draw. Point `PORTAL_BASE_URL` at the test web server and use the same `ADMIN_SESSION_SECRET` on the CLI and server. Deploy the confirmation page before distributing links. Use a fresh output directory for each batch.
+
+```powershell
+python cli.py send-dispatch-request --draft-only --output-dir drafts/check-in-preview
+```
+
+1. Open one `.eml` in the target mail client. Check the personalized greeting, arrival date, **Dispatched!** and **Not Yet**. Neither the HTML nor the plain-text message should include a PIN or match details.
+2. Open **Not Yet** on a phone. Before confirming, refresh the dashboard: the answer should still be **UNANSWERED**. Confirm and check for **NO**. No PIN or match reveal is required.
+3. Use **Dispatched!** from the same email on desktop. Confirm, refresh the dashboard and check for **YES** with no change to the reveal count. The participant should disappear from the undispatched spreadsheet.
+4. Reopen **Not Yet** and confirm again. The dashboard should stay at **YES**. After a successful Gist flush, `python cli.py send-dispatch-reminders --draft-only` should skip this participant.
+
+Check the actual delivery path with a designated test inbox before a live campaign. The browser needs JavaScript, and any mail link rewriting must preserve the part after `#`. If a link is incomplete or expired, issue a fresh draft. Do not forward personalized links or paste them into logs.
+
+---
+
 ## Part 2: Deploying the Web Portal on Render
 
-The hosted Render web service runs **only** the zero-knowledge web portal (`GET /`, `POST /reveal`, `GET /health`, and your hidden `ADMIN_SECRET_PATH`) — it contains zero email-sending routes or credentials.
+The hosted Render web service runs the web portal, including `GET /dispatch-confirm` and `POST /dispatch-confirm`. Only an explicit confirmation records an email answer. Email drafting and delivery stay on the organizer's machine.
 
 ### 2.1 Push `secret_santa_app` to Your Private GitHub Repository
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime
+from http import HTTPStatus
+from typing import Literal
 
 from fastapi import APIRouter, Form, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
@@ -12,6 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from app.constants import (
     MAX_PARTICIPANT_INPUT_LENGTH,
     PING_RESPONSE_TEXT,
+    ROUTE_DISPATCH_EMAIL,
     ROUTE_DISPATCH_STATUS,
     ROUTE_HEALTH,
     ROUTE_INDEX,
@@ -28,6 +31,7 @@ from app.security.crypto import (
     decrypt_recipient_payload,
     verify_match_commitment_hash,
 )
+from app.security.dispatch_email import verify_dispatch_email_token
 from app.security.mfa import create_dispatch_token, verify_dispatch_token
 from app.security.rate_limit import SlidingWindowRateLimiter
 from app.settings import AppSettings
@@ -311,5 +315,76 @@ def build_public_router(
             else "Saved! Your gift is marked as not dispatched yet."
         )
         return result(200, message, manifest)
+
+    @router.get(ROUTE_DISPATCH_EMAIL, response_class=HTMLResponse)
+    async def email_landing(request: Request) -> Response:
+        return templates.TemplateResponse(
+            request=request, name="dispatch_confirm.html", context={"settings": settings}
+        )
+
+    @router.post(ROUTE_DISPATCH_EMAIL, response_class=HTMLResponse)
+    async def email_response(
+        request: Request,
+        dispatch_token: str = Form(default=""),
+        confirm: Literal["1"] | None = Form(default=None),
+    ) -> Response:
+        def page(
+            status: HTTPStatus, message: str, *, answer: DispatchAnswer | None = None
+        ) -> Response:
+            return templates.TemplateResponse(
+                request=request,
+                name="dispatch_confirm.html",
+                status_code=status,
+                context={
+                    "settings": settings,
+                    "message": message,
+                    "dispatch_token": dispatch_token if answer is not None else None,
+                    "is_dispatched": answer == DispatchAnswer.YES,
+                },
+            )
+
+        try:
+            manifest = await repository.fetch_manifest()
+        except ManifestStorageError:
+            logger.exception("Unable to load draw for dispatch email")
+            return page(HTTPStatus.SERVICE_UNAVAILABLE, "Please reopen your email link later.")
+        if manifest is None:
+            return page(HTTPStatus.NOT_FOUND, "There is no active draw.")
+        claim = verify_dispatch_email_token(
+            dispatch_token, settings=settings, draw_id=manifest.draw_id
+        )
+        if claim is None or not any(entry.giver_id == claim.giver_id for entry in manifest.entries):
+            return page(
+                HTTPStatus.FORBIDDEN, "This link is invalid or expired. Request a new email."
+            )
+        dispatched = claim.answer == DispatchAnswer.YES
+        if confirm is None:
+            message = (
+                "You have dispatched your gift."
+                if dispatched
+                else "You have not dispatched your gift yet."
+            )
+            return page(HTTPStatus.OK, message, answer=claim.answer)
+        try:
+            saved = await repository.record_dispatch_status(
+                claim.giver_id,
+                draw_id=manifest.draw_id,
+                dispatched=dispatched,
+                updated_at_iso=datetime.now(UTC).isoformat(),
+                forward_only=True,
+            )
+        except (ManifestStorageError, KeyError):
+            logger.exception("Unable to record email dispatch confirmation")
+            return page(HTTPStatus.SERVICE_UNAVAILABLE, "Unable to save. Reopen your link later.")
+        if saved.dispatched and not dispatched:
+            return page(
+                HTTPStatus.OK, "Your gift is already marked as dispatched. Nothing changed."
+            )
+        message = (
+            "Thank you! Your gift is marked as dispatched."
+            if dispatched
+            else "Thank you! When you send your gift, use Dispatched! in the same email."
+        )
+        return page(HTTPStatus.OK, message)
 
     return router

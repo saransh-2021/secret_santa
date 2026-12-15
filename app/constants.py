@@ -27,6 +27,13 @@ class DispatchAnswer(StrEnum):
     NO = "no"
 
 
+class DispatchCampaign(StrEnum):
+    """Organizer commands for initial requests and pending-only follow-ups."""
+
+    REQUEST = "send-dispatch-request"
+    REMINDERS = "send-dispatch-reminders"
+
+
 class OutlookMode(StrEnum):
     """Desktop Outlook COM automation mode for the local organizer CLI."""
 
@@ -119,6 +126,8 @@ BRAND_CRIMSON_DARK = "#7c1419"
 BRAND_CREAM = "#faf3e3"
 BRAND_FOREST = "#185c37"
 BRAND_GOLD = "#c89b3c"
+DISPATCH_YES_BACKGROUND = "#e2efe7"
+DISPATCH_NO_BACKGROUND = "#f5e6e8"
 
 # Cryptographic parameters (PBKDF2-HMAC-SHA256 + AES-256-GCM)
 BASE62_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -161,6 +170,7 @@ RENDER_EXTERNAL_URL_ENV = "RENDER_EXTERNAL_URL"
 ROUTE_INDEX = "/"
 ROUTE_REVEAL = "/reveal"
 ROUTE_DISPATCH_STATUS = "/dispatch-status"
+ROUTE_DISPATCH_EMAIL = "/dispatch-confirm"
 ROUTE_HEALTH = "/health"
 ROUTE_PING = "/ping"
 PING_RESPONSE_TEXT = "pong"
@@ -179,6 +189,7 @@ FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
         "/logout",
         "/reveal",
         ROUTE_DISPATCH_STATUS,
+        ROUTE_DISPATCH_EMAIL,
         "/health",
         "/ping",
         "/docs",
@@ -193,6 +204,8 @@ ADMIN_SESSION_MAX_AGE_SECONDS = 3600
 ADMIN_SESSION_SIGNER_SALT = "secret-santa-admin-session-v1"
 DISPATCH_SIGNER_SALT = "secret-santa-dispatch-v1"
 DISPATCH_CLAIM_MAX_AGE_SECONDS = 3600
+DISPATCH_EMAIL_SIGNER_SALT = "secret-santa-dispatch-email-v1"
+DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 MAX_DISPATCH_TOKEN_LENGTH = 256
 MAX_PARTICIPANT_INPUT_LENGTH = 32
 
