@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -37,7 +38,7 @@ from app.security.crypto import (
     decrypt_recipient_payload,
     verify_match_commitment_hash,
 )
-from app.security.mfa import create_dispatch_token, verify_dispatch_token
+from app.security.mfa import create_dispatch_token, parse_dispatch_token
 from app.services.excel_io import ExcelValidationError
 from app.settings import AppSettings
 
@@ -476,49 +477,44 @@ def build_public_router(
             )
 
         options = _participant_options(manifest)
-        entry: EncryptedEntry | None = next(
-            (e for e in manifest.entries if e.giver_id == cleaned_giver),
-            None,
-        )
-        if entry is None:
-            err_msg = "Invalid participant or expired session. Please enter your PIN again."
-            if wants_json:
-                return JSONResponse(status_code=HTTPStatus.FORBIDDEN, content={"detail": err_msg})
-            return templates.TemplateResponse(
-                request=request,
-                name="index.html",
-                status_code=HTTPStatus.FORBIDDEN,
-                context={
-                    "settings": settings,
-                    "participants": options,
-                    "draw_ready": True,
-                    "error_message": err_msg,
-                    "success_message": None,
-                    "selected_giver_id": "",
-                },
-            )
+        authenticated_entry: EncryptedEntry | None = None
 
-        authorized = verify_dispatch_token(
+        token_claim = parse_dispatch_token(
             cleaned_token,
             secret_key=settings.admin_session_secret.get_secret_value(),
-            draw_id=manifest.draw_id,
-            giver_id=entry.giver_id,
         )
-        if not authorized and cleaned_pin:
-            aad = build_entry_aad(manifest.draw_id, entry.giver_id)
-            try:
-                _ = await asyncio.to_thread(
-                    decrypt_recipient_payload,
-                    entry.user_encrypted_blob,
-                    cleaned_pin,
-                    iterations=pbkdf2_iterations,
-                    associated_data=aad,
+        if token_claim is not None:
+            draw_matches = hmac.compare_digest(token_claim.draw_id, manifest.draw_id)
+            giver_matches = not cleaned_giver or hmac.compare_digest(
+                token_claim.giver_id,
+                cleaned_giver,
+            )
+            if draw_matches and giver_matches:
+                authenticated_entry = next(
+                    (e for e in manifest.entries if e.giver_id == token_claim.giver_id),
+                    None,
                 )
-                authorized = True
-            except CryptoDecryptionError:
-                authorized = False
 
-        if not authorized:
+        if authenticated_entry is None and cleaned_pin and cleaned_giver:
+            candidate_entry: EncryptedEntry | None = next(
+                (e for e in manifest.entries if e.giver_id == cleaned_giver),
+                None,
+            )
+            if candidate_entry is not None:
+                aad = build_entry_aad(manifest.draw_id, candidate_entry.giver_id)
+                try:
+                    _ = await asyncio.to_thread(
+                        decrypt_recipient_payload,
+                        candidate_entry.user_encrypted_blob,
+                        cleaned_pin,
+                        iterations=pbkdf2_iterations,
+                        associated_data=aad,
+                    )
+                    authenticated_entry = candidate_entry
+                except CryptoDecryptionError:
+                    authenticated_entry = None
+
+        if authenticated_entry is None:
             err_msg = "Session expired or unauthorized. Please enter your PIN again."
             if wants_json:
                 return JSONResponse(status_code=HTTPStatus.FORBIDDEN, content={"detail": err_msg})
@@ -540,7 +536,7 @@ def build_public_router(
         now_iso = datetime.now(UTC).isoformat()
         try:
             updated_entry = await repository.record_dispatch_status(
-                entry.giver_id,
+                authenticated_entry.giver_id,
                 dispatched=is_dispatched,
                 updated_at_iso=now_iso,
             )
@@ -560,7 +556,7 @@ def build_public_router(
                     "draw_ready": True,
                     "error_message": err_msg,
                     "success_message": None,
-                    "selected_giver_id": cleaned_giver,
+                    "selected_giver_id": authenticated_entry.giver_id,
                 },
             )
 
@@ -594,7 +590,7 @@ def build_public_router(
                 "draw_ready": True,
                 "error_message": None,
                 "success_message": feedback,
-                "selected_giver_id": cleaned_giver,
+                "selected_giver_id": updated_entry.giver_id,
             },
         )
 

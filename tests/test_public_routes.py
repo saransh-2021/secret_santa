@@ -24,6 +24,7 @@ from app.repositories.gist_store import (
     GitHubGistRepository,
     ManifestStorageError,
 )
+from app.security.mfa import create_dispatch_token, parse_dispatch_token, verify_dispatch_token
 from app.services.matcher import DrawGenerationBundle, generate_verified_draw
 from app.settings import AppSettings
 from tests.conftest import MockGistBackend
@@ -535,3 +536,46 @@ async def test_gift_dispatch_yes_no_confirmation_and_anti_idor(tmp_path: Path) -
         assert manifest_after_yes is not None
         assert manifest_after_yes.entries[0].dispatched is True
         assert manifest_after_yes.manifest_hash == bundle.manifest.manifest_hash
+
+        # 7) Token-only request derives identity directly from the signed token
+        p002_token = create_dispatch_token(
+            secret_key=settings.admin_session_secret.get_secret_value(),
+            draw_id=bundle.manifest.draw_id,
+            giver_id="p_002",
+        )
+        parsed_claim = parse_dispatch_token(
+            p002_token,
+            secret_key=settings.admin_session_secret.get_secret_value(),
+        )
+        assert parsed_claim == (bundle.manifest.draw_id, "p_002")
+        assert verify_dispatch_token(
+            p002_token,
+            secret_key=settings.admin_session_secret.get_secret_value(),
+            draw_id=bundle.manifest.draw_id,
+            giver_id="p_002",
+        )
+
+        token_only_resp = await client.post(
+            "/dispatch-status",
+            data={"dispatched": "yes", "dispatch_token": p002_token},
+            headers={"Accept": "application/json"},
+        )
+        assert token_only_resp.status_code == 200
+        assert token_only_resp.json()["giver_id"] == "p_002"
+        assert token_only_resp.json()["dispatched"] is True
+
+        # 8) Validly signed token for a stale draw_id is rejected (403)
+        stale_draw_token = create_dispatch_token(
+            secret_key=settings.admin_session_secret.get_secret_value(),
+            draw_id="ss-stale-draw-000",
+            giver_id="p_002",
+        )
+        stale_resp = await client.post(
+            "/dispatch-status",
+            data={"dispatched": "no", "dispatch_token": stale_draw_token},
+            headers={"Accept": "application/json"},
+        )
+        assert stale_resp.status_code == 403
+
+    with pytest.raises(ValueError, match="must not contain ':'"):
+        create_dispatch_token(secret_key="s" * 32, draw_id="bad:draw", giver_id="p_001")

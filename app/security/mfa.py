@@ -7,16 +7,20 @@ import hmac
 import secrets
 import time
 from collections.abc import Callable
+from typing import NamedTuple
 
 import pyotp
 from itsdangerous import BadSignature, SignatureExpired, TimestampSigner
 
 from app.constants import (
+    ADMIN_CLAIM_PREFIX,
     ADMIN_SESSION_MAX_AGE_SECONDS,
     ADMIN_SESSION_SIGNER_SALT,
     DISPATCH_CLAIM_MAX_AGE_SECONDS,
+    DISPATCH_CLAIM_PREFIX,
     DISPATCH_SIGNER_SALT,
     MAX_SIGNED_TOKEN_LENGTH,
+    SESSION_NONCE_BYTES,
     SHA256_HEX_LENGTH,
     TOTP_DIGITS,
     TOTP_INTERVAL_SECONDS,
@@ -25,14 +29,49 @@ from app.constants import (
 from app.settings import AppSettings
 
 
+class DispatchTokenClaim(NamedTuple):
+    """Authenticated (draw_id, giver_id) claim extracted from a verified dispatch token."""
+
+    draw_id: str
+    giver_id: str
+
+
 def create_dispatch_token(*, secret_key: str, draw_id: str, giver_id: str) -> str:
     """Mint a bounded-lifetime signed token authorizing dispatch updates for giver_id."""
     if not secret_key:
         msg = "Dispatch token secret_key must not be empty."
         raise ValueError(msg)
+    if not draw_id or not giver_id or ":" in draw_id or ":" in giver_id:
+        msg = "Dispatch token draw_id and giver_id must be non-empty and must not contain ':'."
+        raise ValueError(msg)
     signer = TimestampSigner(secret_key, salt=DISPATCH_SIGNER_SALT)
-    claim = f"dispatch:{draw_id}:{giver_id}"
+    claim = f"{DISPATCH_CLAIM_PREFIX}:{draw_id}:{giver_id}"
     return signer.sign(claim.encode("utf-8")).decode("utf-8")
+
+
+def parse_dispatch_token(
+    token: str | None,
+    *,
+    secret_key: str,
+    max_age_seconds: int = DISPATCH_CLAIM_MAX_AGE_SECONDS,
+) -> DispatchTokenClaim | None:
+    """Verify signed dispatch token and return authenticated (draw_id, giver_id) claim."""
+    if not token or len(token) > MAX_SIGNED_TOKEN_LENGTH or not secret_key:
+        return None
+    signer = TimestampSigner(secret_key, salt=DISPATCH_SIGNER_SALT)
+    try:
+        unsigned: bytes = signer.unsign(token.encode("utf-8"), max_age=max_age_seconds)
+        claim = unsigned.decode("utf-8")
+    except (BadSignature, SignatureExpired, UnicodeDecodeError):
+        return None
+
+    prefix, sep1, remainder = claim.partition(":")
+    if not sep1 or not hmac.compare_digest(prefix, DISPATCH_CLAIM_PREFIX):
+        return None
+    draw_id, sep2, giver_id = remainder.partition(":")
+    if not sep2 or not draw_id or not giver_id or ":" in giver_id:
+        return None
+    return DispatchTokenClaim(draw_id=draw_id, giver_id=giver_id)
 
 
 def verify_dispatch_token(
@@ -44,15 +83,16 @@ def verify_dispatch_token(
     max_age_seconds: int = DISPATCH_CLAIM_MAX_AGE_SECONDS,
 ) -> bool:
     """Verify dispatch token signature, age, and exact draw_id:giver_id claim in constant time."""
-    if not token or len(token) > MAX_SIGNED_TOKEN_LENGTH or not secret_key:
+    parsed = parse_dispatch_token(
+        token,
+        secret_key=secret_key,
+        max_age_seconds=max_age_seconds,
+    )
+    if parsed is None:
         return False
-    signer = TimestampSigner(secret_key, salt=DISPATCH_SIGNER_SALT)
-    try:
-        unsigned: bytes = signer.unsign(token.encode("utf-8"), max_age=max_age_seconds)
-        expected = f"dispatch:{draw_id}:{giver_id}"
-        return hmac.compare_digest(unsigned.decode("utf-8"), expected)
-    except (BadSignature, SignatureExpired, UnicodeDecodeError):
-        return False
+    draw_ok = hmac.compare_digest(parsed.draw_id, draw_id)
+    giver_ok = hmac.compare_digest(parsed.giver_id, giver_id)
+    return draw_ok and giver_ok
 
 
 class AdminSessionManager:
@@ -70,11 +110,12 @@ class AdminSessionManager:
             raise ValueError(msg)
         self._signer = TimestampSigner(secret_key, salt=ADMIN_SESSION_SIGNER_SALT)
         self._max_age_seconds = max_age_seconds
-        self._boot_id = boot_id or secrets.token_hex(16)
+        self._boot_id = boot_id or secrets.token_hex(SESSION_NONCE_BYTES)
 
     def create_session_token(self) -> str:
         """Mint a fresh timestamp-signed session token bound to this server boot."""
-        raw_claim = f"admin:{self._boot_id}:{secrets.token_hex(16)}"
+        nonce = secrets.token_hex(SESSION_NONCE_BYTES)
+        raw_claim = f"{ADMIN_CLAIM_PREFIX}:{self._boot_id}:{nonce}"
         signed: bytes = self._signer.sign(raw_claim.encode("utf-8"))
         return signed.decode("utf-8")
 
@@ -88,7 +129,7 @@ class AdminSessionManager:
                 max_age=self._max_age_seconds,
             )
             claim = unsigned.decode("utf-8")
-            expected_prefix = f"admin:{self._boot_id}:"
+            expected_prefix = f"{ADMIN_CLAIM_PREFIX}:{self._boot_id}:"
             return hmac.compare_digest(claim[: len(expected_prefix)], expected_prefix)
         except (BadSignature, SignatureExpired, UnicodeDecodeError):
             return False

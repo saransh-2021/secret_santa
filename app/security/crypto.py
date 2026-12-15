@@ -24,6 +24,8 @@ from app.constants import (
     KDF_SALT_BYTES,
     MANIFEST_ENVELOPE_AAD,
     MANIFEST_ENVELOPE_VERSION,
+    MIN_BASE62_PIN_LENGTH,
+    PAYLOAD_LENGTH_HEADER_BYTES,
     PBKDF2_ITERATIONS,
     PIN_VAULT_AAD_SUFFIX,
     REGISTRATIONS_ENVELOPE_AAD,
@@ -46,8 +48,8 @@ def generate_base62_pin(
     rng: random.Random | secrets.SystemRandom | None = None,
 ) -> str:
     """Generate a high-entropy Base62 PIN of uniform character length."""
-    if length < 6:
-        msg = "Base62 PIN length must be at least 6 characters."
+    if length < MIN_BASE62_PIN_LENGTH:
+        msg = f"Base62 PIN length must be at least {MIN_BASE62_PIN_LENGTH} characters."
         raise ValueError(msg)
     generator = rng if rng is not None else secrets.SystemRandom()
     return "".join(generator.choice(BASE62_ALPHABET) for _ in range(length))
@@ -70,27 +72,28 @@ def build_pin_aad(draw_id: str, giver_id: str) -> bytes:
 
 def pad_uniform_bytes(raw: bytes, *, target_len: int = UNIFORM_PAYLOAD_BYTES) -> bytes:
     """Pad UTF-8 JSON bytes with a 2-byte big-endian length header to uniform target_len."""
-    max_body = target_len - 2
+    max_body = target_len - PAYLOAD_LENGTH_HEADER_BYTES
     if len(raw) == 0 or len(raw) > max_body:
         msg = f"Recipient JSON byte length ({len(raw)}) must be between 1 and {max_body} bytes."
         raise PayloadPaddingError(msg)
-    header = len(raw).to_bytes(2, byteorder="big")
+    header = len(raw).to_bytes(PAYLOAD_LENGTH_HEADER_BYTES, byteorder="big")
     padding_len = max_body - len(raw)
     return header + raw + (b"\x00" * padding_len)
 
 
 def unpad_uniform_bytes(padded: bytes, *, target_len: int = UNIFORM_PAYLOAD_BYTES) -> bytes:
     """Validate and remove uniform byte padding."""
-    if len(padded) != target_len or target_len < 3:
+    if len(padded) != target_len or target_len <= PAYLOAD_LENGTH_HEADER_BYTES:
         msg = "Decrypted buffer length does not match uniform payload specification."
         raise PayloadPaddingError(msg)
-    body_len = int.from_bytes(padded[:2], byteorder="big")
-    max_body = target_len - 2
+    body_len = int.from_bytes(padded[:PAYLOAD_LENGTH_HEADER_BYTES], byteorder="big")
+    max_body = target_len - PAYLOAD_LENGTH_HEADER_BYTES
     if body_len <= 0 or body_len > max_body:
         msg = "Decrypted payload length prefix is out of bounds."
         raise PayloadPaddingError(msg)
-    body = padded[2 : 2 + body_len]
-    trailing = padded[2 + body_len :]
+    body_end = PAYLOAD_LENGTH_HEADER_BYTES + body_len
+    body = padded[PAYLOAD_LENGTH_HEADER_BYTES:body_end]
+    trailing = padded[body_end:]
     if any(b != 0 for b in trailing):
         msg = "Non-zero bytes detected in uniform padding trailer."
         raise PayloadPaddingError(msg)
@@ -116,6 +119,47 @@ def derive_aes_key(
     return kdf.derive(secret.encode("utf-8"))
 
 
+def _encrypt_bytes_blob(
+    plaintext: bytes,
+    secret: str,
+    *,
+    iterations: int = PBKDF2_ITERATIONS,
+    associated_data: bytes | None = None,
+) -> EncryptedBlob:
+    """Encrypt raw bytes with a fresh PBKDF2 salt and 96-bit AES-256-GCM nonce."""
+    salt = os.urandom(KDF_SALT_BYTES)
+    nonce = os.urandom(AES_NONCE_BYTES)
+    key = derive_aes_key(secret, salt, iterations=iterations)
+    ciphertext = AESGCM(key).encrypt(nonce, plaintext, associated_data)
+    return EncryptedBlob(
+        salt_hex=salt.hex(),
+        nonce_hex=nonce.hex(),
+        ciphertext_hex=ciphertext.hex(),
+    )
+
+
+def _decrypt_bytes_blob(
+    blob: EncryptedBlob,
+    secret: str,
+    *,
+    iterations: int = PBKDF2_ITERATIONS,
+    associated_data: bytes | None = None,
+) -> bytes:
+    """Validate salt/nonce lengths and authenticate + decrypt an EncryptedBlob."""
+    try:
+        salt = bytes.fromhex(blob.salt_hex)
+        nonce = bytes.fromhex(blob.nonce_hex)
+        ciphertext = bytes.fromhex(blob.ciphertext_hex)
+        if len(salt) != KDF_SALT_BYTES or len(nonce) != AES_NONCE_BYTES:
+            msg = "Invalid salt or nonce length in encrypted blob."
+            raise CryptoDecryptionError(msg)
+        key = derive_aes_key(secret, salt, iterations=iterations)
+        return AESGCM(key).decrypt(nonce, ciphertext, associated_data)
+    except (InvalidTag, ValueError, CryptoDecryptionError) as exc:
+        msg = "Failed to authenticate or decrypt encrypted blob."
+        raise CryptoDecryptionError(msg) from exc
+
+
 def encrypt_recipient_payload(
     payload: RecipientPayload,
     secret: str,
@@ -124,18 +168,13 @@ def encrypt_recipient_payload(
     associated_data: bytes | None = None,
 ) -> EncryptedBlob:
     """Encrypt RecipientPayload with unique random salt/nonce and uniform 512-byte padding."""
-    salt = os.urandom(KDF_SALT_BYTES)
-    nonce = os.urandom(AES_NONCE_BYTES)
-    key = derive_aes_key(secret, salt, iterations=iterations)
-
     canonical_bytes = payload.to_canonical_json().encode("utf-8")
     padded = pad_uniform_bytes(canonical_bytes, target_len=UNIFORM_PAYLOAD_BYTES)
-    ciphertext = AESGCM(key).encrypt(nonce, padded, associated_data)
-
-    return EncryptedBlob(
-        salt_hex=salt.hex(),
-        nonce_hex=nonce.hex(),
-        ciphertext_hex=ciphertext.hex(),
+    return _encrypt_bytes_blob(
+        padded,
+        secret,
+        iterations=iterations,
+        associated_data=associated_data,
     )
 
 
@@ -148,17 +187,15 @@ def decrypt_recipient_payload(
 ) -> RecipientPayload:
     """Authenticate and decrypt EncryptedBlob into RecipientPayload, failing closed on errors."""
     try:
-        salt = bytes.fromhex(blob.salt_hex)
-        nonce = bytes.fromhex(blob.nonce_hex)
-        ciphertext = bytes.fromhex(blob.ciphertext_hex)
-        if len(salt) != KDF_SALT_BYTES or len(nonce) != AES_NONCE_BYTES:
-            msg = "Invalid salt or nonce length."
-            raise CryptoDecryptionError(msg)
-        key = derive_aes_key(secret, salt, iterations=iterations)
-        padded = AESGCM(key).decrypt(nonce, ciphertext, associated_data)
+        padded = _decrypt_bytes_blob(
+            blob,
+            secret,
+            iterations=iterations,
+            associated_data=associated_data,
+        )
         raw_json = unpad_uniform_bytes(padded, target_len=UNIFORM_PAYLOAD_BYTES).decode("utf-8")
         return RecipientPayload.model_validate_json(raw_json)
-    except (InvalidTag, ValueError, PayloadPaddingError, CryptoDecryptionError) as exc:
+    except (ValueError, PayloadPaddingError, CryptoDecryptionError) as exc:
         msg = "Authentication or decryption failed for the supplied credentials."
         raise CryptoDecryptionError(msg) from exc
 
@@ -176,15 +213,11 @@ def encrypt_participant_pin(
     if not cleaned_pin:
         msg = "Participant PIN must not be empty."
         raise CryptoDecryptionError(msg)
-    salt = os.urandom(KDF_SALT_BYTES)
-    nonce = os.urandom(AES_NONCE_BYTES)
-    key = derive_aes_key(master_key, salt, iterations=iterations)
-    aad = build_pin_aad(draw_id, giver_id)
-    ciphertext = AESGCM(key).encrypt(nonce, cleaned_pin.encode("utf-8"), aad)
-    return EncryptedBlob(
-        salt_hex=salt.hex(),
-        nonce_hex=nonce.hex(),
-        ciphertext_hex=ciphertext.hex(),
+    return _encrypt_bytes_blob(
+        cleaned_pin.encode("utf-8"),
+        master_key,
+        iterations=iterations,
+        associated_data=build_pin_aad(draw_id, giver_id),
     )
 
 
@@ -198,20 +231,18 @@ def decrypt_participant_pin(
 ) -> str:
     """Authenticate and decrypt a participant's Base62 PIN using master_key."""
     try:
-        salt = bytes.fromhex(blob.salt_hex)
-        nonce = bytes.fromhex(blob.nonce_hex)
-        ciphertext = bytes.fromhex(blob.ciphertext_hex)
-        if len(salt) != KDF_SALT_BYTES or len(nonce) != AES_NONCE_BYTES:
-            msg = "Invalid salt or nonce length in PIN blob."
-            raise CryptoDecryptionError(msg)
-        key = derive_aes_key(master_key, salt, iterations=iterations)
-        aad = build_pin_aad(draw_id, giver_id)
-        raw_pin = AESGCM(key).decrypt(nonce, ciphertext, aad).decode("utf-8").strip()
+        raw_bytes = _decrypt_bytes_blob(
+            blob,
+            master_key,
+            iterations=iterations,
+            associated_data=build_pin_aad(draw_id, giver_id),
+        )
+        raw_pin = raw_bytes.decode("utf-8").strip()
         if not raw_pin:
             msg = "Decrypted participant PIN is empty."
             raise CryptoDecryptionError(msg)
         return raw_pin
-    except (InvalidTag, ValueError, CryptoDecryptionError) as exc:
+    except (UnicodeDecodeError, CryptoDecryptionError) as exc:
         msg = "Failed to authenticate or decrypt participant PIN blob."
         raise CryptoDecryptionError(msg) from exc
 
@@ -246,53 +277,55 @@ def verify_match_commitment_hash(
     return hmac.compare_digest(recomputed, expected_hash)
 
 
-def encrypt_manifest_envelope(
-    manifest: DrawManifest,
+def encrypt_json_envelope(
+    payload: object,
     master_key: str,
     *,
+    associated_data: bytes,
     iterations: int = PBKDF2_ITERATIONS,
 ) -> str:
-    """Encrypt an entire DrawManifest JSON into an opaque AES-256-GCM outer envelope."""
-    salt = os.urandom(KDF_SALT_BYTES)
-    nonce = os.urandom(AES_NONCE_BYTES)
-    key = derive_aes_key(master_key, salt, iterations=iterations)
-
+    """Serialize payload as canonical JSON and encrypt into a versioned AES-256-GCM envelope."""
     plaintext_bytes = json.dumps(
-        manifest.model_dump(mode="json"),
+        payload,
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
     ).encode("utf-8")
-    ciphertext = AESGCM(key).encrypt(nonce, plaintext_bytes, MANIFEST_ENVELOPE_AAD)
-
+    blob = _encrypt_bytes_blob(
+        plaintext_bytes,
+        master_key,
+        iterations=iterations,
+        associated_data=associated_data,
+    )
     envelope = {
         "v": MANIFEST_ENVELOPE_VERSION,
-        "salt_hex": salt.hex(),
-        "nonce_hex": nonce.hex(),
-        "ciphertext_hex": ciphertext.hex(),
+        "salt_hex": blob.salt_hex,
+        "nonce_hex": blob.nonce_hex,
+        "ciphertext_hex": blob.ciphertext_hex,
     }
     return json.dumps(envelope, separators=(",", ":"))
 
 
-def decrypt_manifest_envelope(
+def decrypt_json_envelope(
     raw_text: str,
     master_key: str,
     *,
+    associated_data: bytes,
     iterations: int = PBKDF2_ITERATIONS,
-) -> DrawManifest:
-    """Authenticate and decrypt a Gist outer envelope back into a DrawManifest."""
+) -> object:
+    """Authenticate, decrypt, and JSON-decode a versioned AES-256-GCM outer envelope."""
     try:
         parsed = json.loads(raw_text)
         if not isinstance(parsed, dict):
-            msg = "Manifest envelope root must be a JSON object."
+            msg = "Encrypted envelope root must be a JSON object."
             raise CryptoDecryptionError(msg)
         version = parsed.get("v")
         if (
             not isinstance(version, int)
             or isinstance(version, bool)
-            or (version != MANIFEST_ENVELOPE_VERSION)
+            or version != MANIFEST_ENVELOPE_VERSION
         ):
-            msg = "Unsupported manifest envelope version."
+            msg = "Unsupported encrypted envelope version."
             raise CryptoDecryptionError(msg)
 
         salt_hex = parsed.get("salt_hex")
@@ -303,20 +336,56 @@ def decrypt_manifest_envelope(
             or not isinstance(nonce_hex, str)
             or not isinstance(ciphertext_hex, str)
         ):
-            msg = "Manifest envelope fields must be hex strings."
+            msg = "Encrypted envelope fields must be hex strings."
             raise CryptoDecryptionError(msg)
 
-        salt = bytes.fromhex(salt_hex)
-        nonce = bytes.fromhex(nonce_hex)
-        ciphertext = bytes.fromhex(ciphertext_hex)
-        if len(salt) != KDF_SALT_BYTES or len(nonce) != AES_NONCE_BYTES:
-            msg = "Invalid salt or nonce length in manifest envelope."
-            raise CryptoDecryptionError(msg)
+        plaintext_bytes = _decrypt_bytes_blob(
+            EncryptedBlob(
+                salt_hex=salt_hex,
+                nonce_hex=nonce_hex,
+                ciphertext_hex=ciphertext_hex,
+            ),
+            master_key,
+            iterations=iterations,
+            associated_data=associated_data,
+        )
+        return json.loads(plaintext_bytes.decode("utf-8"))
+    except (ValueError, TypeError, CryptoDecryptionError) as exc:
+        msg = "Failed to authenticate or decrypt outer JSON envelope."
+        raise CryptoDecryptionError(msg) from exc
 
-        key = derive_aes_key(master_key, salt, iterations=iterations)
-        plaintext_bytes = AESGCM(key).decrypt(nonce, ciphertext, MANIFEST_ENVELOPE_AAD)
-        return DrawManifest.model_validate_json(plaintext_bytes.decode("utf-8"))
-    except (InvalidTag, ValueError, TypeError, CryptoDecryptionError) as exc:
+
+def encrypt_manifest_envelope(
+    manifest: DrawManifest,
+    master_key: str,
+    *,
+    iterations: int = PBKDF2_ITERATIONS,
+) -> str:
+    """Encrypt an entire DrawManifest JSON into an opaque AES-256-GCM outer envelope."""
+    return encrypt_json_envelope(
+        manifest.model_dump(mode="json"),
+        master_key,
+        associated_data=MANIFEST_ENVELOPE_AAD,
+        iterations=iterations,
+    )
+
+
+def decrypt_manifest_envelope(
+    raw_text: str,
+    master_key: str,
+    *,
+    iterations: int = PBKDF2_ITERATIONS,
+) -> DrawManifest:
+    """Authenticate and decrypt an outer envelope back into a DrawManifest."""
+    try:
+        decoded = decrypt_json_envelope(
+            raw_text,
+            master_key,
+            associated_data=MANIFEST_ENVELOPE_AAD,
+            iterations=iterations,
+        )
+        return DrawManifest.model_validate(decoded)
+    except (ValueError, TypeError, CryptoDecryptionError) as exc:
         msg = "Failed to authenticate or decrypt DrawManifest outer envelope."
         raise CryptoDecryptionError(msg) from exc
 
@@ -329,29 +398,16 @@ def encrypt_registrations_envelope(
     iterations: int = PBKDF2_ITERATIONS,
 ) -> str:
     """Encrypt collected participant registrations and lock state into an AES-256-GCM envelope."""
-    salt = os.urandom(KDF_SALT_BYTES)
-    nonce = os.urandom(AES_NONCE_BYTES)
-    key = derive_aes_key(master_key, salt, iterations=iterations)
-
     payload = {
         "participants": [p.model_dump(mode="json") for p in participants],
         "registration_open": registration_open,
     }
-    plaintext_bytes = json.dumps(
+    return encrypt_json_envelope(
         payload,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    ciphertext = AESGCM(key).encrypt(nonce, plaintext_bytes, REGISTRATIONS_ENVELOPE_AAD)
-
-    envelope = {
-        "v": MANIFEST_ENVELOPE_VERSION,
-        "salt_hex": salt.hex(),
-        "nonce_hex": nonce.hex(),
-        "ciphertext_hex": ciphertext.hex(),
-    }
-    return json.dumps(envelope, separators=(",", ":"))
+        master_key,
+        associated_data=REGISTRATIONS_ENVELOPE_AAD,
+        iterations=iterations,
+    )
 
 
 def decrypt_registrations_state_envelope(
@@ -362,40 +418,12 @@ def decrypt_registrations_state_envelope(
 ) -> tuple[list[ParticipantInput], bool]:
     """Authenticate and decrypt a registrations envelope into (participants, registration_open)."""
     try:
-        parsed = json.loads(raw_text)
-        if not isinstance(parsed, dict):
-            msg = "Registrations envelope root must be a JSON object."
-            raise CryptoDecryptionError(msg)
-        version = parsed.get("v")
-        if (
-            not isinstance(version, int)
-            or isinstance(version, bool)
-            or (version != MANIFEST_ENVELOPE_VERSION)
-        ):
-            msg = "Unsupported registrations envelope version."
-            raise CryptoDecryptionError(msg)
-
-        salt_hex = parsed.get("salt_hex")
-        nonce_hex = parsed.get("nonce_hex")
-        ciphertext_hex = parsed.get("ciphertext_hex")
-        if (
-            not isinstance(salt_hex, str)
-            or not isinstance(nonce_hex, str)
-            or not isinstance(ciphertext_hex, str)
-        ):
-            msg = "Registrations envelope fields must be hex strings."
-            raise CryptoDecryptionError(msg)
-
-        salt = bytes.fromhex(salt_hex)
-        nonce = bytes.fromhex(nonce_hex)
-        ciphertext = bytes.fromhex(ciphertext_hex)
-        if len(salt) != KDF_SALT_BYTES or len(nonce) != AES_NONCE_BYTES:
-            msg = "Invalid salt or nonce length in registrations envelope."
-            raise CryptoDecryptionError(msg)
-
-        key = derive_aes_key(master_key, salt, iterations=iterations)
-        plaintext_bytes = AESGCM(key).decrypt(nonce, ciphertext, REGISTRATIONS_ENVELOPE_AAD)
-        decoded = json.loads(plaintext_bytes.decode("utf-8"))
+        decoded = decrypt_json_envelope(
+            raw_text,
+            master_key,
+            associated_data=REGISTRATIONS_ENVELOPE_AAD,
+            iterations=iterations,
+        )
         if isinstance(decoded, list):
             return [ParticipantInput.model_validate(item) for item in decoded], True
         if isinstance(decoded, dict):
@@ -407,7 +435,7 @@ def decrypt_registrations_state_envelope(
             return [ParticipantInput.model_validate(item) for item in raw_items], is_open
         msg = "Decrypted registrations payload must be a JSON list or object."
         raise CryptoDecryptionError(msg)
-    except (InvalidTag, ValueError, TypeError, CryptoDecryptionError) as exc:
+    except (ValueError, TypeError, CryptoDecryptionError) as exc:
         msg = "Failed to authenticate or decrypt registrations envelope."
         raise CryptoDecryptionError(msg) from exc
 
