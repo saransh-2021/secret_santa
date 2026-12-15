@@ -120,6 +120,29 @@ def _apply_fallback_sent_mutation(
     return updated_manifest
 
 
+def _apply_dispatch_status_mutation(
+    manifest: DrawManifest,
+    giver_id: str,
+    *,
+    dispatched: bool,
+    updated_at_iso: str,
+) -> tuple[DrawManifest, EncryptedEntry]:
+    """Produce a copy of the manifest with the participant's dispatch status updated."""
+    updated_manifest = manifest.model_copy(deep=True)
+    matched_entry: EncryptedEntry | None = None
+    for entry in updated_manifest.entries:
+        if entry.giver_id == giver_id:
+            entry.dispatched = dispatched
+            entry.dispatched_at = updated_at_iso
+            matched_entry = entry.model_copy(deep=True)
+            break
+    if matched_entry is None:
+        msg = f"Unknown participant giver_id '{giver_id}'."
+        raise KeyError(msg)
+    validate_update_preserves_immutability(manifest, updated_manifest)
+    return updated_manifest, matched_entry
+
+
 class BaseManifestRepository(abc.ABC):
     """Async write-behind repository with in-memory cache, 3-min batch flush, and retries."""
 
@@ -259,6 +282,34 @@ class BaseManifestRepository(abc.ABC):
                 revealed_at_iso,
             )
             validate_update_preserves_immutability(self._cached_manifest, updated)
+            self._cached_manifest = updated
+            self._dirty = True
+            return matched_entry
+
+    async def record_dispatch_status(
+        self,
+        giver_id: str,
+        *,
+        draw_id: str,
+        dispatched: bool,
+        updated_at_iso: str,
+    ) -> EncryptedEntry:
+        """Record a participant dispatch answer and mark it for batched storage."""
+        async with self._lock:
+            if not self._cache_loaded:
+                await self._load_into_cache_unlocked()
+            if self._cached_manifest is None:
+                msg = "No active DrawManifest found in repository."
+                raise ManifestNotFoundError(msg)
+            if self._cached_manifest.draw_id != draw_id:
+                msg = "The active draw has changed."
+                raise ManifestStorageError(msg)
+            updated, matched_entry = _apply_dispatch_status_mutation(
+                self._cached_manifest,
+                giver_id,
+                dispatched=dispatched,
+                updated_at_iso=updated_at_iso,
+            )
             self._cached_manifest = updated
             self._dirty = True
             return matched_entry

@@ -26,6 +26,20 @@ A zero-knowledge Secret Santa gift-exchange platform built with **FastAPI (SSR)*
 
 ---
 
+## Gift Dispatch Tracking
+
+After revealing their match, participants can mark their gift as dispatched or not yet dispatched. The admin dashboard shows each answer and offers an undispatched spreadsheet. The pending count includes both "No" and unanswered; these are self-reported, not delivery verification.
+
+Draft dispatch reminders with:
+
+```powershell
+python cli.py send-dispatch-reminders --invites-dir drafts/invites --output-dir drafts/dispatch_reminders --draft-only
+```
+
+Existing invite drafts supply PINs when available. Without them, reminders do not include PINs. Like reveals, dispatch updates are buffered in memory and normally reach Gist on the next batch flush. A separate CLI process may therefore read stale statuses; check the dashboard and allow time for a successful flush before preparing reminders. A failed flush leaves updates pending for retry.
+
+---
+
 ## Project Structure
 
 ```text

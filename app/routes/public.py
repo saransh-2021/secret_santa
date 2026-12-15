@@ -10,11 +10,14 @@ from fastapi import APIRouter, Form, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 from app.constants import (
+    MAX_PARTICIPANT_INPUT_LENGTH,
     PING_RESPONSE_TEXT,
+    ROUTE_DISPATCH_STATUS,
     ROUTE_HEALTH,
     ROUTE_INDEX,
     ROUTE_PING,
     ROUTE_REVEAL,
+    DispatchAnswer,
 )
 from app.models.domain import DrawManifest, EncryptedEntry
 from app.repositories.gist_store import BaseManifestRepository, ManifestStorageError
@@ -25,6 +28,7 @@ from app.security.crypto import (
     decrypt_recipient_payload,
     verify_match_commitment_hash,
 )
+from app.security.mfa import create_dispatch_token, verify_dispatch_token
 from app.security.rate_limit import SlidingWindowRateLimiter
 from app.settings import AppSettings
 
@@ -210,9 +214,11 @@ def build_public_router(
 
         now_iso = datetime.now(UTC).isoformat()
         reveal_count = entry.reveal_count + 1
+        dispatched_state = entry.dispatched
         try:
             updated_entry = await repository.record_reveal(entry.giver_id, now_iso)
             reveal_count = updated_entry.reveal_count
+            dispatched_state = updated_entry.dispatched
         except ManifestStorageError:
             # Graceful reveal invariant: still render verified match if Gist write fails transiently
             logger.warning(
@@ -227,11 +233,83 @@ def build_public_router(
             context={
                 "settings": settings,
                 "giver_name": entry.giver_name,
+                "giver_id": entry.giver_id,
                 "recipient": recipient,
                 "reveal_count": reveal_count,
+                "dispatched": dispatched_state,
+                "dispatch_status_url": ROUTE_DISPATCH_STATUS,
+                "dispatch_token": create_dispatch_token(
+                    secret_key=settings.admin_session_secret.get_secret_value(),
+                    draw_id=manifest.draw_id,
+                    giver_id=entry.giver_id,
+                ),
                 "draw_id": manifest.draw_id,
                 "commitment_prefix": entry.match_commitment_hash[:12],
             },
         )
+
+    @router.post(ROUTE_DISPATCH_STATUS)
+    async def update_dispatch_status(
+        request: Request,
+        giver_id: str = Form(default=""),
+        dispatched: str = Form(default=""),
+        dispatch_token: str = Form(default=""),
+    ) -> Response:
+        cleaned_giver = giver_id.strip()[:MAX_PARTICIPANT_INPUT_LENGTH]
+        answer = dispatched.strip().lower()
+        wants_json = "application/json" in request.headers.get("accept", "").lower()
+
+        def result(status_code: int, message: str, manifest: DrawManifest | None) -> Response:
+            if wants_json:
+                return JSONResponse(status_code=status_code, content={"message": message})
+            return templates.TemplateResponse(
+                request=request,
+                name="index.html",
+                status_code=status_code,
+                context={
+                    "settings": settings,
+                    "participants": _participant_options(manifest),
+                    "draw_ready": manifest is not None,
+                    "error_message": message if status_code != 200 else None,
+                    "success_message": message if status_code == 200 else None,
+                    "selected_giver_id": cleaned_giver,
+                },
+            )
+
+        if answer not in {DispatchAnswer.YES, DispatchAnswer.NO}:
+            return result(400, "Please select Yes or No to update your gift dispatch status.", None)
+        try:
+            manifest = await repository.fetch_manifest()
+        except ManifestStorageError:
+            logger.exception("Manifest store unreachable during dispatch update")
+            return result(503, "The vault is temporarily unreachable. Please try again.", None)
+        if manifest is None:
+            return result(404, "The Secret Santa draw has not been initialized yet.", None)
+        entry = next((item for item in manifest.entries if item.giver_id == cleaned_giver), None)
+        if entry is None or not verify_dispatch_token(
+            dispatch_token,
+            secret_key=settings.admin_session_secret.get_secret_value(),
+            draw_id=manifest.draw_id,
+            giver_id=cleaned_giver,
+        ):
+            return result(
+                403, "Session expired or unauthorized. Please enter your PIN again.", manifest
+            )
+        try:
+            await repository.record_dispatch_status(
+                entry.giver_id,
+                draw_id=manifest.draw_id,
+                dispatched=answer == DispatchAnswer.YES,
+                updated_at_iso=datetime.now(UTC).isoformat(),
+            )
+        except (ManifestStorageError, KeyError):
+            logger.exception("Failed to save dispatch status for giver_id=%s", entry.giver_id)
+            return result(503, "Unable to save gift dispatch status. Please try again.", manifest)
+        message = (
+            "Saved! Your gift is marked as dispatched."
+            if answer == DispatchAnswer.YES
+            else "Saved! Your gift is marked as not dispatched yet."
+        )
+        return result(200, message, manifest)
 
     return router

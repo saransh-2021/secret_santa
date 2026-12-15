@@ -22,6 +22,8 @@ from app.constants import (
     PAIRINGS_EXPORT_HEADERS,
     PAIRINGS_SHEET_NAME,
     PARTICIPANTS_DEFAULT_SHEET_NAME,
+    UNDISPATCHED_EXPORT_HEADERS,
+    UNDISPATCHED_SHEET_NAME,
     UNREVEALED_EXPORT_HEADERS,
     UNREVEALED_SHEET_NAME,
     ParticipantStatus,
@@ -267,6 +269,38 @@ def generate_sample_template_bytes() -> bytes:
     buffer = BytesIO()
     wb.save(buffer)
     wb.close()
+    return buffer.getvalue()
+
+
+def export_undispatched_excel_bytes(manifest: DrawManifest) -> bytes:
+    """Export participants who have not confirmed dispatch, without recipient details."""
+    workbook = openpyxl.Workbook()
+    worksheet = workbook.active
+    if worksheet is None:
+        worksheet = workbook.create_sheet(title=UNDISPATCHED_SHEET_NAME)
+    else:
+        worksheet.title = UNDISPATCHED_SHEET_NAME
+    _write_safe_string_row(worksheet, 1, UNDISPATCHED_EXPORT_HEADERS)
+    row_index = 2
+    for entry in manifest.entries:
+        if entry.dispatched is True:
+            continue
+        _write_safe_string_row(
+            worksheet,
+            row_index,
+            (
+                entry.giver_id,
+                entry.giver_name,
+                entry.giver_email,
+                entry.status.value,
+                "NO" if entry.dispatched is False else "UNANSWERED",
+                manifest.draw_id,
+            ),
+        )
+        row_index += 1
+    buffer = BytesIO()
+    workbook.save(buffer)
+    workbook.close()
     return buffer.getvalue()
 
 

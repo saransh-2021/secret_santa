@@ -97,6 +97,35 @@ def _sample_manifest(draw_id: str = "draw-2026-001", count: int = 5) -> DrawMani
     )
 
 
+async def test_dispatch_status_roundtrip_preserves_manifest_integrity() -> None:
+    repo = MockGistBackend().make_repo(master_key=TEST_GIST_MASTER_KEY)
+    original = _sample_manifest()
+    await repo.initialize_manifest(original)
+    updated = await repo.record_dispatch_status(
+        original.entries[0].giver_id,
+        draw_id=original.draw_id,
+        dispatched=True,
+        updated_at_iso="2026-12-15T10:00:00+00:00",
+    )
+    assert updated.dispatched is True
+    assert updated.dispatched_at == "2026-12-15T10:00:00+00:00"
+    assert await repo.flush() is True
+    loaded = await repo.refresh_if_clean()
+    assert loaded is not None
+    assert loaded.entries[0].dispatched is True
+    assert loaded.entries[1].dispatched is None
+    assert loaded.verify_integrity()
+    validate_update_preserves_immutability(original, loaded)
+    with pytest.raises(KeyError):
+        await repo.record_dispatch_status(
+            "unknown", draw_id=original.draw_id, dispatched=False, updated_at_iso="now"
+        )
+    with pytest.raises(ManifestStorageError):
+        await repo.record_dispatch_status(
+            original.entries[0].giver_id, draw_id="old", dispatched=False, updated_at_iso="now"
+        )
+
+
 async def test_github_gist_repository_timeouts_and_roundtrip() -> None:
     """Verify explicit HTTP timeouts and clean Gist read/write roundtrip."""
     gist_state: dict[str, str] = {}
