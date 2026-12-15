@@ -209,6 +209,9 @@ def build_admin_router(
             sum(1 for e in manifest.entries if e.dispatched is not True) if manifest else 0
         )
         integrity_ok = manifest.verify_integrity() if manifest else False
+<<<<<<< HEAD
+
+        return templates.TemplateResponse(
 
         return templates.TemplateResponse(
             request=request,
@@ -302,10 +305,7 @@ def build_admin_router(
                 "dashboard_url": dashboard_url,
                 "setup_page_url": setup_page_url,
                 "actions_page_url": actions_page_url,
-                "pairings_page_url": pairings_page_url,
-                "pairings_download_url": pairings_download_url,
-                "logout_url": logout_url,
-            },
+                "pairings_page_url": pairings_page_url,},
         )
 
     @router.post("", response_class=HTMLResponse)
