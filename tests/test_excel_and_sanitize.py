@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import zipfile
 from io import BytesIO
 from pathlib import Path
 
@@ -12,6 +13,8 @@ from app.constants import (
     DEFAULT_MISSING_PHONE_TEXT,
     EXPECTED_INPUT_HEADERS,
     MAX_EXCEL_FILE_BYTES,
+    MAX_WORKSHEET_SCAN_ROWS,
+    MAX_XLSX_ARCHIVE_ENTRIES,
     PAIRINGS_EXPORT_HEADERS,
     UNREVEALED_EXPORT_HEADERS,
     AppEnv,
@@ -37,6 +40,7 @@ from app.services.excel_io import (
     generate_sample_template_bytes,
     read_participants_csv_bytes,
     read_participants_excel,
+    read_participants_excel_bytes,
     read_participants_tabular_bytes,
     read_unrevealed_excel,
     validate_and_append_registration,
@@ -415,3 +419,36 @@ def test_csv_ingestion_and_self_service_registration_validation() -> None:
     reg_xlsx = export_registrations_excel_bytes(roster)
     roundtrip = read_participants_tabular_bytes(reg_xlsx, filename="registrations.xlsx")
     assert roundtrip == roster
+
+
+def test_xlsx_zip_bomb_entry_flood_row_cap_and_corrupt_inputs_fail_closed() -> None:
+    """Reject zip-bomb XML payloads, archive entry floods, excessive rows, and corrupt bytes."""
+    # 1) Small compressed .xlsx archive expanding past MAX_XLSX_UNCOMPRESSED_BYTES (25 MiB)
+    bomb_buf = BytesIO()
+    with zipfile.ZipFile(bomb_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("xl/worksheets/sheet1.xml", b"0" * (26 * 1024 * 1024))
+    bomb_bytes = bomb_buf.getvalue()
+    assert len(bomb_bytes) < MAX_EXCEL_FILE_BYTES
+    with pytest.raises(ExcelValidationError, match="uncompressed XML size"):
+        read_participants_excel_bytes(bomb_bytes)
+
+    # 2) Archive entry flood exceeding MAX_XLSX_ARCHIVE_ENTRIES
+    flood_buf = BytesIO()
+    with zipfile.ZipFile(flood_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for idx in range(MAX_XLSX_ARCHIVE_ENTRIES + 5):
+            zf.writestr(f"entry_{idx}.xml", b"<x/>")
+    with pytest.raises(ExcelValidationError, match="archive entry count"):
+        read_participants_excel_bytes(flood_buf.getvalue())
+
+    # 3) Corrupt non-zip bytes pretending to be .xlsx and invalid UTF-8 CSV bytes
+    with pytest.raises(ExcelValidationError, match="Unable to open Excel workbook"):
+        read_participants_excel_bytes(b"not-a-valid-zip-archive")
+    with pytest.raises(ExcelValidationError, match="Unable to parse CSV file"):
+        read_participants_csv_bytes(b"\xff\xfe\xfa\x00invalid-utf8")
+
+    # 4) CSV exceeding MAX_WORKSHEET_SCAN_ROWS (even with blank lines) fails closed
+    excessive_csv = "Name,Interests,Address,Phone Number,Email-id,Please Avoid (Optional)\n" + (
+        ",,,,,\n" * (MAX_WORKSHEET_SCAN_ROWS + 2)
+    )
+    with pytest.raises(ExcelValidationError, match="scannable limit"):
+        read_participants_csv_bytes(excessive_csv.encode("utf-8"))
