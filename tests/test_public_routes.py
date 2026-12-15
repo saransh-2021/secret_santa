@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+from http import HTTPStatus
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -17,7 +19,9 @@ from app.constants import (
     HEADER_X_CONTENT_TYPE_OPTIONS,
     HEADER_X_FRAME_OPTIONS,
     REVEAL_RATE_LIMIT_MAX_ATTEMPTS,
+    ROUTE_DISPATCH_EMAIL,
     AppEnv,
+    DispatchAnswer,
     ParticipantStatus,
 )
 from app.main import create_app
@@ -26,6 +30,7 @@ from app.repositories.gist_store import (
     GitHubGistRepository,
     ManifestStorageError,
 )
+from app.security.dispatch_email import create_dispatch_email_link
 from app.security.mfa import create_dispatch_token, verify_dispatch_token
 from app.services.matcher import DrawGenerationBundle, generate_verified_draw
 from app.settings import AppSettings
@@ -83,6 +88,43 @@ async def _setup_draw(
     repo = sim.make_repo(master_key="m" * 40)
     await repo.initialize_manifest(bundle.manifest)
     return settings, repo, bundle, sim
+
+
+def _email_token(settings: AppSettings, manifest: DrawManifest, answer: DispatchAnswer) -> str:
+    link = create_dispatch_email_link(
+        settings=settings, draw_id=manifest.draw_id, giver_id="p_001", answer=answer
+    )
+    return urlsplit(link).fragment
+
+
+@pytest.mark.parametrize(
+    ("answer", "label"),
+    [(DispatchAnswer.YES, "Confirm Dispatch"), (DispatchAnswer.NO, "Confirm Not Yet")],
+)
+async def test_email_preview_never_records_an_answer(
+    tmp_path: Path, answer: DispatchAnswer, label: str
+) -> None:
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    original = bundle.manifest.model_copy(deep=True)
+    token = _email_token(settings, original, answer)
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        page = await client.get(ROUTE_DISPATCH_EMAIL)
+        assert page.status_code == HTTPStatus.OK
+        assert "location.hash" in page.text
+        assert 'name="confirm"' not in page.text
+        preview = await client.post(ROUTE_DISPATCH_EMAIL, data={"dispatch_token": token})
+        assert preview.status_code == HTTPStatus.OK
+        assert label in preview.text
+        assert 'name="confirm"' in preview.text
+        assert 'name="pin"' not in preview.text
+        assert not any(entry.giver_name in preview.text for entry in original.entries)
+        invalid = await client.post(ROUTE_DISPATCH_EMAIL, data={"dispatch_token": "invalid"})
+        assert invalid.status_code == HTTPStatus.FORBIDDEN
+        assert 'name="confirm"' not in invalid.text
+    assert await repo.fetch_manifest() == original
 
 
 def test_dispatch_claim_expires_and_is_bound_to_the_draw(monkeypatch: pytest.MonkeyPatch) -> None:
