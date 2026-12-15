@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import secrets
+import threading
 import zipfile
 from email import policy
 from email.parser import BytesParser
+from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import urlsplit
 
 import httpx
@@ -27,12 +30,16 @@ from app.constants import (
     EXPECTED_INPUT_HEADERS,
     AppEnv,
     DispatchAnswer,
+    DispatchCampaign,
+    EmailCampaignKind,
     OutlookMode,
     ParticipantStatus,
 )
 from app.models.domain import DrawManifest, RecipientPayload
 from app.repositories.gist_store import GitHubGistRepository
 from app.security.dispatch_email import verify_dispatch_email_token
+from app.services import mailer
+from app.services.campaigns import build_campaign_batch
 from app.services.excel_io import export_unrevealed_excel_bytes
 from app.services.mailer import (
     build_direct_reveal_email,
@@ -43,6 +50,7 @@ from app.services.mailer import (
     dispatch_messages_via_outlook,
     prepare_dispatch_email,
 )
+from app.services.recovery import RecoveryMailer
 from app.settings import AppSettings
 from cli import (
     run_init_draw,
@@ -112,6 +120,83 @@ async def _dispatch_draw(
     await repo.record_dispatch_status("p_001", dispatched=True, updated_at_iso="now")
     await repo.record_dispatch_status("p_002", dispatched=False, updated_at_iso="now")
     return settings, repo, manifest
+
+
+@pytest.mark.parametrize(
+    ("command", "kind", "folder"),
+    [
+        (DispatchCampaign.REQUEST, EmailCampaignKind.DISPATCH_REQUEST, "dispatch_requests"),
+        (DispatchCampaign.REMINDERS, EmailCampaignKind.DISPATCH_REMINDERS, "dispatch_reminders"),
+    ],
+)
+async def test_dispatch_cli_and_zip_keep_the_same_names(
+    tmp_path: Path, command: DispatchCampaign, kind: EmailCampaignKind, folder: str
+) -> None:
+    settings, _, manifest = await _dispatch_draw(tmp_path)
+    args = cli._build_parser().parse_args([command])
+    batch = await build_campaign_batch(manifest=manifest, kind=kind, settings=settings)
+    assert args.output_dir == Path("drafts") / folder
+    assert batch.zip_filename == f"{folder}_{manifest.draw_id}.zip"
+
+
+async def test_failed_pin_delivery_logs_context_without_message_contents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings, _, manifest = await _dispatch_draw(tmp_path)
+    recovery = RecoveryMailer(settings)
+    entry = manifest.entries[0]
+    relay = AsyncMock(side_effect=RuntimeError(f"relay detail: {entry.giver_email}"))
+    monkeypatch.setattr(mailer, "dispatch_messages_via_google_script", relay)
+    await recovery.request_pin(manifest, entry)
+    assert relay.await_args is not None
+    (message,) = relay.await_args.args[0]
+    assert any(record.exc_info and entry.giver_id in record.message for record in caplog.records)
+    assert entry.giver_email not in caplog.text
+    assert "relay detail" not in caplog.text
+    link = next(word for word in message.plain_body.split() if word.startswith("https://"))
+    assert urlsplit(link).fragment not in caplog.text
+
+
+async def test_cancelled_pin_delivery_discards_recovery_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, _, manifest = await _dispatch_draw(tmp_path)
+    recovery = RecoveryMailer(settings)
+    relay = AsyncMock(side_effect=asyncio.CancelledError)
+    monkeypatch.setattr(mailer, "dispatch_messages_via_google_script", relay)
+    with pytest.raises(asyncio.CancelledError):
+        await recovery.request_pin(manifest, manifest.entries[0])
+    assert relay.await_args is not None
+    (message,) = relay.await_args.args[0]
+    link = next(word for word in message.plain_body.split() if word.startswith("https://"))
+    assert recovery.redeem_pin(urlsplit(link).fragment, manifest) is None
+
+
+async def test_dispatch_and_recovery_render_outside_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, manifest = await _dispatch_draw(tmp_path)
+    loop_thread = threading.get_ident()
+    render_threads: list[int] = []
+    render_message = Mock(wraps=mailer._render_prepared_email)
+
+    def render(**kwargs: object) -> mailer.PreparedEmail:
+        render_threads.append(threading.get_ident())
+        message = render_message(**kwargs)
+        assert isinstance(message, mailer.PreparedEmail)
+        return message
+
+    monkeypatch.setattr(mailer, "_render_prepared_email", render)
+    monkeypatch.setattr(mailer, "dispatch_messages_via_google_script", AsyncMock(return_value=1))
+    result = await run_send_dispatch_reminders(
+        output_dir=tmp_path / "dispatch", settings=settings, draft_only=True, repository=repo
+    )
+    recovery = RecoveryMailer(settings)
+    entry = manifest.entries[0]
+    assert await recovery.resend_dispatch(manifest, entry)
+    await recovery.request_pin(manifest, entry)
+    assert len(render_threads) == result.drafted_count + 2
+    assert loop_thread not in render_threads
 
 
 async def test_initial_dispatch_cli_drafts_for_everyone(
@@ -561,6 +646,35 @@ async def test_cli_send_reminders_targets_pending_and_keeps_status_pending(
     assert status_by_id["p_002"] == ParticipantStatus.PENDING
     assert status_by_id["p_003"] == ParticipantStatus.PENDING
     assert status_by_id["p_004"] == ParticipantStatus.PENDING
+
+
+@pytest.mark.parametrize(
+    "acknowledgement",
+    [
+        {"ok": True},
+        {"ok": True, "sent_count": True},
+        {"ok": True, "sent_count": "1"},
+        {"ok": True, "sent_count": 0},
+        {"ok": True, "sent_count": 2},
+    ],
+)
+async def test_dispatch_relay_requires_an_exact_delivery_count(
+    tmp_path: Path, acknowledgement: dict[str, object]
+) -> None:
+    settings, _, manifest = await _dispatch_draw(tmp_path)
+    message = prepare_dispatch_email(
+        entry=manifest.entries[0], draw_id=manifest.draw_id, initial=True, settings=settings
+    )
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(HTTPStatus.OK, json=acknowledgement)
+    )
+    with pytest.raises(RuntimeError, match="delivery count"):
+        await dispatch_messages_via_google_script(
+            [message],
+            webhook_url="https://script.google.com/macros/s/deployment_id/exec",
+            webhook_secret=secrets.token_urlsafe(),
+            transport=transport,
+        )
 
 
 async def test_eml_zip_builder_and_google_apps_script_https_relay() -> None:

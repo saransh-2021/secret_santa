@@ -8,7 +8,6 @@ import logging
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from http import HTTPStatus
-from typing import Literal
 
 from fastapi import APIRouter, Form, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
@@ -19,7 +18,6 @@ from app.constants import (
     MAX_DISPATCH_ANSWER_LENGTH,
     MAX_SIGNED_TOKEN_LENGTH,
     PING_RESPONSE_TEXT,
-    ROUTE_DISPATCH_EMAIL,
     ROUTE_DISPATCH_STATUS,
     ROUTE_FORGOT_PIN,
     ROUTE_HEALTH,
@@ -35,6 +33,7 @@ from app.repositories.exceptions import (
     ManifestStorageError,
     RegistrationClosedError,
 )
+from app.routes.dispatch_email import build_dispatch_email_router
 from app.routes.pin_recovery import build_pin_recovery_router
 from app.routes.templating import create_jinja_templates
 from app.security.crypto import (
@@ -43,7 +42,6 @@ from app.security.crypto import (
     decrypt_recipient_payload,
     verify_match_commitment_hash,
 )
-from app.security.dispatch_email import dispatch_resend_recipient, verify_dispatch_email_token
 from app.security.mfa import create_dispatch_token, parse_dispatch_token
 from app.services.excel_io import ExcelValidationError
 from app.services.recovery import RecoveryMailer
@@ -68,6 +66,9 @@ def build_public_router(
     router = APIRouter()
     templates = create_jinja_templates()
     recovery = RecoveryMailer(settings)
+    router.include_router(
+        build_dispatch_email_router(repository=repository, recovery=recovery, templates=templates)
+    )
     router.include_router(
         build_pin_recovery_router(
             repository=repository,
@@ -580,113 +581,5 @@ def build_public_router(
             success_message=feedback,
             selected_giver_id=updated_entry.giver_id,
         )
-
-    @router.get(ROUTE_DISPATCH_EMAIL, response_class=HTMLResponse)
-    async def email_landing(request: Request) -> Response:
-        return templates.TemplateResponse(
-            request=request, name="dispatch_confirm.html", context={"settings": settings}
-        )
-
-    @router.post(ROUTE_DISPATCH_EMAIL, response_class=HTMLResponse)
-    async def email_response(
-        request: Request,
-        dispatch_token: str = Form(default=""),
-        confirm: Literal["1"] | None = Form(default=None),
-        resend: Literal["1"] | None = Form(default=None),
-    ) -> Response:
-        def page(
-            status: HTTPStatus,
-            message: str,
-            *,
-            answer: DispatchAnswer | None = None,
-            offer_resend: bool = False,
-        ) -> Response:
-            return templates.TemplateResponse(
-                request=request,
-                name="dispatch_confirm.html",
-                status_code=status,
-                context={
-                    "settings": settings,
-                    "message": message,
-                    "portal": ROUTE_INDEX,
-                    "expired_token": dispatch_token if offer_resend else None,
-                    "dispatch_token": dispatch_token if answer is not None else None,
-                    "is_dispatched": answer == DispatchAnswer.YES,
-                },
-            )
-
-        limited = "Please wait a few minutes before requesting another email."
-        if resend and not recovery.allow_client(request):
-            return page(HTTPStatus.TOO_MANY_REQUESTS, limited)
-        try:
-            manifest = await repository.fetch_manifest()
-            if manifest is None:
-                return page(HTTPStatus.NOT_FOUND, "There is no active draw.")
-            claim = verify_dispatch_email_token(
-                dispatch_token, settings=settings, draw_id=manifest.draw_id
-            )
-            giver_id = (
-                claim.giver_id
-                if claim
-                else dispatch_resend_recipient(
-                    dispatch_token, settings=settings, draw_id=manifest.draw_id
-                )
-            )
-            entry = next((item for item in manifest.entries if item.giver_id == giver_id), None)
-            if entry is None:
-                return page(
-                    HTTPStatus.FORBIDDEN, "This link is invalid. Use your PIN in the portal."
-                )
-            if resend:
-                if confirm or claim is not None:
-                    return page(HTTPStatus.BAD_REQUEST, "Only expired links can be renewed.")
-                if not recovery.enabled:
-                    return page(
-                        HTTPStatus.SERVICE_UNAVAILABLE, "Contact your organizer for a new link."
-                    )
-                try:
-                    if not await recovery.resend_dispatch(manifest, entry):
-                        return page(HTTPStatus.TOO_MANY_REQUESTS, limited)
-                except (RuntimeError, ValueError):
-                    logger.info("Dispatch link delivery failed")
-                    return page(
-                        HTTPStatus.SERVICE_UNAVAILABLE,
-                        "Email unavailable. Use the portal or contact your organizer.",
-                    )
-                return page(HTTPStatus.OK, "Check your inbox for fresh dispatch links.")
-            if claim is None:
-                return page(
-                    HTTPStatus.FORBIDDEN,
-                    "This link has expired. You can still use your PIN in the portal.",
-                    offer_resend=recovery.enabled,
-                )
-            dispatched = claim.answer == DispatchAnswer.YES
-            if confirm is None:
-                message = (
-                    "You have dispatched your gift."
-                    if dispatched
-                    else "You have not dispatched your gift yet."
-                )
-                return page(HTTPStatus.OK, message, answer=claim.answer)
-            saved = await repository.record_dispatch_status(
-                claim.giver_id,
-                email_draw_id=manifest.draw_id,
-                dispatched=dispatched,
-                updated_at_iso=datetime.now(UTC).isoformat(),
-            )
-        except (ManifestStorageError, KeyError):
-            logger.exception("Unable to process dispatch confirmation")
-            return page(HTTPStatus.SERVICE_UNAVAILABLE, "Please reopen your email link later.")
-        if saved.dispatched and not dispatched:
-            return page(
-                HTTPStatus.OK,
-                "Your gift is already marked as dispatched. Use the portal for corrections.",
-            )
-        message = (
-            "Thank you! Your gift is marked as dispatched."
-            if dispatched
-            else "Thank you! When you send your gift, use Dispatched! in the same email."
-        )
-        return page(HTTPStatus.OK, message)
 
     return router

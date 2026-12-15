@@ -46,17 +46,17 @@
         <form method="post" action="{{ email_action_url }}">
           <label for="email_kind">Email Campaign Type</label>
           <select id="email_kind" name="email_kind">
-            <option value="invites">1. Initial Invite PIN Emails (All {{ total_count }} Participants)</option>
-            <option value="reminders">2. Individualistic Reminders ({{ pending_count }} Pending Unwrap Only)</option>
-            <option value="dispatch_request">3a. Gift Dispatch Check-in (Everyone)</option>
-            <option value="dispatch_reminders">3b. Urgent Gift Dispatch Reminders ({{ not_dispatched_count }} Not Dispatched Yet)</option>
-            <option value="unrevealed_fallback">4. Direct Reveal Fallback ({{ pending_count }} Pending Unwrap Only)</option>
+            <option value="{{ EmailCampaignKind.INVITES }}">1. Initial Invite PIN Emails (All {{ total_count }} Participants)</option>
+            <option value="{{ EmailCampaignKind.REMINDERS }}">2. Individualistic Reminders ({{ pending_count }} Pending Unwrap Only)</option>
+            <option value="{{ EmailCampaignKind.DISPATCH_REQUEST }}">3a. Gift Dispatch Check-in (Everyone)</option>
+            <option value="{{ EmailCampaignKind.DISPATCH_REMINDERS }}">3b. Urgent Gift Dispatch Reminders ({{ not_dispatched_count }} Not Dispatched Yet)</option>
+            <option value="{{ EmailCampaignKind.UNREVEALED_FALLBACK }}">4. Direct Reveal Fallback ({{ pending_count }} Pending Unwrap Only)</option>
           </select>
 
           <label for="delivery_mode">Delivery Channel</label>
           <select id="delivery_mode" name="delivery_mode">
-            <option value="zip">Download .eml Archive (.zip)</option>
-            <option value="webhook">Send via Google Apps Script HTTPS Relay</option>
+            <option value="{{ EmailDeliveryMode.ZIP }}">Download .eml Archive (.zip)</option>
+            <option value="{{ EmailDeliveryMode.WEBHOOK }}">Send via Google Apps Script HTTPS Relay</option>
           </select>
 
           <label for="arrival_date">Optional Gift Arrival Deadline Override</label>

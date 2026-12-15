@@ -15,6 +15,9 @@ from app.constants import (
     BRAND_GOLD,
     DISPATCH_NO_BACKGROUND,
     DISPATCH_YES_BACKGROUND,
+    DispatchAnswer,
+    EmailCampaignKind,
+    EmailDeliveryMode,
 )
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
@@ -48,6 +51,9 @@ def create_jinja_templates() -> Jinja2Templates:
             "brand_gold": BRAND_GOLD,
             "dispatch_yes_background": DISPATCH_YES_BACKGROUND,
             "dispatch_no_background": DISPATCH_NO_BACKGROUND,
+            "DispatchAnswer": DispatchAnswer,
+            "EmailCampaignKind": EmailCampaignKind,
+            "EmailDeliveryMode": EmailDeliveryMode,
         }
     )
     env.filters["activity_utc"] = format_activity_utc

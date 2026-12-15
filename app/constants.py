@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from enum import StrEnum
 
 
@@ -18,13 +19,6 @@ class ParticipantStatus(StrEnum):
     PENDING = "PENDING"
     REVEALED = "REVEALED"
     FALLBACK_SENT = "FALLBACK_SENT"
-
-
-class DispatchCampaign(StrEnum):
-    """Organizer commands for initial requests and pending-only follow-ups."""
-
-    REQUEST = "send-dispatch-request"
-    REMINDERS = "send-dispatch-reminders"
 
 
 class OutlookMode(StrEnum):
@@ -51,6 +45,26 @@ class EmailCampaignKind(StrEnum):
     DISPATCH_REQUEST = "dispatch_request"
     DISPATCH_REMINDERS = "dispatch_reminders"
     UNREVEALED_FALLBACK = "unrevealed_fallback"
+
+
+DISPATCH_DRAFT_STEMS = {
+    EmailCampaignKind.DISPATCH_REQUEST: EmailCampaignKind.DISPATCH_REQUEST.value,
+    EmailCampaignKind.DISPATCH_REMINDERS: "dispatch_reminder",
+}
+
+
+class DispatchCampaign(StrEnum):
+    """Organizer commands for initial requests and pending-only follow-ups."""
+
+    REQUEST = "send-dispatch-request"
+    REMINDERS = "send-dispatch-reminders"
+
+    @property
+    def kind(self) -> EmailCampaignKind:
+        """Return the corresponding shared web and CLI campaign."""
+        if self == DispatchCampaign.REQUEST:
+            return EmailCampaignKind.DISPATCH_REQUEST
+        return EmailCampaignKind.DISPATCH_REMINDERS
 
 
 class DispatchAnswer(StrEnum):
@@ -326,10 +340,12 @@ DISPATCH_SIGNER_SALT = "secret-santa-dispatch-signer-v1"
 DISPATCH_CLAIM_MAX_AGE_SECONDS = 3600
 DISPATCH_CLAIM_PREFIX = "dispatch"
 DISPATCH_EMAIL_SIGNER_SALT = "secret-santa-dispatch-email-v1"
-DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
+SECONDS_PER_DAY = int(timedelta(days=1).total_seconds())
+DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS = 7 * SECONDS_PER_DAY
 RECOVERY_EMAIL_COOLDOWN_SECONDS = 300
 RECOVERY_IP_MAX_REQUESTS = 10
 PIN_RECOVERY_MINUTES = 15
+PIN_RECOVERY_MAX_AGE_SECONDS = timedelta(minutes=PIN_RECOVERY_MINUTES).total_seconds()
 PIN_RECOVERY_TOKEN_BYTES = 32
 MAX_RECOVERY_EMAIL_LENGTH = 254
 SESSION_NONCE_BYTES = 16

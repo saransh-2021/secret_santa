@@ -7,7 +7,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.constants import PBKDF2_ITERATIONS, EmailCampaignKind, ParticipantStatus
+from app.constants import (
+    DISPATCH_DRAFT_STEMS,
+    PBKDF2_ITERATIONS,
+    EmailCampaignKind,
+    ParticipantStatus,
+)
 from app.models.domain import DrawManifest, EncryptedEntry, RecipientPayload, UnrevealedExportRow
 from app.security.crypto import (
     build_entry_aad,
@@ -197,6 +202,30 @@ def _decrypt_fallback_entries_sync(
     ]
 
 
+def _prepare_dispatch_batch(
+    manifest: DrawManifest, kind: EmailCampaignKind, settings: AppSettings
+) -> CampaignBatch:
+    """Render a bounded draw's signed messages together on a worker thread."""
+    initial = kind == EmailCampaignKind.DISPATCH_REQUEST
+    suffix = DISPATCH_DRAFT_STEMS[kind]
+    named_emails: list[tuple[str, PreparedEmail]] = []
+    for entry in manifest.entries:
+        if not initial and entry.dispatched is True:
+            continue
+        filename = f"{len(named_emails) + 1:03d}_{safe_filename_slug(entry.giver_id)}_{suffix}.eml"
+        email = prepare_dispatch_email(
+            entry=entry, draw_id=manifest.draw_id, initial=initial, settings=settings
+        )
+        named_emails.append((filename, email))
+    return CampaignBatch(
+        kind=kind,
+        zip_filename=f"{suffix}s_{safe_filename_slug(manifest.draw_id)}.zip",
+        named_emails=named_emails,
+        pending_fallback_ids=[],
+        skipped_count=len(manifest.entries) - len(named_emails),
+    )
+
+
 async def build_campaign_batch(
     *,
     manifest: DrawManifest,
@@ -212,6 +241,9 @@ async def build_campaign_batch(
 ) -> CampaignBatch:
     """Build a complete, commitment-verified campaign batch for Web (.zip/Webhook) or CLI."""
     active_settings = apply_arrival_date_override(settings, arrival_date_label)
+    if kind in DISPATCH_DRAFT_STEMS:
+        return await asyncio.to_thread(_prepare_dispatch_batch, manifest, kind, active_settings)
+
     master_key = settings.master_encryption_key.get_secret_value()
     draw_slug = safe_filename_slug(manifest.draw_id)
 
@@ -292,27 +324,6 @@ async def build_campaign_batch(
             named_emails=named_reminders,
             pending_fallback_ids=[],
             skipped_count=skipped_revealed,
-        )
-
-    if kind in (EmailCampaignKind.DISPATCH_REQUEST, EmailCampaignKind.DISPATCH_REMINDERS):
-        initial = kind == EmailCampaignKind.DISPATCH_REQUEST
-        suffix = "dispatch_request" if initial else "dispatch_reminder"
-        to_nudge = [entry for entry in manifest.entries if initial or entry.dispatched is not True]
-        named_dispatch = [
-            (
-                f"{idx:03d}_{safe_filename_slug(entry.giver_id)}_{suffix}.eml",
-                prepare_dispatch_email(
-                    entry=entry, draw_id=manifest.draw_id, initial=initial, settings=active_settings
-                ),
-            )
-            for idx, entry in enumerate(to_nudge, start=1)
-        ]
-        return CampaignBatch(
-            kind=kind,
-            zip_filename=f"{suffix}s_{draw_slug}.zip",
-            named_emails=named_dispatch,
-            pending_fallback_ids=[],
-            skipped_count=len(manifest.entries) - len(to_nudge),
         )
 
     if kind == EmailCampaignKind.UNREVEALED_FALLBACK:

@@ -88,23 +88,20 @@ def apply_dispatch_status_mutation(
     """Return the original manifest for duplicate or backward email confirmations."""
     if email_draw_id is not None and email_draw_id != manifest.draw_id:
         raise ManifestStorageError("The active draw has changed.", retryable=False)
-    updated_manifest = manifest.model_copy(deep=True)
-    matched_entry: EncryptedEntry | None = None
-    for entry in updated_manifest.entries:
-        if entry.giver_id == giver_id:
-            if email_draw_id is not None and (entry.dispatched or entry.dispatched is dispatched):
-                return manifest, entry
-            entry.dispatched = dispatched
-            entry.dispatched_at = updated_at_iso
-            matched_entry = entry.model_copy(deep=True)
-            break
+    for index, current in enumerate(manifest.entries):
+        if current.giver_id != giver_id:
+            continue
+        if email_draw_id is not None and (current.dispatched or current.dispatched is dispatched):
+            return manifest, current.model_copy(deep=True)
 
-    if matched_entry is None:
-        msg = f"Unknown participant giver_id '{giver_id}'."
-        raise KeyError(msg)
+        updated = manifest.model_copy(deep=True)
+        entry = updated.entries[index]
+        entry.dispatched = dispatched
+        entry.dispatched_at = updated_at_iso
+        validate_update_preserves_immutability(manifest, updated)
+        return updated, entry.model_copy(deep=True)
 
-    validate_update_preserves_immutability(manifest, updated_manifest)
-    return updated_manifest, matched_entry
+    raise KeyError(f"Unknown participant giver_id '{giver_id}'.")
 
 
 def apply_reset_status_mutation(

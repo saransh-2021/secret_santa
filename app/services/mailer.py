@@ -35,7 +35,9 @@ from app.constants import (
     PIN_RECOVERY_MINUTES,
     RENDER_PLATFORM_ENV,
     ROUTE_FORGOT_PIN,
+    ROUTE_INDEX,
     ROUTE_RECOVER_PIN,
+    SECONDS_PER_DAY,
     TRUTHY_ENV_VALUES,
     DispatchAnswer,
     OutlookMode,
@@ -311,7 +313,7 @@ def build_reminder_email(
 def prepare_pin_recovery_email(
     *, entry: EncryptedEntry, token: str, settings: AppSettings
 ) -> PreparedEmail:
-    """Send a one-use recovery URL, never the participant's PIN or match."""
+    """Prepare a one-use recovery URL, never the participant's PIN or match."""
     link = f"{email_portal_base(settings)}{ROUTE_RECOVER_PIN}#{token}"
     notice = (
         f"This link works once and expires in {PIN_RECOVERY_MINUTES} minutes. "
@@ -322,7 +324,7 @@ def prepare_pin_recovery_email(
         subject_suffix="Recover your private PIN",
         plain_body=f"Recover your private PIN:\n{link}\n\n{notice}",
         template_name="emails/recover_pin.html",
-        context={"link": link, "notice": notice},
+        context={"giver_name": entry.giver_name, "link": link, "notice": notice},
         settings=settings,
     )
 
@@ -360,10 +362,10 @@ def prepare_dispatch_email(
     ]
     question = "Have you dispatched your gift?"
     base = email_portal_base(settings)
-    portal = base + "/"
+    portal = base + ROUTE_INDEX
     forgot_pin = base + ROUTE_FORGOT_PIN
     seconds = settings.dispatch_email_max_age_seconds
-    days, remainder = divmod(seconds, 86400)
+    days, remainder = divmod(seconds, SECONDS_PER_DAY)
     lifetime = f"{seconds} seconds" if remainder else f"{days} day{'s' if days != 1 else ''}"
     notice = f"Links expire after {lifetime}. Please do not forward this email."
     fallback = "For corrections or expired links, use your original invitation PIN in the portal."
@@ -718,9 +720,9 @@ async def dispatch_messages_via_google_script(
         raise RuntimeError(msg) from exc
 
     if not isinstance(data, dict) or data.get("ok") is not True:
-        err_detail = data.get("error", "unknown error") if isinstance(data, dict) else "invalid"
-        msg = f"Google Apps Script webhook rejected request: {err_detail}"
-        raise RuntimeError(msg)
+        raise RuntimeError("Google Apps Script webhook rejected the request.")
 
-    sent_raw = data.get("sent_count", len(serialized_msgs))
-    return int(sent_raw) if isinstance(sent_raw, int) else len(serialized_msgs)
+    sent_count = data.get("sent_count")
+    if type(sent_count) is not int or sent_count != len(serialized_msgs):
+        raise RuntimeError("Google Apps Script returned an invalid or incomplete delivery count.")
+    return sent_count

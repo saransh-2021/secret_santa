@@ -271,13 +271,13 @@
           <button
             type="submit"
             name="dispatched"
-            value="yes"
+            value="{{ DispatchAnswer.YES }}"
             id="dispatchYesBtn"
             class="dispatch-action dispatch-yes{% if dispatched is sameas true %} btn-dispatch-active{% endif %}">Dispatched!</button>
           <button
             type="submit"
             name="dispatched"
-            value="no"
+            value="{{ DispatchAnswer.NO }}"
             id="dispatchNoBtn"
             class="dispatch-action dispatch-no{% if dispatched is sameas false %} btn-dispatch-active{% endif %}">Not Yet</button>
         </div>
@@ -365,7 +365,7 @@
       dispForm.addEventListener("submit", function (ev) {
         ev.preventDefault();
         var submitter = ev.submitter;
-        var val = submitter && submitter.value ? submitter.value : "yes";
+        var val = submitter && submitter.value ? submitter.value : yesBtn.value;
         submitChoice(val);
       });
     }

@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import re
 import secrets
+import time
 from http import HTTPStatus
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from urllib.parse import urlsplit
 
 import httpx
 import pytest
-from itsdangerous import TimestampSigner
+from itsdangerous import TimestampSigner, URLSafeTimedSerializer
 from pydantic import SecretStr
 
 from app.constants import (
@@ -136,7 +137,7 @@ async def test_email_expiry_between_preview_and_confirmation(
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
     now = 100
-    monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: now)
+    monkeypatch.setattr(time, "time", lambda: now)
     token = _email_token(settings, bundle.manifest, DispatchAnswer.YES)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
@@ -172,7 +173,7 @@ async def test_expired_link_requests_fresh_choices_only_on_explicit_action(
     relay.return_value = int(delivered)
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
     now = 100
-    monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: now)
+    monkeypatch.setattr(time, "time", lambda: now)
     token = _email_token(settings, bundle.manifest, DispatchAnswer.NO)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
@@ -205,6 +206,30 @@ async def test_expired_link_requests_fresh_choices_only_on_explicit_action(
     assert await repo.fetch_manifest() == bundle.manifest
 
 
+async def test_expired_dispatch_preview_checks_signature_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    relay = _mock_relay(settings, monkeypatch)
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    now = 100
+    monkeypatch.setattr(time, "time", lambda: now)
+    token = _email_token(settings, bundle.manifest, DispatchAnswer.YES)
+    now += settings.dispatch_email_max_age_seconds + 1
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        with patch.object(
+            URLSafeTimedSerializer, "loads", autospec=True, side_effect=URLSafeTimedSerializer.loads
+        ) as loads:
+            result = await client.post(ROUTE_DISPATCH_EMAIL, data={"dispatch_token": token})
+    assert result.status_code == HTTPStatus.FORBIDDEN
+    assert "Send Me a New Link" in result.text
+    assert 'name="confirm"' not in result.text
+    relay.assert_not_awaited()
+    assert loads.call_count == 1
+
+
 async def test_pin_recovery_uses_registered_inbox_and_requires_one_time_confirmation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -233,6 +258,7 @@ async def test_pin_recovery_uses_registered_inbox_and_requires_one_time_confirma
         (email,) = relay.await_args.args[0]
         assert email.to == entry.giver_email
         assert pin not in email.html_body + email.plain_body
+        assert email.html_body.count(f"Hi <strong>{entry.giver_name}</strong>,") == 1
         assert "15 minutes" in email.plain_body
         url = next(word for word in email.plain_body.split() if word.startswith("https://"))
         assert url in email.html_body

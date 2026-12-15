@@ -13,6 +13,7 @@ from pathlib import Path
 import pyotp
 
 from app.constants import (
+    DISPATCH_DRAFT_STEMS,
     PBKDF2_ITERATIONS,
     TOTP_ISSUER_NAME,
     DispatchCampaign,
@@ -311,7 +312,7 @@ async def run_send_dispatch_reminders(
     outlook_app_factory: OutlookAppFactory | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> SendDispatchRemindersResult:
-    """Draft initial dispatch requests or follow-ups without accessing PINs."""
+    """Draft requests or follow-ups. Legacy invites_dir is accepted but never read."""
     initial = campaign == DispatchCampaign.REQUEST
     async with _managed_repository(settings, repository) as repo:
         manifest = await repo.fetch_manifest()
@@ -319,17 +320,15 @@ async def run_send_dispatch_reminders(
             msg = "No active DrawManifest found in repository."
             raise RuntimeError(msg)
 
-    active_settings = apply_arrival_date_override(settings, arrival_date_label)
     batch = await build_campaign_batch(
         manifest=manifest,
-        kind=EmailCampaignKind.DISPATCH_REQUEST
-        if initial
-        else EmailCampaignKind.DISPATCH_REMINDERS,
-        settings=active_settings,
+        kind=campaign.kind,
+        settings=settings,
+        arrival_date_label=arrival_date_label,
         pbkdf2_iterations=pbkdf2_iterations,
     )
     effective_outlook = _resolve_outlook_mode(
-        outlook_mode, active_settings, draft_only=draft_only or (initial and outlook_mode is None)
+        outlook_mode, settings, draft_only=draft_only or (initial and outlook_mode is None)
     )
     drafted_count, outlook_count = await _deliver_cli_batch(
         batch,
@@ -441,7 +440,7 @@ def _build_parser() -> argparse.ArgumentParser:
     for campaign in DispatchCampaign:
         initial = campaign == DispatchCampaign.REQUEST
         audience = "everyone" if initial else "participants without a confirmed dispatch"
-        folder = "dispatch_requests" if initial else "dispatch_reminders"
+        folder = f"{DISPATCH_DRAFT_STEMS[campaign.kind]}s"
         dispatch = sub.add_parser(campaign.value, help=f"Prepare dispatch emails for {audience}")
         if not initial:
             dispatch.add_argument("--invites-dir", type=Path, help=argparse.SUPPRESS)

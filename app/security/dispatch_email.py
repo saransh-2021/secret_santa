@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time
+from dataclasses import dataclass
 
 from itsdangerous import BadData, URLSafeTimedSerializer
 from pydantic import BaseModel, Field, HttpUrl, ValidationError
@@ -68,30 +69,37 @@ def create_dispatch_email_link(
     return f"{base}{ROUTE_DISPATCH_EMAIL}#{token}"
 
 
-def _read_signed_claim(
-    token: str, *, settings: AppSettings, draw_id: str, max_age: int | None
-) -> DispatchEmailClaim | None:
+@dataclass(frozen=True)
+class ExpiredDispatchLink:
+    """A verified destination for redelivery, without permission to submit an answer."""
+
+    giver_id: str
+
+
+def read_dispatch_link(
+    token: str, *, settings: AppSettings, draw_id: str
+) -> DispatchEmailClaim | ExpiredDispatchLink | None:
+    """Verify the signature once and enforce both the issuer's and host's deadlines."""
     if len(token) > MAX_SIGNED_TOKEN_LENGTH or not re.fullmatch(r"[A-Za-z0-9_.-]+", token):
         return None
     serializer = _serializer(settings, draw_id)
     try:
-        payload = serializer.loads(token, max_age=max_age)
-        return DispatchEmailClaim.model_validate(payload)
+        payload, issued_at = serializer.loads(token, return_timestamp=True)
+        claim = DispatchEmailClaim.model_validate(payload)
     except (BadData, ValidationError):
         return None
+    now = int(time.time())
+    age = now - int(issued_at.timestamp())
+    if age < 0:
+        return None
+    if age > settings.dispatch_email_max_age_seconds or now > claim.expires_at:
+        return ExpiredDispatchLink(claim.giver_id)
+    return claim
 
 
 def verify_dispatch_email_token(
     token: str, *, settings: AppSettings, draw_id: str
 ) -> DispatchEmailClaim | None:
     """Authorize an answer only while both the issuer and server deadlines allow it."""
-    claim = _read_signed_claim(
-        token, settings=settings, draw_id=draw_id, max_age=settings.dispatch_email_max_age_seconds
-    )
-    return claim if claim and int(time.time()) <= claim.expires_at else None
-
-
-def dispatch_resend_recipient(token: str, *, settings: AppSettings, draw_id: str) -> str | None:
-    """Identify the original mailbox for redelivery only, never authorize an answer."""
-    claim = _read_signed_claim(token, settings=settings, draw_id=draw_id, max_age=None)
-    return claim.giver_id if claim else None
+    claim = read_dispatch_link(token, settings=settings, draw_id=draw_id)
+    return claim if isinstance(claim, DispatchEmailClaim) else None

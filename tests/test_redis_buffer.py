@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import patch
 
 import pytest
 from pydantic import SecretStr
@@ -18,6 +19,7 @@ from app.models.domain import (
 )
 from app.repositories.exceptions import ManifestStorageError
 from app.repositories.gist_store import GitHubGistRepository, build_manifest_repository
+from app.repositories.mutations import apply_dispatch_status_mutation
 from app.repositories.redis_buffer import RedisBufferedRepository
 from app.settings import AppSettings
 from tests.conftest import MockGistBackend
@@ -136,6 +138,24 @@ def _sample_manifest(draw_id: str = "draw-redis-001", count: int = 5) -> DrawMan
         entries=entries,
         manifest_hash=manifest_hash,
     )
+
+
+@pytest.mark.parametrize("answer", [False, True])
+def test_confirmed_email_noop_copies_only_the_returned_entry(answer: bool) -> None:
+    manifest = _sample_manifest()
+    original = manifest.entries[0]
+    original.dispatched = True
+    with patch.object(DrawManifest, "model_copy", side_effect=AssertionError("copied draw")):
+        result, entry = apply_dispatch_status_mutation(
+            manifest,
+            original.giver_id,
+            dispatched=answer,
+            updated_at_iso="later",
+            email_draw_id=manifest.draw_id,
+        )
+    assert result is manifest
+    assert entry == original
+    assert entry is not original
 
 
 async def test_redis_buffer_queues_transactions_and_flushes_single_batch() -> None:
