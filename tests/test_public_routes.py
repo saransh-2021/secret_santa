@@ -283,6 +283,34 @@ async def test_pin_recovery_uses_registered_inbox_and_requires_one_time_confirma
     assert await repo.fetch_manifest() == bundle.manifest
 
 
+async def test_recovery_uses_configured_expiry_and_client_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PIN_RECOVERY_MINUTES", "2")
+    monkeypatch.setenv("RECOVERY_IP_MAX_REQUESTS", "1")
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    relay = _mock_relay(settings, monkeypatch)
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    now = 100.0
+    monkeypatch.setattr("app.services.recovery.monotonic", lambda: now)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        data = {"email": bundle.manifest.entries[0].giver_email}
+        assert (await client.post("/forgot-pin", data=data)).status_code == HTTPStatus.ACCEPTED
+        assert relay.await_args is not None
+        (message,) = relay.await_args.args[0]
+        assert "2 minutes" in message.plain_body
+        response = await client.post("/forgot-pin", data=data)
+        assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS
+        link = urlsplit(
+            next(word for word in message.plain_body.split() if word.startswith("https://"))
+        )
+        now += 121
+        result = await client.post(link.path, data={"token": link.fragment})
+        assert result.status_code == HTTPStatus.FORBIDDEN
+
+
 @pytest.mark.parametrize("reason", ["expired", "replaced", "undelivered"])
 async def test_pin_recovery_invalidation_and_test_recipient(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str

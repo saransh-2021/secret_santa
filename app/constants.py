@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from enum import StrEnum
+from pathlib import Path
 
 
 class AppEnv(StrEnum):
@@ -47,7 +48,25 @@ class EmailCampaignKind(StrEnum):
     UNREVEALED_FALLBACK = "unrevealed_fallback"
 
 
-DISPATCH_DRAFT_STEMS = {
+class OrganizerCommand(StrEnum):
+    """Non-dispatch organizer commands used by the parser and entry point."""
+
+    INIT_DRAW = "init-draw"
+    SEND_REMINDERS = "send-reminders"
+    SEND_UNREVEALED = "send-unrevealed"
+    SETUP_MFA = "setup-mfa"
+    GENERATE_TEMPLATE = "generate-template"
+
+
+DRAFTS_DIR = Path("drafts")
+INVITE_DIR = DRAFTS_DIR / EmailCampaignKind.INVITES.value
+REMINDER_DIR = DRAFTS_DIR / EmailCampaignKind.REMINDERS.value
+UNREVEALED_DIR = DRAFTS_DIR / "unrevealed"
+PARTICIPANT_TEMPLATE_PATH = DRAFTS_DIR / "sample_participants.xlsx"
+DRAFT_STEMS = {
+    EmailCampaignKind.INVITES: "invite",
+    EmailCampaignKind.REMINDERS: "reminder",
+    EmailCampaignKind.UNREVEALED_FALLBACK: "direct_reveal",
     EmailCampaignKind.DISPATCH_REQUEST: EmailCampaignKind.DISPATCH_REQUEST.value,
     EmailCampaignKind.DISPATCH_REMINDERS: "dispatch_reminder",
 }
@@ -67,11 +86,27 @@ class DispatchCampaign(StrEnum):
         return EmailCampaignKind.DISPATCH_REMINDERS
 
 
+DISPATCH_KINDS = frozenset(command.kind for command in DispatchCampaign)
+
+
 class DispatchAnswer(StrEnum):
     """Participant gift-dispatch confirmation choice submitted via POST /dispatch-status."""
 
     YES = "yes"
     NO = "no"
+
+
+class ParticipantText(StrEnum):
+    """Shared participant actions and headings for web, plain text and HTML mail."""
+
+    DISPATCHED = "Dispatched!"
+    NOT_YET = "Not Yet"
+    CHECK_IN = "Gift Dispatch Check-in"
+    DISPATCH_REMINDER = "Urgent Gift Dispatch Reminder"
+    REMINDER = "Secret Santa Reminder"
+    PORTAL = "Open Secret Santa Portal"
+    FORGOT_PIN = "Forgot PIN?"
+    RECOVER_PIN = "Recover your private PIN"
 
 
 class DispatchExportLabel(StrEnum):
@@ -188,17 +223,19 @@ PAIRINGS_SHEET_NAME = "Pairings"
 FORMULA_DANGEROUS_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
 
 # Event & festive branding defaults
-DEFAULT_EVENT_TITLE = "Secret Santa 2026"
-DEFAULT_BUDGET_LABEL = "Rs 500/-"
-DEFAULT_DISPATCH_DATE = "Dec 15th"
-DEFAULT_REVEAL_DATE = "Dec 22nd"
-DEFAULT_PORTAL_BASE_URL = "https://secret-santa.onrender.com"
+DEFAULT_EVENT_NAME = "Secret Santa"
+DEFAULT_EVENT_BUDGET = 500
+DEFAULT_EVENT_CURRENCY = "INR"
+DEFAULT_DISPATCH_MONTH_DAY = (12, 15)
+DEFAULT_REVEAL_MONTH_DAY = (12, 22)
+TEST_PORTAL_BASE_URL = "http://127.0.0.1:8000"
 
 BRAND_CRIMSON = "#a31d24"
 BRAND_CRIMSON_DARK = "#7c1419"
 BRAND_CREAM = "#faf3e3"
 BRAND_FOREST = "#185c37"
 BRAND_GOLD = "#c89b3c"
+DISPATCH_BUTTON_TEXT = "#292929"
 DISPATCH_YES_BACKGROUND = "#e2efe7"
 DISPATCH_NO_BACKGROUND = "#f5e6e8"
 
@@ -232,6 +269,7 @@ XLSX_ZIP_MAGIC_PREFIX = b"PK\x03\x04"
 MIN_PHONE_DIGITS = 7
 MAX_PHONE_DIGITS = 15
 MAX_CREDENTIAL_INPUT_LENGTH = 32
+MAX_ADMIN_PIN_INPUT_LENGTH = 128
 MAX_DISPATCH_ANSWER_LENGTH = 8
 MAX_SIGNED_TOKEN_LENGTH = 256
 MAX_CLIENT_IP_LENGTH = 64
@@ -314,18 +352,18 @@ ADMIN_SUBROUTE_RESET_STATUS = "/reset-status"
 
 FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
     {
-        "/",
-        "/register",
+        ROUTE_INDEX,
+        ROUTE_REGISTER,
         "/admin",
         "/login",
-        "/logout",
-        "/reveal",
+        ADMIN_SUBROUTE_LOGOUT,
+        ROUTE_REVEAL,
         ROUTE_DISPATCH_STATUS,
         ROUTE_DISPATCH_EMAIL,
         ROUTE_FORGOT_PIN,
         ROUTE_RECOVER_PIN,
-        "/health",
-        "/ping",
+        ROUTE_HEALTH,
+        ROUTE_PING,
         "/docs",
         "/openapi.json",
         "/redoc",
@@ -343,10 +381,12 @@ DISPATCH_CLAIM_PREFIX = "dispatch"
 DISPATCH_EMAIL_SIGNER_SALT = "secret-santa-dispatch-email-v1"
 SECONDS_PER_DAY = int(timedelta(days=1).total_seconds())
 DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS = 7 * SECONDS_PER_DAY
-RECOVERY_EMAIL_COOLDOWN_SECONDS = 300
-RECOVERY_IP_MAX_REQUESTS = 10
-PIN_RECOVERY_MINUTES = 15
-PIN_RECOVERY_MAX_AGE_SECONDS = timedelta(minutes=PIN_RECOVERY_MINUTES).total_seconds()
+DEFAULT_RECOVERY_EMAIL_COOLDOWN_SECONDS = 300
+DEFAULT_RECOVERY_IP_MAX_REQUESTS = 10
+DEFAULT_PIN_RECOVERY_MINUTES = 15
+MAX_PIN_RECOVERY_MINUTES = 60
+MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS = 3600
+MAX_RECOVERY_REQUESTS_PER_CLIENT = 100
 PIN_RECOVERY_TOKEN_BYTES = 32
 MAX_RECOVERY_EMAIL_LENGTH = 254
 SESSION_NONCE_BYTES = 16

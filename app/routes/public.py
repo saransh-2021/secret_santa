@@ -96,7 +96,7 @@ def build_public_router(
             name="index.html",
             status_code=status_code,
             context={
-                "settings": settings,
+                "settings": settings.for_draw(manifest),
                 "participants": _participant_options(manifest),
                 "forgot_pin_url": ROUTE_FORGOT_PIN,
                 "draw_ready": manifest is not None,
@@ -459,7 +459,7 @@ def build_public_router(
             name="reveal.html",
             status_code=HTTPStatus.OK,
             context={
-                "settings": settings,
+                "settings": settings.for_draw(manifest),
                 "giver_id": entry.giver_id,
                 "giver_name": entry.giver_name,
                 "recipient": recipient,

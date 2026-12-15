@@ -13,11 +13,17 @@ from pathlib import Path
 import pyotp
 
 from app.constants import (
-    DISPATCH_DRAFT_STEMS,
+    DRAFT_STEMS,
+    DRAFTS_DIR,
+    INVITE_DIR,
+    PARTICIPANT_TEMPLATE_PATH,
     PBKDF2_ITERATIONS,
+    REMINDER_DIR,
     TOTP_ISSUER_NAME,
+    UNREVEALED_DIR,
     DispatchCampaign,
     EmailCampaignKind,
+    OrganizerCommand,
     OutlookMode,
 )
 from app.repositories.base import BaseManifestRepository
@@ -246,7 +252,7 @@ async def run_send_reminders(
     output_dir: Path,
     settings: AppSettings,
     unrevealed_excel_path: Path | None = None,
-    invites_dir: Path | None = Path("drafts/invites"),
+    invites_dir: Path | None = INVITE_DIR,
     include_revealed: bool = False,
     arrival_date_label: str | None = None,
     outlook_mode: OutlookMode | None = None,
@@ -303,7 +309,7 @@ async def run_send_dispatch_reminders(
     output_dir: Path,
     settings: AppSettings,
     campaign: DispatchCampaign = DispatchCampaign.REMINDERS,
-    invites_dir: Path | None = Path("drafts/invites"),
+    invites_dir: Path | None = INVITE_DIR,
     arrival_date_label: str | None = None,
     outlook_mode: OutlookMode | None = None,
     draft_only: bool = False,
@@ -357,13 +363,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    init_cmd = sub.add_parser("init-draw", help="Generate single-loop draw and draft invite .emls")
+    init_cmd = sub.add_parser(
+        OrganizerCommand.INIT_DRAW, help="Generate single-loop draw and draft invite .emls"
+    )
     init_cmd.add_argument("--excel", type=Path, required=True, help="Path to team .xlsx file")
     init_cmd.add_argument("--sheet", type=str, default=None, help="Optional worksheet name")
     init_cmd.add_argument(
         "--output-dir",
         type=Path,
-        default=Path("drafts/invites"),
+        default=INVITE_DIR,
         help="Directory for generated .eml drafts",
     )
     init_cmd.add_argument(
@@ -389,7 +397,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     reminder_cmd = sub.add_parser(
-        "send-reminders",
+        OrganizerCommand.SEND_REMINDERS,
         help="Draft/send individualistic reminder emails (re-includes PIN & keeps PENDING status)",
     )
     reminder_cmd.add_argument(
@@ -401,20 +409,20 @@ def _build_parser() -> argparse.ArgumentParser:
     reminder_cmd.add_argument(
         "--invites-dir",
         type=Path,
-        default=Path("drafts/invites"),
+        default=INVITE_DIR,
         help="Directory containing initial invite .emls to re-attach each user's Private PIN",
     )
     reminder_cmd.add_argument(
         "--output-dir",
         type=Path,
-        default=Path("drafts/reminders"),
+        default=REMINDER_DIR,
         help="Directory for generated reminder .eml drafts",
     )
     reminder_cmd.add_argument(
         "--arrival-date",
         type=str,
         default=None,
-        help="Optional arrival deadline label override (e.g. '20th Dec')",
+        help="Optional arrival date (YYYY-MM-DD); defaults to the draw's reveal date",
     )
     reminder_cmd.add_argument(
         "--include-revealed",
@@ -441,11 +449,11 @@ def _build_parser() -> argparse.ArgumentParser:
     for campaign in DispatchCampaign:
         initial = campaign == DispatchCampaign.REQUEST
         audience = "everyone" if initial else "participants without a confirmed dispatch"
-        folder = f"{DISPATCH_DRAFT_STEMS[campaign.kind]}s"
+        folder = f"{DRAFT_STEMS[campaign.kind]}s"
         dispatch = sub.add_parser(campaign.value, help=f"Prepare dispatch emails for {audience}")
         if not initial:
             dispatch.add_argument("--invites-dir", type=Path, help=argparse.SUPPRESS)
-        dispatch.add_argument("--output-dir", type=Path, default=Path("drafts") / folder)
+        dispatch.add_argument("--output-dir", type=Path, default=DRAFTS_DIR / folder)
         dispatch.add_argument("--arrival-date")
         delivery = dispatch.add_mutually_exclusive_group()
         delivery.add_argument("--outlook-drafts", action="store_true")
@@ -453,7 +461,7 @@ def _build_parser() -> argparse.ArgumentParser:
         delivery.add_argument("--draft-only", action="store_true")
 
     fallback_cmd = sub.add_parser(
-        "send-unrevealed",
+        OrganizerCommand.SEND_UNREVEALED,
         help="Draft/send direct reveal emails ONLY for unrevealed participants from exported .xlsx",
     )
     fallback_cmd.add_argument(
@@ -465,7 +473,7 @@ def _build_parser() -> argparse.ArgumentParser:
     fallback_cmd.add_argument(
         "--output-dir",
         type=Path,
-        default=Path("drafts/unrevealed"),
+        default=UNREVEALED_DIR,
         help="Directory for generated direct-reveal .eml drafts",
     )
     fb_outlook = fallback_cmd.add_mutually_exclusive_group()
@@ -485,14 +493,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Write .eml files only without invoking Desktop Outlook",
     )
 
-    mfa_cmd = sub.add_parser("setup-mfa", help="Generate a fresh TOTP MFA secret and URI")
+    mfa_cmd = sub.add_parser(
+        OrganizerCommand.SETUP_MFA, help="Generate a fresh TOTP MFA secret and URI"
+    )
     mfa_cmd.add_argument("--account", type=str, default="organizer", help="TOTP account label")
 
-    tpl_cmd = sub.add_parser("generate-template", help="Generate a blank sample .xlsx workbook")
+    tpl_cmd = sub.add_parser(
+        OrganizerCommand.GENERATE_TEMPLATE, help="Generate a blank sample .xlsx workbook"
+    )
     tpl_cmd.add_argument(
         "--out",
         type=Path,
-        default=Path("drafts/sample_participants.xlsx"),
+        default=PARTICIPANT_TEMPLATE_PATH,
         help="Output path for sample template",
     )
 
@@ -504,7 +516,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
-    if args.command == "setup-mfa":
+    if args.command == OrganizerCommand.SETUP_MFA:
         secret = pyotp.random_base32()
         uri = pyotp.totp.TOTP(secret).provisioning_uri(
             name=args.account,
@@ -514,7 +526,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Provisioning URI: {uri}")
         return 0
 
-    if args.command == "generate-template":
+    if args.command == OrganizerCommand.GENERATE_TEMPLATE:
         out_path: Path = args.out
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(generate_sample_template_bytes())
@@ -528,7 +540,7 @@ def main(argv: list[str] | None = None) -> int:
     elif getattr(args, "outlook_send", False):
         cli_outlook_mode = OutlookMode.SEND
 
-    if args.command == "init-draw":
+    if args.command == OrganizerCommand.INIT_DRAW:
         asyncio.run(
             run_init_draw(
                 excel_path=args.excel,
@@ -542,7 +554,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    if args.command == "send-reminders":
+    if args.command == OrganizerCommand.SEND_REMINDERS:
         asyncio.run(
             run_send_reminders(
                 output_dir=args.output_dir,
@@ -570,7 +582,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    if args.command == "send-unrevealed":
+    if args.command == OrganizerCommand.SEND_UNREVEALED:
         asyncio.run(
             run_send_unrevealed(
                 unrevealed_excel_path=args.unrevealed_file,

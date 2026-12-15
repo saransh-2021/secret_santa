@@ -14,10 +14,7 @@ from jinja2 import TemplateError
 from app.constants import (
     MAX_PARTICIPANTS,
     MAX_SIGNED_TOKEN_LENGTH,
-    PIN_RECOVERY_MAX_AGE_SECONDS,
     PIN_RECOVERY_TOKEN_BYTES,
-    RECOVERY_EMAIL_COOLDOWN_SECONDS,
-    RECOVERY_IP_MAX_REQUESTS,
     ROUTE_DISPATCH_EMAIL,
     ROUTE_FORGOT_PIN,
 )
@@ -47,10 +44,11 @@ class RecoveryMailer:
         self.settings = settings
         self._pending: dict[bytes, _PendingPin] = {}
         self._clients = SlidingWindowRateLimiter(
-            max_attempts=RECOVERY_IP_MAX_REQUESTS, window_seconds=RECOVERY_EMAIL_COOLDOWN_SECONDS
+            max_attempts=settings.recovery_ip_max_requests,
+            window_seconds=settings.recovery_email_cooldown_seconds,
         )
         self._recipients = SlidingWindowRateLimiter(
-            max_attempts=1, window_seconds=RECOVERY_EMAIL_COOLDOWN_SECONDS
+            max_attempts=1, window_seconds=settings.recovery_email_cooldown_seconds
         )
 
     @property
@@ -101,7 +99,7 @@ class RecoveryMailer:
                 entry=entry,
                 draw_id=manifest.draw_id,
                 initial=True,
-                settings=self.settings,
+                settings=self.settings.for_draw(manifest),
                 arrival_date_label=receipt.arrival_date_label if receipt else None,
             )
         )
@@ -122,13 +120,13 @@ class RecoveryMailer:
         token = secrets.token_urlsafe(PIN_RECOVERY_TOKEN_BYTES)
         digest = hashlib.sha256(token.encode()).digest()
         self._pending[digest] = _PendingPin(
-            manifest.manifest_hash, entry.giver_id, now + PIN_RECOVERY_MAX_AGE_SECONDS
+            manifest.manifest_hash, entry.giver_id, now + self.settings.pin_recovery_seconds
         )
         delivered = False
         try:
             await self._deliver(
                 lambda: mailer.prepare_pin_recovery_email(
-                    entry=entry, token=token, settings=self.settings
+                    entry=entry, token=token, settings=self.settings.for_draw(manifest)
                 )
             )
             delivered = True

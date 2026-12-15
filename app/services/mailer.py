@@ -24,15 +24,16 @@ from app.constants import (
     BRAND_CREAM,
     BRAND_CRIMSON,
     BRAND_FOREST,
+    DISPATCH_BUTTON_TEXT,
     DISPATCH_NO_BACKGROUND,
     DISPATCH_YES_BACKGROUND,
+    DRAFT_STEMS,
     HTTP_CONNECT_TIMEOUT,
     HTTP_POOL_TIMEOUT,
     HTTP_READ_TIMEOUT,
     HTTP_WRITE_TIMEOUT,
     MAX_DOWNLOAD_SLUG_LENGTH,
     OUTLOOK_OL_MAIL_ITEM,
-    PIN_RECOVERY_MINUTES,
     RENDER_PLATFORM_ENV,
     ROUTE_FORGOT_PIN,
     ROUTE_INDEX,
@@ -40,11 +41,13 @@ from app.constants import (
     SECONDS_PER_DAY,
     TRUTHY_ENV_VALUES,
     DispatchAnswer,
+    EmailCampaignKind,
     OutlookMode,
     ParticipantStatus,
+    ParticipantText,
 )
 from app.models.domain import EncryptedEntry, RecipientPayload
-from app.security.dispatch_email import create_dispatch_email_link, email_portal_base
+from app.security.dispatch_email import create_dispatch_email_link
 from app.security.sanitize import validate_https_webhook_url
 from app.settings import AppSettings
 
@@ -91,6 +94,11 @@ def safe_filename_slug(raw: str) -> str:
     return cleaned[:MAX_DOWNLOAD_SLUG_LENGTH] or "participant"
 
 
+def draft_filename(index: int, giver_id: str, kind: EmailCampaignKind) -> str:
+    """Use identical safe participant filenames in local and archived campaigns."""
+    return f"{index:03d}_{safe_filename_slug(giver_id)}_{DRAFT_STEMS[kind]}.eml"
+
+
 def _resolve_target_recipient(original_email: str, settings: AppSettings) -> str:
     if settings.is_test and settings.test_safe_recipient_override.strip():
         return settings.test_safe_recipient_override.strip()
@@ -108,6 +116,7 @@ def _render_prepared_email(
 ) -> PreparedEmail:
     template = _EMAIL_JINJA_ENV.get_template(template_name)
     html_body = template.render(
+        ParticipantText=ParticipantText,
         event_title=settings.event_title,
         brand_crimson=BRAND_CRIMSON,
         brand_cream=BRAND_CREAM,
@@ -132,7 +141,7 @@ def prepare_invite_pin_email(
     settings: AppSettings,
 ) -> PreparedEmail:
     """Prepare a participant's initial PIN invitation email."""
-    portal_url = settings.portal_base_url.rstrip("/") + "/"
+    portal_url = settings.email_portal_base() + ROUTE_INDEX
     plain_body = (
         f"Hi {giver_name},\n\n"
         f"Welcome to {settings.event_title}!\n"
@@ -244,7 +253,7 @@ def prepare_reminder_email(
 ) -> PreparedEmail:
     """Prepare an individualistic Secret Santa reminder email."""
     arrival = settings.target_arrival(arrival_date_label)
-    portal_url = settings.portal_base_url.rstrip("/") + "/"
+    portal_url = settings.email_portal_base() + ROUTE_INDEX
     lines = [f"Hi {giver_name},", ""]
     if has_revealed:
         lines.extend(
@@ -281,7 +290,7 @@ def prepare_reminder_email(
     )
     return _render_prepared_email(
         giver_email=giver_email,
-        subject_suffix="Secret Santa Reminder",
+        subject_suffix=ParticipantText.REMINDER,
         plain_body="\n".join(lines),
         template_name="emails/reminder.html",
         context={
@@ -318,15 +327,16 @@ def prepare_pin_recovery_email(
     *, entry: EncryptedEntry, token: str, settings: AppSettings
 ) -> PreparedEmail:
     """Prepare a one-use recovery URL, never the participant's PIN or match."""
-    link = f"{email_portal_base(settings)}{ROUTE_RECOVER_PIN}#{token}"
+    link = f"{settings.email_portal_base()}{ROUTE_RECOVER_PIN}#{token}"
+    minutes = settings.pin_recovery_minutes
     notice = (
-        f"This link works once and expires in {PIN_RECOVERY_MINUTES} minutes. "
+        f"This link works once and expires in {minutes} minute{'s' if minutes != 1 else ''}. "
         "Do not forward it. If you did not request it, ignore this message."
     )
     return _render_prepared_email(
         giver_email=entry.giver_email,
-        subject_suffix="Recover your private PIN",
-        plain_body=f"Recover your private PIN:\n{link}\n\n{notice}",
+        subject_suffix=ParticipantText.RECOVER_PIN,
+        plain_body=f"{ParticipantText.RECOVER_PIN}:\n{link}\n\n{notice}",
         template_name="emails/recover_pin.html",
         context={"giver_name": entry.giver_name, "link": link, "notice": notice},
         settings=settings,
@@ -343,7 +353,7 @@ def prepare_dispatch_email(
 ) -> PreparedEmail:
     """Build a dispatch request or reminder without exposing the recipient's details."""
     arrival = settings.target_arrival(arrival_date_label)
-    title = "Gift Dispatch Check-in" if initial else "Urgent Gift Dispatch Reminder"
+    title = ParticipantText.CHECK_IN if initial else ParticipantText.DISPATCH_REMINDER
     if initial:
         reminder = "Please let us know how your Secret Santa gift is coming along."
     elif entry.dispatched is False:
@@ -362,12 +372,12 @@ def prepare_dispatch_email(
             border,
         )
         for answer, label, background, border in (
-            (DispatchAnswer.YES, "Dispatched!", DISPATCH_YES_BACKGROUND, BRAND_FOREST),
-            (DispatchAnswer.NO, "Not Yet", DISPATCH_NO_BACKGROUND, BRAND_CRIMSON),
+            (DispatchAnswer.YES, ParticipantText.DISPATCHED, DISPATCH_YES_BACKGROUND, BRAND_FOREST),
+            (DispatchAnswer.NO, ParticipantText.NOT_YET, DISPATCH_NO_BACKGROUND, BRAND_CRIMSON),
         )
     ]
     question = "Have you dispatched your gift?"
-    base = email_portal_base(settings)
+    base = settings.email_portal_base()
     portal = base + ROUTE_INDEX
     forgot_pin = base + ROUTE_FORGOT_PIN
     seconds = settings.dispatch_email_max_age_seconds
@@ -385,8 +395,8 @@ def prepare_dispatch_email(
             notice,
             "",
             fallback,
-            f"Open Secret Santa Portal: {portal}",
-            f"Forgot PIN? {forgot_pin}",
+            f"{ParticipantText.PORTAL}: {portal}",
+            f"{ParticipantText.FORGOT_PIN} {forgot_pin}",
         ]
     )
     return _render_prepared_email(
@@ -399,6 +409,7 @@ def prepare_dispatch_email(
             "giver_name": entry.giver_name,
             "reminder": reminder,
             "actions": actions,
+            "dispatch_button_text": DISPATCH_BUTTON_TEXT,
             "question": question,
             "notice": notice,
             "fallback": fallback,
@@ -416,8 +427,9 @@ def load_pins_from_invite_dir(invites_dir: Path | None) -> dict[str, str]:
     if invites_dir is None or not invites_dir.exists():
         return {}
     pins_by_giver_id: dict[str, str] = {}
-    for eml_path in sorted(invites_dir.glob("*_invite.eml")):
-        match = re.search(r"_(p_\d{3})_invite\.eml$", eml_path.name)
+    ending = f"_{DRAFT_STEMS[EmailCampaignKind.INVITES]}.eml"
+    for eml_path in sorted(invites_dir.glob(f"*{ending}")):
+        match = re.search(r"_(p_\d{3})$", eml_path.name.removesuffix(ending))
         if not match:
             continue
         giver_id = match.group(1)
@@ -467,7 +479,7 @@ async def draft_invite_eml_files(
     """Write initial PIN invite .eml files locally without sending network mail."""
     named = [
         (
-            f"{idx:03d}_{safe_filename_slug(entry.giver_id)}_invite.eml",
+            draft_filename(idx, entry.giver_id, EmailCampaignKind.INVITES),
             prepare_invite_pin_email(
                 giver_name=entry.giver_name,
                 giver_email=entry.giver_email,
@@ -489,7 +501,7 @@ async def draft_direct_reveal_eml_files(
     """Write direct reveal .eml draft files ONLY for targeted unrevealed participants."""
     named = [
         (
-            f"{idx:03d}_{safe_filename_slug(entry.giver_id)}_direct_reveal.eml",
+            draft_filename(idx, entry.giver_id, EmailCampaignKind.UNREVEALED_FALLBACK),
             prepare_direct_reveal_email(
                 giver_name=entry.giver_name,
                 giver_email=entry.giver_email,
@@ -512,7 +524,7 @@ async def draft_reminder_eml_files(
     """Write individualistic reminder .eml draft files without altering reveal status."""
     named = [
         (
-            f"{idx:03d}_{safe_filename_slug(entry.giver_id)}_reminder.eml",
+            draft_filename(idx, entry.giver_id, EmailCampaignKind.REMINDERS),
             prepare_reminder_email(
                 giver_name=entry.giver_name,
                 giver_email=entry.giver_email,

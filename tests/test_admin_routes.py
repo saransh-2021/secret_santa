@@ -108,12 +108,60 @@ def test_format_activity_utc(value: str | None, expected: str) -> None:
     assert format_activity_utc(value) == expected
 
 
+async def test_active_draw_keeps_its_event_details_after_settings_change(tmp_path: Path) -> None:
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    draw = bundle.manifest
+    changed = settings.model_copy(
+        update={
+            "event_title": "Next season",
+            "budget_label": "New budget",
+            "dispatch_date_label": "Mar 1st",
+            "reveal_date_label": "Mar 10th",
+        }
+    )
+    auth = AdminAuthenticator(settings=changed)
+    app = create_app(
+        settings=changed, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        index = await client.get("/")
+        reveal = await client.post(
+            "/reveal", data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]}
+        )
+        for page in (index, reveal):
+            assert page.status_code == HTTPStatus.OK
+            for value in (
+                draw.event_title,
+                draw.budget_label,
+                draw.dispatch_date_label,
+                draw.reveal_date_label,
+            ):
+                assert value in page.text
+            assert changed.event_title not in page.text
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        actions = await client.get(f"{TEST_SECRET_PATH}/actions")
+        assert draw.event_title in actions.text
+        assert draw.reveal_date_label in actions.text
+        archive = await client.post(
+            f"{TEST_SECRET_PATH}/email-action",
+            data={"email_kind": EmailCampaignKind.DISPATCH_REQUEST, "delivery_mode": "zip"},
+        )
+        with zipfile.ZipFile(BytesIO(archive.content)) as files:
+            email = BytesParser(policy=policy.default).parsebytes(files.read(files.namelist()[0]))
+        assert draw.event_title in str(email["Subject"])
+        body = email.get_body(preferencelist=("plain",))
+        assert body is not None
+        assert draw.dispatch_date_label in str(body.get_content())
+        assert draw.reveal_date_label in str(body.get_content())
+        assert changed.event_title == "Next season"
+
+
 async def test_dispatch_aside_opens_only_after_confirmed_admin_delivery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings, repo, bundle = await _build_admin_env(tmp_path)
-    settings.dispatch_date_label = "Dec 15th"
-    settings.reveal_date_label = "Dec 22nd"
     auth = AdminAuthenticator(settings=settings)
     app = create_app(
         settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
@@ -154,8 +202,8 @@ async def test_dispatch_aside_opens_only_after_confirmed_admin_delivery(
             < after.index('<main class="festive-card">')
             < after.index('id="unwrapGiftBtn"')
         )
-        assert "Dispatch by: <strong>Dec 15th</strong>" in after
-        assert "Target arrival: <strong>Dec 22nd</strong>" in after
+        assert f"Dispatch by: <strong>{bundle.manifest.dispatch_date_label}</strong>" in after
+        assert f"Target arrival: <strong>{bundle.manifest.reveal_date_label}</strong>" in after
         assert 'name="dispatch_token"' in after
 
 

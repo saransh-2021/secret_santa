@@ -17,10 +17,9 @@ from app.constants import (
     COL_NAME,
     COL_PHONE,
     COL_PLEASE_AVOID,
-    DEFAULT_BUDGET_LABEL,
-    DEFAULT_DISPATCH_DATE,
+    DEFAULT_EVENT_BUDGET,
+    DEFAULT_EVENT_CURRENCY,
     DEFAULT_MONGODB_DATABASE,
-    DEFAULT_REVEAL_DATE,
     EXPECTED_INPUT_HEADERS,
     GIST_BATCH_FLUSH_INTERVAL_SECONDS,
     HTTP_CONNECT_TIMEOUT,
@@ -35,6 +34,97 @@ from app.constants import (
     StorageBackend,
 )
 from app.settings import AppSettings
+
+
+@pytest.mark.parametrize(
+    ("day", "suffix"),
+    [
+        (1, "st"),
+        (2, "nd"),
+        (3, "rd"),
+        (4, "th"),
+        (11, "th"),
+        (12, "th"),
+        (13, "th"),
+        (21, "st"),
+        (22, "nd"),
+        (23, "rd"),
+        (31, "st"),
+    ],
+)
+def test_event_dates_and_budget_are_derived(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, day: int, suffix: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("EVENT_NAME", "Team Gift Exchange")
+    monkeypatch.setenv("EVENT_BUDGET", "750")
+    monkeypatch.setenv("EVENT_CURRENCY", "inr")
+    monkeypatch.setenv("DISPATCH_DATE", f"2027-12-{day:02d}")
+    monkeypatch.setenv("REVEAL_DATE", "2028-01-03")
+    settings = AppSettings()
+    assert settings.event_title == "Team Gift Exchange 2028"
+    assert settings.budget_label == "\u20b9750"
+    assert settings.dispatch_date_label == f"Dec {day}{suffix}"
+    assert settings.reveal_date_label == "Jan 3rd"
+    assert settings.target_arrival() == "Jan 3rd"
+    assert settings.target_arrival("2028-01-02") == "Jan 2nd"
+    assert settings.target_arrival("Jan 2") == "Jan 2nd"
+
+
+@pytest.mark.parametrize("dispatch", ["2027-02-29", "2027-03-02", "not a date"])
+def test_invalid_event_dates_are_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dispatch: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DISPATCH_DATE", dispatch)
+    monkeypatch.setenv("REVEAL_DATE", "2027-03-01")
+    with pytest.raises(ValidationError):
+        AppSettings()
+
+
+def test_public_portal_uses_host_only_when_not_explicit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PORTAL_BASE_URL", raising=False)
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://season.example.com")
+    assert AppSettings().portal_base_url == "https://season.example.com"
+    custom = AppSettings(portal_base_url="https://custom.example.com/team")
+    assert custom.portal_base_url == "https://custom.example.com/team"
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("EVENT_BUDGET", "0"),
+        ("EVENT_CURRENCY", "BADCODE"),
+        ("EVENT_NAME", "   "),
+        ("PIN_RECOVERY_MINUTES", "0"),
+        ("RECOVERY_EMAIL_COOLDOWN_SECONDS", "0"),
+        ("RECOVERY_IP_MAX_REQUESTS", "-1"),
+        ("DISPATCH_DATE", "20271215"),
+    ],
+)
+def test_invalid_event_or_recovery_settings_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, value: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(key, value)
+    with pytest.raises(ValidationError):
+        AppSettings()
+
+
+def test_old_event_labels_still_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("EVENT_TITLE", "Winter Exchange")
+    monkeypatch.setenv("BUDGET_LABEL", "Under 100")
+    monkeypatch.setenv("DISPATCH_DATE_LABEL", "1st Dec")
+    monkeypatch.setenv("REVEAL_DATE_LABEL", "6th Dec")
+    settings = AppSettings()
+    assert settings.event_title == "Winter Exchange"
+    assert settings.budget_label == "Under 100"
+    assert settings.dispatch_date_label == "1st Dec"
+    assert settings.target_arrival() == "6th Dec"
 
 
 def test_constants_single_source_of_truth() -> None:
@@ -57,9 +147,8 @@ def test_constants_single_source_of_truth() -> None:
     )
     assert [s.value for s in ParticipantStatus] == ["PENDING", "REVEALED", "FALLBACK_SENT"]
     assert [e.value for e in AppEnv] == ["test", "live"]
-    assert DEFAULT_BUDGET_LABEL == "Rs 500/-"
-    assert DEFAULT_DISPATCH_DATE == "Dec 15th"
-    assert DEFAULT_REVEAL_DATE == "Dec 22nd"
+    assert DEFAULT_EVENT_BUDGET == 500
+    assert DEFAULT_EVENT_CURRENCY == "INR"
     assert PBKDF2_ITERATIONS == 210_000
     assert AES_KEY_BYTES == 32
     assert AES_NONCE_BYTES == 12

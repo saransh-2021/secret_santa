@@ -51,6 +51,26 @@ def _iter_python_files(*roots: Path) -> list[Path]:
     return collected
 
 
+def test_templates_reuse_public_routes_and_input_lengths() -> None:
+    """Keep participant routes and credential lengths in the shared definitions."""
+    from app.constants import (
+        MAX_CREDENTIAL_INPUT_LENGTH,
+        ROUTE_INDEX,
+        ROUTE_REGISTER,
+        ROUTE_REVEAL,
+        TOTP_DIGITS,
+    )
+
+    templates = APP_DIR / "templates"
+    for name in ("index", "register", "reveal", "admin_setup", "admin_login"):
+        source = (templates / f"{name}.html").read_text(encoding="utf-8")
+        for route in (ROUTE_REGISTER, ROUTE_REVEAL, ROUTE_INDEX):
+            for attribute in ("href", "action"):
+                assert f'{attribute}="{route}"' not in source, name
+        for limit in (TOTP_DIGITS, MAX_CREDENTIAL_INPUT_LENGTH):
+            assert f'maxlength="{limit}"' not in source, name
+
+
 def test_ast_guard_zero_raw_http_status_integers_in_app() -> None:
     """Enforce http.HTTPStatus over bare numeric HTTP status codes across app/."""
     violations: list[str] = []

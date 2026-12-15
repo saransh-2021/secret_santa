@@ -18,10 +18,10 @@
       <div class="dispatch-btn-row">
         <button type="submit" name="dispatched" value="{{ DispatchAnswer.YES }}" id="dispatchYesBtn"
                 data-label="&#10003; {{ yes_label }}" aria-pressed="{{ 'true' if dispatched is sameas true else 'false' }}"
-                class="dispatch-action dispatch-yes{% if dispatched is sameas true %} btn-dispatch-active{% endif %}">Dispatched!</button>
+                class="dispatch-action dispatch-yes{% if dispatched is sameas true %} btn-dispatch-active{% endif %}">{{ ParticipantText.DISPATCHED }}</button>
         <button type="submit" name="dispatched" value="{{ DispatchAnswer.NO }}" id="dispatchNoBtn"
                 data-label="&#9203; {{ no_label }}" aria-pressed="{{ 'true' if dispatched is sameas false else 'false' }}"
-                class="dispatch-action dispatch-no{% if dispatched is sameas false %} btn-dispatch-active{% endif %}">Not Yet</button>
+                class="dispatch-action dispatch-no{% if dispatched is sameas false %} btn-dispatch-active{% endif %}">{{ ParticipantText.NOT_YET }}</button>
       </div>
     </form>
   </div>

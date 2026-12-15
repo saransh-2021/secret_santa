@@ -24,9 +24,6 @@ import cli
 from app.constants import (
     BRAND_CREAM,
     BRAND_CRIMSON,
-    DEFAULT_BUDGET_LABEL,
-    DEFAULT_DISPATCH_DATE,
-    DEFAULT_REVEAL_DATE,
     EXPECTED_INPUT_HEADERS,
     AppEnv,
     DispatchAnswer,
@@ -199,6 +196,18 @@ async def test_dispatch_and_recovery_render_outside_event_loop(
     assert loop_thread not in render_threads
 
 
+def test_organizer_commands_preserve_existing_defaults() -> None:
+    parser = cli._build_parser()
+    draw = parser.parse_args(["init-draw", "--excel", "sample.xlsx"])
+    reminder = parser.parse_args(["send-reminders"])
+    fallback = parser.parse_args(["send-unrevealed", "--unrevealed-file", "pending.xlsx"])
+    assert draw.output_dir == reminder.invites_dir == Path("drafts/invites")
+    assert reminder.output_dir == Path("drafts/reminders")
+    assert fallback.output_dir == Path("drafts/unrevealed")
+    assert parser.parse_args(["generate-template"]).out == Path("drafts/sample_participants.xlsx")
+    assert parser.parse_args(["setup-mfa"]).account == "organizer"
+
+
 async def test_initial_dispatch_cli_drafts_for_everyone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -345,9 +354,9 @@ def test_invite_email_theme_content_and_xss_autoescaping() -> None:
 
     assert BRAND_CRIMSON in html
     assert BRAND_CREAM in html
-    assert DEFAULT_BUDGET_LABEL in html
-    assert DEFAULT_DISPATCH_DATE in html
-    assert DEFAULT_REVEAL_DATE in html
+    assert settings.budget_label in html
+    assert settings.dispatch_date_label in html
+    assert settings.reveal_date_label in html
     assert "Ab3Def9Z" in html
     assert "https://santa.example.com" in html
     assert "TEST ENVIRONMENT" in html

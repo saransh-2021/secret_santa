@@ -30,7 +30,7 @@
               class="dispatch-action {{ 'dispatch-yes' if is_dispatched else 'dispatch-no' }}">{{ 'Confirm Dispatch' if is_dispatched else 'Confirm Not Yet' }}</button>
     </form>
     {% else %}
-    <p style="margin-top:20px"><a class="btn-secondary" href="{{ portal }}">Open Secret Santa Portal</a></p>
+    <p style="margin-top:20px"><a class="btn-secondary" href="{{ portal }}">{{ ParticipantText.PORTAL }}</a></p>
     {% endif %}
     {% else %}
     <noscript>Open your email link in a browser with JavaScript enabled.</noscript>

@@ -2,7 +2,7 @@
 {% block email_title %}{{ event_title }} | PIN recovery{% endblock %}
 {% block email_header %}<h1 style="color:#fff;font-size:22px;">{{ event_title }}</h1>{% endblock %}
 {% block email_body %}
-  <h2 style="font-size:18px;">Recover your private PIN</h2>
+  <h2 style="font-size:18px;">{{ ParticipantText.RECOVER_PIN }}</h2>
   <p>{{ notice }}</p>
   <a href="{{ link }}" style="display:inline-block;background:{{ brand_forest }};color:#fff;font-weight:bold;padding:12px 18px;border-radius:6px;">Recover My PIN</a>
 {% endblock %}

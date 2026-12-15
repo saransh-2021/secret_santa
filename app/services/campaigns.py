@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.constants import (
-    DISPATCH_DRAFT_STEMS,
+    DISPATCH_KINDS,
+    DRAFT_STEMS,
     PBKDF2_ITERATIONS,
     EmailCampaignKind,
     ParticipantStatus,
@@ -23,6 +24,7 @@ from app.security.crypto import (
 )
 from app.services.mailer import (
     PreparedEmail,
+    draft_filename,
     load_pins_from_invite_dir,
     prepare_direct_reveal_email,
     prepare_dispatch_email,
@@ -215,13 +217,12 @@ def _prepare_dispatch_batch(
 ) -> CampaignBatch:
     """Render a bounded draw's signed messages together on a worker thread."""
     initial = kind == EmailCampaignKind.DISPATCH_REQUEST
-    suffix = DISPATCH_DRAFT_STEMS[kind]
     named_emails: list[tuple[str, PreparedEmail]] = []
     targets: list[str] = []
     for entry in manifest.entries:
         if not initial and entry.dispatched is True:
             continue
-        filename = f"{len(named_emails) + 1:03d}_{safe_filename_slug(entry.giver_id)}_{suffix}.eml"
+        filename = draft_filename(len(named_emails) + 1, entry.giver_id, kind)
         email = prepare_dispatch_email(
             entry=entry,
             draw_id=manifest.draw_id,
@@ -233,7 +234,7 @@ def _prepare_dispatch_batch(
         targets.append(entry.giver_id)
     return CampaignBatch(
         kind=kind,
-        zip_filename=f"{suffix}s_{safe_filename_slug(manifest.draw_id)}.zip",
+        zip_filename=f"{DRAFT_STEMS[kind]}s_{safe_filename_slug(manifest.draw_id)}.zip",
         named_emails=named_emails,
         pending_fallback_ids=[],
         skipped_count=len(manifest.entries) - len(named_emails),
@@ -256,7 +257,8 @@ async def build_campaign_batch(
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> CampaignBatch:
     """Build a complete, commitment-verified campaign batch for Web (.zip/Webhook) or CLI."""
-    if kind in DISPATCH_DRAFT_STEMS:
+    settings = settings.for_draw(manifest)
+    if kind in DISPATCH_KINDS:
         return await asyncio.to_thread(
             _prepare_dispatch_batch,
             manifest,
@@ -285,10 +287,9 @@ async def build_campaign_batch(
             if not pin:
                 msg = "Manifest does not contain encrypted PIN vault blobs."
                 raise MissingPinVaultError(msg)
-            slug = safe_filename_slug(entry.giver_id)
             named_invites.append(
                 (
-                    f"{idx:03d}_{slug}_invite.eml",
+                    draft_filename(idx, entry.giver_id, kind),
                     prepare_invite_pin_email(
                         giver_name=entry.giver_name,
                         giver_email=entry.giver_email,
@@ -299,7 +300,7 @@ async def build_campaign_batch(
             )
         return CampaignBatch(
             kind=kind,
-            zip_filename=f"invites_{draw_slug}.zip",
+            zip_filename=f"{kind.value}_{draw_slug}.zip",
             named_emails=named_invites,
             pending_fallback_ids=[],
         )
@@ -328,7 +329,7 @@ async def build_campaign_batch(
         )
         named_reminders = [
             (
-                f"{idx:03d}_{safe_filename_slug(entry.giver_id)}_reminder.eml",
+                draft_filename(idx, entry.giver_id, kind),
                 prepare_reminder_email(
                     giver_name=entry.giver_name,
                     giver_email=entry.giver_email,
@@ -342,7 +343,7 @@ async def build_campaign_batch(
         ]
         return CampaignBatch(
             kind=kind,
-            zip_filename=f"reminders_{draw_slug}.zip",
+            zip_filename=f"{kind.value}_{draw_slug}.zip",
             named_emails=named_reminders,
             pending_fallback_ids=[],
             skipped_count=skipped_revealed,
@@ -376,7 +377,7 @@ async def build_campaign_batch(
         )
         named_fallbacks = [
             (
-                f"{idx:03d}_{safe_filename_slug(entry.giver_id)}_direct_reveal.eml",
+                draft_filename(idx, entry.giver_id, kind),
                 prepare_direct_reveal_email(
                     giver_name=entry.giver_name,
                     giver_email=entry.giver_email,
@@ -388,7 +389,7 @@ async def build_campaign_batch(
         ]
         return CampaignBatch(
             kind=kind,
-            zip_filename=f"unrevealed_fallback_{draw_slug}.zip",
+            zip_filename=f"{kind.value}_{draw_slug}.zip",
             named_emails=named_fallbacks,
             pending_fallback_ids=[entry.giver_id for entry, _ in decrypted_pairs],
             skipped_count=skipped_non_pending,

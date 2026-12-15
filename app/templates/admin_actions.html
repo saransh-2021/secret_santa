@@ -48,8 +48,8 @@
           <select id="email_kind" name="email_kind">
             <option value="{{ EmailCampaignKind.INVITES }}">1. Initial Invite PIN Emails (All {{ total_count }} Participants)</option>
             <option value="{{ EmailCampaignKind.REMINDERS }}">2. Individualistic Reminders ({{ pending_count }} Pending Unwrap Only)</option>
-            <option value="{{ EmailCampaignKind.DISPATCH_REQUEST }}">3a. Gift Dispatch Check-in (Everyone)</option>
-            <option value="{{ EmailCampaignKind.DISPATCH_REMINDERS }}">3b. Urgent Gift Dispatch Reminders ({{ not_dispatched_count }} Not Dispatched Yet)</option>
+            <option value="{{ EmailCampaignKind.DISPATCH_REQUEST }}">3a. {{ ParticipantText.CHECK_IN }} (Everyone)</option>
+            <option value="{{ EmailCampaignKind.DISPATCH_REMINDERS }}">3b. {{ ParticipantText.DISPATCH_REMINDER }}s ({{ not_dispatched_count }} Not Dispatched Yet)</option>
             <option value="{{ EmailCampaignKind.UNREVEALED_FALLBACK }}">4. Direct Reveal Fallback ({{ pending_count }} Pending Unwrap Only)</option>
           </select>
 
@@ -60,7 +60,7 @@
           </select>
 
           <label for="arrival_date">Optional Gift Arrival Deadline Override</label>
-          <input id="arrival_date" type="text" name="arrival_date" placeholder="e.g. 20th Dec (defaults to {{ settings.target_arrival() }})">
+          <input id="arrival_date" type="text" name="arrival_date" placeholder="Defaults to {{ settings.target_arrival() }}">
 
           <button type="submit" class="btn-primary">
             Run Email Action &#9993;
@@ -76,9 +76,9 @@
         <form method="post" action="{{ reset_status_url }}">
           <label for="reset_scope">Reset Scope</label>
           <select id="reset_scope" name="reset_scope">
-            <option value="fallback_only">Revert FALLBACK_SENT &rarr; PENDING ({{ fallback_count }})</option>
-            <option value="single">Reset Single Participant (by Giver ID)</option>
-            <option value="all">Reset All Participants &rarr; PENDING (reveal_count = 0)</option>
+            <option value="{{ ResetScope.FALLBACK_ONLY }}">Revert FALLBACK_SENT &rarr; PENDING ({{ fallback_count }})</option>
+            <option value="{{ ResetScope.SINGLE }}">Reset Single Participant (by Giver ID)</option>
+            <option value="{{ ResetScope.ALL }}">Reset All Participants &rarr; PENDING (reveal_count = 0)</option>
           </select>
 
           <label for="giver_id">Participant Giver ID (for Single Reset)</label>

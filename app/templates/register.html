@@ -76,12 +76,12 @@
       <p style="margin:0 0 18px 0;font-size:14px;color:#5a463c;line-height:1.55;">
         The organizer has locked the participant roster ({{ registered_count }} registered) to run the Secret Santa draw. Already signed up? Head over to the Match Unwrap Portal once your Private PIN email arrives!
       </p>
-      <a href="/" class="btn-primary" style="display:inline-block;width:auto;padding:13px 26px;text-decoration:none;">
+      <a href="{{ index_url }}" class="btn-primary" style="display:inline-block;width:auto;padding:13px 26px;text-decoration:none;">
         &#127873; Go to Match Unwrap Portal &rarr;
       </a>
     </div>
     {% else %}
-    <form method="post" action="/register" autocomplete="off">
+    <form method="post" action="{{ register_url }}" autocomplete="off">
       <div class="form-row-2">
         <div>
           <label for="name">Your Display Name *</label>
@@ -117,7 +117,7 @@
     {% endif %}
 
     <div style="margin-top:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
-      <a href="/" class="btn-secondary">&larr; Go to Match Unwrap Portal</a>
+      <a href="{{ index_url }}" class="btn-secondary">&larr; Go to Match Unwrap Portal</a>
       <span style="font-size:12px;color:#6e5a4f;">
         Budget: <strong>{{ settings.budget_label }}</strong> &bull; Dispatch: <strong>{{ settings.dispatch_date_label }}</strong>
       </span>

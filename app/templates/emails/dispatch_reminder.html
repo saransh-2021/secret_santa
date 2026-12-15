@@ -11,7 +11,7 @@
     {% for label, link, background, border in actions %}
     {% if not loop.first %}<td width="12"></td>{% endif %}
     <td align="center" bgcolor="{{ background }}" style="border:1px solid {{ border }};border-radius:6px;mso-padding-alt:12px;">
-      <a href="{{ link }}" style="display:block;padding:12px;font-size:14px;font-weight:bold;color:#292929;text-decoration:none;white-space:nowrap;">{{ label }}</a>
+      <a href="{{ link }}" style="display:block;padding:12px;font-size:14px;font-weight:bold;color:{{ dispatch_button_text }};text-decoration:none;white-space:nowrap;">{{ label }}</a>
     </td>
     {% endfor %}
   </tr></table>
@@ -19,6 +19,6 @@
     Target arrival: <strong>{{ arrival_date_label }}</strong></p>
   <p style="font-size:13px;">{{ notice }}</p>
   <p style="border-top:1px solid #cbb799;padding-top:16px;">{{ fallback }}</p>
-  <a href="{{ portal_url }}" style="color:{{ brand_forest }};font-weight:bold;">Open Secret Santa Portal</a>
-  <p><a href="{{ forgot_pin }}" style="color:{{ brand_crimson }};">Forgot PIN?</a></p>
+  <a href="{{ portal_url }}" style="color:{{ brand_forest }};font-weight:bold;">{{ ParticipantText.PORTAL }}</a>
+  <p><a href="{{ forgot_pin }}" style="color:{{ brand_crimson }};">{{ ParticipantText.FORGOT_PIN }}</a></p>
 {% endblock %}

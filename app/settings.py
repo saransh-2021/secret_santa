@@ -5,23 +5,31 @@ from __future__ import annotations
 import base64
 import binascii
 import os
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from functools import lru_cache
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, HttpUrl, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.constants import (
     DEFAULT_ADMIN_SECRET_PATH,
-    DEFAULT_BUDGET_LABEL,
-    DEFAULT_DISPATCH_DATE,
     DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS,
-    DEFAULT_EVENT_TITLE,
+    DEFAULT_DISPATCH_MONTH_DAY,
+    DEFAULT_EVENT_BUDGET,
+    DEFAULT_EVENT_CURRENCY,
+    DEFAULT_EVENT_NAME,
     DEFAULT_MONGODB_DATABASE,
-    DEFAULT_PORTAL_BASE_URL,
-    DEFAULT_REVEAL_DATE,
+    DEFAULT_PIN_RECOVERY_MINUTES,
+    DEFAULT_RECOVERY_EMAIL_COOLDOWN_SECONDS,
+    DEFAULT_RECOVERY_IP_MAX_REQUESTS,
+    DEFAULT_REVEAL_MONTH_DAY,
     FORBIDDEN_ADMIN_PATHS,
     GIST_BATCH_FLUSH_INTERVAL_SECONDS,
     GITHUB_API_BASE_URL,
+    MAX_PIN_RECOVERY_MINUTES,
+    MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS,
+    MAX_RECOVERY_REQUESTS_PER_CLIENT,
     MIN_ADMIN_PIN_LENGTH,
     MIN_MFA_SECRET_BASE32_LENGTH,
     MIN_SECRET_LENGTH,
@@ -29,10 +37,13 @@ from app.constants import (
     RENDER_EXTERNAL_URL_ENV,
     SELF_PING_INTERVAL_SECONDS,
     SHA256_HEX_LENGTH,
+    TEST_PORTAL_BASE_URL,
     AppEnv,
     OutlookMode,
     StorageBackend,
 )
+from app.event import arrival_label, budget_label, event_date_label
+from app.models.domain import DrawManifest
 from app.security.sanitize import validate_https_webhook_url
 
 
@@ -83,14 +94,30 @@ class AppSettings(BaseSettings):
     trust_proxy_headers: bool = Field(default=False)
 
     # Event metadata, portal link & Render keep-alive self-ping
-    event_title: str = Field(default=DEFAULT_EVENT_TITLE)
-    budget_label: str = Field(default=DEFAULT_BUDGET_LABEL)
-    dispatch_date_label: str = Field(default=DEFAULT_DISPATCH_DATE)
+    event_name: str = Field(default=DEFAULT_EVENT_NAME, pattern=r"\S")
+    event_budget: Decimal = Field(default=Decimal(DEFAULT_EVENT_BUDGET), gt=0, max_digits=12)
+    event_currency: str = Field(default=DEFAULT_EVENT_CURRENCY)
+    dispatch_date: date | None = None
+    reveal_date: date | None = None
+    event_title: str = ""
+    budget_label: str = ""
+    dispatch_date_label: str = ""
     dispatch_email_max_age_seconds: int = Field(
         default=DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS, gt=0
     )
-    reveal_date_label: str = Field(default=DEFAULT_REVEAL_DATE)
-    portal_base_url: str = Field(default=DEFAULT_PORTAL_BASE_URL)
+    reveal_date_label: str = ""
+    pin_recovery_minutes: int = Field(
+        default=DEFAULT_PIN_RECOVERY_MINUTES, gt=0, le=MAX_PIN_RECOVERY_MINUTES
+    )
+    recovery_email_cooldown_seconds: int = Field(
+        default=DEFAULT_RECOVERY_EMAIL_COOLDOWN_SECONDS,
+        gt=0,
+        le=MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS,
+    )
+    recovery_ip_max_requests: int = Field(
+        default=DEFAULT_RECOVERY_IP_MAX_REQUESTS, gt=0, le=MAX_RECOVERY_REQUESTS_PER_CLIENT
+    )
+    portal_base_url: str = ""
     app_url: str = Field(default="")
     self_ping_interval_seconds: float = Field(
         default=SELF_PING_INTERVAL_SECONDS,
@@ -108,9 +135,90 @@ class AppSettings(BaseSettings):
     outlook_mode: OutlookMode = Field(default=OutlookMode.NONE)
     test_safe_recipient_override: str = Field(default="")
 
+    @field_validator("dispatch_date", "reveal_date", mode="before")
+    @classmethod
+    def parse_event_date(cls, value: object) -> date | None:
+        """Accept dates or ISO calendar strings, not timestamps."""
+        if value is None or type(value) is date:
+            return value
+        if isinstance(value, str):
+            parsed = date.fromisoformat(value)
+            if parsed.isoformat() == value:
+                return parsed
+        raise ValueError("Event dates must use YYYY-MM-DD.")
+
+    @model_validator(mode="after")
+    def resolve_event(self) -> AppSettings:
+        """Prefer typed settings; keep legacy labels for existing installations."""
+        supplied = self.model_fields_set.copy()
+        year = (self.reveal_date or self.dispatch_date or datetime.now(UTC).date()).year
+        self.dispatch_date = self.dispatch_date or date(year, *DEFAULT_DISPATCH_MONTH_DAY)
+        self.reveal_date = self.reveal_date or date(year, *DEFAULT_REVEAL_MONTH_DAY)
+        if self.dispatch_date > self.reveal_date:
+            raise ValueError("DISPATCH_DATE must be on or before REVEAL_DATE.")
+        self.event_currency = self.event_currency.strip().upper()
+        if not self.event_title or supplied.intersection({"event_name", "reveal_date"}):
+            self.event_title = f"{self.event_name.strip()} {year}"
+        if not self.budget_label or supplied.intersection({"event_budget", "event_currency"}):
+            self.budget_label = budget_label(self.event_budget, self.event_currency)
+        if not self.dispatch_date_label or "dispatch_date" in supplied:
+            self.dispatch_date_label = event_date_label(self.dispatch_date)
+        if not self.reveal_date_label or "reveal_date" in supplied:
+            self.reveal_date_label = event_date_label(self.reveal_date)
+        return self
+
+    def for_draw(self, manifest: DrawManifest | None) -> AppSettings:
+        """Use the event saved with a draw, retaining the current deployment settings."""
+        if manifest is None:
+            return self
+        return self.model_copy(
+            update={
+                "event_title": manifest.event_title,
+                "budget_label": manifest.budget_label,
+                "dispatch_date_label": manifest.dispatch_date_label,
+                "reveal_date_label": manifest.reveal_date_label,
+            }
+        )
+
+    @model_validator(mode="after")
+    def resolve_portal_url(self) -> AppSettings:
+        """Keep the public email origin independent from the optional self-ping URL."""
+        base = self.portal_base_url.strip() or os.environ.get(RENDER_EXTERNAL_URL_ENV, "").strip()
+        if not base and self.is_test:
+            base = TEST_PORTAL_BASE_URL
+        self.portal_base_url = base
+        if base:
+            self.portal_base_url = self.email_portal_base()
+        return self
+
+    def email_portal_base(self) -> str:
+        """Require a public HTTPS origin for live participant links."""
+        try:
+            base = HttpUrl(self.portal_base_url)
+        except ValidationError:
+            raise ValueError("A valid portal base URL is required for participant links.") from None
+        if (
+            base.username is not None
+            or base.password is not None
+            or base.query is not None
+            or base.fragment is not None
+            or (self.is_live and base.scheme != "https")
+        ):
+            raise ValueError("Invalid portal base URL for participant links.")
+        return str(base).rstrip("/")
+
+    @property
+    def pin_recovery_seconds(self) -> float:
+        """Use the same duration for redemption and the participant notice."""
+        return timedelta(minutes=self.pin_recovery_minutes).total_seconds()
+
     def target_arrival(self, override: str | None = None) -> str:
         """Default the delivery deadline to reveal day, not the shipping deadline."""
-        return (override or "").strip() or self.reveal_date_label
+        cleaned = (override or "").strip()
+        if not cleaned:
+            return self.reveal_date_label
+        assert self.reveal_date is not None
+        return arrival_label(cleaned, year=self.reveal_date.year)
 
     @field_validator("admin_secret_path")
     @classmethod

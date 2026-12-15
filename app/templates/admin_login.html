@@ -6,7 +6,7 @@
   <div class="festive-header">
     <div style="font-size:38px;line-height:1;">&#128274; &#127876;</div>
     <h1>Organizer Security Gate</h1>
-    <p>Enter your Admin PIN and 6-digit Authenticator MFA code</p>
+    <p>Enter your Admin PIN and {{ totp_digits }}-digit Authenticator MFA code</p>
   </div>
 
   <div class="festive-body">
@@ -20,20 +20,20 @@
         id="admin_pin"
         name="admin_pin"
         type="password"
-        maxlength="128"
+        maxlength="{{ max_admin_pin_length }}"
         placeholder="Enter Organizer PIN"
         required
       >
 
-      <label for="totp_code">6-Digit Authenticator Code (TOTP)</label>
+      <label for="totp_code">{{ totp_digits }}-Digit Authenticator Code (TOTP)</label>
       <input
         id="totp_code"
         name="totp_code"
         type="text"
         inputmode="numeric"
-        pattern="[0-9]{6}"
-        maxlength="6"
-        placeholder="000000"
+        pattern="[0-9]{{ '{' ~ totp_digits ~ '}' }}"
+        maxlength="{{ totp_digits }}"
+        placeholder="{{ '0' * totp_digits }}"
         required
       >
 

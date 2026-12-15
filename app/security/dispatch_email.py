@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 
 from itsdangerous import BadData, URLSafeTimedSerializer
-from pydantic import BaseModel, Field, HttpUrl, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from app.constants import (
     DISPATCH_EMAIL_SIGNER_SALT,
@@ -39,25 +39,11 @@ def _serializer(settings: AppSettings, draw_id: str) -> URLSafeTimedSerializer:
     )
 
 
-def email_portal_base(settings: AppSettings) -> str:
-    """Validate the configured origin before composing private participant links."""
-    base = HttpUrl(settings.portal_base_url)
-    if (
-        base.username is not None
-        or base.password is not None
-        or base.query is not None
-        or base.fragment is not None
-        or (settings.is_live and base.scheme != "https")
-    ):
-        raise ValueError("Invalid portal base URL for participant links.")
-    return str(base).rstrip("/")
-
-
 def create_dispatch_email_link(
     *, settings: AppSettings, draw_id: str, giver_id: str, answer: DispatchAnswer
 ) -> str:
     """Build a link whose signed fragment stays out of the initial HTTP request."""
-    base = email_portal_base(settings)
+    base = settings.email_portal_base()
     claim = DispatchEmailClaim(
         giver_id=giver_id,
         answer=answer,

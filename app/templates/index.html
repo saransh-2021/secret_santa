@@ -43,7 +43,7 @@
       <p style="margin:0 0 16px 0;font-size:14px;color:#5a463c;line-height:1.55;">
         The Secret Santa draw is being prepared by the organizer. Haven't joined the exchange yet? Submit your delivery address and gift hints now, or check back here once your invite PIN arrives!
       </p>
-      <a href="/register" class="btn-primary" style="display:block;text-align:center;text-decoration:none;box-sizing:border-box;">
+      <a href="{{ register_url }}" class="btn-primary" style="display:block;text-align:center;text-decoration:none;box-sizing:border-box;">
         &#128221; Register for Secret Santa Now &rarr;
       </a>
       {% else %}
@@ -53,7 +53,7 @@
       {% endif %}
     </div>
     {% else %}
-    <form method="post" action="/reveal" autocomplete="off">
+    <form method="post" action="{{ reveal_url }}" autocomplete="off">
       <label for="giver_id">Your Name</label>
       <select id="giver_id" name="giver_id" required>
         <option value="">-- Select your name --</option>
@@ -69,7 +69,7 @@
         id="pin"
         name="pin"
         type="password"
-        maxlength="32"
+        maxlength="{{ max_credential_length }}"
         placeholder="Enter the PIN from your invite email"
         required
       >
@@ -78,7 +78,7 @@
         Unwrap My Secret Santa Match &#127873;
       </button>
     </form>
-    <p style="text-align:center;"><a style="color:var(--forest);" href="{{ forgot_pin_url }}">Forgot PIN?</a></p>
+    <p style="text-align:center;"><a style="color:var(--forest);" href="{{ forgot_pin_url }}">{{ ParticipantText.FORGOT_PIN }}</a></p>
     {% endif %}
 
     <div class="guidelines-grid">

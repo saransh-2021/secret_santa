@@ -1,10 +1,10 @@
 {% extends "emails/base_email.html" %}
-{% block email_title %}{{ event_title }} — Secret Santa Reminder{% endblock %}
+{% block email_title %}{{ event_title }} — {{ ParticipantText.REMINDER }}{% endblock %}
 
 {% block email_header %}
   <div style="font-size:16px;letter-spacing:4px;margin-bottom:6px;">&#10052;&#65039; &#10022; &#10052;&#65039; &#10022; &#10052;&#65039;</div>
   <div style="font-size:28px;line-height:1.2;">&#127876; &#127877; &#127873;</div>
-  <h1 style="margin:10px 0 4px 0;font-size:22px;font-weight:bold;color:#1a090b;">Secret Santa Reminder</h1>
+  <h1 style="margin:10px 0 4px 0;font-size:22px;font-weight:bold;color:#1a090b;">{{ ParticipantText.REMINDER }}</h1>
   <p style="margin:0 0 10px 0;font-size:15px;font-style:italic;color:#2b0c0e;">Time to get gifting!</p>
   <div style="font-size:15px;letter-spacing:4px;">&#10022; &#10052;&#65039; &#10022; &#10052;&#65039; &#10022;</div>
 {% endblock %}

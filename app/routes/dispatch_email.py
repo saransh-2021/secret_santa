@@ -9,7 +9,7 @@ from fastapi import APIRouter, Form, Request, Response
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
-from app.constants import ROUTE_DISPATCH_EMAIL, ROUTE_INDEX, DispatchAnswer
+from app.constants import ROUTE_DISPATCH_EMAIL, ROUTE_INDEX, DispatchAnswer, ParticipantText
 from app.models.domain import DrawManifest, EncryptedEntry
 from app.repositories.base import BaseManifestRepository
 from app.repositories.exceptions import ManifestStorageError
@@ -40,7 +40,7 @@ def build_dispatch_email_router(
             name="dispatch_confirm.html",
             status_code=status,
             context={
-                "settings": recovery.settings,
+                "settings": getattr(request.state, "event_settings", recovery.settings),
                 "message": message,
                 "portal": ROUTE_INDEX,
                 "expired_token": expired_token,
@@ -83,7 +83,10 @@ def build_dispatch_email_router(
         message = (
             "Thank you! Your gift is marked as dispatched."
             if dispatched
-            else "Thank you! When you send your gift, use Dispatched! in the same email."
+            else (
+                f"Thank you! When you send your gift, use {ParticipantText.DISPATCHED} "
+                "in the same email."
+            )
         )
         return page(request, message=message)
 
@@ -104,6 +107,7 @@ def build_dispatch_email_router(
             manifest = await repository.fetch_manifest()
             if manifest is None:
                 return page(request, HTTPStatus.NOT_FOUND, "There is no active draw.")
+            request.state.event_settings = recovery.settings.for_draw(manifest)
             link = read_dispatch_link(
                 dispatch_token, settings=recovery.settings, draw_id=manifest.draw_id
             )

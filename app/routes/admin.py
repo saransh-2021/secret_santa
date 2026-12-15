@@ -255,7 +255,7 @@ def build_admin_router(
             name=template_name,
             status_code=effective_status,
             context={
-                "settings": settings,
+                "settings": settings.for_draw(manifest),
                 "manifest": manifest,
                 "registrations": registrations,
                 "registered_count": len(registrations),
@@ -396,7 +396,7 @@ def build_admin_router(
             name="admin_pairings.html",
             status_code=HTTPStatus.OK,
             context={
-                "settings": settings,
+                "settings": settings.for_draw(manifest),
                 "manifest": manifest,
                 "total_count": len(manifest.entries) if manifest else 0,
                 "pairings_by_giver_id": pairings_by_giver_id,

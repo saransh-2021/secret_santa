@@ -125,7 +125,7 @@ The email center and CLI share two campaigns: **Gift Dispatch Check-in** for eve
 
 The dispatch panel appears above the gift after PIN entry only for people included in a successful dispatch check-in or reminder send through the Google relay or `--outlook-send`. ZIP downloads and drafts do not confirm sending. The portal cannot detect messages sent manually outside the application. After a separate CLI send, allow the web server's manifest cache to refresh and reopen the match. Older draws without a recorded send start with the panel hidden.
 
-**Dispatch by** is the shipping deadline (`DISPATCH_DATE_LABEL`). **Target arrival** defaults to reveal day (`REVEAL_DATE_LABEL`), inclusive. An arrival override changes only the target arrival for that campaign and its participants' dispatch panel.
+**Dispatch by** is the shipping deadline (`DISPATCH_DATE`). **Target arrival** defaults to reveal day (`REVEAL_DATE`), inclusive. An arrival override such as `--arrival-date 2026-12-21` changes only the target arrival for that campaign and its participants' dispatch panel.
 
 Use a synthetic TEST draw. Point `PORTAL_BASE_URL` at the test web server and use the same `ADMIN_SESSION_SECRET` on the CLI and server. Deploy the confirmation page before distributing links. Use a fresh output directory for each batch.
 
@@ -199,10 +199,14 @@ In Render -> **Service -> Environment**, set these variables:
 | `ADMIN_SESSION_SECRET` | Any random `>= 32`-char secret string |
 | `APP_URL` | `https://<your-service>.onrender.com` *(self-ping keep-alive every 10 min to `/ping` so Render never sleeps; also auto-detects `RENDER_EXTERNAL_URL`)* |
 | `REVEAL_DAY_PAIRINGS_ENABLED` | `false` *(flip to `true` on Reveal Day to view & download `Santa -> Recipient` `.xlsx` pairings in the Admin Dashboard)* |
-| `EVENT_TITLE` | `Secret Santa 2026` *(or your custom event title)* |
-| `BUDGET_LABEL` | `Rs 500/-` *(or your custom budget)* |
-| `DISPATCH_DATE_LABEL` | `Dec 15th` *(or your custom dispatch target)* |
-| `REVEAL_DATE_LABEL` | `Dec 22nd` *(or your custom reveal date)* |
+| `EVENT_NAME` | Event name without the year, e.g. `Secret Santa`. The reveal year is appended. |
+| `EVENT_BUDGET` | Positive amount, e.g. `500`. |
+| `EVENT_CURRENCY` | Currency code, e.g. `INR`. |
+| `DISPATCH_DATE` | Shipping deadline in `YYYY-MM-DD` format, e.g. `2026-12-15`. |
+| `REVEAL_DATE` | Reveal day and default arrival deadline, e.g. `2026-12-22`. |
+| `PIN_RECOVERY_MINUTES` | One-time recovery link validity, 1-60 minutes (default 15). |
+| `RECOVERY_EMAIL_COOLDOWN_SECONDS` | Participant cooldown and client request window, 1-3600 seconds (default 300). |
+| `RECOVERY_IP_MAX_REQUESTS` | Requests per client per window, 1-100 (default 10). |
 
 > **Generating `ADMIN_PIN_HASH` (Optional Recommended Hardening for Render)**:
 > Instead of storing plaintext `ADMIN_PIN` on Render, you can compute its SHA-256 hex digest locally and set `ADMIN_PIN_HASH` on Render:
@@ -211,6 +215,14 @@ In Render -> **Service -> Environment**, set these variables:
 > ```
 
 ---
+
+### Event configuration and migration
+
+Set both event dates before creating a draw. Dispatch may be on reveal day, but not later. The portal and mail render English ordinals automatically. With dates omitted, the default season uses December 15 and 22 of the current UTC year. The older `EVENT_TITLE`, `BUDGET_LABEL`, `DISPATCH_DATE_LABEL` and `REVEAL_DATE_LABEL` are still accepted as display text. Use the typed keys instead of mixing the two formats for a new event.
+
+An active draw keeps its saved title, budget and deadline labels. Changing the defaults does not change an existing draw or its pairings. No data migration or draw reset is required.
+
+For mail, `PORTAL_BASE_URL` takes precedence over `RENDER_EXTERNAL_URL`. Local TEST runs can fall back to loopback. LIVE mail with participant links requires an HTTPS public URL. `APP_URL` is for keep-alive only.
 
 ### 2.4 Go-Live Checklist
 
