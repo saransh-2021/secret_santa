@@ -711,6 +711,14 @@ def build_admin_router(
                     webhook_url=settings.google_script_webhook_url,
                     webhook_secret=settings.google_script_secret.get_secret_value(),
                 )
+                await batch.record_dispatch_delivery(repository, manifest.draw_id, sent_count)
+            except ManifestStorageError:
+                logger.exception("Failed to persist dispatch requests after delivery")
+                return await _render_dashboard(
+                    request,
+                    status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                    error_message="Mail sent. Portal update failed. Check before resending.",
+                )
             except WebhookConfigurationError:
                 logger.warning(
                     "Google Apps Script webhook configuration rejected.",

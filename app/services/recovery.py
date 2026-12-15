@@ -95,9 +95,14 @@ class RecoveryMailer:
         """Send fresh choices to the original participant, returning False during cooldown."""
         if not self._reserve(self._recipients, f"{ROUTE_DISPATCH_EMAIL}:{entry.giver_id}"):
             return False
+        receipt = entry.dispatch_request
         await self._deliver(
             lambda: mailer.prepare_dispatch_email(
-                entry=entry, draw_id=manifest.draw_id, initial=True, settings=self.settings
+                entry=entry,
+                draw_id=manifest.draw_id,
+                initial=True,
+                settings=self.settings,
+                arrival_date_label=receipt.arrival_date_label if receipt else None,
             )
         )
         return True

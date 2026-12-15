@@ -123,6 +123,10 @@ uvicorn app.main:get_asgi_app --factory --port 8000
 
 The email center and CLI share two campaigns: **Gift Dispatch Check-in** for everyone and **Urgent Gift Dispatch Reminders** for participants who have not confirmed dispatch. Both produce signed response links and a portal fallback, without including PINs. Use the ZIP or local draft option to review them before delivery.
 
+The dispatch panel appears above the gift after PIN entry only for people included in a successful dispatch check-in or reminder send through the Google relay or `--outlook-send`. ZIP downloads and drafts do not confirm sending. The portal cannot detect messages sent manually outside the application. After a separate CLI send, allow the web server's manifest cache to refresh and reopen the match. Older draws without a recorded send start with the panel hidden.
+
+**Dispatch by** is the shipping deadline (`DISPATCH_DATE_LABEL`). **Target arrival** defaults to reveal day (`REVEAL_DATE_LABEL`), inclusive. An arrival override changes only the target arrival for that campaign and its participants' dispatch panel.
+
 Use a synthetic TEST draw. Point `PORTAL_BASE_URL` at the test web server and use the same `ADMIN_SESSION_SECRET` on the CLI and server. Deploy the confirmation page before distributing links. Use a fresh output directory for each batch.
 
 ```powershell

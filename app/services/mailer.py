@@ -240,8 +240,10 @@ def prepare_reminder_email(
     pin: str | None,
     has_revealed: bool,
     settings: AppSettings,
+    arrival_date_label: str | None = None,
 ) -> PreparedEmail:
     """Prepare an individualistic Secret Santa reminder email."""
+    arrival = settings.target_arrival(arrival_date_label)
     portal_url = settings.portal_base_url.rstrip("/") + "/"
     lines = [f"Hi {giver_name},", ""]
     if has_revealed:
@@ -265,7 +267,8 @@ def prepare_reminder_email(
 
     lines.extend(
         [
-            f"Make sure the gift arrives by {settings.dispatch_date_label}.",
+            f"Dispatch by: {settings.dispatch_date_label}.",
+            f"Make sure the gift arrives by {arrival}.",
             "",
             "Key detail while ordering:",
             "- Enter the receiver's name, address and phone number as the delivery details.",
@@ -287,6 +290,7 @@ def prepare_reminder_email(
             "has_revealed": has_revealed,
             "portal_url": portal_url,
             "dispatch_date_label": settings.dispatch_date_label,
+            "arrival_date_label": arrival,
         },
         settings=settings,
     )
@@ -335,8 +339,10 @@ def prepare_dispatch_email(
     draw_id: str,
     settings: AppSettings,
     initial: bool,
+    arrival_date_label: str | None = None,
 ) -> PreparedEmail:
     """Build a dispatch request or reminder without exposing the recipient's details."""
+    arrival = settings.target_arrival(arrival_date_label)
     title = "Gift Dispatch Check-in" if initial else "Urgent Gift Dispatch Reminder"
     if initial:
         reminder = "Please let us know how your Secret Santa gift is coming along."
@@ -374,7 +380,8 @@ def prepare_dispatch_email(
     lines.extend(
         [
             "",
-            f"Target arrival: {settings.dispatch_date_label}.",
+            f"Dispatch by: {settings.dispatch_date_label}.",
+            f"Target arrival: {arrival}.",
             notice,
             "",
             fallback,
@@ -398,6 +405,7 @@ def prepare_dispatch_email(
             "forgot_pin": forgot_pin,
             "portal_url": portal,
             "dispatch_date_label": settings.dispatch_date_label,
+            "arrival_date_label": arrival,
         },
         settings=settings,
     )

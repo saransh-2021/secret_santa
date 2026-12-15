@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 from app.constants import (
     COMMITMENT_DISPLAY_PREFIX_LENGTH,
+    DISPATCH_SUBMIT_TIMEOUT_MS,
     MAX_CREDENTIAL_INPUT_LENGTH,
     MAX_DISPATCH_ANSWER_LENGTH,
     MAX_SIGNED_TOKEN_LENGTH,
@@ -432,16 +433,13 @@ def build_public_router(
             )
 
         reveal_count = entry.reveal_count + 1
-        dispatched_state = entry.dispatched
-        dispatched_at_state = entry.dispatched_at
+        current_entry = entry
         try:
-            updated_entry = await repository.record_reveal(
+            current_entry = await repository.record_reveal(
                 entry.giver_id,
                 datetime.now(UTC).isoformat(),
             )
-            reveal_count = updated_entry.reveal_count
-            dispatched_state = updated_entry.dispatched
-            dispatched_at_state = updated_entry.dispatched_at
+            reveal_count = current_entry.reveal_count
         except ManifestStorageError:
             logger.warning(
                 "Transient status update error after verified decrypt for giver_id=%s",
@@ -449,11 +447,13 @@ def build_public_router(
                 exc_info=True,
             )
 
-        dispatch_token = create_dispatch_token(
-            secret_key=settings.admin_session_secret.get_secret_value(),
-            draw_id=manifest.draw_id,
-            giver_id=entry.giver_id,
-        )
+        dispatch_token = None
+        if current_entry.dispatch_request is not None:
+            dispatch_token = create_dispatch_token(
+                secret_key=settings.admin_session_secret.get_secret_value(),
+                draw_id=manifest.draw_id,
+                giver_id=entry.giver_id,
+            )
         return templates.TemplateResponse(
             request=request,
             name="reveal.html",
@@ -464,8 +464,9 @@ def build_public_router(
                 "giver_name": entry.giver_name,
                 "recipient": recipient,
                 "reveal_count": reveal_count,
-                "dispatched": dispatched_state,
-                "dispatched_at": dispatched_at_state,
+                "dispatched": current_entry.dispatched,
+                "dispatch_request": current_entry.dispatch_request,
+                "dispatch_timeout_ms": DISPATCH_SUBMIT_TIMEOUT_MS,
                 "dispatch_token": dispatch_token,
                 "dispatch_status_url": ROUTE_DISPATCH_STATUS,
                 "draw_id": manifest.draw_id,
@@ -523,7 +524,7 @@ def build_public_router(
             cleaned_token=cleaned_token,
             cleaned_pin=cleaned_pin,
         )
-        if authenticated_entry is None:
+        if authenticated_entry is None or authenticated_entry.dispatch_request is None:
             return _dispatch_error_response(
                 request,
                 wants_json=wants_json,
@@ -559,7 +560,7 @@ def build_public_router(
             if is_dispatched
             else (
                 "Saved! Marked as Not Dispatched Yet (No). "
-                f"Please send your gift soon so it arrives by {settings.dispatch_date_label}!"
+                f"Please deliver by {authenticated_entry.dispatch_request.arrival_date_label}."
             )
         )
         if wants_json:

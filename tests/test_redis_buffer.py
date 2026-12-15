@@ -250,6 +250,20 @@ async def test_redis_buffer_queues_transactions_and_flushes_single_batch() -> No
     assert direct_loaded.entries[1].dispatched is False
     assert direct_loaded.entries[2].status == ParticipantStatus.REVEALED
 
+    with pytest.raises(ManifestStorageError):
+        await buffered_repo.mark_dispatch_requested(
+            draw_id="previous-draw", giver_ids=("p_001",), arrival_date_label="Dec 22nd"
+        )
+    await buffered_repo.mark_dispatch_requested(
+        draw_id=manifest.draw_id, giver_ids=("p_002",), arrival_date_label="Dec 22nd"
+    )
+    for store in (worker2_repo, primary_repo):
+        refreshed = await store.refresh_if_clean()
+        assert refreshed is not None
+        assert refreshed.entries[0].dispatch_request is None
+        assert refreshed.entries[1].dispatch_request is not None
+        assert refreshed.entries[1].dispatched is False
+
     await buffered_repo.stop_background_sync()
     assert fake_redis.closed is True
 

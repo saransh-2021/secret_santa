@@ -14,6 +14,7 @@ from app.constants import (
     ParticipantStatus,
 )
 from app.models.domain import DrawManifest, EncryptedEntry, RecipientPayload, UnrevealedExportRow
+from app.repositories.base import BaseManifestRepository
 from app.security.crypto import (
     build_entry_aad,
     decrypt_participant_pin,
@@ -46,17 +47,24 @@ class CampaignBatch:
     named_emails: list[tuple[str, PreparedEmail]]
     pending_fallback_ids: list[str]
     skipped_count: int = 0
+    dispatch_giver_ids: tuple[str, ...] = ()
+    arrival_date_label: str = ""
 
-
-def apply_arrival_date_override(
-    settings: AppSettings,
-    arrival_date_label: str | None,
-) -> AppSettings:
-    """Return a copy of settings with dispatch_date_label overridden if non-blank."""
-    cleaned = (arrival_date_label or "").strip()
-    if not cleaned:
-        return settings
-    return settings.model_copy(update={"dispatch_date_label": cleaned})
+    async def record_dispatch_delivery(
+        self, repository: BaseManifestRepository, draw_id: str, sent_count: int
+    ) -> None:
+        """Enable the participant panel only for a fully acknowledged dispatch campaign."""
+        if not self.dispatch_giver_ids:
+            return
+        if sent_count != len(self.dispatch_giver_ids):
+            raise RuntimeError(
+                "Incomplete dispatch delivery count. Check sent mail before retrying."
+            )
+        await repository.mark_dispatch_requested(
+            draw_id=draw_id,
+            giver_ids=self.dispatch_giver_ids,
+            arrival_date_label=self.arrival_date_label,
+        )
 
 
 def validate_unrevealed_rows_for_manifest(
@@ -203,26 +211,34 @@ def _decrypt_fallback_entries_sync(
 
 
 def _prepare_dispatch_batch(
-    manifest: DrawManifest, kind: EmailCampaignKind, settings: AppSettings
+    manifest: DrawManifest, kind: EmailCampaignKind, settings: AppSettings, arrival: str
 ) -> CampaignBatch:
     """Render a bounded draw's signed messages together on a worker thread."""
     initial = kind == EmailCampaignKind.DISPATCH_REQUEST
     suffix = DISPATCH_DRAFT_STEMS[kind]
     named_emails: list[tuple[str, PreparedEmail]] = []
+    targets: list[str] = []
     for entry in manifest.entries:
         if not initial and entry.dispatched is True:
             continue
         filename = f"{len(named_emails) + 1:03d}_{safe_filename_slug(entry.giver_id)}_{suffix}.eml"
         email = prepare_dispatch_email(
-            entry=entry, draw_id=manifest.draw_id, initial=initial, settings=settings
+            entry=entry,
+            draw_id=manifest.draw_id,
+            initial=initial,
+            settings=settings,
+            arrival_date_label=arrival,
         )
         named_emails.append((filename, email))
+        targets.append(entry.giver_id)
     return CampaignBatch(
         kind=kind,
         zip_filename=f"{suffix}s_{safe_filename_slug(manifest.draw_id)}.zip",
         named_emails=named_emails,
         pending_fallback_ids=[],
         skipped_count=len(manifest.entries) - len(named_emails),
+        dispatch_giver_ids=tuple(targets),
+        arrival_date_label=arrival,
     )
 
 
@@ -240,9 +256,14 @@ async def build_campaign_batch(
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> CampaignBatch:
     """Build a complete, commitment-verified campaign batch for Web (.zip/Webhook) or CLI."""
-    active_settings = apply_arrival_date_override(settings, arrival_date_label)
     if kind in DISPATCH_DRAFT_STEMS:
-        return await asyncio.to_thread(_prepare_dispatch_batch, manifest, kind, active_settings)
+        return await asyncio.to_thread(
+            _prepare_dispatch_batch,
+            manifest,
+            kind,
+            settings,
+            settings.target_arrival(arrival_date_label),
+        )
 
     master_key = settings.master_encryption_key.get_secret_value()
     draw_slug = safe_filename_slug(manifest.draw_id)
@@ -272,7 +293,7 @@ async def build_campaign_batch(
                         giver_name=entry.giver_name,
                         giver_email=entry.giver_email,
                         pin=pin,
-                        settings=active_settings,
+                        settings=settings,
                     ),
                 )
             )
@@ -313,7 +334,8 @@ async def build_campaign_batch(
                     giver_email=entry.giver_email,
                     pin=pins_by_giver_id.get(entry.giver_id),
                     has_revealed=entry.status == ParticipantStatus.REVEALED,
-                    settings=active_settings,
+                    settings=settings,
+                    arrival_date_label=arrival_date_label,
                 ),
             )
             for idx, entry in enumerate(to_remind, start=1)
@@ -359,7 +381,7 @@ async def build_campaign_batch(
                     giver_name=entry.giver_name,
                     giver_email=entry.giver_email,
                     recipient=recipient,
-                    settings=active_settings,
+                    settings=settings,
                 ),
             )
             for idx, (entry, recipient) in enumerate(decrypted_pairs, start=1)

@@ -24,7 +24,6 @@ from app.repositories.base import BaseManifestRepository
 from app.repositories.factory import build_manifest_repository
 from app.services.campaigns import (
     CampaignBatch,
-    apply_arrival_date_override,
     build_campaign_batch,
     validate_unrevealed_rows_for_manifest,
 )
@@ -263,7 +262,6 @@ async def run_send_reminders(
             msg = "No active DrawManifest found in repository."
             raise RuntimeError(msg)
 
-    active_settings = apply_arrival_date_override(settings, arrival_date_label)
     candidate_ids: set[str] | None = None
     if unrevealed_excel_path is not None:
         imported_rows = await asyncio.to_thread(read_unrevealed_excel, unrevealed_excel_path)
@@ -272,13 +270,14 @@ async def run_send_reminders(
     batch = await build_campaign_batch(
         manifest=manifest,
         kind=EmailCampaignKind.REMINDERS,
-        settings=active_settings,
+        settings=settings,
+        arrival_date_label=arrival_date_label,
         include_revealed=include_revealed,
         invites_dir=invites_dir,
         candidate_giver_ids=candidate_ids,
         pbkdf2_iterations=pbkdf2_iterations,
     )
-    effective_outlook = _resolve_outlook_mode(outlook_mode, active_settings, draft_only=draft_only)
+    effective_outlook = _resolve_outlook_mode(outlook_mode, settings, draft_only=draft_only)
     drafted_count, outlook_count = await _deliver_cli_batch(
         batch,
         output_dir=output_dir,
@@ -320,22 +319,24 @@ async def run_send_dispatch_reminders(
             msg = "No active DrawManifest found in repository."
             raise RuntimeError(msg)
 
-    batch = await build_campaign_batch(
-        manifest=manifest,
-        kind=campaign.kind,
-        settings=settings,
-        arrival_date_label=arrival_date_label,
-        pbkdf2_iterations=pbkdf2_iterations,
-    )
-    effective_outlook = _resolve_outlook_mode(
-        outlook_mode, settings, draft_only=draft_only or (initial and outlook_mode is None)
-    )
-    drafted_count, outlook_count = await _deliver_cli_batch(
-        batch,
-        output_dir=output_dir,
-        effective_outlook=effective_outlook,
-        outlook_app_factory=outlook_app_factory,
-    )
+        batch = await build_campaign_batch(
+            manifest=manifest,
+            kind=campaign.kind,
+            settings=settings,
+            arrival_date_label=arrival_date_label,
+            pbkdf2_iterations=pbkdf2_iterations,
+        )
+        effective_outlook = _resolve_outlook_mode(
+            outlook_mode, settings, draft_only=draft_only or (initial and outlook_mode is None)
+        )
+        drafted_count, outlook_count = await _deliver_cli_batch(
+            batch,
+            output_dir=output_dir,
+            effective_outlook=effective_outlook,
+            outlook_app_factory=outlook_app_factory,
+        )
+        if effective_outlook == OutlookMode.SEND:
+            await batch.record_dispatch_delivery(repo, manifest.draw_id, outlook_count)
 
     print(
         f"Processed {campaign.value} for draw '{manifest.draw_id}': "

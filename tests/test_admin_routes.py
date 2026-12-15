@@ -8,6 +8,7 @@ from email.parser import BytesParser
 from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
 import httpx
@@ -26,6 +27,7 @@ from app.constants import (
 )
 from app.main import create_app
 from app.models.domain import ParticipantInput
+from app.repositories.exceptions import ManifestStorageError
 from app.repositories.gist_store import GitHubGistRepository
 from app.routes.templating import format_activity_utc
 from app.security.mfa import AdminAuthenticator, AdminSessionManager
@@ -104,6 +106,86 @@ async def _build_admin_env(
 )
 def test_format_activity_utc(value: str | None, expected: str) -> None:
     assert format_activity_utc(value) == expected
+
+
+async def test_dispatch_aside_opens_only_after_confirmed_admin_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings.dispatch_date_label = "Dec 15th"
+    settings.reveal_date_label = "Dec 22nd"
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
+    )
+    relay = AsyncMock(side_effect=RuntimeError("delivery failed"))
+    monkeypatch.setattr("app.routes.admin.dispatch_messages_via_google_script", relay)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+
+        async def participant() -> str:
+            response = await client.post(
+                "/reveal", data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]}
+            )
+            assert response.status_code == HTTPStatus.OK
+            assert 'id="unwrapGiftBtn"' in response.text
+            return response.text
+
+        before = await participant()
+        assert 'id="dispatchStatusForm"' not in before
+        assert 'name="dispatch_token"' not in before
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        url = f"{TEST_SECRET_PATH}/email-action"
+        data = {"email_kind": EmailCampaignKind.DISPATCH_REQUEST, "delivery_mode": "webhook"}
+        archive = await client.post(url, data={**data, "delivery_mode": "zip"})
+        assert archive.status_code == HTTPStatus.OK
+        assert 'id="dispatchStatusForm"' not in await participant()
+        assert (await client.post(url, data=data)).status_code == HTTPStatus.BAD_GATEWAY
+        assert 'id="dispatchStatusForm"' not in await participant()
+        relay.side_effect = None
+        relay.return_value = len(bundle.manifest.entries)
+        assert (await client.post(url, data=data)).status_code == HTTPStatus.OK
+        after = await participant()
+        assert (
+            after.index("<aside")
+            < after.index('id="dispatchStatusForm"')
+            < after.index("</aside>")
+            < after.index('<main class="festive-card">')
+            < after.index('id="unwrapGiftBtn"')
+        )
+        assert "Dispatch by: <strong>Dec 15th</strong>" in after
+        assert "Target arrival: <strong>Dec 22nd</strong>" in after
+        assert 'name="dispatch_token"' in after
+
+
+async def test_dispatch_delivery_storage_failure_reports_sent_without_opening_panel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
+    )
+    relay = AsyncMock(return_value=len(bundle.manifest.entries))
+    monkeypatch.setattr("app.routes.admin.dispatch_messages_via_google_script", relay)
+    failure = ManifestStorageError("internal storage details", retryable=False)
+    monkeypatch.setattr(repo, "_write_raw_manifest", AsyncMock(side_effect=failure))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        result = await client.post(
+            f"{TEST_SECRET_PATH}/email-action",
+            data={"email_kind": EmailCampaignKind.DISPATCH_REQUEST, "delivery_mode": "webhook"},
+        )
+        assert result.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        assert "Mail sent" in result.text
+        assert "internal storage details" not in result.text
+        relay.assert_awaited_once()
+    current = await repo.fetch_manifest()
+    assert current is not None
+    assert all(entry.dispatch_request is None for entry in current.entries)
 
 
 @pytest.mark.parametrize("from_email", [False, True])

@@ -60,7 +60,7 @@
           </select>
 
           <label for="arrival_date">Optional Gift Arrival Deadline Override</label>
-          <input id="arrival_date" type="text" name="arrival_date" placeholder="e.g. 20th Dec (defaults to {{ settings.dispatch_date_label }})">
+          <input id="arrival_date" type="text" name="arrival_date" placeholder="e.g. 20th Dec (defaults to {{ settings.target_arrival() }})">
 
           <button type="submit" class="btn-primary">
             Run Email Action &#9993;

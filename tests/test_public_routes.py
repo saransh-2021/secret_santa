@@ -419,6 +419,11 @@ async def test_dispatch_confirmation_is_bound_to_the_authenticated_participant(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    await repo.mark_dispatch_requested(
+        draw_id=bundle.manifest.draw_id,
+        giver_ids=("p_001",),
+        arrival_date_label=settings.reveal_date_label,
+    )
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
@@ -852,6 +857,11 @@ async def test_gift_dispatch_yes_no_confirmation_and_anti_idor(tmp_path: Path) -
     import re
 
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    await repo.mark_dispatch_requested(
+        draw_id=bundle.manifest.draw_id,
+        giver_ids=("p_001", "p_002"),
+        arrival_date_label=settings.reveal_date_label,
+    )
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
     pin_p001 = bundle.pins_by_giver_id["p_001"]
 

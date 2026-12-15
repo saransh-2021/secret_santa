@@ -1,0 +1,74 @@
+<aside class="festive-card dispatch-card" id="dispatchStatusCard" aria-labelledby="dispatchTitle">
+  {% set yes_label = 'Yes, dispatched' %}
+  {% set no_label = 'Not dispatched yet' %}
+  <div class="dispatch-heading">
+    <h2 id="dispatchTitle">Have you dispatched your Secret Santa gift yet?</h2>
+    <span id="dispatchStatusPill" class="dispatch-pill dispatch-pill-{{ 'yes' if dispatched else 'no' if dispatched is sameas false else 'unset' }}">
+      {% if dispatched is sameas true %}&#10003; {{ yes_label }}{% elif dispatched is sameas false %}&#9203; {{ no_label }}{% else %}&#128236; Awaiting Confirmation{% endif %}
+    </span>
+  </div>
+  <div class="dispatch-content">
+    <div class="dispatch-dates">
+      <div>Dispatch by: <strong>{{ settings.dispatch_date_label }}</strong></div>
+      <div>Target arrival: <strong>{{ dispatch_request.arrival_date_label }}</strong></div>
+    </div>
+    <form id="dispatchStatusForm" method="post" action="{{ dispatch_status_url }}">
+      <input type="hidden" name="giver_id" value="{{ giver_id }}">
+      <input type="hidden" name="dispatch_token" value="{{ dispatch_token }}">
+      <div class="dispatch-btn-row">
+        <button type="submit" name="dispatched" value="{{ DispatchAnswer.YES }}" id="dispatchYesBtn"
+                data-label="&#10003; {{ yes_label }}" aria-pressed="{{ 'true' if dispatched is sameas true else 'false' }}"
+                class="dispatch-action dispatch-yes{% if dispatched is sameas true %} btn-dispatch-active{% endif %}">Dispatched!</button>
+        <button type="submit" name="dispatched" value="{{ DispatchAnswer.NO }}" id="dispatchNoBtn"
+                data-label="&#9203; {{ no_label }}" aria-pressed="{{ 'true' if dispatched is sameas false else 'false' }}"
+                class="dispatch-action dispatch-no{% if dispatched is sameas false %} btn-dispatch-active{% endif %}">Not Yet</button>
+      </div>
+    </form>
+  </div>
+  <div id="dispatchFeedbackMsg" role="status"></div>
+</aside>
+<script>
+  (() => {
+    if (!window.fetch || !window.AbortSignal?.timeout) return;
+    const form = document.getElementById('dispatchStatusForm');
+    const buttons = form.querySelectorAll('button');
+    const pill = document.getElementById('dispatchStatusPill');
+    const feedback = document.getElementById('dispatchFeedbackMsg');
+    const retry = 'Unable to save your answer. Please try again.';
+    form.addEventListener('submit', async event => {
+      if (!event.submitter) return;
+      event.preventDefault();
+      if (event.submitter.disabled) return;
+      const body = new FormData(form);
+      body.set(event.submitter.name, event.submitter.value);
+      buttons.forEach(button => button.disabled = true);
+      feedback.removeAttribute('data-error');
+      feedback.textContent = 'Saving...';
+      try {
+        const response = await fetch(form.action, {
+          method: form.method, headers: {Accept: 'application/json'}, body,
+          signal: AbortSignal.timeout({{ dispatch_timeout_ms | tojson }})
+        });
+        const result = await response.json();
+        if (!response.ok || typeof result.dispatched !== 'boolean') {
+          feedback.setAttribute('data-error', '');
+          feedback.textContent = typeof result.detail === 'string' ? result.detail : retry;
+          return;
+        }
+        const selected = document.getElementById(result.dispatched ? 'dispatchYesBtn' : 'dispatchNoBtn');
+        pill.className = 'dispatch-pill dispatch-pill-' + selected.value;
+        pill.textContent = selected.dataset.label;
+        buttons.forEach(button => {
+          button.classList.toggle('btn-dispatch-active', button === selected);
+          button.setAttribute('aria-pressed', String(button === selected));
+        });
+        feedback.textContent = result.message;
+      } catch {
+        feedback.setAttribute('data-error', '');
+        feedback.textContent = retry;
+      } finally {
+        buttons.forEach(button => button.disabled = false);
+      }
+    });
+  })();
+</script>

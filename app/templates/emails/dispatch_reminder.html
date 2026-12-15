@@ -15,7 +15,8 @@
     </td>
     {% endfor %}
   </tr></table>
-  <p>Target arrival: <strong>{{ dispatch_date_label }}</strong></p>
+  <p>Dispatch by: <strong>{{ dispatch_date_label }}</strong><br>
+    Target arrival: <strong>{{ arrival_date_label }}</strong></p>
   <p style="font-size:13px;">{{ notice }}</p>
   <p style="border-top:1px solid #cbb799;padding-top:16px;">{{ fallback }}</p>
   <a href="{{ portal_url }}" style="color:{{ brand_forest }};font-weight:bold;">Open Secret Santa Portal</a>

@@ -7,13 +7,14 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Sequence
+from datetime import UTC, datetime
 
 from app.constants import (
     GIST_BATCH_FLUSH_INTERVAL_SECONDS,
     GIST_MAX_RETRIES,
     GIST_RETRY_BASE_DELAY_SECONDS,
 )
-from app.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
+from app.models.domain import DispatchRequest, DrawManifest, EncryptedEntry, ParticipantInput
 from app.repositories.exceptions import (
     ManifestImmutabilityError,
     ManifestNotFoundError,
@@ -278,6 +279,34 @@ class BaseManifestRepository(abc.ABC):
             self._cached_manifest = updated
             self._dirty = True
             return matched_entry
+
+    async def mark_dispatch_requested(
+        self, *, draw_id: str, giver_ids: Sequence[str], arrival_date_label: str
+    ) -> None:
+        """Persist acknowledged check-ins without changing or resetting participant answers."""
+        targets = set(giver_ids)
+        if not targets:
+            return
+        async with self._lock:
+            if self._dirty and not await self._flush_unlocked():
+                raise ManifestStorageError("Unable to flush pending updates.", retryable=False)
+            current = await self._load_into_cache_unlocked()
+            if current is None or current.draw_id != draw_id:
+                raise ManifestStorageError("The active draw has changed.", retryable=False)
+            if not targets.issubset(entry.giver_id for entry in current.entries):
+                raise ManifestStorageError("The dispatch audience has changed.", retryable=False)
+            receipt = DispatchRequest(
+                sent_at=datetime.now(UTC).isoformat(), arrival_date_label=arrival_date_label
+            )
+            updated = current.model_copy(deep=True)
+            for entry in updated.entries:
+                if entry.giver_id in targets:
+                    entry.dispatch_request = receipt
+            validate_update_preserves_immutability(current, updated)
+            await self._write_with_retries_unlocked(
+                updated, expected_draw_id=draw_id, expected_manifest_hash=current.manifest_hash
+            )
+            self._cached_manifest = updated
 
     async def record_dispatch_status(
         self,

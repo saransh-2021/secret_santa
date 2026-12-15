@@ -142,12 +142,45 @@
     background: #fef2f2;
     border-color: #fecaca;
   }
+  {% if dispatch_request %}
   .dispatch-card {
-    background: #ffffff;
-    border: 1.5px solid #e4d4b7;
-    border-radius: 14px;
-    padding: 16px 18px;
-    margin-top: 16px;
+    padding: 18px 24px 20px;
+    margin-bottom: 18px;
+    border-top: 4px solid var(--gold);
+    overflow-wrap: anywhere;
+  }
+  .dispatch-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .dispatch-card h2 {
+    margin: 0;
+    font-size: 18px;
+    line-height: 1.3;
+    color: var(--crimson-dark);
+  }
+  .dispatch-content {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+    align-items: center;
+    gap: 12px 28px;
+    margin-top: 14px;
+  }
+  .dispatch-dates {
+    font-size: 14px;
+    line-height: 1.65;
+    color: #6b584d;
+  }
+  .dispatch-dates div { display: grid; grid-template-columns: 102px minmax(0, 1fr); }
+  .dispatch-dates strong { color: var(--forest); }
+  @media (max-width: 620px) {
+    .dispatch-card { padding: 16px; }
+    .dispatch-heading { flex-direction: column-reverse; align-items: flex-start; }
+    .dispatch-content { grid-template-columns: minmax(0, 1fr); }
+    .dispatch-dates { grid-row: 2; }
   }
   .dispatch-pill {
     display: inline-block;
@@ -173,19 +206,26 @@
   }
   .dispatch-btn-row {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
-    margin-top: 12px;
   }
   {% include "dispatch_buttons.css" %}
+  .dispatch-action { min-height: 44px; padding-inline: 6px; }
+  .dispatch-action:disabled { cursor: wait; opacity: 0.7; }
+  #dispatchFeedbackMsg:not(:empty) { margin-top: 12px; font-size: 13px; font-weight: 700; line-height: 1.5; }
+  #dispatchFeedbackMsg[data-error] { color: #991b1b; }
   .btn-dispatch-active {
     box-shadow: 0 0 0 3px rgba(200, 155, 60, 0.45);
   }
+  {% endif %}
 </style>
 {% endblock %}
 
 {% block content %}
-<div class="festive-card">
+{% if dispatch_request %}
+  {% include "dispatch_aside.html" %}
+{% endif %}
+<main class="festive-card">
   <div class="festive-header">
     <div style="font-size:40px;line-height:1;">&#127876; &#127873; &#129323;</div>
     <h1>{{ settings.event_title }}</h1>
@@ -248,43 +288,6 @@
       </div>
     </div>
 
-    <div class="dispatch-card" id="dispatchStatusCard">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-        <div style="font-size:15px;font-weight:800;color:#3b261f;">
-          &#128230; Have you dispatched your Secret Santa gift yet?
-        </div>
-        {% if dispatched is sameas true %}
-        <span id="dispatchStatusPill" class="dispatch-pill dispatch-pill-yes">&#10003; Yes — Dispatched</span>
-        {% elif dispatched is sameas false %}
-        <span id="dispatchStatusPill" class="dispatch-pill dispatch-pill-no">&#9203; No — Not Dispatched Yet</span>
-        {% else %}
-        <span id="dispatchStatusPill" class="dispatch-pill dispatch-pill-unset">&#128236; Awaiting Confirmation</span>
-        {% endif %}
-      </div>
-      <p style="margin:6px 0 0 0;font-size:13px;color:#6b584d;line-height:1.5;">
-        Let the organizer know so reminders only go to folks who haven't sent their gift yet (target arrival: <strong>{{ settings.dispatch_date_label }}</strong>).
-      </p>
-      <form id="dispatchStatusForm" method="post" action="{{ dispatch_status_url }}">
-        <input type="hidden" name="giver_id" value="{{ giver_id }}">
-        <input type="hidden" name="dispatch_token" value="{{ dispatch_token }}">
-        <div class="dispatch-btn-row">
-          <button
-            type="submit"
-            name="dispatched"
-            value="{{ DispatchAnswer.YES }}"
-            id="dispatchYesBtn"
-            class="dispatch-action dispatch-yes{% if dispatched is sameas true %} btn-dispatch-active{% endif %}">Dispatched!</button>
-          <button
-            type="submit"
-            name="dispatched"
-            value="{{ DispatchAnswer.NO }}"
-            id="dispatchNoBtn"
-            class="dispatch-action dispatch-no{% if dispatched is sameas false %} btn-dispatch-active{% endif %}">Not Yet</button>
-        </div>
-      </form>
-      <div id="dispatchFeedbackMsg" role="status" style="display:none;margin-top:10px;font-size:13px;font-weight:700;"></div>
-    </div>
-
     <div style="margin-top:20px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
       <a href="/" class="btn-secondary">&larr; Lock &amp; Return</a>
       <span style="font-size:12px;color:#6e5a4f;">
@@ -296,7 +299,7 @@
   <div class="festive-footer">
     Budget: <strong>{{ settings.budget_label }}</strong> &bull; Dispatch by <strong>{{ settings.dispatch_date_label }}</strong> &bull; Big Reveal: <strong>{{ settings.reveal_date_label }}</strong>
   </div>
-</div>
+</main>
 
 <script>
   (function () {
@@ -322,51 +325,6 @@
           copyBtn.textContent = "Copied \u2713";
           setTimeout(function () { copyBtn.textContent = "Copy Address"; }, 2000);
         });
-      });
-    }
-    var dispForm = document.getElementById("dispatchStatusForm");
-    var yesBtn = document.getElementById("dispatchYesBtn");
-    var noBtn = document.getElementById("dispatchNoBtn");
-    var pill = document.getElementById("dispatchStatusPill");
-    var msgEl = document.getElementById("dispatchFeedbackMsg");
-    if (dispForm && yesBtn && noBtn && window.fetch) {
-      var submitChoice = function (choice) {
-        var fd = new FormData(dispForm);
-        fd.set("dispatched", choice);
-        fetch(dispForm.action, {
-          method: "POST",
-          headers: { "Accept": "application/json" },
-          body: fd
-        })
-          .then(function (resp) { return resp.json().then(function (data) { return { ok: resp.ok, data: data }; }); })
-          .then(function (res) {
-            if (!res.ok) {
-              if (msgEl) {
-                msgEl.style.display = "block";
-                msgEl.style.color = "#991b1b";
-                msgEl.textContent = res.data.detail || "Unable to update status.";
-              }
-              return;
-            }
-            var isYes = res.data.dispatched === true;
-            if (pill) {
-              pill.className = "dispatch-pill " + (isYes ? "dispatch-pill-yes" : "dispatch-pill-no");
-              pill.textContent = isYes ? "\u2713 Yes \u2014 Dispatched" : "\u23F3 No \u2014 Not Dispatched Yet";
-            }
-            yesBtn.classList.toggle("btn-dispatch-active", isYes);
-            noBtn.classList.toggle("btn-dispatch-active", !isYes);
-            if (msgEl) {
-              msgEl.style.display = "block";
-              msgEl.style.color = isYes ? "#166534" : "#92400e";
-              msgEl.textContent = res.data.message || "";
-            }
-          });
-      };
-      dispForm.addEventListener("submit", function (ev) {
-        ev.preventDefault();
-        var submitter = ev.submitter;
-        var val = submitter && submitter.value ? submitter.value : yesBtn.value;
-        submitChoice(val);
       });
     }
   })();

@@ -108,6 +108,10 @@ class AppSettings(BaseSettings):
     outlook_mode: OutlookMode = Field(default=OutlookMode.NONE)
     test_safe_recipient_override: str = Field(default="")
 
+    def target_arrival(self, override: str | None = None) -> str:
+        """Default the delivery deadline to reveal day, not the shipping deadline."""
+        return (override or "").strip() or self.reveal_date_label
+
     @field_validator("admin_secret_path")
     @classmethod
     def validate_admin_secret_path(cls, value: str) -> str:

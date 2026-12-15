@@ -226,6 +226,53 @@ async def test_initial_dispatch_cli_drafts_for_everyone(
     outlook.assert_awaited_once()
     assert outlook.await_args is not None
     assert outlook.await_args.kwargs["mode"] == OutlookMode.DRAFTS
+    unchanged = await repo.fetch_manifest()
+    assert unchanged is not None
+    assert all(entry.dispatch_request is None for entry in unchanged.entries)
+
+
+async def test_dispatch_outlook_send_records_only_confirmed_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, manifest = await _dispatch_draw(tmp_path)
+    outlook = AsyncMock(return_value=0)
+    monkeypatch.setattr(cli, "dispatch_messages_via_outlook", outlook)
+
+    async def deliver() -> None:
+        await run_send_dispatch_reminders(
+            output_dir=tmp_path / "dispatch",
+            settings=settings,
+            repository=repo,
+            outlook_mode=OutlookMode.SEND,
+            arrival_date_label="Dec 21st",
+        )
+
+    with pytest.raises(RuntimeError, match="delivery count"):
+        await deliver()
+    unchanged = await repo.fetch_manifest()
+    assert unchanged is not None
+    assert all(entry.dispatch_request is None for entry in unchanged.entries)
+    outlook.return_value = len(manifest.entries) - 1
+    await deliver()
+    saved = await repo.refresh_if_clean()
+    assert saved is not None
+    assert saved.verify_integrity()
+    assert saved.manifest_hash == manifest.manifest_hash
+    for entry in saved.entries:
+        if entry.giver_id == "p_001":
+            assert entry.dispatch_request is None
+        else:
+            assert entry.dispatch_request is not None
+            assert entry.dispatch_request.arrival_date_label == "Dec 21st"
+
+    relay = AsyncMock(return_value=1)
+    monkeypatch.setattr(mailer, "dispatch_messages_via_google_script", relay)
+    target = next(entry for entry in saved.entries if entry.dispatch_request is not None)
+    assert await RecoveryMailer(settings).resend_dispatch(saved, target)
+    assert relay.await_args is not None
+    (replacement,) = relay.await_args.args[0]
+    assert "Target arrival: Dec 21st" in replacement.plain_body
+    assert f"Dispatch by: {settings.dispatch_date_label}" in replacement.plain_body
 
 
 async def test_dispatch_reminders_only_include_no_and_unanswered(tmp_path: Path) -> None:
@@ -258,6 +305,9 @@ async def test_dispatch_reminders_only_include_no_and_unanswered(tmp_path: Path)
             assert "Open Secret Santa Portal" in body
             assert "7 days" in body
             assert settings.dispatch_date_label in body
+            assert settings.reveal_date_label in body
+        assert f"Dispatch by: {settings.dispatch_date_label}" in text
+        assert f"Target arrival: {settings.reveal_date_label}" in text
         links = [
             word
             for word in text.split()
@@ -576,7 +626,8 @@ def test_reminder_email_individualistic_content_and_xss_autoescaping() -> None:
     assert BRAND_CREAM in html
     assert "Secret Santa Reminder" in html
     assert "Time to get gifting!" in html
-    assert "Make sure the gift arrives by 20th Dec." in html
+    assert "Dispatch by: <strong>20th Dec</strong>" in html
+    assert f"Make sure the gift arrives by {settings.reveal_date_label}." in html
     assert "Key detail while ordering" in html
     assert "name, address and phone number" in html
     assert "your identity is not revealed" in html
