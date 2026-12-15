@@ -161,6 +161,7 @@ RENDER_EXTERNAL_URL_ENV = "RENDER_EXTERNAL_URL"
 ROUTE_INDEX = "/"
 ROUTE_REVEAL = "/reveal"
 ROUTE_DISPATCH_STATUS = "/dispatch-status"
+ROUTE_DISPATCH_EMAIL = "/dispatch-confirm"
 ROUTE_HEALTH = "/health"
 ROUTE_PING = "/ping"
 PING_RESPONSE_TEXT = "pong"
@@ -179,6 +180,7 @@ FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
         "/logout",
         "/reveal",
         ROUTE_DISPATCH_STATUS,
+        ROUTE_DISPATCH_EMAIL,
         "/health",
         "/ping",
         "/docs",
@@ -193,6 +195,8 @@ ADMIN_SESSION_MAX_AGE_SECONDS = 3600
 ADMIN_SESSION_SIGNER_SALT = "secret-santa-admin-session-v1"
 DISPATCH_SIGNER_SALT = "secret-santa-dispatch-v1"
 DISPATCH_CLAIM_MAX_AGE_SECONDS = 3600
+DISPATCH_EMAIL_SIGNER_SALT = "secret-santa-dispatch-email-v1"
+DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 MAX_DISPATCH_TOKEN_LENGTH = 256
 MAX_PARTICIPANT_INPUT_LENGTH = 32
 
