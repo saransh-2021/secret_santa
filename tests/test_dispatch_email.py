@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from app.constants import (
+from backend.constants import (
     DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS,
     DISPATCH_CLAIM_MAX_AGE_SECONDS,
     MAX_SIGNED_TOKEN_LENGTH,
@@ -17,12 +17,12 @@ from app.constants import (
     AppEnv,
     DispatchAnswer,
 )
-from app.security.dispatch_email import (
+from backend.security.dispatch_email import (
     create_dispatch_email_link,
     verify_dispatch_email_token,
 )
-from app.security.mfa import create_dispatch_token, verify_dispatch_token
-from app.settings import AppSettings
+from backend.security.mfa import create_dispatch_token, verify_dispatch_token
+from backend.settings import AppSettings
 
 DRAW_ID = "draw-1"
 GIVER_ID = "p_001"

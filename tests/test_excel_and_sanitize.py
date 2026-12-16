@@ -9,7 +9,7 @@ from pathlib import Path
 import openpyxl
 import pytest
 
-from app.constants import (
+from backend.constants import (
     DEFAULT_MISSING_PHONE_TEXT,
     EXPECTED_INPUT_HEADERS,
     MAX_EXCEL_FILE_BYTES,
@@ -20,19 +20,19 @@ from app.constants import (
     AppEnv,
     ParticipantStatus,
 )
-from app.models.domain import (
+from backend.models.domain import (
     DrawManifest,
     EncryptedBlob,
     EncryptedEntry,
     ProofReport,
     compute_manifest_hash,
 )
-from app.security.sanitize import (
+from backend.security.sanitize import (
     neutralize_formula_prefix,
     normalize_phone_number,
     validate_and_normalize_email,
 )
-from app.services.excel_io import (
+from backend.services.excel_io import (
     ExcelValidationError,
     export_pairings_excel_bytes,
     export_registrations_excel_bytes,

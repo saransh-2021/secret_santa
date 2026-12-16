@@ -20,7 +20,7 @@ import pyotp
 import pytest
 from pydantic import SecretStr
 
-from app.constants import (
+from backend.constants import (
     ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
     ADMIN_SESSION_COOKIE_NAME,
     ADMIN_SESSION_MAX_AGE_SECONDS,
@@ -32,17 +32,17 @@ from app.constants import (
     RecoveryKind,
     ResetScope,
 )
-from app.main import create_app
-from app.models.domain import ParticipantInput
-from app.repositories.exceptions import ManifestStorageError
-from app.repositories.gist_store import GitHubGistRepository
-from app.repositories.recovery_queue import RecoveryQueue
-from app.routes.templating import format_activity_utc
-from app.security.mfa import AdminAuthenticator, AdminSessionManager
-from app.services.excel_io import read_unrevealed_excel
-from app.services.mailer import PreparedEmail, dispatch_messages_via_google_script
-from app.services.matcher import DrawGenerationBundle, generate_verified_draw
-from app.settings import AppSettings
+from backend.main import create_app
+from backend.models.domain import ParticipantInput
+from backend.repositories.exceptions import ManifestStorageError
+from backend.repositories.gist_store import GitHubGistRepository
+from backend.repositories.recovery_queue import RecoveryQueue
+from backend.security.mfa import AdminAuthenticator, AdminSessionManager
+from backend.services.excel_io import read_unrevealed_excel
+from backend.services.mailer import PreparedEmail, dispatch_messages_via_google_script
+from backend.services.matcher import DrawGenerationBundle, generate_verified_draw
+from backend.settings import AppSettings
+from legacy.routes.templating import format_activity_utc
 from tests.conftest import MockGistBackend
 
 TEST_MFA_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
@@ -228,7 +228,7 @@ async def test_admin_partial_campaign_and_manual_fallback(
             transport=httpx.MockTransport(respond),
         )
 
-    monkeypatch.setattr("app.routes.admin.dispatch_messages_via_google_script", relay)
+    monkeypatch.setattr("legacy.routes.admin.dispatch_messages_via_google_script", relay)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -275,7 +275,7 @@ async def test_dispatch_aside_opens_only_after_confirmed_admin_delivery(
         settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
     )
     relay = AsyncMock(side_effect=RuntimeError("delivery failed"))
-    monkeypatch.setattr("app.routes.admin.dispatch_messages_via_google_script", relay)
+    monkeypatch.setattr("legacy.routes.admin.dispatch_messages_via_google_script", relay)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
@@ -326,7 +326,7 @@ async def test_dispatch_delivery_storage_failure_reports_sent_without_opening_pa
         settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
     )
     relay = AsyncMock(return_value=len(bundle.manifest.entries))
-    monkeypatch.setattr("app.routes.admin.dispatch_messages_via_google_script", relay)
+    monkeypatch.setattr("legacy.routes.admin.dispatch_messages_via_google_script", relay)
     failure = ManifestStorageError("internal storage details", retryable=False)
     monkeypatch.setattr(repo, "_write_raw_manifest", AsyncMock(side_effect=failure))
     async with httpx.AsyncClient(
@@ -549,7 +549,7 @@ async def test_failed_admin_actions_keep_the_originating_page(
         settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
     )
     relay = AsyncMock(side_effect=RuntimeError("delivery unavailable"))
-    monkeypatch.setattr("app.routes.admin.dispatch_messages_via_google_script", relay)
+    monkeypatch.setattr("legacy.routes.admin.dispatch_messages_via_google_script", relay)
     cases: list[tuple[str, str, dict[str, str], HTTPStatus]] = [
         ("setup", "init-draw", {}, HTTPStatus.BAD_REQUEST),
         ("setup", "init-draw-from-registrations", {}, HTTPStatus.BAD_REQUEST),
@@ -601,7 +601,7 @@ async def test_campaign_redirect_and_repeated_submission(
         settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
     )
     relay = AsyncMock(return_value=len(bundle.manifest.entries))
-    monkeypatch.setattr("app.routes.admin.dispatch_messages_via_google_script", relay)
+    monkeypatch.setattr("legacy.routes.admin.dispatch_messages_via_google_script", relay)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
@@ -692,7 +692,7 @@ async def test_expired_admin_browser_actions_return_to_login_without_repeating(
     auth = AdminAuthenticator(settings=settings, clock=lambda: now)
     app = create_app(settings=settings, repository=repo, admin_authenticator=auth)
     relay = AsyncMock()
-    monkeypatch.setattr("app.routes.admin.dispatch_messages_via_google_script", relay)
+    monkeypatch.setattr("legacy.routes.admin.dispatch_messages_via_google_script", relay)
     before = await repo.fetch_manifest()
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -908,8 +908,8 @@ async def test_lifespan_shutdown_and_admin_routes_flush_batched_reveals(tmp_path
     """Lifespan exit, Admin Dashboard, and .xlsx download all flush dirty reveals immediately."""
     import json
 
-    from app.constants import GIST_MANIFEST_FILENAME
-    from app.repositories.gist_store import GitHubGistRepository
+    from backend.constants import GIST_MANIFEST_FILENAME
+    from backend.repositories.gist_store import GitHubGistRepository
 
     gist_state: dict[str, str] = {}
     patch_calls = 0
@@ -1021,8 +1021,8 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
 
     import openpyxl
 
-    from app.constants import PAIRINGS_EXPORT_HEADERS
-    from app.services.matcher import verify_pairing_invariants
+    from backend.constants import PAIRINGS_EXPORT_HEADERS
+    from backend.services.matcher import verify_pairing_invariants
 
     settings_off, repo, _ = await _build_admin_env(tmp_path)
     assert settings_off.reveal_day_pairings_enabled is False
@@ -1147,7 +1147,7 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
 
     import openpyxl
 
-    from app.constants import EXPECTED_INPUT_HEADERS, ParticipantStatus
+    from backend.constants import EXPECTED_INPUT_HEADERS, ParticipantStatus
 
     sim = MockGistBackend()
     master_key = "m" * 48

@@ -9,19 +9,19 @@ import pytest
 from pydantic import SecretStr
 from redis.exceptions import RedisError
 
-from app.constants import AppEnv, ParticipantStatus, StorageBackend
-from app.models.domain import (
+from backend.constants import AppEnv, ParticipantStatus, StorageBackend
+from backend.models.domain import (
     DrawManifest,
     EncryptedBlob,
     EncryptedEntry,
     ProofReport,
     compute_manifest_hash,
 )
-from app.repositories.exceptions import ManifestStorageError
-from app.repositories.gist_store import GitHubGistRepository, build_manifest_repository
-from app.repositories.mutations import apply_dispatch_status_mutation
-from app.repositories.redis_buffer import RedisBufferedRepository
-from app.settings import AppSettings
+from backend.repositories.exceptions import ManifestStorageError
+from backend.repositories.gist_store import GitHubGistRepository, build_manifest_repository
+from backend.repositories.mutations import apply_dispatch_status_mutation
+from backend.repositories.redis_buffer import RedisBufferedRepository
+from backend.settings import AppSettings
 from tests.conftest import MockGistBackend
 
 

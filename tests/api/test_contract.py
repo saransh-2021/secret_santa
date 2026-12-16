@@ -7,18 +7,28 @@ from pathlib import Path
 import httpx
 import pyotp
 import pytest
+from pydantic import ValidationError
 
-from app.main import create_app
+from backend.constants import DispatchAnswer
+from backend.main import create_app
+from backend.settings import AppSettings
 from tests.test_admin_routes import (
     TEST_ADMIN_PIN,
     TEST_MFA_SECRET,
     TEST_SECRET_PATH,
     _build_admin_env,
 )
+from tests.test_public_routes import _email_token
 
 ADMIN = TEST_SECRET_PATH + "/api"
 ORIGIN = "https://testserver"
 HEADERS = {"Origin": ORIGIN, "X-Requested-With": "XMLHttpRequest"}
+
+
+@pytest.mark.parametrize("path", ["/api", "/api/register"])
+def test_reserved_api(path: str) -> None:
+    with pytest.raises(ValidationError, match="reserved"):
+        AppSettings(admin_secret_path=path)
 
 
 @pytest.fixture
@@ -28,7 +38,10 @@ async def browser(tmp_path: Path) -> AsyncIterator[tuple[httpx.AsyncClient, str]
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=HEADERS
     ) as client:
-        yield client, bundle.pins_by_giver_id["p_001"]
+        try:
+            yield client, bundle.pins_by_giver_id["p_001"]
+        finally:
+            await repo.close()
 
 
 async def test_portal(browser: tuple[httpx.AsyncClient, str]) -> None:
@@ -65,3 +78,49 @@ async def test_origin_and_session(browser: tuple[httpx.AsyncClient, str]) -> Non
     assert (await client.post(ADMIN + reset, data=form)).status_code == HTTPStatus.CONFLICT
     assert (await client.post(ADMIN + "/logout")).status_code == HTTPStatus.OK
     assert (await client.get(ADMIN + "/actions")).status_code == HTTPStatus.UNAUTHORIZED
+
+
+async def test_link_preview(tmp_path: Path) -> None:
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    token = _email_token(settings, bundle.manifest, DispatchAnswer.YES)
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    route = "/api/dispatch-confirm"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=HEADERS
+    ) as client:
+        preview = await client.post(route, data={"dispatch_token": token})
+        assert preview.json()["choice"] is True
+        assert token not in preview.text
+        assert await repo.fetch_manifest() == bundle.manifest
+        result = await client.post(route, data={"dispatch_token": token, "confirm": "1"})
+        assert result.json()["message"]
+        used = await client.post("/api/recover-pin", data={"token": "invalid"})
+        assert used.status_code in (HTTPStatus.FORBIDDEN, HTTPStatus.SERVICE_UNAVAILABLE)
+        assert used.json()["detail"]
+    await repo.close()
+
+
+async def test_private_views(tmp_path: Path) -> None:
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings.pairing_swaps_enabled = True
+    settings.reveal_day_pairings_enabled = True
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=HEADERS
+    ) as client:
+        await client.post(
+            ADMIN,
+            data={"admin_pin": TEST_ADMIN_PIN, "totp_code": pyotp.TOTP(TEST_MFA_SECRET).now()},
+        )
+        board = await client.get(ADMIN + "/pairings")
+        assert len(board.json()["pairs"]) == len(bundle.manifest.entries)
+        assert "@example.com" not in board.text
+        editor = ADMIN + "/pairing-editor"
+        form = {"giver_id": "p_001", "preference": "any"}
+        preview = await client.post(editor, data=form)
+        assert len(preview.json()["changes"]) == 3
+        assert await repo.refresh_if_clean() == bundle.manifest
+        form["confirmation"] = preview.json()["confirmation"]
+        assert (await client.post(editor, data=form)).status_code == HTTPStatus.OK
+        assert (await client.post(editor, data=form)).status_code == HTTPStatus.CONFLICT
+    await repo.close()

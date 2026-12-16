@@ -7,18 +7,18 @@ import asyncio
 import httpx
 import pytest
 
-from app.constants import (
+from backend.constants import (
     PING_RESPONSE_TEXT,
     ROUTE_PING,
     SELF_PING_INTERVAL_SECONDS,
     AppEnv,
 )
-from app.main import create_app
-from app.services.keep_alive import (
+from backend.main import create_app
+from backend.services.keep_alive import (
     SelfPingKeepAliveService,
     resolve_validated_ping_url,
 )
-from app.settings import AppSettings
+from backend.settings import AppSettings
 from tests.conftest import MockGistBackend
 
 

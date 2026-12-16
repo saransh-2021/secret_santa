@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from app.constants import (
+from backend.constants import (
     ADMIN_SESSION_MAX_AGE_SECONDS,
     AES_KEY_BYTES,
     AES_NONCE_BYTES,
@@ -33,7 +33,7 @@ from app.constants import (
     ParticipantStatus,
     StorageBackend,
 )
-from app.settings import AppSettings
+from backend.settings import AppSettings
 
 
 @pytest.mark.parametrize(

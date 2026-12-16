@@ -87,7 +87,7 @@ Choose **any** of the 3 email delivery workflows below (works seamlessly with MF
 ### 1.4 Test the Web Portal Locally Before Going Live
 
 ```powershell
-uvicorn app.main:get_asgi_app --factory --port 8000
+uvicorn backend.main:get_asgi_app --factory --workers 1 --port 8000
 ```
 
 - **Participant Portal**: `http://127.0.0.1:8000/`
@@ -252,7 +252,7 @@ git push -u origin main
    - **Root Directory**: leave blank if `secret_santa_app/` is the repo root, or set to `secret_santa_app` if pushing from a parent folder.
    - **Runtime**: `Python 3`
    - **Build Command**: `pip install -r requirements.txt`
-   - **Start Command**: `uvicorn app.main:get_asgi_app --factory --host 0.0.0.0 --port $PORT`
+   - **Start Command**: `uvicorn backend.main:get_asgi_app --factory --workers 1 --host 0.0.0.0 --port $PORT`
    - **Health Check Path**: `/health`
 
 ---

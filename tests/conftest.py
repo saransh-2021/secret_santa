@@ -8,9 +8,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from app.constants import GIST_MANIFEST_FILENAME
-from app.repositories.gist_store import GitHubGistRepository
-from app.settings import get_settings
+from backend.constants import GIST_MANIFEST_FILENAME
+from backend.repositories.gist_store import GitHubGistRepository
+from backend.settings import get_settings
 
 
 class MockGistBackend:

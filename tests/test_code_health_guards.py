@@ -12,30 +12,31 @@ import pyotp
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from app.constants import (
+from backend.constants import (
     ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
     ADMIN_SESSION_COOKIE_NAME,
     MAX_EXCEL_FILE_BYTES,
     AppEnv,
 )
-from app.main import create_app
-from app.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
-from app.repositories.base import BaseManifestRepository
-from app.repositories.exceptions import ManifestStorageError
-from app.security.mfa import AdminAuthenticator
-from app.security.rate_limit import extract_client_ip
-from app.security.sanitize import validate_https_webhook_url
-from app.services.mailer import (
+from backend.main import create_app
+from backend.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
+from backend.repositories.base import BaseManifestRepository
+from backend.repositories.exceptions import ManifestStorageError
+from backend.security.mfa import AdminAuthenticator
+from backend.security.rate_limit import extract_client_ip
+from backend.security.sanitize import validate_https_webhook_url
+from backend.services.mailer import (
     WebhookConfigurationError,
     dispatch_messages_via_google_script,
     prepare_invite_pin_email,
 )
-from app.services.matcher import generate_verified_draw
-from app.settings import AppSettings
+from backend.services.matcher import generate_verified_draw
+from backend.settings import AppSettings
 from tests.conftest import MockGistBackend
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-APP_DIR = PROJECT_ROOT / "app"
+APP_DIR = PROJECT_ROOT / "backend"
+LEGACY_DIR = PROJECT_ROOT / "legacy"
 CLI_FILE = PROJECT_ROOT / "cli.py"
 GUARD_SECRET_PATH = "/reveal_yourself/admin/superuser"
 GUARD_ADMIN_PIN = "AdminGuard#2026"
@@ -54,7 +55,7 @@ def _iter_python_files(*roots: Path) -> list[Path]:
 
 def test_templates_reuse_public_routes_and_input_lengths() -> None:
     """Keep participant routes and credential lengths in the shared definitions."""
-    from app.constants import (
+    from backend.constants import (
         MAX_CREDENTIAL_INPUT_LENGTH,
         ROUTE_INDEX,
         ROUTE_REGISTER,
@@ -62,7 +63,7 @@ def test_templates_reuse_public_routes_and_input_lengths() -> None:
         TOTP_DIGITS,
     )
 
-    templates = APP_DIR / "templates"
+    templates = LEGACY_DIR / "templates"
     for name in ("index", "register", "reveal", "admin_setup", "admin_login"):
         source = (templates / f"{name}.html").read_text(encoding="utf-8")
         for route in (ROUTE_REGISTER, ROUTE_REVEAL, ROUTE_INDEX):
@@ -73,9 +74,9 @@ def test_templates_reuse_public_routes_and_input_lengths() -> None:
 
 
 def test_ast_guard_zero_raw_http_status_integers_in_app() -> None:
-    """Enforce http.HTTPStatus over bare numeric HTTP status codes across app/."""
+    """Enforce http.HTTPStatus across both web packages."""
     violations: list[str] = []
-    for py_file in _iter_python_files(APP_DIR):
+    for py_file in _iter_python_files(APP_DIR, LEGACY_DIR):
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         rel = py_file.relative_to(PROJECT_ROOT).as_posix()
         for node in ast.walk(tree):
@@ -102,7 +103,7 @@ def test_ast_guard_zero_catch_all_except_exception_and_logged_tracebacks() -> No
     catch_violations: list[str] = []
     log_violations: list[str] = []
 
-    for py_file in _iter_python_files(APP_DIR, CLI_FILE):
+    for py_file in _iter_python_files(APP_DIR, LEGACY_DIR, CLI_FILE):
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         rel = py_file.relative_to(PROJECT_ROOT).as_posix()
         for node in ast.walk(tree):
@@ -116,7 +117,7 @@ def test_ast_guard_zero_catch_all_except_exception_and_logged_tracebacks() -> No
             }:
                 catch_violations.append(f"{rel}:{node.lineno} catch-all except {node.type.id}:")
 
-            if py_file.is_relative_to(APP_DIR):
+            if py_file.is_relative_to(APP_DIR) or py_file.is_relative_to(LEGACY_DIR):
                 for child in ast.walk(node):
                     if (
                         isinstance(child, ast.Call)

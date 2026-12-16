@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import SecretStr
 
-from app.constants import (
+from backend.constants import (
     AES_NONCE_BYTES,
     BASE62_ALPHABET,
     BASE62_PIN_LENGTH,
@@ -16,13 +16,13 @@ from app.constants import (
     UNIFORM_PAYLOAD_BYTES,
     AppEnv,
 )
-from app.models.domain import (
+from backend.models.domain import (
     EncryptedBlob,
     ParticipantInput,
     RecipientPayload,
     compute_manifest_hash,
 )
-from app.security.crypto import (
+from backend.security.crypto import (
     CryptoDecryptionError,
     compute_match_commitment_hash,
     decrypt_json_envelope,
@@ -38,14 +38,14 @@ from app.security.crypto import (
     generate_base62_pin,
     verify_match_commitment_hash,
 )
-from app.services.matcher import (
+from backend.services.matcher import (
     ZeroKnowledgeProofError,
     build_single_cycle_pairs,
     generate_verified_draw,
     run_preflight_zk_self_test,
     verify_pairing_invariants,
 )
-from app.settings import AppSettings
+from backend.settings import AppSettings
 
 
 def _make_participants(count: int) -> list[ParticipantInput]:

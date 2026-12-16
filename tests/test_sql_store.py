@@ -9,31 +9,31 @@ from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.constants import (
+from backend.constants import (
     SQL_COMMAND_TIMEOUT_SECONDS,
     SQL_CONNECT_TIMEOUT_SECONDS,
     AppEnv,
     ParticipantStatus,
     StorageBackend,
 )
-from app.models.domain import (
+from backend.models.domain import (
     DrawManifest,
     EncryptedBlob,
     EncryptedEntry,
     ProofReport,
     compute_manifest_hash,
 )
-from app.repositories.gist_store import (
+from backend.repositories.gist_store import (
     ManifestImmutabilityError,
     ManifestOverwriteError,
     build_manifest_repository,
 )
-from app.repositories.sql_store import (
+from backend.repositories.sql_store import (
     SqlManifestRepository,
     build_sql_connect_args,
     normalize_sql_database_url,
 )
-from app.settings import AppSettings
+from backend.settings import AppSettings
 
 
 def _sample_manifest(draw_id: str = "draw-sql-001", count: int = 4) -> DrawManifest:

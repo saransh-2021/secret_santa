@@ -9,7 +9,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from app.constants import (
+from backend.constants import (
     GIST_MANIFEST_FILENAME,
     HTTP_CONNECT_TIMEOUT,
     HTTP_READ_TIMEOUT,
@@ -17,27 +17,27 @@ from app.constants import (
     AppEnv,
     ParticipantStatus,
 )
-from app.models.domain import (
+from backend.models.domain import (
     DrawManifest,
     EncryptedBlob,
     EncryptedEntry,
     ProofReport,
     compute_manifest_hash,
 )
-from app.repositories.exceptions import is_retryable_http_status
-from app.repositories.gist_store import (
+from backend.repositories.exceptions import is_retryable_http_status
+from backend.repositories.gist_store import (
     GitHubGistRepository,
     ManifestImmutabilityError,
     ManifestOverwriteError,
     ManifestStorageError,
     validate_update_preserves_immutability,
 )
-from app.security.crypto import (
+from backend.security.crypto import (
     CryptoDecryptionError,
     decrypt_manifest_envelope,
     encrypt_manifest_envelope,
 )
-from app.settings import AppSettings
+from backend.settings import AppSettings
 from tests.conftest import MockGistBackend
 
 TEST_GIST_MASTER_KEY = "m" * 40

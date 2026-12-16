@@ -1,0 +1,114 @@
+"""Authorized organizer views, separate from the encrypted storage representation."""
+
+from pydantic import BaseModel, ConfigDict
+
+from backend.api.participant import Event, Page
+from backend.constants import (
+    ADMIN_SUBROUTE_CONFIRM_FALLBACK,
+    ADMIN_SUBROUTE_EMAIL_ACTION,
+    ADMIN_SUBROUTE_INIT_DRAW,
+    ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
+    ADMIN_SUBROUTE_RESET_STATUS,
+    ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+    EmailCampaignKind,
+    ParticipantStatus,
+    RecoveryKind,
+    RecoveryState,
+)
+from backend.models.domain import CampaignDelivery, DrawManifest, ParticipantInput
+from backend.repositories.recovery_queue import QueueSummary
+from backend.security.mfa import AdminSession
+from backend.settings import AppSettings
+
+
+class StatusRow(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    giver_id: str
+    giver_name: str
+    status: ParticipantStatus
+    dispatched: bool | None
+    reveal_count: int
+    first_revealed_at: str | None
+    last_revealed_at: str | None
+    dispatched_at: str | None
+
+
+class Backlog(BaseModel):
+    counts: dict[RecoveryKind, dict[RecoveryState, int]]
+    oldest_seconds: float | None
+    checked_at: str | None
+
+
+class Dashboard(Page):
+    entries: list[StatusRow]
+    registrations: list[str]
+    registration_open: bool
+    integrity_ok: bool | None
+    draw_id: str | None
+    manifest_hash: str | None
+    counts: dict[str, int]
+    submissions: dict[str, str]
+    deliveries: dict[EmailCampaignKind, CampaignDelivery]
+    queue_enabled: bool
+    queue: Backlog | None
+    board: bool
+    editor: bool
+    relay: bool
+
+
+def dashboard(
+    settings: AppSettings,
+    session: AdminSession,
+    manifest: DrawManifest | None,
+    registrations: list[ParticipantInput],
+    registration_open: bool,
+    counts: dict[str, int],
+    summary: QueueSummary | None,
+    notice: str | None,
+    *,
+    setup: bool,
+    actions: bool,
+) -> Dashboard:
+    submissions: dict[str, str] = {}
+    if setup:
+        for suffix in (
+            ADMIN_SUBROUTE_INIT_DRAW,
+            ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
+            ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+        ):
+            submissions[suffix] = session.issue(settings.admin_secret_path + suffix)
+    if actions:
+        for suffix in (
+            ADMIN_SUBROUTE_EMAIL_ACTION,
+            ADMIN_SUBROUTE_RESET_STATUS,
+            ADMIN_SUBROUTE_CONFIRM_FALLBACK,
+        ):
+            submissions[suffix] = session.issue(settings.admin_secret_path + suffix)
+    return Dashboard(
+        event=Event.model_validate(settings.for_draw(manifest)),
+        message=notice,
+        entries=[StatusRow.model_validate(entry) for entry in manifest.entries] if manifest else [],
+        registrations=[row.name for row in registrations],
+        registration_open=registration_open,
+        integrity_ok=manifest.verify_integrity() if manifest else None,
+        draw_id=manifest.draw_id if manifest else None,
+        manifest_hash=manifest.manifest_hash if manifest else None,
+        counts=counts,
+        submissions=submissions,
+        deliveries=manifest.deliveries if manifest else {},
+        queue_enabled=settings.outlook_recovery_enabled,
+        queue=Backlog(
+            counts=summary.counts,
+            checked_at=summary.checked_at,
+            oldest_seconds=summary.oldest_pending.total_seconds()
+            if summary.oldest_pending is not None
+            else None,
+        )
+        if summary
+        else None,
+        board=settings.reveal_day_pairings_enabled,
+        editor=settings.pairing_swaps_enabled,
+        relay=bool(
+            settings.google_script_webhook_url and settings.google_script_secret.get_secret_value()
+        ),
+    )

@@ -9,22 +9,22 @@ import pytest
 from pydantic import SecretStr
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
-from app.constants import AppEnv, ParticipantStatus, StorageBackend
-from app.models.domain import (
+from backend.constants import AppEnv, ParticipantStatus, StorageBackend
+from backend.models.domain import (
     DrawManifest,
     EncryptedBlob,
     EncryptedEntry,
     ProofReport,
     compute_manifest_hash,
 )
-from app.repositories.gist_store import (
+from backend.repositories.gist_store import (
     ManifestImmutabilityError,
     ManifestOverwriteError,
     ManifestStorageError,
     build_manifest_repository,
 )
-from app.repositories.mongo_store import MongoManifestRepository
-from app.settings import AppSettings
+from backend.repositories.mongo_store import MongoManifestRepository
+from backend.settings import AppSettings
 
 
 @dataclass(frozen=True)

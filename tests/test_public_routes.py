@@ -17,7 +17,7 @@ from itsdangerous import TimestampSigner, URLSafeTimedSerializer
 from pydantic import SecretStr
 
 import cli
-from app.constants import (
+from backend.constants import (
     ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
     HEADER_CACHE_CONTROL,
     HEADER_CSP,
@@ -34,18 +34,18 @@ from app.constants import (
     ParticipantStatus,
     RecoveryKind,
 )
-from app.main import create_app
-from app.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
-from app.repositories.gist_store import (
+from backend.main import create_app
+from backend.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
+from backend.repositories.gist_store import (
     GitHubGistRepository,
     ManifestStorageError,
 )
-from app.repositories.recovery_queue import RecoveryQueue
-from app.security.dispatch_email import create_dispatch_email_link
-from app.security.mfa import create_dispatch_token, parse_dispatch_token, verify_dispatch_token
-from app.services import mailer
-from app.services.matcher import DrawGenerationBundle, generate_verified_draw
-from app.settings import AppSettings
+from backend.repositories.recovery_queue import RecoveryQueue
+from backend.security.dispatch_email import create_dispatch_email_link
+from backend.security.mfa import create_dispatch_token, parse_dispatch_token, verify_dispatch_token
+from backend.services import mailer
+from backend.services.matcher import DrawGenerationBundle, generate_verified_draw
+from backend.settings import AppSettings
 from tests.conftest import MockGistBackend
 
 
@@ -480,7 +480,7 @@ async def test_recovery_uses_configured_expiry_and_client_limit(
     relay = _mock_relay(settings, monkeypatch)
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
     now = 100.0
-    monkeypatch.setattr("app.services.recovery.monotonic", lambda: now)
+    monkeypatch.setattr("backend.services.recovery.monotonic", lambda: now)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
@@ -510,7 +510,7 @@ async def test_pin_recovery_invalidation_and_test_recipient(
     settings.test_safe_recipient_override = "preview@example.com"
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
     now = 100.0
-    monkeypatch.setattr("app.services.recovery.monotonic", lambda: now)
+    monkeypatch.setattr("backend.services.recovery.monotonic", lambda: now)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:

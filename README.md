@@ -239,7 +239,8 @@ secret_santa_app/
 │   ├── 13. Direct Reveal Fallback Email.png  # Step 13: Deadline fallback email with match card
 │   ├── 14. Interactive Reveal Day Board.png  # Step 14A: Fixed-layout Reveal Day board (/pairings)
 │   └── 14b. Reveal Day Live Click Demo.gif   # Step 14B: Live GIF of Reveal Day board
-├── app/
+├── backend/
+│   ├── api/                             # Browser responses and same-origin checks (API.md)
 │   ├── __init__.py
 │   ├── constants.py                     # Single source of truth for all domain constants & enums
 │   ├── settings.py                      # Typed Pydantic settings (TEST/LIVE fail-closed checks)
@@ -261,6 +262,8 @@ secret_santa_app/
 │   │   ├── matcher.py                   # Single-cycle Hamiltonian matcher & pre-flight ZK verifier
 │   │   ├── mailer.py                    # Jinja2 HTML email builder, .zip bundler & Google Script relay
 │   │   └── keep_alive.py                # Background self-ping service for Render free tier
+│   └── templates/emails/                # Invite, reminder, recovery and direct reveal mail
+├── legacy/
 │   ├── routes/
 │   │   ├── public.py                    # GET /, GET/POST /register, POST /reveal, POST /dispatch-status
 │   │   ├── admin.py                     # Multi-page stealth admin console (/setup, /actions, /pairings)
@@ -274,12 +277,7 @@ secret_santa_app/
 │       ├── admin_dashboard.html         # Clean Admin Live Status Dashboard
 │       ├── admin_setup.html             # Dedicated Participant Setup & Draw Initialization page
 │       ├── admin_actions.html           # Dedicated Email Dispatch & Status Reset page
-│       ├── admin_pairings.html          # Fixed-layout interactive Reveal Day pairings board
-│       └── emails/
-│           ├── invite_pin.html          # Initial invite email template
-│           ├── reminder.html            # Individualistic reminder email template
-│           ├── dispatch_reminder.html   # Urgent gift dispatch reminder email template
-│           └── direct_reveal.html       # Direct reveal fallback email template
+│       └── admin_pairings.html          # Fixed-layout interactive Reveal Day pairings board
 ├── google_apps_script/
 │   └── Code.gs                          # Ready-to-deploy free Google Apps Script HTTPS mail relay
 ├── tests/                               # 76 automated unit, 500-run property, DB, Redis & E2E tests
@@ -412,7 +410,7 @@ PAIRING_SWAPS_ENABLED=false
 ### 5. Launch the Server
 
 ```bash
-uvicorn app.main:get_asgi_app --factory --reload --port 8000
+uvicorn backend.main:get_asgi_app --factory --workers 1 --port 8000
 ```
 
 Open your browser at:
@@ -504,7 +502,7 @@ Without Apps Script, the portal can queue **Forgot PIN?** and **Resend Dispatch 
 ```bash
 ruff check .
 ruff format --check .
-mypy --strict app tests cli.py
+mypy --strict backend legacy tests cli.py
 pytest -v
 ```
 
@@ -533,7 +531,7 @@ Contributions, issues, and feature requests are welcome!
 
 1. Fork the Project
 2. Create your Feature Branch (`git checkout -b feat/AmazingFeature`)
-3. Run the verification suite (`ruff check . && mypy --strict app tests cli.py && pytest`)
+3. Run the verification suite (`ruff check . && mypy --strict backend legacy tests cli.py && pytest`)
 4. Commit your Changes (`git commit -m 'feat: add AmazingFeature'`)
 5. Push to the Branch (`git push origin feat/AmazingFeature`)
 6. Open a Pull Request

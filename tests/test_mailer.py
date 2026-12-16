@@ -21,7 +21,7 @@ import pytest
 from pydantic import SecretStr
 
 import cli
-from app.constants import (
+from backend.constants import (
     BRAND_CREAM,
     BRAND_CRIMSON,
     EXPECTED_INPUT_HEADERS,
@@ -32,13 +32,13 @@ from app.constants import (
     OutlookMode,
     ParticipantStatus,
 )
-from app.models.domain import DrawManifest, RecipientPayload
-from app.repositories.gist_store import GitHubGistRepository
-from app.security.dispatch_email import verify_dispatch_email_token
-from app.services import mailer
-from app.services.campaigns import build_campaign_batch
-from app.services.excel_io import export_unrevealed_excel_bytes
-from app.services.mailer import (
+from backend.models.domain import DrawManifest, RecipientPayload
+from backend.repositories.gist_store import GitHubGistRepository
+from backend.security.dispatch_email import verify_dispatch_email_token
+from backend.services import mailer
+from backend.services.campaigns import build_campaign_batch
+from backend.services.excel_io import export_unrevealed_excel_bytes
+from backend.services.mailer import (
     build_direct_reveal_email,
     build_eml_zip_bytes,
     build_invite_pin_email,
@@ -47,8 +47,8 @@ from app.services.mailer import (
     dispatch_messages_via_outlook,
     prepare_dispatch_email,
 )
-from app.services.recovery import RecoveryMailer
-from app.settings import AppSettings
+from backend.services.recovery import RecoveryMailer
+from backend.settings import AppSettings
 from cli import (
     run_init_draw,
     run_send_dispatch_reminders,
@@ -957,13 +957,13 @@ async def test_prepared_email_shared_campaign_commitment_guard_and_cli_repo_clea
 ) -> None:
     """Verify PreparedEmail, shared fallback commitment verification, and CLI repo close()."""
     import cli as cli_module
-    from app.constants import EmailCampaignKind
-    from app.models.domain import compute_manifest_hash
-    from app.repositories.gist_store import GitHubGistRepository
-    from app.services.campaigns import build_campaign_batch
-    from app.services.excel_io import read_participants_excel
-    from app.services.mailer import PreparedEmail, prepare_invite_pin_email
-    from app.services.matcher import ZeroKnowledgeProofError, generate_verified_draw
+    from backend.constants import EmailCampaignKind
+    from backend.models.domain import compute_manifest_hash
+    from backend.repositories.gist_store import GitHubGistRepository
+    from backend.services.campaigns import build_campaign_batch
+    from backend.services.excel_io import read_participants_excel
+    from backend.services.mailer import PreparedEmail, prepare_invite_pin_email
+    from backend.services.matcher import ZeroKnowledgeProofError, generate_verified_draw
 
     excel_path = _write_team_excel(tmp_path / "team_shared.xlsx")
     master_key = "m" * 40

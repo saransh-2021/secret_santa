@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import pyotp
 
-from app.constants import (
+from backend.constants import (
     DRAFT_STEMS,
     DRAFTS_DIR,
     INVITE_DIR,
@@ -28,23 +28,23 @@ from app.constants import (
     OrganizerCommand,
     OutlookMode,
 )
-from app.repositories.base import BaseManifestRepository
-from app.repositories.exceptions import ManifestOverwriteError, ManifestStorageError
-from app.repositories.factory import build_manifest_repository
-from app.repositories.recovery_queue import QueueUnavailableError
-from app.security.crypto import CryptoDecryptionError
-from app.services.campaigns import (
+from backend.repositories.base import BaseManifestRepository
+from backend.repositories.exceptions import ManifestOverwriteError, ManifestStorageError
+from backend.repositories.factory import build_manifest_repository
+from backend.repositories.recovery_queue import QueueUnavailableError
+from backend.security.crypto import CryptoDecryptionError
+from backend.services.campaigns import (
     CampaignBatch,
     build_campaign_batch,
     build_retry_batch,
     validate_unrevealed_rows_for_manifest,
 )
-from app.services.excel_io import (
+from backend.services.excel_io import (
     generate_sample_template_bytes,
     read_participants_excel,
     read_unrevealed_excel,
 )
-from app.services.mailer import (
+from backend.services.mailer import (
     OutlookAppFactory,
     PartialDeliveryError,
     PreparedEmail,
@@ -52,11 +52,11 @@ from app.services.mailer import (
     safe_filename_slug,
     write_prepared_eml_files,
 )
-from app.services.matcher import ZeroKnowledgeProofError, generate_verified_draw
-from app.services.outlook_recovery import OutlookRecoveryWorker
-from app.services.pairing_swaps import SwapError, confirm_swap, pairing_rows, plan_reroll
-from app.services.progress import announce, cli_progress, report
-from app.settings import AppSettings, get_settings
+from backend.services.matcher import ZeroKnowledgeProofError, generate_verified_draw
+from backend.services.outlook_recovery import OutlookRecoveryWorker
+from backend.services.pairing_swaps import SwapError, confirm_swap, pairing_rows, plan_reroll
+from backend.services.progress import announce, cli_progress, report
+from backend.settings import AppSettings, get_settings
 
 
 @dataclass(frozen=True)

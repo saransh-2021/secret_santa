@@ -10,20 +10,20 @@ import httpx
 import pytest
 
 import cli
-from app.constants import ADMIN_SESSION_COOKIE_NAME, ParticipantStatus
-from app.main import create_app
-from app.models.domain import DrawManifest
-from app.repositories.base import BaseManifestRepository
-from app.repositories.exceptions import ManifestOverwriteError
-from app.repositories.mongo_store import MongoManifestRepository
-from app.repositories.recovery_queue import RecoveryQueue
-from app.repositories.redis_buffer import RedisBufferedRepository
-from app.repositories.sql_store import SqlManifestRepository
-from app.security.crypto import build_entry_aad, decrypt_recipient_payload
-from app.security.mfa import AdminAuthenticator
-from app.services.matcher import DrawGenerationBundle, generate_verified_draw
-from app.services.pairing_swaps import SwapError, plan_reroll, prepare_swap
-from app.settings import AppSettings
+from backend.constants import ADMIN_SESSION_COOKIE_NAME, ParticipantStatus
+from backend.main import create_app
+from backend.models.domain import DrawManifest
+from backend.repositories.base import BaseManifestRepository
+from backend.repositories.exceptions import ManifestOverwriteError
+from backend.repositories.mongo_store import MongoManifestRepository
+from backend.repositories.recovery_queue import RecoveryQueue
+from backend.repositories.redis_buffer import RedisBufferedRepository
+from backend.repositories.sql_store import SqlManifestRepository
+from backend.security.crypto import build_entry_aad, decrypt_recipient_payload
+from backend.security.mfa import AdminAuthenticator
+from backend.services.matcher import DrawGenerationBundle, generate_verified_draw
+from backend.services.pairing_swaps import SwapError, plan_reroll, prepare_swap
+from backend.settings import AppSettings
 from tests.conftest import MockGistBackend
 from tests.test_matcher_and_proof import _make_participants
 from tests.test_mongo_store import InMemoryAsyncMongoCollection
@@ -64,7 +64,7 @@ async def test_reroll_samples_recipients_once_and_confirms_without_redrawing(
     original = bundle.manifest.model_copy(deep=True)
     order = _cycle(bundle, original)
     choose = Mock(side_effect=lambda options: options[0])
-    monkeypatch.setattr("app.services.pairing_swaps.choice", choose)
+    monkeypatch.setattr("backend.services.pairing_swaps.choice", choose)
     preview = await plan_reroll(original, order[0], settings, pbkdf2_iterations=ITERATIONS)
     assert list(choose.call_args_list[0].args[0]) == order[2:]
     assert len(set(preview.order)) == 3

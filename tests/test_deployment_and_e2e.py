@@ -14,11 +14,11 @@ import pytest
 import yaml
 from pydantic import SecretStr
 
-from app.constants import EXPECTED_INPUT_HEADERS, AppEnv, ParticipantStatus
-from app.main import create_app, get_asgi_app
-from app.security.mfa import AdminAuthenticator
-from app.services.matcher import verify_pairing_invariants
-from app.settings import AppSettings, get_settings
+from backend.constants import EXPECTED_INPUT_HEADERS, AppEnv, ParticipantStatus
+from backend.main import create_app, get_asgi_app
+from backend.security.mfa import AdminAuthenticator
+from backend.services.matcher import verify_pairing_invariants
+from backend.settings import AppSettings, get_settings
 from cli import run_init_draw, run_send_unrevealed
 from tests.conftest import MockGistBackend
 
@@ -51,7 +51,7 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
     web = services[0]
     assert web["type"] == "web"
     assert web["healthCheckPath"] == "/health"
-    assert "uvicorn app.main:get_asgi_app --factory" in web["startCommand"]
+    assert "uvicorn backend.main:get_asgi_app --factory --workers 1" in web["startCommand"]
 
     env_vars = {item["key"]: item for item in web["envVars"]}
     for secret_key in (
@@ -279,8 +279,8 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
 
 
 def test_single_source_of_truth_constants_guard() -> None:
-    """Guard test: domain constants must only be defined in app/constants.py, never duplicated."""
-    app_dir = PROJECT_ROOT / "app"
+    """Domain constants belong in backend/constants.py."""
+    app_dir = PROJECT_ROOT / "backend"
     constants_file = app_dir / "constants.py"
     guarded_literals = (
         "#a31d24",
@@ -290,7 +290,7 @@ def test_single_source_of_truth_constants_guard() -> None:
         "/reveal_yourself/admin/superuser",
         "Please Avoid (Optional)",
     )
-    for py_file in app_dir.rglob("*.py"):
+    for py_file in (*app_dir.rglob("*.py"), *(PROJECT_ROOT / "legacy").rglob("*.py")):
         if py_file == constants_file:
             continue
         source = py_file.read_text(encoding="utf-8")
@@ -306,15 +306,15 @@ def test_render_web_app_never_uses_smtp_or_desktop_outlook_com() -> None:
     assert "OUTLOOK_MODE" not in env_vars
 
     for public_file in (
-        PROJECT_ROOT / "app" / "main.py",
-        PROJECT_ROOT / "app" / "routes" / "public.py",
+        PROJECT_ROOT / "backend" / "main.py",
+        PROJECT_ROOT / "legacy" / "routes" / "public.py",
     ):
         assert "mailer" not in public_file.read_text(encoding="utf-8")
 
     web_python_files = [
-        PROJECT_ROOT / "app" / "main.py",
-        PROJECT_ROOT / "app" / "routes" / "public.py",
-        PROJECT_ROOT / "app" / "routes" / "admin.py",
+        PROJECT_ROOT / "backend" / "main.py",
+        PROJECT_ROOT / "legacy" / "routes" / "public.py",
+        PROJECT_ROOT / "legacy" / "routes" / "admin.py",
     ]
     for web_file in web_python_files:
         text = web_file.read_text(encoding="utf-8")
