@@ -187,6 +187,18 @@ def build_admin_router(
     router = APIRouter(prefix=settings.admin_secret_path)
     templates = create_jinja_templates()
     nav_urls = _build_admin_nav_urls(settings.admin_secret_path)
+    setup_pages = {
+        nav_urls["setup_page_url"],
+        nav_urls["toggle_registration_url"],
+        nav_urls["init_draw_url"],
+        nav_urls["init_from_reg_url"],
+    }
+    action_pages = {
+        nav_urls["actions_page_url"],
+        nav_urls["email_action_url"],
+        nav_urls["confirm_fallback_url"],
+        nav_urls["reset_status_url"],
+    }
     cached_pairings: dict[str, dict[str, str]] = {}
     queue = RecoveryQueue(settings) if settings.outlook_recovery_enabled else None
 
@@ -294,12 +306,18 @@ def build_admin_router(
     async def _render_dashboard(
         request: Request,
         *,
-        template_name: str = "admin_dashboard.html",
         status_code: int = HTTPStatus.OK,
         error_message: str | None = None,
     ) -> Response:
+        path = request.url.path
+        if path in setup_pages:
+            template_name = "admin_setup.html"
+        elif path in action_pages:
+            template_name = "admin_actions.html"
+        else:
+            template_name = "admin_dashboard.html"
         session: AdminSession = request.state.admin_session
-        notice = session.notices.pop(request.url.path, None) if request.method == "GET" else None
+        notice = session.notices.pop(path, None) if request.method == "GET" else None
         manifest: DrawManifest | None = None
         registrations: list[ParticipantInput] = []
         registration_open = True
@@ -320,7 +338,7 @@ def build_admin_router(
                 effective_error = _STORAGE_UNAVAILABLE_MSG
 
         summary = None
-        if queue is not None and manifest is not None and template_name == "admin_dashboard.html":
+        if queue is not None and manifest is not None and path == nav_urls["dashboard_url"]:
             try:
                 summary = await queue.summary(manifest)
             except QueueUnavailableError:
@@ -433,13 +451,13 @@ def build_admin_router(
     async def admin_setup_page(request: Request) -> Response:
         if not _is_authenticated(request):
             return _unauthorized_json()
-        return await _render_dashboard(request, template_name="admin_setup.html")
+        return await _render_dashboard(request)
 
     @router.get(ADMIN_SUBROUTE_ACTIONS_PAGE, response_class=HTMLResponse)
     async def admin_actions_page(request: Request) -> Response:
         if not _is_authenticated(request):
             return _unauthorized_json()
-        return await _render_dashboard(request, template_name="admin_actions.html")
+        return await _render_dashboard(request)
 
     @router.get(ADMIN_SUBROUTE_PAIRINGS_PAGE, response_class=HTMLResponse)
     async def admin_pairings_page(request: Request) -> Response:
@@ -642,7 +660,6 @@ def build_admin_router(
         if action not in RegistrationAction:
             return await _render_dashboard(
                 request,
-                template_name="admin_setup.html",
                 status_code=HTTPStatus.BAD_REQUEST,
                 error_message="Choose open or close registration.",
             )
@@ -653,7 +670,6 @@ def build_admin_router(
             logger.exception("Failed to toggle registration lock state.")
             return await _render_dashboard(
                 request,
-                template_name="admin_setup.html",
                 status_code=HTTPStatus.SERVICE_UNAVAILABLE,
                 error_message=(
                     "Unable to update registration state because storage is temporarily "
@@ -883,7 +899,6 @@ def build_admin_router(
             if failed:
                 return await _render_dashboard(
                     request,
-                    template_name="admin_actions.html",
                     status_code=HTTPStatus.BAD_GATEWAY,
                     error_message=(
                         f"Sent {sent_count}. Failed {len(failed)}. Check sent mail before retrying."
@@ -909,8 +924,8 @@ def build_admin_router(
     )
     async def confirm_fallback(
         request: Request,
-        draw_id: str = Form(),
-        giver_id: str = Form(),
+        draw_id: str = Form(default=""),
+        giver_id: str = Form(default=""),
         confirmed: str = Form(default=""),
         submission_id: str = Form(default=""),
     ) -> Response:
@@ -942,7 +957,11 @@ def build_admin_router(
             )
         except ManifestStorageError:
             logger.exception("Could not record manual fallback delivery")
-            return _storage_unavailable_json()
+            return await _render_dashboard(
+                request,
+                status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                error_message=_STORAGE_UNAVAILABLE_MSG,
+            )
         return _success(
             request,
             nav_urls["actions_page_url"],
@@ -967,7 +986,6 @@ def build_admin_router(
         ):
             return await _render_dashboard(
                 request,
-                template_name="admin_actions.html",
                 status_code=HTTPStatus.BAD_REQUEST,
                 error_message="Choose a reset scope and select a participant for a single reset.",
             )

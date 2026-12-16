@@ -540,6 +540,58 @@ async def _submission_id(client: httpx.AsyncClient, action: str) -> str:
     return match.group(1)
 
 
+async def test_failed_admin_actions_keep_the_originating_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
+    )
+    relay = AsyncMock(side_effect=RuntimeError("delivery unavailable"))
+    monkeypatch.setattr("app.routes.admin.dispatch_messages_via_google_script", relay)
+    cases: list[tuple[str, str, dict[str, str], HTTPStatus]] = [
+        ("setup", "init-draw", {}, HTTPStatus.BAD_REQUEST),
+        ("setup", "init-draw-from-registrations", {}, HTTPStatus.BAD_REQUEST),
+        ("setup", "toggle-registration", {"action": "unknown"}, HTTPStatus.BAD_REQUEST),
+        (
+            "actions",
+            "reset-status",
+            {"reset_scope": ResetScope.SINGLE, "giver_id": "unknown"},
+            HTTPStatus.BAD_REQUEST,
+        ),
+        (
+            "actions",
+            "confirm-fallback",
+            {"draw_id": bundle.manifest.draw_id, "giver_id": "p_001"},
+            HTTPStatus.CONFLICT,
+        ),
+        (
+            "actions",
+            "email-action",
+            {"email_kind": EmailCampaignKind.DISPATCH_REQUEST, "delivery_mode": "webhook"},
+            HTTPStatus.BAD_GATEWAY,
+        ),
+    ]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        for page, action, data, status in cases:
+            identifier = await _submission_id(client, action)
+            response = await client.post(
+                f"{TEST_SECRET_PATH}/{action}", data={**data, "submission_id": identifier}
+            )
+            assert response.status_code == status, action
+            assert f'<a href="{TEST_SECRET_PATH}/{page}" class="active">' in response.text, action
+            assert 'role="alert"' in response.text
+            assert f'action="{TEST_SECRET_PATH}/{action}"' in response.text
+            assert 'name="submission_id"' in response.text
+            assert identifier not in response.text
+    relay.assert_awaited_once()
+    assert await repo.refresh_if_clean() == bundle.manifest
+
+
 async def test_campaign_redirect_and_repeated_submission(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
