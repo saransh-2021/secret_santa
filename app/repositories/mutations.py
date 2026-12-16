@@ -127,6 +127,8 @@ def apply_reset_status_mutation(
             continue
         if only_fallback_sent and entry.status != ParticipantStatus.FALLBACK_SENT:
             continue
+        if entry.status != ParticipantStatus.PENDING or entry.reveal_count or entry.dispatched:
+            entry.previously_disclosed = True
         entry.status = ParticipantStatus.PENDING
         entry.first_revealed_at = None
         entry.last_revealed_at = None

@@ -105,7 +105,7 @@ class RecoveryQueue:
 
     def scope(self, manifest: DrawManifest) -> str:
         """Separate active draws and environments even in a shared database."""
-        key = f"{self._environment}:{manifest.draw_id}:{manifest.manifest_hash}"
+        key = f"{self._environment}:{manifest.draw_id}:{manifest.recovery_scope}"
         return hashlib.sha256(key.encode()).hexdigest()
 
     @asynccontextmanager

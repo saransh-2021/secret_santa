@@ -350,26 +350,30 @@ class RedisBufferedRepository(BaseManifestRepository):
                     )
             return manifest.model_copy(deep=True)
 
-    async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
-        """Buffer reveal transaction in Redis (<1 ms) without blocking on SQL/NoSQL write."""
-        async with self._lock:
-            if not self._cache_loaded:
-                await self._load_into_cache_unlocked()
-            if self._cached_manifest is None:
-                msg = "No active DrawManifest found in repository."
-                raise ManifestNotFoundError(msg)
+    async def _publish_rotation(
+        self, original: DrawManifest, updated: DrawManifest, selected: Sequence[str]
+    ) -> None:
+        try:
+            if await self._redis.lrange(self._tx_queue_key, 0, 0):
+                raise ManifestOverwriteError("Pending participant changes. Preview again.")
+            await self._redis.delete(self._manifest_key)
+        except RedisError as exc:
+            raise ManifestStorageError("Unable to invalidate the pairing cache.") from exc
+        await self._primary.replace_pairings(original, updated, selected)
 
-            updated, matched_entry = apply_reveal_mutation(
-                self._cached_manifest,
-                giver_id,
-                revealed_at_iso,
-            )
-            validate_update_preserves_immutability(self._cached_manifest, updated)
-            await self._enqueue_tx_and_cache_unlocked(
-                updated,
-                {"op": BufferTxOp.REVEAL.value, "giver_id": giver_id, "timestamp": revealed_at_iso},
-            )
-            return matched_entry
+    async def _record_reveal_unlocked(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
+        if not self._cache_loaded:
+            await self._load_into_cache_unlocked()
+        if self._cached_manifest is None:
+            raise ManifestNotFoundError("No active draw.")
+        updated, matched_entry = apply_reveal_mutation(
+            self._cached_manifest, giver_id, revealed_at_iso
+        )
+        await self._enqueue_tx_and_cache_unlocked(
+            updated,
+            {"op": BufferTxOp.REVEAL.value, "giver_id": giver_id, "timestamp": revealed_at_iso},
+        )
+        return matched_entry
 
     async def record_dispatch_status(
         self,

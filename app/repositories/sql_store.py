@@ -119,6 +119,7 @@ class SqlManifestRepository(BaseManifestRepository):
             connect_args=build_sql_connect_args(normalized_url),
         )
         self._schema_initialized = False
+        self._last_read_envelope: str | None = None
 
     async def _ensure_schema(self) -> None:
         if self._schema_initialized:
@@ -148,6 +149,7 @@ class SqlManifestRepository(BaseManifestRepository):
             return None
 
         raw_envelope = str(row[0]).strip()
+        self._last_read_envelope = raw_envelope
         try:
             return await asyncio.to_thread(
                 decrypt_manifest_envelope,
@@ -180,14 +182,20 @@ class SqlManifestRepository(BaseManifestRepository):
         try:
             async with self._engine.begin() as conn:
                 if expected_draw_id is not None and expected_manifest_hash is not None:
+                    condition = (
+                        (MANIFESTS_TABLE.c.environment == env_key)
+                        & (MANIFESTS_TABLE.c.draw_id == expected_draw_id)
+                        & (MANIFESTS_TABLE.c.manifest_hash == expected_manifest_hash)
+                    )
+                    if expected_manifest_hash != manifest.manifest_hash:
+                        condition &= (
+                            MANIFESTS_TABLE.c.encrypted_envelope == self._last_read_envelope
+                        )
                     cas_result = await conn.execute(
                         MANIFESTS_TABLE.update()
-                        .where(
-                            (MANIFESTS_TABLE.c.environment == env_key)
-                            & (MANIFESTS_TABLE.c.draw_id == expected_draw_id)
-                            & (MANIFESTS_TABLE.c.manifest_hash == expected_manifest_hash)
-                        )
+                        .where(condition)
                         .values(
+                            manifest_hash=manifest.manifest_hash,
                             encrypted_envelope=encrypted_envelope,
                             updated_at=now_iso,
                         )
