@@ -104,6 +104,7 @@
         <div class="registration-tools">
           <a href="{{ registrations_download_url }}" class="btn-secondary">&#11015; Export Signups ({{ registered_count }}) (.xlsx)</a>
           <form method="post" action="{{ toggle_registration_url }}" style="margin:0;">
+            <input type="hidden" name="submission_id" value="{{ issue_submission(toggle_registration_url) }}">
             {% if registration_open | default(true) %}
             <input type="hidden" name="action" value="{{ RegistrationAction.CLOSE }}">
             <button type="submit" class="btn-secondary" style="background:#fef3c7;color:#92400e;border-color:#f59e0b;">
@@ -118,6 +119,7 @@
           </form>
         </div>
         <form method="post" action="{{ init_from_reg_url }}" style="padding-top:14px;border-top:1px dashed #e4d4b7;">
+          <input type="hidden" name="submission_id" value="{{ issue_submission(init_from_reg_url) }}">
           <label class="checkbox-row">
             <input type="checkbox" name="force_reinitialize" value="true">
             <span>Force Reinitialize (replace active draw if one exists)</span>
@@ -137,6 +139,7 @@
           Already have a spreadsheet? Upload your <code>.xlsx</code> or <code>.csv</code> workbook with headers <code>Name, Interests, Address, Phone Number, Email-id, Please Avoid (Optional)</code>.
         </p>
         <form method="post" action="{{ init_draw_url }}" enctype="multipart/form-data">
+          <input type="hidden" name="submission_id" value="{{ issue_submission(init_draw_url) }}">
           <label for="excel_file">Team Spreadsheet (.xlsx or .csv)</label>
           <input id="excel_file" class="file-input-box" type="file" name="excel_file" accept=".xlsx,.csv" required>
           <label for="sheet_name">Worksheet Name (Optional for .xlsx)</label>

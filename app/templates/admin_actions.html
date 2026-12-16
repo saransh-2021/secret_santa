@@ -39,6 +39,7 @@
     {% else %}
     {% for kind, delivery in manifest.deliveries.items() if delivery.failed %}
     <form method="post" action="{{ email_action_url }}" class="info-pill">
+      <input type="hidden" name="submission_id" value="{{ issue_submission(email_action_url) }}">
       <input type="hidden" name="email_kind" value="{{ kind }}">
       <input type="hidden" name="delivery_mode" value="{{ EmailDeliveryMode.WEBHOOK }}">
       <input type="hidden" name="draw_id" value="{{ manifest.draw_id }}">
@@ -54,6 +55,7 @@
           Build and dispatch emails for active draw <code>{{ manifest.draw_id }}</code> ({{ revealed_count }} revealed, {{ pending_count }} pending, {{ dispatched_yes_count }} dispatched, {{ not_dispatched_count }} not dispatched yet).
         </p>
         <form method="post" action="{{ email_action_url }}">
+          <input type="hidden" name="submission_id" value="{{ issue_submission(email_action_url) }}">
           <label for="email_kind">Email Campaign Type</label>
           <select id="email_kind" name="email_kind">
             <option value="{{ EmailCampaignKind.INVITES }}">1. Initial Invite PIN Emails (All {{ total_count }} Participants)</option>
@@ -82,6 +84,7 @@
       <div class="action-panel">
         <h2>Manual direct reveal</h2>
         <form method="post" action="{{ confirm_fallback_url }}">
+          <input type="hidden" name="submission_id" value="{{ issue_submission(confirm_fallback_url) }}">
           <input type="hidden" name="draw_id" value="{{ manifest.draw_id }}">
           <label for="fallback-participant">Pending participant</label>
           <select name="giver_id" id="fallback-participant" required>
@@ -101,6 +104,7 @@
           Revert <code>FALLBACK_SENT</code> statuses back to <code>PENDING</code>, or reset an individual participant's reveal status and counter without altering any pairings or PINs.
         </p>
         <form method="post" action="{{ reset_status_url }}">
+          <input type="hidden" name="submission_id" value="{{ issue_submission(reset_status_url) }}">
           <label for="reset_scope">Reset Scope</label>
           <select id="reset_scope" name="reset_scope" required>
             <option value="" selected disabled>Choose a reset scope</option>
