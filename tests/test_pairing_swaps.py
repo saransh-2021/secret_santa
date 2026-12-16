@@ -4,6 +4,7 @@ import asyncio
 import re
 from http import HTTPStatus
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -21,7 +22,7 @@ from app.repositories.sql_store import SqlManifestRepository
 from app.security.crypto import build_entry_aad, decrypt_recipient_payload
 from app.security.mfa import AdminAuthenticator
 from app.services.matcher import DrawGenerationBundle, generate_verified_draw
-from app.services.pairing_swaps import SwapError, plan_swap, prepare_swap
+from app.services.pairing_swaps import SwapError, plan_reroll, plan_swap, prepare_swap
 from app.settings import AppSettings
 from tests.conftest import MockGistBackend
 from tests.test_matcher_and_proof import _make_participants
@@ -54,6 +55,76 @@ def _cycle(bundle: DrawGenerationBundle, manifest: DrawManifest) -> list[str]:
     while links[order[-1]] not in order:
         order.append(links[order[-1]])
     return order
+
+
+async def test_reroll_samples_recipients_once_and_confirms_without_redrawing(
+    draw: tuple[AppSettings, DrawGenerationBundle], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, bundle = draw
+    original = bundle.manifest.model_copy(deep=True)
+    order = _cycle(bundle, original)
+    choose = Mock(side_effect=lambda options: options[0])
+    monkeypatch.setattr("app.services.pairing_swaps.choice", choose)
+    preview = await plan_reroll(original, order[0], settings, pbkdf2_iterations=ITERATIONS)
+    assert list(choose.call_args_list[0].args[0]) == order[2:]
+    assert len(set(preview.order)) == 3
+    assert preview.order[0] == order[0]
+    repeat = await plan_reroll(
+        original, order[0], settings, previous=preview.confirmation, pbkdf2_iterations=ITERATIONS
+    )
+    assert repeat.changes[0] != preview.changes[0]
+    choose.reset_mock()
+    approved = await plan_reroll(
+        original,
+        order[0],
+        settings,
+        confirmation=preview.confirmation,
+        pbkdf2_iterations=ITERATIONS,
+    )
+    choose.assert_not_called()
+    assert approved == preview
+    assert original == bundle.manifest
+    for giver, recipients in ((order[1], None), (order[0], (order[2],))):
+        with pytest.raises(ManifestOverwriteError):
+            await plan_reroll(
+                original,
+                giver,
+                settings,
+                recipients=recipients,
+                confirmation=preview.confirmation,
+                pbkdf2_iterations=ITERATIONS,
+            )
+
+
+async def test_shortlist_uses_recipient_ids_and_never_expands(
+    draw: tuple[AppSettings, DrawGenerationBundle],
+) -> None:
+    settings, bundle = draw
+    manifest = bundle.manifest
+    order = _cycle(bundle, manifest)
+    by_id = {entry.giver_id: entry for entry in manifest.entries}
+    by_id[order[1]].status = ParticipantStatus.FALLBACK_SENT
+    by_id[order[4]].status = ParticipantStatus.REVEALED
+    targets = (order[0], order[1], order[2], order[4], order[4])
+    plan = await plan_reroll(
+        manifest, order[0], settings, recipients=targets, pbkdf2_iterations=ITERATIONS
+    )
+    assert plan.changes[0][1] == by_id[order[4]].giver_name
+    assert plan.order[1] == order[3]
+    assert all(by_id[giver].swap_eligible for giver in plan.order)
+    changed = await prepare_swap(manifest, plan, settings, pbkdf2_iterations=ITERATIONS)
+    assert _cycle(bundle, changed)[1] == order[4]
+    for invalid in ((), (order[0], order[1], order[2]), ("missing",)):
+        with pytest.raises(SwapError):
+            await plan_reroll(
+                manifest, order[0], settings, recipients=invalid, pbkdf2_iterations=ITERATIONS
+            )
+    with pytest.raises(SwapError):
+        await plan_reroll(manifest, order[4], settings, pbkdf2_iterations=ITERATIONS)
+    for giver in order[3:]:
+        by_id[giver].dispatched = True
+    with pytest.raises(SwapError):
+        await plan_reroll(manifest, order[0], settings, pbkdf2_iterations=ITERATIONS)
 
 
 async def test_rotate_preserves_pins_and_untouched_assignments(
@@ -223,7 +294,7 @@ async def test_editor_requires_flag_and_admin_and_applies_preview_once(
         preview = await client.post(route, data=data)
         assert preview.status_code == HTTPStatus.OK
         assert await repo.refresh_if_clean() == original
-        match = re.search(r'name="confirmation" value="([a-f0-9]+)"', preview.text)
+        match = re.search(r'name="confirmation" value="([^"]+)"', preview.text)
         assert match
         confirm = {"giver_ids": selected, "confirmation": match.group(1)}
         applied = await client.post(route, data=confirm)
@@ -264,7 +335,7 @@ async def test_cli_lists_previews_and_confirms_only_three(
     with pytest.raises(SystemExit):
         cli.main(args[:-1])
     assert await asyncio.to_thread(cli.main, args) == 0
-    match = re.search(r"--confirm ([a-f0-9]{64})", capsys.readouterr().out)
+    match = re.search(r"--confirm (\S+)", capsys.readouterr().out)
     assert match
     confirm = [*args, "--confirm", match.group(1)]
     assert await asyncio.to_thread(cli.main, confirm) == 1

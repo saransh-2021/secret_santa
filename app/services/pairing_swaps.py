@@ -3,8 +3,16 @@
 import asyncio
 import hashlib
 from dataclasses import dataclass
+from secrets import choice
 
-from app.constants import PAIRING_SWAP_SIZE, PBKDF2_ITERATIONS
+from itsdangerous import BadData, URLSafeSerializer
+
+from app.constants import (
+    MAX_PARTICIPANTS,
+    MAX_SIGNED_TOKEN_LENGTH,
+    PAIRING_SWAP_SIZE,
+    PBKDF2_ITERATIONS,
+)
 from app.models.domain import (
     DrawManifest,
     ParticipantInput,
@@ -45,6 +53,7 @@ class SwapPlan:
     rows: tuple[PairingRow, ...]
     order: tuple[str, ...]
     confirmation: str
+    recipients: tuple[str, ...] = ()
 
     @property
     def sources(self) -> dict[str, str]:
@@ -84,11 +93,114 @@ async def pairing_rows(
     )
 
 
-def _confirmation(manifest: DrawManifest, order: tuple[str, ...]) -> str:
-    digest = hashlib.sha256(manifest.model_dump_json().encode())
-    for giver_id in order:
-        digest.update(b"\x00" + giver_id.encode())
-    return digest.hexdigest()
+def _preview_signer(
+    manifest: DrawManifest, settings: AppSettings, giver: str, recipients: tuple[str, ...]
+) -> URLSafeSerializer:
+    scope = hashlib.sha256(manifest.model_dump_json().encode())
+    for participant in (giver, *recipients):
+        scope.update(b"\x00" + participant.encode())
+    return URLSafeSerializer(
+        settings.admin_session_secret.get_secret_value(), salt=b"pairing-preview:" + scope.digest()
+    )
+
+
+def _reviewed_order(signer: URLSafeSerializer, code: str) -> tuple[str, ...]:
+    stale = "The draw or selection changed. Preview again."
+    if not code or len(code) > MAX_SIGNED_TOKEN_LENGTH:
+        raise ManifestOverwriteError(stale)
+    try:
+        order = signer.loads(code)
+    except BadData as exc:
+        raise ManifestOverwriteError(stale) from exc
+    if (
+        not isinstance(order, list)
+        or len(order) != PAIRING_SWAP_SIZE
+        or not all(isinstance(item, str) for item in order)
+    ):
+        raise ManifestOverwriteError(stale)
+    return tuple(order)
+
+
+def _assignments(rows: tuple[PairingRow, ...]) -> dict[str, str]:
+    ids = {row.giver: row.giver_id for row in rows}
+    if len(ids) != len(rows) or any(row.recipient not in ids for row in rows):
+        raise SwapError("Participant identities are inconsistent.")
+    mapping = {row.giver_id: ids[row.recipient] for row in rows}
+    if not all(verify_pairing_invariants(list(mapping.items()))[:4]):
+        raise SwapError("The draw must contain one complete loop.")
+    return mapping
+
+
+def _valid_rotation(original: dict[str, str], order: tuple[str, ...]) -> bool:
+    mapping = original.copy()
+    for giver, source in _rotation(order).items():
+        mapping[giver] = original[source]
+    return all(verify_pairing_invariants(list(mapping.items()))[:4])
+
+
+async def plan_reroll(
+    manifest: DrawManifest,
+    giver: str,
+    settings: AppSettings,
+    *,
+    recipients: tuple[str, ...] | None = None,
+    confirmation: str | None = None,
+    previous: str | None = None,
+    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+) -> SwapPlan:
+    """Choose uniformly among reachable recipients, then among their valid helpers."""
+    _check_enabled(settings, manifest)
+    if recipients is not None and (not recipients or len(recipients) > MAX_PARTICIPANTS):
+        raise SwapError("Choose at least one recipient for the shortlist.")
+    allowed = tuple(sorted(set(recipients or ())))
+    entries = {entry.giver_id: entry for entry in manifest.entries}
+    if giver not in entries or not set(allowed).issubset(entries):
+        raise SwapError("Choose a giver and recipients from the current draw.")
+    signer = _preview_signer(manifest, settings, giver, allowed)
+    if confirmation is not None and previous is not None:
+        raise SwapError("Choose either reroll or confirm.")
+    code = confirmation if confirmation is not None else previous
+    reviewed = _reviewed_order(signer, code) if code is not None else None
+    if not entries[giver].swap_eligible:
+        raise SwapError("This giver's assignment is locked.")
+    if any(entry.pin_encrypted_blob is None for entry in manifest.entries):
+        raise SwapError("This draw lacks the encrypted PIN records needed for verification.")
+    rows = await pairing_rows(manifest, settings, pbkdf2_iterations=pbkdf2_iterations)
+    original = _assignments(rows)
+
+    # Cutting three outgoing edges preserves one cycle only in their order around the loop.
+    helpers: list[str] = []
+    cursor = giver
+    for _ in range(len(original) - 1):
+        cursor = original[cursor]
+        if entries[cursor].swap_eligible:
+            helpers.append(cursor)
+    sources = {
+        original[source]: index
+        for index, source in enumerate(helpers[:-1])
+        if not allowed or original[source] in allowed
+    }
+    if not sources:
+        raise SwapError("No eligible three-way rotation matches this selection.")
+    if reviewed is not None:
+        primary, source, third = reviewed
+        index = sources.get(original.get(source, ""))
+        if primary != giver or index is None or third not in helpers[index + 1 :]:
+            raise ManifestOverwriteError("This preview is no longer valid.")
+    if confirmation is not None and reviewed is not None:
+        order = reviewed
+    else:
+        if reviewed is not None and len(sources) > 1:
+            del sources[original[reviewed[1]]]
+        recipient = choice(tuple(sources))
+        index = sources[recipient]
+        candidates = helpers[index + 1 :]
+        if reviewed is not None and helpers[index] == reviewed[1] and len(candidates) > 1:
+            candidates.remove(reviewed[2])
+        order = (giver, helpers[index], choice(candidates))
+    if not _valid_rotation(original, order):
+        raise SwapError("No valid three-way rotation preserves the single loop.")
+    return SwapPlan(rows, order, signer.dumps(order), allowed)
 
 
 async def plan_swap(
@@ -109,17 +221,12 @@ async def plan_swap(
     ):
         raise SwapError("Only unopened, pending givers without a confirmed dispatch can change.")
     rows = await pairing_rows(manifest, settings, pbkdf2_iterations=pbkdf2_iterations)
-    ids = {row.giver: row.giver_id for row in rows}
-    if len(ids) != len(rows) or any(row.recipient not in ids for row in rows):
-        raise SwapError("Participant identities are inconsistent.")
-    original = {row.giver_id: ids[row.recipient] for row in rows}
+    original = _assignments(rows)
     for order in (selected, (selected[0], selected[2], selected[1])):
-        mapping = original.copy()
-        for giver, source in _rotation(order).items():
-            mapping[giver] = original[source]
-        unique, no_self, no_mutual, single, _ = verify_pairing_invariants(list(mapping.items()))
-        if unique and no_self and no_mutual and single:
-            return SwapPlan(rows, order, _confirmation(manifest, order))
+        if _valid_rotation(original, order):
+            return SwapPlan(
+                rows, order, _preview_signer(manifest, settings, order[0], ()).dumps(order)
+            )
     raise SwapError("No valid three-way rotation preserves the single loop.")
 
 
@@ -185,7 +292,9 @@ async def prepare_swap(
 ) -> DrawManifest:
     """Rebuild the affected assignments off the event loop and verify the full draw."""
     _check_enabled(settings, manifest)
-    if plan.confirmation != _confirmation(manifest, plan.order):
+    if plan.confirmation != _preview_signer(
+        manifest, settings, plan.order[0], plan.recipients
+    ).dumps(plan.order):
         raise SwapError("Draw changed. Preview again.")
     master_key = settings.master_encryption_key.get_secret_value()
     pins = await resolve_manifest_pins(
