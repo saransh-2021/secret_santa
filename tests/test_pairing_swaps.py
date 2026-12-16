@@ -314,7 +314,7 @@ async def test_editor_requires_flag_and_admin_and_applies_preview_once(
     await repo.close()
 
 
-async def test_cli_lists_previews_and_confirms_only_three(
+async def test_cli_lists_previews_and_confirms_recipient_rerolls(
     draw: tuple[AppSettings, DrawGenerationBundle],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -331,18 +331,30 @@ async def test_cli_lists_previews_and_confirms_only_three(
     settings.pairing_swaps_enabled = True
     assert await asyncio.to_thread(cli.main, ["pairings"]) == 0
     assert original.entries[0].giver_name in capsys.readouterr().out
-    args = ["pairings", "--swap", *_cycle(bundle, original)[::3]]
+    order = _cycle(bundle, original)
+    automatic = ["pairings", "--reroll", order[0]]
     with pytest.raises(SystemExit):
-        cli.main(args[:-1])
+        cli.main(["pairings", "--swap", *order[::3]])
+    with pytest.raises(SystemExit):
+        cli.main([*automatic, "--recipients"])
+    assert await asyncio.to_thread(cli.main, ["pairings", "--recipients", order[4]]) == 1
+    assert await asyncio.to_thread(cli.main, automatic) == 0
+    assert "Preview only" in capsys.readouterr().out
+    args = [*automatic, "--recipients", order[1], order[4]]
     assert await asyncio.to_thread(cli.main, args) == 0
-    match = re.search(r"--confirm (\S+)", capsys.readouterr().out)
+    output = capsys.readouterr().out
+    assert output.count("--confirm") == 1
+    match = re.search(r"--confirm (\S+)", output)
     assert match
+    assert await asyncio.to_thread(cli.main, [*args, "--again", match.group(1)]) == 0
+    assert "Preview only" in capsys.readouterr().out
     confirm = [*args, "--confirm", match.group(1)]
     assert await asyncio.to_thread(cli.main, confirm) == 1
     assert await repo.refresh_if_clean() == original
     assert await asyncio.to_thread(cli.main, [*confirm, "--exclusive"]) == 0
     saved = await repo.refresh_if_clean()
     assert saved is not None
+    assert _cycle(bundle, saved)[1] == order[4]
     assert saved.manifest_hash != original.manifest_hash
     assert await asyncio.to_thread(cli.main, [*confirm, "--exclusive"]) == 1
     assert await repo.refresh_if_clean() == saved

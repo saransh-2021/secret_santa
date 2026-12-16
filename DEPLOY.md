@@ -201,9 +201,15 @@ Use **one web worker and one running instance**. Client limits are process-local
 
 ```powershell
 python cli.py pairings
-python cli.py pairings --swap p_001 p_004 p_007
-python cli.py pairings --swap p_001 p_004 p_007 --confirm PREVIEW_CODE --exclusive
+python cli.py pairings --reroll p_001
+python cli.py pairings --reroll p_001 --recipients p_005 p_009 p_012
+python cli.py pairings --reroll p_001 --recipients p_005 p_009 p_012 --again PREVIEW_CODE
+python cli.py pairings --reroll p_001 --recipients p_005 p_009 p_012 --confirm PREVIEW_CODE --exclusive
 ```
+
+`--reroll` takes one giver. `--recipients` takes **possible recipients**, not the other two givers. Supply a single ID for a specific recipient, multiple IDs for a shortlist, or omit the option for an unrestricted reroll. Each reachable recipient has one chance regardless of how many helpers are available. The other two givers are chosen automatically. No eligible option means no change, never a pick outside the shortlist.
+
+Keep the giver and shortlist the same when using a preview code. `--again` prefers a different recipient, then a different helper if only one recipient is possible. `--confirm` uses the exact preview without making a fresh random choice. Do not combine the two actions.
 
 For CLI changes, stop the portal gracefully so pending reveals are flushed. Stop other writers and preview again before confirming. `--exclusive` is your acknowledgement, not a distributed lock. For browser changes use one web worker and no other writers. Gist does not provide an atomic compare-and-swap: the editor checks the current encrypted content before writing, but independent writers must not run concurrently.
 
