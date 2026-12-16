@@ -69,9 +69,14 @@ for (const visible of [false, true]) {
     await page.getByRole('combobox').selectOption('giver')
     await page.getByLabel('Private PIN').fill('test-only')
     await page.keyboard.press('Enter')
-    await expect(page.getByRole('button', { name: /unwrap/i })).toBeVisible()
+    const unwrapButton = page.getByRole('button', { name: /unwrap/i })
+    await expect(unwrapButton).toBeVisible()
+    const parcelBox = await page.locator('.parcel').boundingBox()
+    expect(parcelBox?.width).toBe(140)
+    expect(parcelBox?.height).toBe(102)
+    await expect(page.locator('.parcel > span')).toHaveCSS('height', '30px')
     await expect(page.getByText(/Dec 21/)).toHaveCount(visible ? 1 : 0)
-    await page.getByRole('button', { name: /unwrap/i }).press('Enter')
+    await unwrapButton.press('Enter')
     await expect(page.getByText('Recipient', { exact: true })).toBeVisible()
     expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
     await page.reload()
@@ -124,4 +129,46 @@ test('deep links reload, back navigation and failure states', async ({ page }) =
   )
   await page.goto('/')
   await expect(page.getByRole('alert')).toHaveText(/Storage unavailable/)
+})
+test('client-side navigation reuses loaded portal state and prefetches links on hover', async ({
+  page,
+}) => {
+  let portalReads = 0
+  let forgotReads = 0
+  let drawReady = false
+  await page.route(
+    (url) => url.pathname.startsWith('/api/'),
+    (route) => {
+      const pathname = new URL(route.request().url()).pathname
+      if (pathname === '/api/' || pathname === '/api/register') {
+        portalReads++
+        return route.fulfill({
+          json: { ...portal, draw_ready: drawReady, registration_open: true },
+        })
+      }
+      if (pathname === '/api/forgot-pin') {
+        forgotReads++
+        return route.fulfill({ json: { event, message: '' } })
+      }
+      return route.fulfill({ json: portal })
+    },
+  )
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: /join the exchange/i })).toBeVisible()
+  expect(portalReads).toBe(1)
+  await page.getByRole('button', { name: /join the exchange/i }).click()
+  await expect(page.getByRole('heading', { name: 'Join the exchange' })).toBeVisible()
+  await expect(page.getByText('Loading...', { exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Back to portal' }).click()
+  await expect(page.getByRole('button', { name: /join the exchange/i })).toBeVisible()
+  expect(portalReads).toBe(1)
+
+  drawReady = true
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Forgot PIN?' })).toBeVisible()
+  await page.getByRole('button', { name: 'Forgot PIN?' }).focus()
+  await expect.poll(() => forgotReads).toBe(1)
+  await page.getByRole('button', { name: 'Forgot PIN?' }).click()
+  await expect(page.getByRole('heading', { name: 'Send PIN recovery link' })).toBeVisible()
+  expect(forgotReads).toBe(1)
 })

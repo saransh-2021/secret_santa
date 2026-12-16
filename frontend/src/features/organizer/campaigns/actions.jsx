@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Download, Send, RefreshCw } from 'lucide-react'
+import { formatUtcActivity } from '../../../shared/time'
 import { actions } from '../routes'
 const campaigns = {
   invites: 'Invitations',
@@ -136,7 +137,8 @@ export function Actions({ data, submit, download }) {
                   {record && (
                     <div className="mt-1 space-y-1.5 text-xs text-(--organizer-muted)">
                       <p>
-                        {record.recorded_at} {record.arrival_date_label}
+                        {formatUtcActivity(record.recorded_at)}
+                        {record.arrival_date_label ? ` · Arrival ${record.arrival_date_label}` : ''}
                       </p>
                       {record.failed.length > 0 && (
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">

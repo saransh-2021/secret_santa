@@ -259,6 +259,7 @@ class SqlManifestRepository(BaseManifestRepository):
             raise ManifestStorageError(msg, retryable=_is_retryable_sql_error(exc)) from exc
 
         if row is None or not row[0]:
+            await self._sync_default_registration_open_unlocked()
             return []
         try:
             participants, is_open = await asyncio.to_thread(

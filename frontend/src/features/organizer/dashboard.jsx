@@ -1,4 +1,5 @@
 import { Download, ShieldCheck } from 'lucide-react'
+import { formatUtcActivity, formatUtcVerifiedAt, latestIsoTimestamp } from '../../shared/time'
 import { exportsByKind } from './routes'
 
 const statTone = {
@@ -88,7 +89,13 @@ export function Dashboard({ data, download }) {
                     {key.replaceAll('_', ' ')}
                   </dt>
                   <dd className="font-semibold text-[#253b2f]">
-                    {typeof value === 'boolean' ? (value ? 'Verified' : 'Failed') : value}
+                    {typeof value === 'boolean'
+                      ? value
+                        ? 'Verified'
+                        : 'Failed'
+                      : key === 'verified_at'
+                        ? formatUtcVerifiedAt(value)
+                        : value}
                   </dd>
                 </div>
               ))}
@@ -106,7 +113,8 @@ export function Dashboard({ data, download }) {
                 {queue.oldest_seconds === null
                   ? 'None'
                   : `${Math.floor(queue.oldest_seconds / 60)} min`}{' '}
-                · Worker check-in: {queue.checked_at ?? 'Unavailable'}
+                · Worker check-in:{' '}
+                {queue.checked_at ? formatUtcActivity(queue.checked_at) : 'Unavailable'}
               </p>
               <div className="grid gap-2 pt-1 sm:grid-cols-2">
                 {Object.entries(queue.counts).map(([kind, row]) => (
@@ -188,8 +196,9 @@ export function Dashboard({ data, download }) {
                   </td>
                   <td className="font-medium">{entry.reveal_count}</td>
                   <td className="text-xs text-(--organizer-muted)">
-                    {[entry.last_revealed_at, entry.dispatched_at].filter(Boolean).sort().at(-1) ??
-                      '-'}
+                    {formatUtcActivity(
+                      latestIsoTimestamp(entry.last_revealed_at, entry.dispatched_at),
+                    )}
                   </td>
                 </tr>
               ))}

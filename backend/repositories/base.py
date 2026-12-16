@@ -155,6 +155,12 @@ class BaseManifestRepository(abc.ABC):
         self._dirty = False
         return self._cached_manifest
 
+    async def _sync_default_registration_open_unlocked(self) -> None:
+        """Default registration to closed when an active draw exists and no state file is stored."""
+        if self._cached_manifest is None and not self._cache_loaded:
+            await self._load_into_cache_unlocked()
+        self._registration_open = self._cached_manifest is None
+
     async def _write_with_retries_unlocked(
         self,
         manifest: DrawManifest,
@@ -260,7 +266,7 @@ class BaseManifestRepository(abc.ABC):
             self._cache_loaded = True
             self._dirty = False
             self._registration_open = False
-            if self._cached_registrations:
+            if self._cached_registrations is not None:
                 try:
                     await self._write_raw_registrations(self._cached_registrations)
                 except ManifestStorageError:

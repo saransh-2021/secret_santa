@@ -232,6 +232,7 @@ class GitHubGistRepository(BaseManifestRepository):
             context_label="GitHub Gist registrations",
         )
         if not raw_content or raw_content in {"{}", "[]"}:
+            await self._sync_default_registration_open_unlocked()
             return []
 
         try:

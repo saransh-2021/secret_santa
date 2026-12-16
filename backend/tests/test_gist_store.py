@@ -638,3 +638,34 @@ async def test_non_retryable_4xx_fails_fast_while_429_retries_and_shutdown_close
     assert first_client.is_closed is False
     await repo.close()
     assert first_client.is_closed is True
+
+
+async def test_existing_gist_manifest_defaults_registration_closed_until_reopened() -> None:
+    """A Gist with an existing draw and no registrations file defaults registration_open=False."""
+    mock_gist = MockGistBackend()
+    empty_repo = mock_gist.make_repo()
+    try:
+        assert await empty_repo.is_registration_open() is True
+    finally:
+        await empty_repo.close()
+
+    writer = mock_gist.make_repo()
+    try:
+        await writer.initialize_manifest(_sample_manifest(count=3))
+    finally:
+        await writer.close()
+
+    assert "secret_santa_registrations.json" not in mock_gist.files
+
+    restarted_repo = mock_gist.make_repo()
+    try:
+        assert await restarted_repo.is_registration_open() is False
+        await restarted_repo.set_registration_open(True)
+    finally:
+        await restarted_repo.close()
+
+    reopened_repo = mock_gist.make_repo()
+    try:
+        assert await reopened_repo.is_registration_open() is True
+    finally:
+        await reopened_repo.close()

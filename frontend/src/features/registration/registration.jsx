@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useApi, useTask } from '../../app/providers'
 import { routes } from '../../app/router'
-export function Registration({ page }) {
+export function Registration({ page, onRegistered }) {
   const api = useApi()
   const { busy, error, run } = useTask()
   const [result, setResult] = useState()
@@ -15,7 +15,11 @@ export function Registration({ page }) {
       onSubmit={(event) => {
         event.preventDefault()
         const form = new FormData(event.currentTarget)
-        void run(async () => setResult(await api.submit(routes.register, form)))
+        void run(async () => {
+          const response = await api.submit(routes.register, form)
+          onRegistered?.()
+          setResult(response)
+        })
       }}
     >
       <h2>Join the exchange</h2>

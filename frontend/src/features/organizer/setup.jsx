@@ -6,7 +6,11 @@ export function Setup({ data, download, submit, busy }) {
   const [copied, setCopied] = useState('')
   const [query, setQuery] = useState('')
   const link = new URL(routes.register, location.origin).href
-  const filtered = data.registrations
+  const hasSignups = data.registrations.length > 0
+  const rosterSource = hasSignups
+    ? data.registrations
+    : data.entries.map((entry) => entry.giver_name)
+  const filtered = rosterSource
     .map((name, index) => ({ name, number: index + 1 }))
     .filter((item) => item.name.toLowerCase().includes(query.trim().toLowerCase()))
   const force = data.draw_id && (
@@ -57,7 +61,20 @@ export function Setup({ data, download, submit, busy }) {
         {copied && <p role="status">{copied}</p>}
         <div className="space-y-3 rounded-lg border border-rule bg-cream/45 p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-base">{data.registrations.length} registered</h3>
+            <div>
+              <h3 className="text-base">
+                {hasSignups
+                  ? `${data.registrations.length} registered`
+                  : data.entries.length > 0
+                    ? `${data.entries.length} in active draw`
+                    : '0 registered'}
+              </h3>
+              {!hasSignups && data.entries.length > 0 && (
+                <p className="text-xs text-(--organizer-muted)">
+                  Loaded from active draw · 0 new form signups
+                </p>
+              )}
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 className="secondary min-h-9 px-3 py-1.5 text-xs"
@@ -72,6 +89,7 @@ export function Setup({ data, download, submit, busy }) {
               </button>
               <button
                 className="secondary min-h-9 px-3 py-1.5 text-xs"
+                disabled={busy || !hasSignups}
                 onClick={() => download(exportsByKind.registrations)}
               >
                 <Download />
@@ -79,16 +97,16 @@ export function Setup({ data, download, submit, busy }) {
               </button>
             </div>
           </div>
-          {data.registrations.length > 8 && (
+          {rosterSource.length > 8 && (
             <input
               type="search"
               aria-label="Filter registered participants"
-              placeholder={`Search ${data.registrations.length} signups...`}
+              placeholder={`Search ${rosterSource.length} participants...`}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
           )}
-          {data.registrations.length > 0 && (
+          {rosterSource.length > 0 && (
             <ol className="max-h-56 divide-y divide-rule overflow-y-auto rounded-md border border-rule bg-white px-3 text-sm">
               {filtered.map((item) => (
                 <li className="flex items-center gap-2.5 py-2" key={item.number}>
@@ -108,7 +126,7 @@ export function Setup({ data, download, submit, busy }) {
           }}
         >
           {force}
-          <button disabled={busy}>Initialize from registrations</button>
+          <button disabled={busy || !hasSignups}>Initialize from registrations</button>
         </form>
       </section>
       <section className="organizer-card space-y-4">

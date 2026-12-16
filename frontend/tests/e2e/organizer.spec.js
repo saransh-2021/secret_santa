@@ -268,3 +268,37 @@ test('switching tabs is instant without remounting, loading flashes or width shi
   expect(after.x).toBe(before.x)
   expect(after.width).toBe(before.width)
 })
+test('formats UTC timestamps and shows active draw roster on Setup when form signups are empty', async ({
+  page,
+}) => {
+  await page.route(
+    (url) => url.pathname.startsWith(api),
+    (route) =>
+      route.fulfill({
+        json: {
+          ...overview,
+          registrations: [],
+          registration_open: false,
+          proof: {
+            participant_count: 3,
+            cycle_length: 3,
+            verified_at: '2026-12-11T11:48:01.700891+00:00',
+          },
+          entries: entries.map((entry, index) => ({
+            ...entry,
+            last_revealed_at: index === 0 ? '2026-12-16T22:24:45.123456+00:00' : null,
+          })),
+        },
+      }),
+  )
+  await page.goto(root)
+  await expect(page.getByText('Wed, 16 Dec 2026 at 22:24 UTC')).toBeVisible()
+  await page.getByText('Verification details').click()
+  await expect(page.getByText('11 December 2026 at 11:48:01.700 UTC')).toBeVisible()
+  await expect(page.locator('.organizer-shell')).not.toContainText('+00:00')
+  await page.getByRole('button', { name: 'Setup' }).click()
+  await expect(page.getByRole('heading', { name: '3 in active draw' })).toBeVisible()
+  await expect(page.getByText('Loaded from active draw · 0 new form signups')).toBeVisible()
+  await expect(page.getByText('Member 0')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Initialize from registrations' })).toBeDisabled()
+})

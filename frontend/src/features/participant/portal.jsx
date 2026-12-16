@@ -78,10 +78,20 @@ export function Participant({ page, navigate }) {
         </button>
       </form>
       <nav>
-        <button className="link" onClick={() => navigate(routes.forgot)}>
+        <button
+          className="link"
+          onPointerEnter={() => api.prime?.(routes.forgot)}
+          onFocus={() => api.prime?.(routes.forgot)}
+          onClick={() => navigate(routes.forgot)}
+        >
           Forgot PIN?
         </button>
-        <button className="link" onClick={() => navigate(routes.resend)}>
+        <button
+          className="link"
+          onPointerEnter={() => api.prime?.(routes.resend)}
+          onFocus={() => api.prime?.(routes.resend)}
+          onClick={() => navigate(routes.resend)}
+        >
           Resend dispatch email
         </button>
       </nav>

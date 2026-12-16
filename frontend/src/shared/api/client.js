@@ -1,4 +1,6 @@
 const TIMEOUT_MS = 60000
+const MAX_PRIMED_PATHS = 8
+const PRIME_TTL_MS = 2500
 export class ApiError extends Error {
   status
   renewable
@@ -9,6 +11,8 @@ export class ApiError extends Error {
   }
 }
 export function createClient(root = '', session) {
+  const inflight = new Map()
+  const primed = new Map()
   async function send(path, body, binary = false) {
     try {
       const response = await fetch(`${root}${binary && !body ? '' : '/api'}${path}`, {
@@ -57,8 +61,32 @@ export function createClient(root = '', session) {
       )
     }
   }
+  function fetchOnce(path) {
+    const existing = inflight.get(path)
+    if (existing) return existing
+    const request = send(path).finally(() => inflight.delete(path))
+    inflight.set(path, request)
+    return request
+  }
+  function read(path) {
+    const warm = primed.get(path)
+    if (warm) {
+      primed.delete(path)
+      if (warm.expires > Date.now()) return warm.promise
+    }
+    return fetchOnce(path)
+  }
+  function prime(path) {
+    const warm = primed.get(path)
+    if ((warm && warm.expires > Date.now()) || inflight.has(path)) return
+    if (primed.size >= MAX_PRIMED_PATHS) primed.delete(primed.keys().next().value)
+    const promise = fetchOnce(path)
+    promise.catch(() => {})
+    primed.set(path, { promise, expires: Date.now() + PRIME_TTL_MS })
+  }
   return {
-    read: (path) => send(path),
+    read,
+    prime,
     submit: (path, body) => send(path, body),
     download: (path, body) => send(path, body, true),
   }

@@ -226,9 +226,11 @@ class MongoManifestRepository(BaseManifestRepository):
             raise ManifestStorageError(msg, retryable=_is_retryable_mongo_error(exc)) from exc
 
         if not isinstance(doc, dict):
+            await self._sync_default_registration_open_unlocked()
             return []
         raw_envelope = str(doc.get("encrypted_envelope") or "").strip()
         if not raw_envelope:
+            await self._sync_default_registration_open_unlocked()
             return []
         try:
             participants, is_open = await asyncio.to_thread(

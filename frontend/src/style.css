@@ -239,6 +239,7 @@
     z-index: -1;
     overflow: hidden;
     pointer-events: none;
+    contain: strict;
     color: var(--paper);
   }
   .snowflake {
@@ -247,6 +248,7 @@
     top: -1rem;
     width: 1rem;
     height: 1rem;
+    will-change: transform, opacity;
     animation: snowfall linear infinite;
   }
   .snowflake:nth-child(even) {
@@ -492,37 +494,13 @@
     font-size: 1.1rem;
   }
   .sheet {
-    box-shadow:
-      0 14px 44px #561a1417,
-      0 1px 3px #45171526;
-    animation: arrive 0.35s ease-out;
-  }
-  .sheet nav,
-  .sheet .row {
-    justify-content: center;
-  }
-  .check-in {
-    display: grid;
-    gap: 0.65rem;
-    padding-bottom: 1.2rem;
-    border-bottom: 1px solid var(--rule);
-  }
-  .unwrap,
-  .unwrap:hover {
-    background: none;
-    color: var(--wine);
-    flex-direction: column;
-    font: 600 1.4rem var(--serif);
-    gap: 1.6rem;
-  }
-  .parcel,
-  .parcel > span {
-    porder: 2px solid #e7d4b5;
+    border: 2px solid #e7d4b5;
     border-top: 6px solid var(--gold);
     border-radius: 1.1rem;
     box-shadow:
       0 20px 50px rgba(0, 0, 0, 0.42),
       0 2px 6px rgba(30, 10, 10, 0.2);
+    animation: arrive 0.35s ease-out;
   }
   .sheet nav,
   .sheet .row {
@@ -572,7 +550,33 @@
     border-radius: 0.65rem;
     padding: 0.65rem 1rem;
     margin-top: 0.25rem;
-    user-select: all
+    user-select: all;
+  }
+  .unwrap,
+  .unwrap:hover {
+    background: none;
+    border-color: transparent;
+    color: var(--wine);
+    flex-direction: column;
+    font: 600 1.4rem var(--serif);
+    gap: 1.6rem;
+  }
+  .parcel,
+  .parcel > span {
+    position: relative;
+    display: block;
+    width: 140px;
+    height: 102px;
+    background:
+      linear-gradient(90deg, transparent 42%, var(--gold) 42% 58%, transparent 58%),
+      repeating-linear-gradient(45deg, #ac2036 0 12px, var(--wine) 12px 24px);
+    border-radius: 4px;
+    margin-top: 62px;
+    box-shadow:
+      inset 0 10px #520e1829,
+      0 9px 0 #891c2510;
+  }
+  .parcel > span {
     position: absolute;
     inset: -25px -7px auto;
     width: auto;

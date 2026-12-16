@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Gift, LogOut, ShieldCheck } from 'lucide-react'
 import { useApi, useTask } from '../../app/providers'
 import { Snowfall } from '../../app/snowfall'
@@ -7,8 +7,11 @@ import { pages, actions } from './routes'
 import { Dashboard } from './dashboard'
 import { Setup } from './setup'
 import { Actions } from './campaigns/actions'
-import { Board } from './reveal-day/board'
-import { Editor } from './pairing-editor/editor'
+
+const loadBoard = () => import('./reveal-day/board')
+const loadEditor = () => import('./pairing-editor/editor')
+const Board = lazy(() => loadBoard().then((mod) => ({ default: mod.Board })))
+const Editor = lazy(() => loadEditor().then((mod) => ({ default: mod.Editor })))
 
 function mergeOverview(previous, incoming) {
   if (!previous || previous.draw_id !== incoming.draw_id) return incoming
@@ -60,6 +63,8 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
   }, [])
   useEffect(() => {
     if (login) return
+    if (path === pages.board) loadBoard()
+    else if (path === pages.editor) loadEditor()
     clearError()
     setLoadError(undefined)
     const savedSwap = path === pages.editor && location.search === '?saved=1'
@@ -194,6 +199,15 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
   ]
   if (overview?.board || path === pages.board) links.push([pages.board, 'Reveal day'])
   if (overview?.editor || path === pages.editor) links.push([pages.editor, 'Pairing editor'])
+  function prefetchTab(url) {
+    if (url === pages.board) {
+      loadBoard()
+      if (!boardRef.current) api.prime?.(url)
+    } else if (url === pages.editor) {
+      loadEditor()
+      if (!editorRef.current) api.prime?.(url)
+    }
+  }
   return (
     <main className="organizer min-h-dvh px-3 py-6 sm:px-6 sm:py-9">
       <Snowfall />
@@ -217,6 +231,8 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
                 aria-current={path === url ? 'page' : undefined}
                 disabled={busy}
                 key={url}
+                onPointerEnter={() => prefetchTab(url)}
+                onFocus={() => prefetchTab(url)}
                 onClick={() => {
                   if (path !== url) navigate(root + url)
                 }}
@@ -254,25 +270,27 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
           )}
           {activeView && (
             <fieldset disabled={busy} className="min-w-0">
-              {path === pages.board ? (
-                <Board data={activeView} download={controls.download} />
-              ) : path === pages.editor ? (
-                <Editor
-                  key={revision}
-                  data={activeView}
-                  signIn={signIn}
-                  complete={(destination) => {
-                    invalidate()
-                    navigate(destination, true)
-                  }}
-                />
-              ) : path === pages.setup ? (
-                <Setup {...controls} data={activeView} />
-              ) : path === pages.actions ? (
-                <Actions {...controls} data={activeView} />
-              ) : (
-                <Dashboard {...controls} data={activeView} />
-              )}
+              <Suspense fallback={null}>
+                {path === pages.board ? (
+                  <Board data={activeView} download={controls.download} />
+                ) : path === pages.editor ? (
+                  <Editor
+                    key={revision}
+                    data={activeView}
+                    signIn={signIn}
+                    complete={(destination) => {
+                      invalidate()
+                      navigate(destination, true)
+                    }}
+                  />
+                ) : path === pages.setup ? (
+                  <Setup {...controls} data={activeView} />
+                ) : path === pages.actions ? (
+                  <Actions {...controls} data={activeView} />
+                ) : (
+                  <Dashboard {...controls} data={activeView} />
+                )}
+              </Suspense>
             </fieldset>
           )}
         </div>

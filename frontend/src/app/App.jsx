@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Gift as Present, Truck, CalendarDays } from 'lucide-react'
 import { Participant } from '../features/participant/portal'
 import { Registration } from '../features/registration/registration'
@@ -11,13 +11,18 @@ export function App({ path, token, revision, navigate }) {
   const [portal, setPortal] = useState()
   const [links, setLinks] = useState({})
   const [error, setError] = useState()
+  const portalRef = useRef()
+  const linksRef = useRef({})
+  const portalDirtyRef = useRef(false)
   const isPortal = path === routes.home || path === routes.register
   const linkKey = `${path}:${token}`
   const link = links[linkKey]
   const missingToken = (path === routes.dispatch || path === routes.recover) && !token
   useEffect(() => {
-    let current = true
     setError(undefined)
+    if (isPortal && portalRef.current && !portalDirtyRef.current) return
+    if (!isPortal && linksRef.current[linkKey] && !(path === routes.dispatch && token)) return
+    let current = true
     async function load() {
       if (isPortal) return { portal: await api.read(path) }
       if (path === routes.dispatch && token)
@@ -29,18 +34,26 @@ export function App({ path, token, revision, navigate }) {
     load().then(
       (result) => {
         if (!current) return
-        if (result.portal) setPortal(result.portal)
-        else setLinks((previous) => ({ ...previous, [linkKey]: result.link }))
+        if (result.portal) {
+          portalDirtyRef.current = false
+          portalRef.current = result.portal
+          setPortal(result.portal)
+        } else {
+          linksRef.current = { ...linksRef.current, [linkKey]: result.link }
+          setLinks(linksRef.current)
+        }
       },
       (reason) => {
         if (!current) return
-        if (isPortal) setPortal(undefined)
-        else
-          setLinks((previous) => {
-            const next = { ...previous }
-            delete next[linkKey]
-            return next
-          })
+        if (isPortal) {
+          portalRef.current = undefined
+          setPortal(undefined)
+        } else {
+          const next = { ...linksRef.current }
+          delete next[linkKey]
+          linksRef.current = next
+          setLinks(next)
+        }
         setError(reason)
       },
     )
@@ -91,7 +104,13 @@ export function App({ path, token, revision, navigate }) {
           (path === routes.home ? (
             <Participant key={revision} page={portal} navigate={navigate} />
           ) : (
-            <Registration key={revision} page={portal} />
+            <Registration
+              key={revision}
+              page={portal}
+              onRegistered={() => {
+                portalDirtyRef.current = true
+              }}
+            />
           ))}
         {showRecovery && (
           <Recovery
@@ -103,7 +122,16 @@ export function App({ path, token, revision, navigate }) {
           />
         )}
         {path !== routes.home && (
-          <button className="link justify-self-center" onClick={() => navigate(routes.home)}>
+          <button
+            className="link justify-self-center"
+            onPointerEnter={() => {
+              if (!portalRef.current || portalDirtyRef.current) api.prime?.(routes.home)
+            }}
+            onFocus={() => {
+              if (!portalRef.current || portalDirtyRef.current) api.prime?.(routes.home)
+            }}
+            onClick={() => navigate(routes.home)}
+          >
             <ArrowLeft />
             Back to portal
           </button>
