@@ -61,6 +61,8 @@ def portal(
     registration_open: bool,
     registered_count: int | None,
     participants: list[dict[str, str]] | None = None,
+    *,
+    draw_ready: bool | None = None,
 ) -> Response:
     if status >= HTTPStatus.BAD_REQUEST:
         return failure(status, error)
@@ -69,6 +71,6 @@ def portal(
         message=success,
         registration_open=registration_open,
         registered_count=registered_count,
-        draw_ready=participants is not None,
+        draw_ready=participants is not None if draw_ready is None else draw_ready,
         participants=[Choice.model_validate(row) for row in participants or []],
     ).response(status)

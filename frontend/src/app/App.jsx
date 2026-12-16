@@ -14,13 +14,17 @@ export function App({ path, token, revision, navigate }) {
   const portalRef = useRef()
   const linksRef = useRef({})
   const portalDirtyRef = useRef(false)
+  const registerLoadedRef = useRef(false)
   const isPortal = path === routes.home || path === routes.register
   const linkKey = `${path}:${token}`
   const link = links[linkKey]
   const missingToken = (path === routes.dispatch || path === routes.recover) && !token
   useEffect(() => {
     setError(undefined)
-    if (isPortal && portalRef.current && !portalDirtyRef.current) return
+    if (isPortal && portalRef.current && !portalDirtyRef.current) {
+      const hasHomeRoster = !portalRef.current.draw_ready || portalRef.current.participants.length > 0
+      if (path === routes.home ? hasHomeRoster : registerLoadedRef.current) return
+    }
     if (!isPortal && linksRef.current[linkKey] && !(path === routes.dispatch && token)) return
     let current = true
     async function load() {
@@ -36,8 +40,13 @@ export function App({ path, token, revision, navigate }) {
         if (!current) return
         if (result.portal) {
           portalDirtyRef.current = false
-          portalRef.current = result.portal
-          setPortal(result.portal)
+          if (path === routes.register || !result.portal.draw_ready) registerLoadedRef.current = true
+          const merged =
+            path === routes.register && portalRef.current?.participants?.length
+              ? { ...result.portal, participants: portalRef.current.participants }
+              : result.portal
+          portalRef.current = merged
+          setPortal(merged)
         } else {
           linksRef.current = { ...linksRef.current, [linkKey]: result.link }
           setLinks(linksRef.current)
@@ -125,10 +134,20 @@ export function App({ path, token, revision, navigate }) {
           <button
             className="link justify-self-center"
             onPointerEnter={() => {
-              if (!portalRef.current || portalDirtyRef.current) api.prime?.(routes.home)
+              if (
+                !portalRef.current ||
+                portalDirtyRef.current ||
+                (portalRef.current.draw_ready && !portalRef.current.participants.length)
+              )
+                api.prime?.(routes.home)
             }}
             onFocus={() => {
-              if (!portalRef.current || portalDirtyRef.current) api.prime?.(routes.home)
+              if (
+                !portalRef.current ||
+                portalDirtyRef.current ||
+                (portalRef.current.draw_ready && !portalRef.current.participants.length)
+              )
+                api.prime?.(routes.home)
             }}
             onClick={() => navigate(routes.home)}
           >

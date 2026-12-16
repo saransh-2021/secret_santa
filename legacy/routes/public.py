@@ -126,6 +126,7 @@ def build_public_router(
     def _render_register(
         request: Request,
         *,
+        manifest: DrawManifest | None = None,
         status_code: int = HTTPStatus.OK,
         registered_count: int = 0,
         registration_open: bool = True,
@@ -135,21 +136,23 @@ def build_public_router(
         form_values: Mapping[str, str] | None = None,
     ) -> Response:
         vals = form_values or {}
+        event_settings = settings.for_draw(manifest)
         if api_request(request):
             return portal(
-                settings,
+                event_settings,
                 status_code,
                 error_message,
                 success_message,
                 registration_open,
                 registered_count,
+                draw_ready=manifest is not None,
             )
         return templates.TemplateResponse(
             request=request,
             name="register.html",
             status_code=status_code,
             context={
-                "settings": settings,
+                "settings": event_settings,
                 "registered_count": registered_count,
                 "registration_open": registration_open,
                 "vault_unavailable": vault_unavailable,
@@ -185,15 +188,22 @@ def build_public_router(
             selected_giver_id=selected_giver_id,
         )
 
-    async def _try_registration_count() -> int | None:
+    async def _try_registration_state() -> tuple[int | None, DrawManifest | None]:
         try:
-            return len(await repository.fetch_registrations())
+            manifest = await repository.fetch_manifest()
+            registrations = await repository.fetch_registrations()
+            count = (
+                len(registrations)
+                if registrations
+                else (len(manifest.entries) if manifest is not None else 0)
+            )
+            return count, manifest
         except ManifestStorageError:
             logger.warning(
                 "Unable to read registration count after form error.",
                 exc_info=True,
             )
-            return None
+            return None, None
 
     async def _authenticate_dispatch_entry(
         manifest: DrawManifest,
@@ -282,6 +292,7 @@ def build_public_router(
     @router.get(ROUTE_REGISTER, response_class=HTMLResponse)
     async def register_page(request: Request) -> Response:
         try:
+            manifest = await repository.fetch_manifest()
             registrations = await repository.fetch_registrations()
             registration_open = await repository.is_registration_open()
         except ManifestStorageError:
@@ -293,9 +304,15 @@ def build_public_router(
                 error_message="Registration vault is temporarily unreachable. Try again.",
             )
 
+        effective_count = (
+            len(registrations)
+            if registrations
+            else (len(manifest.entries) if manifest is not None else 0)
+        )
         return _render_register(
             request,
-            registered_count=len(registrations),
+            manifest=manifest,
+            registered_count=effective_count,
             registration_open=registration_open,
         )
 
@@ -327,9 +344,10 @@ def build_public_router(
                 please_avoid=please_avoid,
             )
         except RegistrationClosedError as exc:
-            count = await _try_registration_count()
+            count, manifest = await _try_registration_state()
             return _render_register(
                 request,
+                manifest=manifest,
                 status_code=HTTPStatus.FORBIDDEN,
                 registered_count=count or 0,
                 registration_open=False,
@@ -338,9 +356,10 @@ def build_public_router(
                 form_values=submitted_form,
             )
         except ExcelValidationError as exc:
-            count = await _try_registration_count()
+            count, manifest = await _try_registration_state()
             return _render_register(
                 request,
+                manifest=manifest,
                 status_code=HTTPStatus.BAD_REQUEST,
                 registered_count=count or 0,
                 registration_open=True,

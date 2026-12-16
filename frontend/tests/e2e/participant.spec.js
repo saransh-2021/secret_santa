@@ -171,4 +171,13 @@ test('client-side navigation reuses loaded portal state and prefetches links on 
   await page.getByRole('button', { name: 'Forgot PIN?' }).click()
   await expect(page.getByRole('heading', { name: 'Send PIN recovery link' })).toBeVisible()
   expect(forgotReads).toBe(1)
+
+  await page.route('**/api/register', (route) =>
+    route.fulfill({
+      json: { ...portal, draw_ready: true, registration_open: false, registered_count: 5 },
+    }),
+  )
+  await page.goto('/register')
+  await expect(page.getByRole('heading', { name: 'Registration is closed' })).toBeVisible()
+  await expect(page.getByText('5 participants in the active draw.')).toBeVisible()
 })

@@ -293,6 +293,10 @@ test('formats UTC timestamps and shows active draw roster on Setup when form sig
   )
   await page.goto(root)
   await expect(page.getByText('Wed, 16 Dec 2026 at 22:24 UTC')).toBeVisible()
+  const headerAligns = await page
+    .locator('table th')
+    .evaluateAll((cells) => cells.map((cell) => getComputedStyle(cell).textAlign))
+  expect(headerAligns).toEqual(['center', 'center', 'center', 'center', 'center', 'center'])
   await page.getByText('Verification details').click()
   await expect(page.getByText('11 December 2026 at 11:48:01.700 UTC')).toBeVisible()
   await expect(page.locator('.organizer-shell')).not.toContainText('+00:00')

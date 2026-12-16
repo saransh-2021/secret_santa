@@ -7,7 +7,16 @@ export function Registration({ page, onRegistered }) {
   const [result, setResult] = useState()
   if (result) return <p role="status">{result.message}</p>
   if (!page.registration_open)
-    return <p>Registration is closed. {page.registered_count} registered.</p>
+    return (
+      <div className="space-y-2 py-2">
+        <h2>Registration is closed</h2>
+        <p className="text-sm text-(--muted)">
+          {page.draw_ready
+            ? `${page.registered_count} participants in the active draw.`
+            : `${page.registered_count} registered.`}
+        </p>
+      </div>
+    )
   return (
     <form
       aria-busy={busy || undefined}
