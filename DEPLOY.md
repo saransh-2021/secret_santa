@@ -61,7 +61,7 @@ Every `init-draw` run:
 1. Validates the Excel sheet and normalizes phone/email fields.
 2. Pairs everyone into a single closed loop and runs the **Pre-Flight Zero-Knowledge Self-Test** in memory.
 3. Encrypts the entire `DrawManifest` outer envelope with `MASTER_ENCRYPTION_KEY` and uploads it to your active database (`GitHub Gist`, `PostgreSQL`, or `MongoDB`).
-4. Always writes double-clickable `.eml` files (`X-Unsent: 1`) into `drafts\invites\`.
+4. Writes double-clickable `.eml` files (`X-Unsent: 1`) into a new run folder under `drafts\invites\<draw-id>\`.
 
 Choose **any** of the 3 email delivery workflows below (works seamlessly with MFA-enabled corporate Desktop Classic Outlook, or you can initialize and send everything online from the Render Admin Dashboard):
 
@@ -74,7 +74,7 @@ Choose **any** of the 3 email delivery workflows below (works seamlessly with MF
   ```powershell
   python cli.py init-draw --excel "team_participants.xlsx" --outlook-drafts
   ```
-  Review the crimson-and-cream cards inside your Outlook **Drafts** folder and click **Send**, or double-click any `.eml` file in `drafts\invites\`.
+   Review the cards inside Outlook **Drafts**, or open the `.eml` files in the exact directory printed by the CLI. Do not send both copies.
 - **Mode C — `.eml` Files + Auto-Send All Invite Emails via Desktop Outlook**:
   ```powershell
   python cli.py init-draw --excel "team_participants.xlsx" --outlook-send
@@ -117,6 +117,12 @@ uvicorn app.main:get_asgi_app --factory --port 8000
    - If someone revealed online a second before you ran the command, `cli.py` re-checks the live Gist state and **skips** them automatically.
    - Everyone processed is marked `FALLBACK_SENT` in the Gist.
 
+#### CLI progress and draft folders
+
+Campaign commands show stage names, real item counts and elapsed time on stderr. During long operations, the interactive display updates every second and shows the time since the last progress update. A moving timer alone does not confirm delivery. Redirected logs use periodic updates instead of terminal redraws.
+
+Each nonempty CLI campaign writes to `<output-dir>/<draw-id>/<campaign>_<UTC timestamp>_<unique suffix>/`. Use only the printed run folder. Older files stay untouched. For legacy draws without an encrypted PIN vault, point `--invites-dir` directly at that draw's invite files.
+
 ---
 
 ### 1.6 Preview the dispatch emails before sending
@@ -127,7 +133,7 @@ The dispatch panel appears above the gift after PIN entry only for people includ
 
 **Dispatch by** is the shipping deadline (`DISPATCH_DATE`). **Target arrival** defaults to reveal day (`REVEAL_DATE`), inclusive. An arrival override such as `--arrival-date 2026-12-21` changes only the target arrival for that campaign and its participants' dispatch panel.
 
-Use a synthetic TEST draw. Point `PORTAL_BASE_URL` at the test web server and use the same `ADMIN_SESSION_SECRET` on the CLI and server. Deploy the confirmation page before distributing links. Use a fresh output directory for each batch.
+Use a synthetic TEST draw. Point `PORTAL_BASE_URL` at the test web server and use the same `ADMIN_SESSION_SECRET` on the CLI and server. Deploy the confirmation page before distributing links.
 
 ```powershell
 python cli.py send-dispatch-request --draft-only --output-dir drafts/check-in-preview

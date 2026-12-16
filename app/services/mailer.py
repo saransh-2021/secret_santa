@@ -49,6 +49,7 @@ from app.constants import (
 from app.models.domain import EncryptedEntry, RecipientPayload
 from app.security.dispatch_email import create_dispatch_email_link
 from app.security.sanitize import validate_https_webhook_url
+from app.services.progress import track
 from app.settings import AppSettings
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
@@ -452,7 +453,7 @@ def _write_eml_batch_sync(
         return []
     output_dir.mkdir(parents=True, exist_ok=True)
     written: list[tuple[Path, EmailMessage]] = []
-    for filename, prepared in named_emails:
+    for filename, prepared in track("Writing drafts", named_emails):
         safe_name = Path(filename).name
         eml_path = output_dir / safe_name
         msg = prepared.to_email_message()

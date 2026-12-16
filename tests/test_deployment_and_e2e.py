@@ -176,7 +176,7 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
 
     # Extract Base62 PINs from drafted .eml files
     pins_by_email: dict[str, str] = {}
-    for eml_path in sorted(invite_dir.glob("*.eml")):
+    for eml_path in sorted(invite_dir.rglob("*.eml")):
         parsed = BytesParser(policy=policy.default).parsebytes(eml_path.read_bytes())
         to_addr = str(parsed["To"]).strip()
         plain = parsed.get_body(preferencelist=("plain",))
@@ -248,7 +248,7 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
     assert fb_res.drafted_count == 5
     assert fb_res.outlook_count == 0
 
-    for eml_path in sorted(fallback_dir.glob("*.eml")):
+    for eml_path in sorted(fallback_dir.rglob("*.eml")):
         parsed = BytesParser(policy=policy.default).parsebytes(eml_path.read_bytes())
         plain = parsed.get_body(preferencelist=("plain",))
         assert plain is not None

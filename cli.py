@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 import pyotp
 
@@ -46,10 +47,12 @@ from app.services.mailer import (
     OutlookAppFactory,
     PreparedEmail,
     dispatch_messages_via_outlook,
+    safe_filename_slug,
     write_prepared_eml_files,
 )
 from app.services.matcher import generate_verified_draw
 from app.services.outlook_recovery import OutlookRecoveryWorker
+from app.services.progress import announce, cli_progress, report
 from app.settings import AppSettings, get_settings
 
 
@@ -123,14 +126,23 @@ async def _managed_repository(
 async def _deliver_cli_batch(
     batch: CampaignBatch,
     *,
+    draw_id: str,
     output_dir: Path,
     effective_outlook: OutlookMode,
     outlook_app_factory: OutlookAppFactory | None,
 ) -> tuple[int, int]:
     """Write .eml drafts to output_dir and optionally dispatch via Desktop Outlook."""
-    drafted = await write_prepared_eml_files(batch.named_emails, output_dir)
+    if not batch.named_emails:
+        announce("No eligible recipients. No drafts written.")
+        return 0, 0
+    run = f"{batch.kind}_{datetime.now(UTC):%Y%m%dT%H%M%SZ}_{uuid4().hex[:8]}"
+    directory = output_dir / safe_filename_slug(draw_id) / run
+    await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=False)
+    drafted = await write_prepared_eml_files(batch.named_emails, directory)
+    announce(f"Drafts: {directory}")
     outlook_count = 0
-    if effective_outlook != OutlookMode.NONE and batch.named_emails:
+    if effective_outlook != OutlookMode.NONE:
+        report("Connecting to Outlook")
         outlook_count = await dispatch_messages_via_outlook(
             [prepared for _, prepared in batch.named_emails],
             mode=effective_outlook,
@@ -153,11 +165,13 @@ async def run_init_draw(
     outlook_app_factory: OutlookAppFactory | None = None,
 ) -> InitDrawResult:
     """Read Excel, run single-loop matcher + ZK self-test, save manifest, and draft/send mails."""
+    report("Reading participants")
     participants = await asyncio.to_thread(
         read_participants_excel,
         excel_path,
         sheet_name=sheet_name,
     )
+    report("Generating and verifying draw")
     bundle = await asyncio.to_thread(
         generate_verified_draw,
         participants,
@@ -165,28 +179,30 @@ async def run_init_draw(
         pbkdf2_iterations=pbkdf2_iterations,
     )
 
+    report("Saving draw")
     async with _managed_repository(settings, repository) as repo:
         await repo.initialize_manifest(bundle.manifest, force_reinitialize=force_reinitialize)
 
-    batch = await build_campaign_batch(
-        manifest=bundle.manifest,
-        kind=EmailCampaignKind.INVITES,
-        settings=settings,
-        pins_override=bundle.pins_by_giver_id,
-        pbkdf2_iterations=pbkdf2_iterations,
-    )
-    effective_outlook = _resolve_outlook_mode(outlook_mode, settings, draft_only=draft_only)
-    drafted_count, outlook_count = await _deliver_cli_batch(
-        batch,
-        output_dir=output_dir,
-        effective_outlook=effective_outlook,
-        outlook_app_factory=outlook_app_factory,
-    )
+        batch = await build_campaign_batch(
+            manifest=bundle.manifest,
+            kind=EmailCampaignKind.INVITES,
+            settings=settings,
+            pins_override=bundle.pins_by_giver_id,
+            pbkdf2_iterations=pbkdf2_iterations,
+        )
+        effective_outlook = _resolve_outlook_mode(outlook_mode, settings, draft_only=draft_only)
+        drafted_count, outlook_count = await _deliver_cli_batch(
+            batch,
+            draw_id=bundle.manifest.draw_id,
+            output_dir=output_dir,
+            effective_outlook=effective_outlook,
+            outlook_app_factory=outlook_app_factory,
+        )
 
-    print(
+    announce(
         f"Initialized draw '{bundle.manifest.draw_id}' ({settings.app_env.value}) "
         f"for {len(participants)} participants | ZK Proof: PASSED | "
-        f"Drafted {drafted_count} .eml files in '{output_dir}' | "
+        f"Drafted {drafted_count} .eml files | "
         f"Outlook ({effective_outlook.value}): {outlook_count}."
     )
     return InitDrawResult(
@@ -229,6 +245,7 @@ async def run_send_unrevealed(
         effective_outlook = _resolve_outlook_mode(outlook_mode, settings, draft_only=draft_only)
         drafted_count, outlook_count = await _deliver_cli_batch(
             batch,
+            draw_id=manifest.draw_id,
             output_dir=output_dir,
             effective_outlook=effective_outlook,
             outlook_app_factory=outlook_app_factory,
@@ -240,7 +257,7 @@ async def run_send_unrevealed(
                 sent_at_iso=datetime.now(UTC).isoformat(),
             )
 
-    print(
+    announce(
         f"Processed unrevealed fallback for draw '{manifest.draw_id}': "
         f"drafted={drafted_count}, outlook_{effective_outlook.value}={outlook_count}, "
         f"skipped_already_revealed={batch.skipped_count}."
@@ -274,30 +291,31 @@ async def run_send_reminders(
             msg = "No active DrawManifest found in repository."
             raise RuntimeError(msg)
 
-    candidate_ids: set[str] | None = None
-    if unrevealed_excel_path is not None:
-        imported_rows = await asyncio.to_thread(read_unrevealed_excel, unrevealed_excel_path)
-        candidate_ids = set(validate_unrevealed_rows_for_manifest(imported_rows, manifest))
+        candidate_ids: set[str] | None = None
+        if unrevealed_excel_path is not None:
+            imported_rows = await asyncio.to_thread(read_unrevealed_excel, unrevealed_excel_path)
+            candidate_ids = set(validate_unrevealed_rows_for_manifest(imported_rows, manifest))
 
-    batch = await build_campaign_batch(
-        manifest=manifest,
-        kind=EmailCampaignKind.REMINDERS,
-        settings=settings,
-        arrival_date_label=arrival_date_label,
-        include_revealed=include_revealed,
-        invites_dir=invites_dir,
-        candidate_giver_ids=candidate_ids,
-        pbkdf2_iterations=pbkdf2_iterations,
-    )
-    effective_outlook = _resolve_outlook_mode(outlook_mode, settings, draft_only=draft_only)
-    drafted_count, outlook_count = await _deliver_cli_batch(
-        batch,
-        output_dir=output_dir,
-        effective_outlook=effective_outlook,
-        outlook_app_factory=outlook_app_factory,
-    )
+        batch = await build_campaign_batch(
+            manifest=manifest,
+            kind=EmailCampaignKind.REMINDERS,
+            settings=settings,
+            arrival_date_label=arrival_date_label,
+            include_revealed=include_revealed,
+            invites_dir=invites_dir,
+            candidate_giver_ids=candidate_ids,
+            pbkdf2_iterations=pbkdf2_iterations,
+        )
+        effective_outlook = _resolve_outlook_mode(outlook_mode, settings, draft_only=draft_only)
+        drafted_count, outlook_count = await _deliver_cli_batch(
+            batch,
+            draw_id=manifest.draw_id,
+            output_dir=output_dir,
+            effective_outlook=effective_outlook,
+            outlook_app_factory=outlook_app_factory,
+        )
 
-    print(
+    announce(
         f"Processed individualistic reminders for draw '{manifest.draw_id}': "
         f"drafted={drafted_count}, outlook_{effective_outlook.value}={outlook_count}, "
         f"skipped_already_revealed={batch.skipped_count}."
@@ -343,6 +361,7 @@ async def run_send_dispatch_reminders(
         )
         drafted_count, outlook_count = await _deliver_cli_batch(
             batch,
+            draw_id=manifest.draw_id,
             output_dir=output_dir,
             effective_outlook=effective_outlook,
             outlook_app_factory=outlook_app_factory,
@@ -350,7 +369,7 @@ async def run_send_dispatch_reminders(
         if effective_outlook == OutlookMode.SEND:
             await batch.record_dispatch_delivery(repo, manifest.draw_id, outlook_count)
 
-    print(
+    announce(
         f"Processed {campaign.value} for draw '{manifest.draw_id}': "
         f"drafted={drafted_count}, outlook_{effective_outlook.value}={outlook_count}, "
         f"skipped_already_dispatched={batch.skipped_count}."
@@ -365,7 +384,7 @@ async def run_send_dispatch_reminders(
 
 async def _run_email_requests(settings: AppSettings, *, watch: bool, retry_failed: bool) -> int:
     if not settings.outlook_recovery_enabled:
-        print("Outlook recovery is disabled. Configure it on the portal and sender first.")
+        announce("Outlook recovery is disabled. Configure it on the portal and sender first.")
         return 1
 
     async def send(message: PreparedEmail) -> int:
@@ -377,7 +396,7 @@ async def _run_email_requests(settings: AppSettings, *, watch: bool, retry_faile
             try:
                 counts = await worker.process(repository, retry_failed=retry_failed)
             except (ManifestStorageError, QueueUnavailableError, RuntimeError):
-                print("Cannot process email requests. Check the active draw and queue storage.")
+                announce("Cannot process email requests. Check the active draw and queue storage.")
                 if not watch:
                     return 1
             else:
@@ -388,6 +407,7 @@ async def _run_email_requests(settings: AppSettings, *, watch: bool, retry_faile
                     print("Batch limit reached. Run another pass to check for more requests.")
                 if not watch:
                     return int(bool(counts.failed))
+            report(f"Watching queue (poll every {RECOVERY_POLL_SECONDS}s)")
             await asyncio.sleep(RECOVERY_POLL_SECONDS)
 
 
@@ -578,7 +598,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Wrote sample Excel template to '{out_path}'.")
         return 0
 
-    settings = get_settings()
+    with cli_progress():
+        report("Loading settings and draw")
+        return _run_command(args, get_settings())
+
+
+def _run_command(args: argparse.Namespace, settings: AppSettings) -> int:
     if args.command in (
         OrganizerCommand.PROCESS_EMAIL_REQUESTS,
         OrganizerCommand.WATCH_EMAIL_REQUESTS,

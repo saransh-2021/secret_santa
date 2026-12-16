@@ -209,7 +209,7 @@ def test_organizer_commands_preserve_existing_defaults() -> None:
 
 
 async def test_initial_dispatch_cli_drafts_for_everyone(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     settings, repo, manifest = await _dispatch_draw(tmp_path)
     settings.outlook_mode = OutlookMode.SEND
@@ -221,8 +221,15 @@ async def test_initial_dispatch_cli_drafts_for_everyone(
     arguments = ["send-dispatch-request", "--output-dir", str(target)]
     assert await asyncio.to_thread(cli.main, arguments) == 0
     outlook.assert_not_awaited()
-    files = list(target.glob("*_dispatch_request.eml"))
+    files = list(target.rglob("*_dispatch_request.eml"))
     assert len(files) == len(manifest.entries)
+    first_run = files[0].parent
+    assert first_run != target
+    assert manifest.draw_id in first_run.parts
+    progress = capsys.readouterr().err
+    assert "Writing drafts" in progress
+    assert "4/4" in progress
+    assert "@" not in progress
     for entry in manifest.entries:
         path = next(path for path in files if entry.giver_id in path.name)
         html = _extract_html_body(path.read_bytes())
@@ -232,6 +239,8 @@ async def test_initial_dispatch_cli_drafts_for_everyone(
         assert "Your Private PIN" not in html
         assert "Open Secret Santa Portal" in html
     assert await asyncio.to_thread(cli.main, [*arguments, "--outlook-drafts"]) == 0
+    assert len({path.parent for path in target.rglob("*.eml")}) == 2
+    assert set(first_run.glob("*.eml")) == set(files)
     outlook.assert_awaited_once()
     assert outlook.await_args is not None
     assert outlook.await_args.kwargs["mode"] == OutlookMode.DRAFTS
@@ -295,7 +304,7 @@ async def test_dispatch_reminders_only_include_no_and_unanswered(tmp_path: Path)
     )
     assert result.drafted_count == 3
     assert result.skipped_dispatched_count == 1
-    files = sorted((tmp_path / "dispatch").glob("*.eml"))
+    files = sorted((tmp_path / "dispatch").rglob("*.eml"))
     assert len(files) == 3
     assert not any("p_001" in path.name for path in files)
     assert any("p_002" in path.name for path in files)
@@ -451,7 +460,7 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
     )
     captured = capsys.readouterr()
 
-    eml_files = sorted(invite_dir.glob("*.eml"))
+    eml_files = sorted(invite_dir.rglob("*.eml"))
     assert len(eml_files) == 4
     assert summary.drafted_count == 4
     assert summary.outlook_count == 0
@@ -508,7 +517,7 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
 
     # Only p_003 and p_004 remain unrevealed, so exactly 2 direct reveal .eml drafts are written
     assert fallback_result.drafted_count == 2
-    fallback_emls = sorted(fallback_dir.glob("*.eml"))
+    fallback_emls = sorted(fallback_dir.rglob("*.eml"))
     assert len(fallback_emls) == 2
 
     fresh_repo = gist_sim.make_repo(master_key=master_key)
@@ -574,7 +583,7 @@ async def test_eml_double_click_plus_desktop_outlook_drafts_and_send_modes(
     )
     assert res_drafts.drafted_count == 4
     assert res_drafts.outlook_count == 4
-    assert len(list(invite_dir.glob("*.eml"))) == 4
+    assert len(list(invite_dir.rglob("*.eml"))) == 4
     assert len(created_items) == 4
     assert all(item.saved is True and item.sent is False for item in created_items)
     assert all(item.To == "my-outlook-test@example.com" for item in created_items)
@@ -683,13 +692,14 @@ async def test_cli_send_reminders_targets_pending_and_keeps_status_pending(
         output_dir=reminder_dir,
         invites_dir=invite_dir,
         settings=settings,
+        pbkdf2_iterations=1_000,
         repository=gist_sim.make_repo(master_key=master_key),
     )
 
     # 3 participants are still PENDING, 1 is REVEALED (skipped)
     assert rem_result.drafted_count == 3
     assert rem_result.skipped_revealed_count == 1
-    rem_files = sorted(reminder_dir.glob("*_reminder.eml"))
+    rem_files = sorted(reminder_dir.rglob("*_reminder.eml"))
     assert len(rem_files) == 3
 
     # Each reminder EML contains that participant's name and re-includes their Private PIN
@@ -858,7 +868,7 @@ async def test_cli_send_dispatch_reminders_skips_yes_and_reminds_no_or_unanswere
     assert res.skipped_dispatched_count == 1
     assert res.drafted_count == 3
 
-    eml_files = sorted(disp_rem_dir.glob("*_dispatch_reminder.eml"))
+    eml_files = sorted(disp_rem_dir.rglob("*_dispatch_reminder.eml"))
     assert len(eml_files) == 3
     # p_002 explicitly answered No -> email acknowledges "Not Dispatched Yet (No)"
     html_p002 = _extract_html_body(eml_files[0].read_bytes())

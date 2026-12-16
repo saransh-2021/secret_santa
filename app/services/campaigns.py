@@ -33,6 +33,7 @@ from app.services.mailer import (
     safe_filename_slug,
 )
 from app.services.matcher import ZeroKnowledgeProofError
+from app.services.progress import report, track
 from app.settings import AppSettings
 
 
@@ -158,9 +159,13 @@ def _resolve_pins_sync(
     pbkdf2_iterations: int,
     entries: Sequence[EncryptedEntry],
 ) -> dict[str, str]:
-    pins_by_giver_id = load_pins_from_invite_dir(invites_dir)
-    for entry in entries:
-        if entry.giver_id not in pins_by_giver_id and entry.pin_encrypted_blob is not None:
+    pins_by_giver_id = (
+        load_pins_from_invite_dir(invites_dir)
+        if any(entry.pin_encrypted_blob is None for entry in entries)
+        else {}
+    )
+    for entry in track("Preparing PINs", entries):
+        if entry.pin_encrypted_blob is not None:
             pins_by_giver_id[entry.giver_id] = decrypt_participant_pin(
                 entry.pin_encrypted_blob,
                 master_key,
@@ -208,7 +213,7 @@ def _decrypt_fallback_entries_sync(
                 pbkdf2_iterations=pbkdf2_iterations,
             ),
         )
-        for entry in entries
+        for entry in track("Preparing direct reveals", entries)
     ]
 
 
@@ -219,6 +224,7 @@ def _prepare_dispatch_batch(
     initial = kind == EmailCampaignKind.DISPATCH_REQUEST
     named_emails: list[tuple[str, PreparedEmail]] = []
     targets: list[str] = []
+    total = sum(initial or entry.dispatched is not True for entry in manifest.entries)
     for entry in manifest.entries:
         if not initial and entry.dispatched is True:
             continue
@@ -232,6 +238,7 @@ def _prepare_dispatch_batch(
         )
         named_emails.append((filename, email))
         targets.append(entry.giver_id)
+        report("Preparing dispatch emails", len(targets), total)
     return CampaignBatch(
         kind=kind,
         zip_filename=f"{DRAFT_STEMS[kind]}s_{safe_filename_slug(manifest.draw_id)}.zip",
@@ -257,6 +264,7 @@ async def build_campaign_batch(
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> CampaignBatch:
     """Build a complete, commitment-verified campaign batch for Web (.zip/Webhook) or CLI."""
+    report("Preparing emails")
     settings = settings.for_draw(manifest)
     if kind in DISPATCH_KINDS:
         return await asyncio.to_thread(
@@ -282,7 +290,7 @@ async def build_campaign_batch(
             )
         )
         named_invites: list[tuple[str, PreparedEmail]] = []
-        for idx, entry in enumerate(manifest.entries, start=1):
+        for idx, entry in enumerate(track("Preparing invites", manifest.entries), start=1):
             pin = pins_by_giver_id.get(entry.giver_id)
             if not pin:
                 msg = "Manifest does not contain encrypted PIN vault blobs."
@@ -339,7 +347,7 @@ async def build_campaign_batch(
                     arrival_date_label=arrival_date_label,
                 ),
             )
-            for idx, entry in enumerate(to_remind, start=1)
+            for idx, entry in enumerate(track("Preparing reminders", to_remind), start=1)
         ]
         return CampaignBatch(
             kind=kind,

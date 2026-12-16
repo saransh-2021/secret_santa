@@ -29,6 +29,7 @@ from app.security.crypto import (
     generate_commitment_salt_hex,
     verify_match_commitment_hash,
 )
+from app.services.progress import track
 from app.settings import AppSettings
 
 
@@ -191,7 +192,7 @@ def run_preflight_zk_self_test(
     seen_nonces: set[str] = set()
     decrypted_id_pairs: list[tuple[str, str]] = []
 
-    for entry in entries:
+    for entry in track("Verifying matches", entries):
         for salt_val in (
             entry.user_encrypted_blob.salt_hex,
             entry.fallback_encrypted_blob.salt_hex,
@@ -325,7 +326,7 @@ def generate_verified_draw(
     entries: list[EncryptedEntry] = []
     pins_by_giver_id: dict[str, str] = {}
 
-    for giver, recipient in pairs:
+    for giver, recipient in track("Encrypting matches", pairs):
         pin = generate_base62_pin(rng=pin_rng)
         pins_by_giver_id[giver.giver_id] = pin
 
