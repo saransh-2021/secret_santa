@@ -204,11 +204,21 @@ def build_admin_router(
         cached_pairings[manifest.manifest_hash] = decrypted
         return decrypted
 
-    def _is_authenticated(request: Request) -> bool:
+    def _load_session(request: Request) -> bool:
         cookie_val = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
         session = authenticator.sessions.active_session(cookie_val)
         request.state.admin_session = session
         return session is not None
+
+    def _is_authenticated(request: Request) -> bool:
+        if _load_session(request):
+            return True
+        if "text/html" in request.headers.get("accept", "").lower():
+            raise HTTPException(
+                status_code=HTTPStatus.SEE_OTHER,
+                headers={"Location": f"{settings.admin_secret_path}?expired=1"},
+            )
+        return False
 
     def _success(request: Request, destination: str, message: str) -> Response:
         session: AdminSession = request.state.admin_session
@@ -229,15 +239,6 @@ def build_admin_router(
             error_message="This form is no longer active. Check the result before retrying.",
         )
 
-    def _page_authenticated(request: Request) -> bool:
-        if _is_authenticated(request):
-            return True
-        if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
-            raise HTTPException(
-                status_code=HTTPStatus.SEE_OTHER, headers={"Location": settings.admin_secret_path}
-            )
-        return False
-
     assignment_lock = asyncio.Lock()
 
     async def serialize_assignments(request: Request) -> AsyncIterator[None]:
@@ -257,7 +258,7 @@ def build_admin_router(
                 settings=settings,
                 repository=repository,
                 templates=templates,
-                authenticated=_page_authenticated,
+                authenticated=_is_authenticated,
                 nav_urls=nav_urls,
                 pbkdf2_iterations=pbkdf2_iterations,
             ),
@@ -414,25 +415,35 @@ def build_admin_router(
 
     @router.get("", response_class=HTMLResponse)
     async def admin_entry(request: Request) -> Response:
-        if not _is_authenticated(request):
+        if not _load_session(request):
+            if (
+                request.query_params.get("expired") == "1"
+                or ADMIN_SESSION_COOKIE_NAME in request.cookies
+            ):
+                login = _render_login(
+                    request,
+                    error_message="Your admin session has expired. Sign in again to continue.",
+                )
+                login.delete_cookie(ADMIN_SESSION_COOKIE_NAME, path=settings.admin_secret_path)
+                return login
             return _render_login(request)
         return await _render_dashboard(request)
 
     @router.get(ADMIN_SUBROUTE_SETUP_PAGE, response_class=HTMLResponse)
     async def admin_setup_page(request: Request) -> Response:
-        if not _page_authenticated(request):
+        if not _is_authenticated(request):
             return _unauthorized_json()
         return await _render_dashboard(request, template_name="admin_setup.html")
 
     @router.get(ADMIN_SUBROUTE_ACTIONS_PAGE, response_class=HTMLResponse)
     async def admin_actions_page(request: Request) -> Response:
-        if not _page_authenticated(request):
+        if not _is_authenticated(request):
             return _unauthorized_json()
         return await _render_dashboard(request, template_name="admin_actions.html")
 
     @router.get(ADMIN_SUBROUTE_PAIRINGS_PAGE, response_class=HTMLResponse)
     async def admin_pairings_page(request: Request) -> Response:
-        if not _page_authenticated(request):
+        if not _is_authenticated(request):
             return _unauthorized_json()
         if not settings.reveal_day_pairings_enabled:
             return _pairings_disabled_json()

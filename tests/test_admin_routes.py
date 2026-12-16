@@ -623,11 +623,66 @@ async def test_public_registration_does_not_extend_admin_idle_timeout(tmp_path: 
         now += 15
         expired = await client.get(setup, headers={"Accept": "text/html"})
         assert expired.status_code == HTTPStatus.SEE_OTHER
-        assert expired.headers["location"] == TEST_SECRET_PATH
-        login_page = await client.get(TEST_SECRET_PATH)
+        assert urlsplit(expired.headers["location"]).path == TEST_SECRET_PATH
+        login_page = await client.get(expired.headers["location"])
+        assert "session has expired" in login_page.text
         assert 'name="admin_pin"' in login_page.text
         assert 'name="totp_code"' in login_page.text
         assert (await client.get(setup)).status_code == HTTPStatus.UNAUTHORIZED
+
+
+async def test_expired_admin_browser_actions_return_to_login_without_repeating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    settings.pairing_swaps_enabled = True
+    now = 1_765_460_000.0
+    auth = AdminAuthenticator(settings=settings, clock=lambda: now)
+    app = create_app(settings=settings, repository=repo, admin_authenticator=auth)
+    relay = AsyncMock()
+    monkeypatch.setattr("app.routes.admin.dispatch_messages_via_google_script", relay)
+    before = await repo.fetch_manifest()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers={"Accept": "text/html"},
+        follow_redirects=True,
+    ) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        send_id = await _submission_id(client, "email-action")
+        toggle_id = await _submission_id(client, "toggle-registration")
+        now += settings.admin_session_idle_seconds + 1
+        cases: list[tuple[str, str, dict[str, str]]] = [
+            ("POST", "email-action", {"delivery_mode": "webhook", "submission_id": send_id}),
+            ("POST", "toggle-registration", {"action": "open", "submission_id": toggle_id}),
+            ("POST", "init-draw", {}),
+            ("POST", "init-draw-from-registrations", {}),
+            ("POST", "reset-status", {"reset_scope": ResetScope.ALL}),
+            ("POST", "confirm-fallback", {"draw_id": "test", "giver_id": "p_001"}),
+            ("POST", "pairing-editor", {}),
+            ("GET", "download-registrations.xlsx", {}),
+            ("GET", "download-template.xlsx", {}),
+            ("GET", "download-pairings.xlsx", {}),
+            ("GET", "download-undispatched.xlsx", {}),
+            ("GET", "download-unrevealed.xlsx", {}),
+        ]
+        for method, path, data in cases:
+            response = await client.request(method, f"{TEST_SECRET_PATH}/{path}", data=data)
+            assert response.status_code == HTTPStatus.OK, path
+            assert response.history[0].status_code == HTTPStatus.SEE_OTHER
+            assert response.request.method == "GET"
+            assert response.url.path == TEST_SECRET_PATH
+            assert "session has expired" in response.text
+            assert 'name="admin_pin"' in response.text
+            assert 'name="totp_code"' in response.text
+        api = await client.post(
+            f"{TEST_SECRET_PATH}/reset-status", headers={"accept": "application/json"}
+        )
+        assert api.status_code == HTTPStatus.UNAUTHORIZED
+        assert api.json() == {"detail": "Unauthorized"}
+    relay.assert_not_awaited()
+    assert await repo.refresh_if_clean() == before
+    assert not await repo.is_registration_open()
 
 
 def test_admin_activity_does_not_extend_absolute_lifetime() -> None:

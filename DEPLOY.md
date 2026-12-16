@@ -197,6 +197,10 @@ In **Participant Setup**, **Copy Registration Link** copies the full public regi
 
 The admin session expires after 15 minutes without an authenticated admin request, or one hour from login, whichever comes first. Public registration activity does not extend it. Use **Sign Out** before leaving a shared computer.
 
+If an admin page, download or form requires a new login, the browser returns to the sign-in screen. Logging in does not repeat the interrupted action. Check the current draw before trying again. Non-browser requests without an active session still receive `401`.
+
+Admin forms that change data or send email are single-use. Successful submissions redirect to a page you can refresh. For another operation, use a fresh form. ZIP previews and spreadsheet downloads remain direct downloads.
+
 ### Pairing editor
 
 `PAIRING_SWAPS_ENABLED` defaults to `false`. Turn it on only for the organizer interface you intend to use, then restart that process. This does not enable the separate Reveal Day board or spreadsheet. The editor and CLI show all giver and recipient names. Keep them off shared screens and out of redirected logs.
