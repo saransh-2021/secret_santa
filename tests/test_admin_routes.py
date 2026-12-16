@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import zipfile
 from email import policy
@@ -24,10 +25,12 @@ from app.constants import (
     ADMIN_SESSION_COOKIE_NAME,
     ADMIN_SESSION_MAX_AGE_SECONDS,
     ROUTE_DISPATCH_EMAIL,
+    ROUTE_REGISTER,
     AppEnv,
     EmailCampaignKind,
     ParticipantStatus,
     RecoveryKind,
+    ResetScope,
 )
 from app.main import create_app
 from app.models.domain import ParticipantInput
@@ -232,7 +235,11 @@ async def test_admin_partial_campaign_and_manual_fallback(
         client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
         url = f"{TEST_SECRET_PATH}/email-action"
         kind = EmailCampaignKind.DISPATCH_REQUEST
-        data = {"email_kind": kind.value, "delivery_mode": "webhook"}
+        data = {
+            "email_kind": kind.value,
+            "delivery_mode": "webhook",
+            "submission_id": await _submission_id(client, "email-action"),
+        }
         partial = await client.post(url, data=data)
         assert partial.status_code == HTTPStatus.BAD_GATEWAY
         assert "Retry failed" in partial.text
@@ -241,17 +248,21 @@ async def test_admin_partial_campaign_and_manual_fallback(
         assert draw.deliveries[kind].failed == ("p_002",)
         assert [bool(entry.dispatch_request) for entry in draw.entries] == [True, False, True]
         retry = {**data, "retry_at": draw.deliveries[kind].recorded_at, "draw_id": draw.draw_id}
-        assert (await client.post(url, data=retry)).status_code == HTTPStatus.OK
+        retry["submission_id"] = await _submission_id(client, "email-action")
+        assert (await client.post(url, data=retry)).status_code == HTTPStatus.SEE_OTHER
+        retry["submission_id"] = await _submission_id(client, "email-action")
         assert (await client.post(url, data=retry)).status_code == HTTPStatus.CONFLICT
         assert len(recipients) == 2
         assert recipients[-1] == [bundle.manifest.entries[1].giver_email]
         confirm = f"{TEST_SECRET_PATH}/confirm-fallback"
         manual = {"giver_id": "p_002", "draw_id": draw.draw_id, "confirmed": "yes"}
-        assert (await client.post(confirm, data=manual)).status_code == HTTPStatus.OK
+        manual["submission_id"] = await _submission_id(client, "confirm-fallback")
+        assert (await client.post(confirm, data=manual)).status_code == HTTPStatus.SEE_OTHER
         updated = await repo.refresh_if_clean()
         assert updated is not None
         assert updated.entries[1].status == ParticipantStatus.FALLBACK_SENT
         assert updated.entries[0].status == ParticipantStatus.PENDING
+        manual["submission_id"] = await _submission_id(client, "confirm-fallback")
         assert (await client.post(confirm, data=manual)).status_code == HTTPStatus.CONFLICT
 
 
@@ -286,11 +297,13 @@ async def test_dispatch_aside_opens_only_after_confirmed_admin_delivery(
         archive = await client.post(url, data={**data, "delivery_mode": "zip"})
         assert archive.status_code == HTTPStatus.OK
         assert 'id="dispatchStatusForm"' not in await participant()
+        data["submission_id"] = await _submission_id(client, "email-action")
         assert (await client.post(url, data=data)).status_code == HTTPStatus.BAD_GATEWAY
         assert 'id="dispatchStatusForm"' not in await participant()
         relay.side_effect = None
         relay.return_value = len(bundle.manifest.entries)
-        assert (await client.post(url, data=data)).status_code == HTTPStatus.OK
+        data["submission_id"] = await _submission_id(client, "email-action")
+        assert (await client.post(url, data=data)).status_code == HTTPStatus.SEE_OTHER
         after = await participant()
         assert (
             after.index("<aside")
@@ -322,7 +335,11 @@ async def test_dispatch_delivery_storage_failure_reports_sent_without_opening_pa
         client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
         result = await client.post(
             f"{TEST_SECRET_PATH}/email-action",
-            data={"email_kind": EmailCampaignKind.DISPATCH_REQUEST, "delivery_mode": "webhook"},
+            data={
+                "email_kind": EmailCampaignKind.DISPATCH_REQUEST,
+                "delivery_mode": "webhook",
+                "submission_id": await _submission_id(client, "email-action"),
+            },
         )
         assert result.status_code == HTTPStatus.SERVICE_UNAVAILABLE
         assert "Mail sent" in result.text
@@ -507,6 +524,228 @@ def test_admin_session_manager_rejects_expired_tampered_or_restarted_tokens() ->
     # Simulated server restart / redeploy creates a new AdminSessionManager -> old token rejected
     manager_boot_2 = AdminSessionManager(secret_key="k" * 48, max_age_seconds=3600)
     assert manager_boot_2.verify_session_token(token) is False
+
+
+async def _submission_id(client: httpx.AsyncClient, action: str) -> str:
+    page = (
+        "setup"
+        if action in {"toggle-registration", "init-draw", "init-draw-from-registrations"}
+        else "actions"
+    )
+    response = await client.get(f"{TEST_SECRET_PATH}/{page}")
+    assert response.status_code == HTTPStatus.OK
+    form = response.text.split(f'action="{TEST_SECRET_PATH}/{action}"', 1)[1].split("</form>", 1)[0]
+    match = re.search(r'name="submission_id" value="([^"]+)"', form)
+    assert match is not None
+    return match.group(1)
+
+
+async def test_failed_admin_actions_keep_the_originating_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
+    )
+    relay = AsyncMock(side_effect=RuntimeError("delivery unavailable"))
+    monkeypatch.setattr("app.routes.admin.dispatch_messages_via_google_script", relay)
+    cases: list[tuple[str, str, dict[str, str], HTTPStatus]] = [
+        ("setup", "init-draw", {}, HTTPStatus.BAD_REQUEST),
+        ("setup", "init-draw-from-registrations", {}, HTTPStatus.BAD_REQUEST),
+        ("setup", "toggle-registration", {"action": "unknown"}, HTTPStatus.BAD_REQUEST),
+        (
+            "actions",
+            "reset-status",
+            {"reset_scope": ResetScope.SINGLE, "giver_id": "unknown"},
+            HTTPStatus.BAD_REQUEST,
+        ),
+        (
+            "actions",
+            "confirm-fallback",
+            {"draw_id": bundle.manifest.draw_id, "giver_id": "p_001"},
+            HTTPStatus.CONFLICT,
+        ),
+        (
+            "actions",
+            "email-action",
+            {"email_kind": EmailCampaignKind.DISPATCH_REQUEST, "delivery_mode": "webhook"},
+            HTTPStatus.BAD_GATEWAY,
+        ),
+    ]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        for page, action, data, status in cases:
+            identifier = await _submission_id(client, action)
+            response = await client.post(
+                f"{TEST_SECRET_PATH}/{action}", data={**data, "submission_id": identifier}
+            )
+            assert response.status_code == status, action
+            assert f'<a href="{TEST_SECRET_PATH}/{page}" class="active">' in response.text, action
+            assert 'role="alert"' in response.text
+            assert f'action="{TEST_SECRET_PATH}/{action}"' in response.text
+            assert 'name="submission_id"' in response.text
+            assert identifier not in response.text
+    relay.assert_awaited_once()
+    assert await repo.refresh_if_clean() == bundle.manifest
+
+
+async def test_campaign_redirect_and_repeated_submission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
+    )
+    relay = AsyncMock(return_value=len(bundle.manifest.entries))
+    monkeypatch.setattr("app.routes.admin.dispatch_messages_via_google_script", relay)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers={"Accept": "text/html"},
+    ) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        url = f"{TEST_SECRET_PATH}/email-action"
+        data = {
+            "email_kind": EmailCampaignKind.DISPATCH_REQUEST,
+            "delivery_mode": "webhook",
+            "submission_id": await _submission_id(client, "email-action"),
+        }
+        result = await client.post(url, data=data)
+        assert result.status_code == HTTPStatus.SEE_OTHER
+        assert result.headers["location"] == f"{TEST_SECRET_PATH}/actions"
+        page = await client.get(result.headers["location"])
+        assert "Dispatched 3" in page.text
+        assert "Dispatched 3" not in (await client.get(result.headers["location"])).text
+        assert (await client.post(url, data=data)).status_code == HTTPStatus.CONFLICT
+        relay.assert_awaited_once()
+
+
+async def test_reset_requires_explicit_scope_and_valid_target(tmp_path: Path) -> None:
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(settings=settings, repository=repo, admin_authenticator=auth)
+    before = await repo.mark_fallback_sent(["p_002", "p_003"], "2026-12-13T11:00:00+00:00")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        invalid: list[dict[str, str]] = [
+            {"reset_scope": ResetScope.SINGLE, "giver_id": "  "},
+            {"reset_scope": ResetScope.SINGLE},
+            {"reset_scope": ResetScope.SINGLE, "giver_id": "unknown"},
+            {"reset_scope": ResetScope.SINGLE, "giver_id": "x" * 500},
+            {"reset_scope": ResetScope.ALL, "giver_id": "p_002"},
+            {"reset_scope": "unknown"},
+            {},
+        ]
+        for data in invalid:
+            data["submission_id"] = await _submission_id(client, "reset-status")
+            response = await client.post(f"{TEST_SECRET_PATH}/reset-status", data=data)
+            assert response.status_code == HTTPStatus.BAD_REQUEST
+            assert await repo.refresh_if_clean() == before
+
+
+async def test_public_registration_does_not_extend_admin_idle_timeout(tmp_path: Path) -> None:
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    assert settings.admin_session_idle_seconds == 15 * 60
+    settings.admin_session_idle_seconds = 60
+    now = 1_765_460_000.0
+    auth = AdminAuthenticator(settings=settings, clock=lambda: now)
+    app = create_app(settings=settings, repository=repo, admin_authenticator=auth)
+    setup = f"{TEST_SECRET_PATH}/setup"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        login = await client.post(
+            TEST_SECRET_PATH,
+            data={
+                "admin_pin": TEST_ADMIN_PIN,
+                "totp_code": pyotp.TOTP(TEST_MFA_SECRET).at(int(now)),
+            },
+        )
+        assert login.status_code == HTTPStatus.SEE_OTHER
+        now += 45
+        assert (await client.get(setup)).status_code == HTTPStatus.OK
+        now += 45
+        assert (await client.get(ROUTE_REGISTER)).status_code == HTTPStatus.OK
+        now += 15
+        expired = await client.get(setup, headers={"Accept": "text/html"})
+        assert expired.status_code == HTTPStatus.SEE_OTHER
+        assert urlsplit(expired.headers["location"]).path == TEST_SECRET_PATH
+        login_page = await client.get(expired.headers["location"])
+        assert "session has expired" in login_page.text
+        assert 'name="admin_pin"' in login_page.text
+        assert 'name="totp_code"' in login_page.text
+        assert (await client.get(setup)).status_code == HTTPStatus.UNAUTHORIZED
+
+
+async def test_expired_admin_browser_actions_return_to_login_without_repeating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    settings.pairing_swaps_enabled = True
+    now = 1_765_460_000.0
+    auth = AdminAuthenticator(settings=settings, clock=lambda: now)
+    app = create_app(settings=settings, repository=repo, admin_authenticator=auth)
+    relay = AsyncMock()
+    monkeypatch.setattr("app.routes.admin.dispatch_messages_via_google_script", relay)
+    before = await repo.fetch_manifest()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers={"Accept": "text/html"},
+        follow_redirects=True,
+    ) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        send_id = await _submission_id(client, "email-action")
+        toggle_id = await _submission_id(client, "toggle-registration")
+        now += settings.admin_session_idle_seconds + 1
+        cases: list[tuple[str, str, dict[str, str]]] = [
+            ("POST", "email-action", {"delivery_mode": "webhook", "submission_id": send_id}),
+            ("POST", "toggle-registration", {"action": "open", "submission_id": toggle_id}),
+            ("POST", "init-draw", {}),
+            ("POST", "init-draw-from-registrations", {}),
+            ("POST", "reset-status", {"reset_scope": ResetScope.ALL}),
+            ("POST", "confirm-fallback", {"draw_id": "test", "giver_id": "p_001"}),
+            ("POST", "pairing-editor", {}),
+            ("GET", "download-registrations.xlsx", {}),
+            ("GET", "download-template.xlsx", {}),
+            ("GET", "download-pairings.xlsx", {}),
+            ("GET", "download-undispatched.xlsx", {}),
+            ("GET", "download-unrevealed.xlsx", {}),
+        ]
+        for method, path, data in cases:
+            response = await client.request(method, f"{TEST_SECRET_PATH}/{path}", data=data)
+            assert response.status_code == HTTPStatus.OK, path
+            assert response.history[0].status_code == HTTPStatus.SEE_OTHER
+            assert response.request.method == "GET"
+            assert response.url.path == TEST_SECRET_PATH
+            assert "session has expired" in response.text
+            assert 'name="admin_pin"' in response.text
+            assert 'name="totp_code"' in response.text
+        api = await client.post(
+            f"{TEST_SECRET_PATH}/reset-status", headers={"accept": "application/json"}
+        )
+        assert api.status_code == HTTPStatus.UNAUTHORIZED
+        assert api.json() == {"detail": "Unauthorized"}
+    relay.assert_not_awaited()
+    assert await repo.refresh_if_clean() == before
+    assert not await repo.is_registration_open()
+
+
+def test_admin_activity_does_not_extend_absolute_lifetime() -> None:
+    now = 0.0
+    manager = AdminSessionManager(secret_key="k" * 48, clock=lambda: now)
+    token = manager.create_session_token()
+    for minute in (10, 20, 30, 40, 50, 59):
+        now = minute * 60
+        assert manager.verify_session_token(token)
+    now = ADMIN_SESSION_MAX_AGE_SECONDS
+    assert not manager.verify_session_token(token)
 
 
 async def test_admin_session_persists_on_reload_but_invalidates_on_server_restart(
@@ -973,6 +1212,18 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
         assert setup_resp.status_code == 200
         assert f'<a href="{TEST_SECRET_PATH}/setup" class="active">' in setup_resp.text
         assert "Option A: Self-Service Registration Form" in setup_resp.text
+        assert "Copy Registration Link" in setup_resp.text
+        assert "Preview Registration Form" in setup_resp.text
+        assert setup_resp.text.count(f'href="{ROUTE_REGISTER}"') == 1
+        assert (
+            f'href="{ROUTE_REGISTER}" target="_blank" rel="noopener noreferrer"' in setup_resp.text
+        )
+        assert f"{TEST_SECRET_PATH}{ROUTE_REGISTER}" not in setup_resp.text
+        public_form = await client.get(ROUTE_REGISTER)
+        assert public_form.status_code == HTTPStatus.OK
+        assert f'<form method="post" action="{ROUTE_REGISTER}"' in public_form.text
+        assert TEST_SECRET_PATH not in public_form.text
+        assert not await repo.fetch_registrations()
         assert "Option B: Upload Excel (.xlsx) or CSV (.csv)" in setup_resp.text
         assert "Phase" not in setup_resp.text
 
@@ -999,9 +1250,16 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 )
             },
-            data={"sheet_name": "", "force_reinitialize": ""},
+            data={
+                "sheet_name": "",
+                "force_reinitialize": "",
+                "submission_id": await _submission_id(client, "init-draw"),
+            },
+            follow_redirects=True,
         )
         assert init_resp.status_code == 200
+        assert init_resp.history[0].status_code == HTTPStatus.SEE_OTHER
+        assert init_resp.url.path == TEST_SECRET_PATH
         assert "VERIFIED" in init_resp.text
         assert "johndoe" in init_resp.text
 
@@ -1015,7 +1273,11 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 )
             },
-            data={"sheet_name": "", "force_reinitialize": ""},
+            data={
+                "sheet_name": "",
+                "force_reinitialize": "",
+                "submission_id": await _submission_id(client, "init-draw"),
+            },
         )
         assert overwrite_resp.status_code == 409
         assert "already exists" in overwrite_resp.text
@@ -1069,9 +1331,14 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
         # 6) Reset FALLBACK_SENT -> PENDING via online reset-status endpoint
         reset_fb_resp = await client.post(
             f"{TEST_SECRET_PATH}/reset-status",
-            data={"reset_scope": "fallback_only", "giver_id": ""},
+            data={
+                "reset_scope": "fallback_only",
+                "giver_id": "",
+                "submission_id": await _submission_id(client, "reset-status"),
+            },
         )
-        assert reset_fb_resp.status_code == 200
+        assert reset_fb_resp.status_code == HTTPStatus.SEE_OTHER
+        assert reset_fb_resp.headers["location"] == f"{TEST_SECRET_PATH}/actions"
         manifest_after_reset_fb = await repo.fetch_manifest()
         assert manifest_after_reset_fb is not None
         assert manifest_after_reset_fb.entries[0].status == ParticipantStatus.REVEALED
@@ -1081,9 +1348,13 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
         # 7) Reset single participant (p_001) back to PENDING (reveal_count=0)
         reset_one_resp = await client.post(
             f"{TEST_SECRET_PATH}/reset-status",
-            data={"reset_scope": "single", "giver_id": "p_001"},
+            data={
+                "reset_scope": "single",
+                "giver_id": "p_001",
+                "submission_id": await _submission_id(client, "reset-status"),
+            },
         )
-        assert reset_one_resp.status_code == 200
+        assert reset_one_resp.status_code == HTTPStatus.SEE_OTHER
         manifest_after_reset_one = await repo.fetch_manifest()
         assert manifest_after_reset_one is not None
         assert manifest_after_reset_one.entries[0].status == ParticipantStatus.PENDING
@@ -1103,9 +1374,14 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
 
         reopen_resp = await client.post(
             f"{TEST_SECRET_PATH}/toggle-registration",
-            data={"action": "open"},
+            data={
+                "action": "open",
+                "submission_id": await _submission_id(client, "toggle-registration"),
+            },
+            follow_redirects=True,
         )
         assert reopen_resp.status_code == 200
+        assert reopen_resp.url.path == f"{TEST_SECRET_PATH}/setup"
         assert "OPEN" in reopen_resp.text
 
         await client.post(
@@ -1145,7 +1421,11 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
         # Admin explicitly closes registration before running the draw
         close_resp = await client.post(
             f"{TEST_SECRET_PATH}/toggle-registration",
-            data={"action": "close"},
+            data={
+                "action": "close",
+                "submission_id": await _submission_id(client, "toggle-registration"),
+            },
+            follow_redirects=True,
         )
         assert close_resp.status_code == 200
         assert "CLOSED" in close_resp.text
@@ -1158,13 +1438,24 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
             == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         )
 
+        draw_form = {
+            "force_reinitialize": "true",
+            "submission_id": await _submission_id(client, "init-draw-from-registrations"),
+        }
         init_from_reg = await client.post(
             f"{TEST_SECRET_PATH}/init-draw-from-registrations",
-            data={"force_reinitialize": "true"},
+            data=draw_form,
+            follow_redirects=True,
         )
         assert init_from_reg.status_code == 200
         assert "John Doe" in init_from_reg.text
         assert "VERIFIED" in init_from_reg.text
+        before_repeat = await repo.fetch_manifest()
+        repeat = await client.post(
+            f"{TEST_SECRET_PATH}/init-draw-from-registrations", data=draw_form
+        )
+        assert repeat.status_code == HTTPStatus.CONFLICT
+        assert await repo.refresh_if_clean() == before_repeat
 
         # 9) Initialize Draw via CSV upload on /init-draw
         csv_bytes = (
@@ -1175,7 +1466,12 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
         csv_init_resp = await client.post(
             f"{TEST_SECRET_PATH}/init-draw",
             files={"excel_file": ("team.csv", csv_bytes, "text/csv")},
-            data={"sheet_name": "", "force_reinitialize": "true"},
+            data={
+                "sheet_name": "",
+                "force_reinitialize": "true",
+                "submission_id": await _submission_id(client, "init-draw"),
+            },
+            follow_redirects=True,
         )
         assert csv_init_resp.status_code == 200
         assert "VERIFIED" in csv_init_resp.text

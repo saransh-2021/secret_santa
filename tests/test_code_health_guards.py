@@ -14,6 +14,7 @@ from pydantic import SecretStr, ValidationError
 
 from app.constants import (
     ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
+    ADMIN_SESSION_COOKIE_NAME,
     MAX_EXCEL_FILE_BYTES,
     AppEnv,
 )
@@ -236,9 +237,14 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
             for marker in leak_markers:
                 assert marker not in resp.text
 
+        session = auth.sessions.active_session(client.cookies.get(ADMIN_SESSION_COOKIE_NAME))
+        assert session is not None
         toggle_resp = await client.post(
             f"{GUARD_SECRET_PATH}/toggle-registration",
-            data={"action": "close"},
+            data={
+                "action": "close",
+                "submission_id": session.issue(f"{GUARD_SECRET_PATH}/toggle-registration"),
+            },
         )
         assert toggle_resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
         for marker in leak_markers:
@@ -246,7 +252,10 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
 
         init_reg_resp = await client.post(
             f"{GUARD_SECRET_PATH}/init-draw-from-registrations",
-            data={"force_reinitialize": "true"},
+            data={
+                "force_reinitialize": "true",
+                "submission_id": session.issue(f"{GUARD_SECRET_PATH}/init-draw-from-registrations"),
+            },
         )
         assert init_reg_resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
         for marker in leak_markers:
@@ -254,7 +263,10 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
 
         reset_resp = await client.post(
             f"{GUARD_SECRET_PATH}/reset-status",
-            data={"reset_scope": "all"},
+            data={
+                "reset_scope": "all",
+                "submission_id": session.issue(f"{GUARD_SECRET_PATH}/reset-status"),
+            },
         )
         assert reset_resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
         for marker in leak_markers:
@@ -265,7 +277,11 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
         upload_413 = await client.post(
             f"{GUARD_SECRET_PATH}/init-draw",
             files={"excel_file": ("huge.csv", oversized_payload, "text/csv")},
-            data={"sheet_name": "", "force_reinitialize": "true"},
+            data={
+                "sheet_name": "",
+                "force_reinitialize": "true",
+                "submission_id": session.issue(f"{GUARD_SECRET_PATH}/init-draw"),
+            },
         )
         assert upload_413.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
         assert "exceeds the maximum allowed size" in upload_413.text

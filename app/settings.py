@@ -13,7 +13,9 @@ from pydantic import Field, HttpUrl, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.constants import (
+    ADMIN_SESSION_MAX_AGE_SECONDS,
     DEFAULT_ADMIN_SECRET_PATH,
+    DEFAULT_ADMIN_SESSION_IDLE_SECONDS,
     DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS,
     DEFAULT_DISPATCH_MONTH_DAY,
     DEFAULT_EVENT_BUDGET,
@@ -89,6 +91,9 @@ class AppSettings(BaseSettings):
     admin_mfa_secret: SecretStr = Field(default=SecretStr("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"))
     admin_session_secret: SecretStr = Field(
         default=SecretStr("test-only-admin-session-secret-placeholder-32b")
+    )
+    admin_session_idle_seconds: int = Field(
+        default=DEFAULT_ADMIN_SESSION_IDLE_SECONDS, gt=0, le=ADMIN_SESSION_MAX_AGE_SECONDS
     )
     reveal_day_pairings_enabled: bool = Field(default=False)
     pairing_swaps_enabled: bool = Field(default=False)

@@ -8,11 +8,13 @@
 <style>
   .setup-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
     gap: 18px;
     margin-bottom: 20px;
   }
   .setup-panel {
+    min-width: 0;
+    overflow-wrap: anywhere;
     background: #ffffff;
     border: 1px solid #e4d4b7;
     border-radius: 14px;
@@ -38,6 +40,21 @@
     background: #fdfaf3;
     font-size: 14px;
     margin-bottom: 14px;
+  }
+  .registration-tools {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-bottom: 12px;
+  }
+  .registration-tools .btn-secondary { max-width: 100%; text-align: center; }
+  .registration-tools [hidden] { display: none; }
+  #copy-status { font-size: 13px; color: var(--forest); }
+  #copy-status:not(:empty) { display: block; margin-bottom: 12px; }
+  #registration-link { width: 100%; margin-bottom: 14px; padding: 10px; }
+  @media (max-width: 520px) {
+    .registration-tools > *, .registration-tools button { width: 100%; }
   }
   .checkbox-row {
     display: flex;
@@ -77,13 +94,17 @@
           </span>
           {% endif %}
         </div>
-        <p>
-          Share <a href="{{ register_url }}" style="color:var(--crimson);font-weight:700;">{{ register_url }}</a> with your team so participants can submit their own delivery details into the encrypted vault. Currently registered: <strong>{{ registered_count }}</strong> participant(s).
-        </p>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:16px;">
-          <a href="{{ register_url }}" class="btn-secondary">Open Registration Form &rarr;</a>
+        <p>Currently registered: <strong>{{ registered_count }}</strong> participant(s).</p>
+        <div class="registration-tools">
+          <button type="button" class="btn-secondary" id="copy-registration" hidden>Copy Registration Link</button>
+          <a id="preview-registration" href="{{ register_url }}" target="_blank" rel="noopener noreferrer" class="btn-secondary" title="Opens in a new tab">Preview Registration Form &#8599;</a>
+        </div>
+        <span id="copy-status" role="status"></span>
+        <input type="url" id="registration-link" aria-label="Public registration link" readonly hidden>
+        <div class="registration-tools">
           <a href="{{ registrations_download_url }}" class="btn-secondary">&#11015; Export Signups ({{ registered_count }}) (.xlsx)</a>
           <form method="post" action="{{ toggle_registration_url }}" style="margin:0;">
+            <input type="hidden" name="submission_id" value="{{ issue_submission(toggle_registration_url) }}">
             {% if registration_open | default(true) %}
             <input type="hidden" name="action" value="{{ RegistrationAction.CLOSE }}">
             <button type="submit" class="btn-secondary" style="background:#fef3c7;color:#92400e;border-color:#f59e0b;">
@@ -98,6 +119,7 @@
           </form>
         </div>
         <form method="post" action="{{ init_from_reg_url }}" style="padding-top:14px;border-top:1px dashed #e4d4b7;">
+          <input type="hidden" name="submission_id" value="{{ issue_submission(init_from_reg_url) }}">
           <label class="checkbox-row">
             <input type="checkbox" name="force_reinitialize" value="true">
             <span>Force Reinitialize (replace active draw if one exists)</span>
@@ -117,6 +139,7 @@
           Already have a spreadsheet? Upload your <code>.xlsx</code> or <code>.csv</code> workbook with headers <code>Name, Interests, Address, Phone Number, Email-id, Please Avoid (Optional)</code>.
         </p>
         <form method="post" action="{{ init_draw_url }}" enctype="multipart/form-data">
+          <input type="hidden" name="submission_id" value="{{ issue_submission(init_draw_url) }}">
           <label for="excel_file">Team Spreadsheet (.xlsx or .csv)</label>
           <input id="excel_file" class="file-input-box" type="file" name="excel_file" accept=".xlsx,.csv" required>
           <label for="sheet_name">Worksheet Name (Optional for .xlsx)</label>
@@ -161,4 +184,29 @@
 
 {% block admin_footer %}
     Zero-Knowledge Setup &bull; Every draw is verified by a 6-point Hamiltonian &amp; AES-256-GCM self-test before saving
+{% endblock %}
+
+{% block admin_scripts %}
+<script>
+  const copyButton = document.getElementById('copy-registration');
+  if (copyButton) {
+    const link = document.getElementById('registration-link');
+    const notice = document.getElementById('copy-status');
+    link.value = document.getElementById('preview-registration').href;
+    copyButton.hidden = false;
+    copyButton.addEventListener('click', async () => {
+      notice.textContent = '';
+      link.hidden = true;
+      try {
+        await navigator.clipboard.writeText(link.value);
+        notice.textContent = 'Registration link copied.';
+      } catch {
+        notice.textContent = 'Clipboard unavailable. Copy the selected link manually.';
+        link.hidden = false;
+        link.focus();
+        link.select();
+      }
+    });
+  }
+</script>
 {% endblock %}

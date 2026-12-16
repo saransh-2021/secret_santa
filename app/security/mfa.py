@@ -7,6 +7,7 @@ import hmac
 import secrets
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 import pyotp
@@ -16,9 +17,12 @@ from app.constants import (
     ADMIN_CLAIM_PREFIX,
     ADMIN_SESSION_MAX_AGE_SECONDS,
     ADMIN_SESSION_SIGNER_SALT,
+    DEFAULT_ADMIN_SESSION_IDLE_SECONDS,
     DISPATCH_CLAIM_MAX_AGE_SECONDS,
     DISPATCH_CLAIM_PREFIX,
     DISPATCH_SIGNER_SALT,
+    MAX_ACTIVE_ADMIN_SESSIONS,
+    MAX_PENDING_ADMIN_FORMS,
     MAX_SIGNED_TOKEN_LENGTH,
     SESSION_NONCE_BYTES,
     SHA256_HEX_LENGTH,
@@ -95,14 +99,38 @@ def verify_dispatch_token(
     return draw_ok and giver_ok
 
 
+@dataclass(slots=True)
+class AdminSession:
+    """Keep pending forms and one-time messages local to a signed-in organizer."""
+
+    expires: float
+    idle_until: float
+    notices: dict[str, str] = field(default_factory=dict)
+    _forms: dict[str, str] = field(default_factory=dict)
+
+    def issue(self, path: str) -> str:
+        """Allow separate forms and tabs, with a bounded history per session."""
+        if len(self._forms) >= MAX_PENDING_ADMIN_FORMS:
+            del self._forms[next(iter(self._forms))]
+        identifier = secrets.token_urlsafe(SESSION_NONCE_BYTES)
+        self._forms[identifier] = path
+        return identifier
+
+    def consume(self, identifier: str, path: str) -> bool:
+        """Claim the form before any asynchronous read or side effect."""
+        return self._forms.pop(identifier, None) == path
+
+
 class AdminSessionManager:
-    """Signs and validates bounded-lifetime admin session tokens via itsdangerous."""
+    """Enforce both inactivity and absolute limits for this server's admin sessions."""
 
     def __init__(
         self,
         *,
         secret_key: str,
         max_age_seconds: int = ADMIN_SESSION_MAX_AGE_SECONDS,
+        idle_seconds: int = DEFAULT_ADMIN_SESSION_IDLE_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
         boot_id: str | None = None,
     ) -> None:
         if not secret_key:
@@ -110,6 +138,9 @@ class AdminSessionManager:
             raise ValueError(msg)
         self._signer = TimestampSigner(secret_key, salt=ADMIN_SESSION_SIGNER_SALT)
         self._max_age_seconds = max_age_seconds
+        self._idle_seconds = idle_seconds
+        self._clock = clock
+        self._sessions: dict[bytes, AdminSession] = {}
         self._boot_id = boot_id or secrets.token_hex(SESSION_NONCE_BYTES)
 
     def create_session_token(self) -> str:
@@ -117,12 +148,33 @@ class AdminSessionManager:
         nonce = secrets.token_hex(SESSION_NONCE_BYTES)
         raw_claim = f"{ADMIN_CLAIM_PREFIX}:{self._boot_id}:{nonce}"
         signed: bytes = self._signer.sign(raw_claim.encode("utf-8"))
+        now = self._clock()
+        self._sessions = {
+            key: session
+            for key, session in self._sessions.items()
+            if now < min(session.expires, session.idle_until)
+        }
+        if len(self._sessions) >= MAX_ACTIVE_ADMIN_SESSIONS:
+            del self._sessions[next(iter(self._sessions))]
+        self._sessions[hashlib.sha256(signed).digest()] = AdminSession(
+            now + self._max_age_seconds,
+            now + self._idle_seconds,
+        )
         return signed.decode("utf-8")
 
+    def end_session(self, token: str | None) -> None:
+        """Forget the active session immediately on sign-out."""
+        if token and len(token) <= MAX_SIGNED_TOKEN_LENGTH:
+            self._sessions.pop(hashlib.sha256(token.encode()).digest(), None)
+
     def verify_session_token(self, token: str | None) -> bool:
-        """Verify token signature, age, and server boot instance in constant time."""
+        """Check whether the organizer is currently signed in."""
+        return self.active_session(token) is not None
+
+    def active_session(self, token: str | None) -> AdminSession | None:
+        """Refresh only the idle deadline after a valid admin request."""
         if not token or len(token) > MAX_SIGNED_TOKEN_LENGTH:
-            return False
+            return None
         try:
             unsigned: bytes = self._signer.unsign(
                 token.encode("utf-8"),
@@ -130,9 +182,18 @@ class AdminSessionManager:
             )
             claim = unsigned.decode("utf-8")
             expected_prefix = f"{ADMIN_CLAIM_PREFIX}:{self._boot_id}:"
-            return hmac.compare_digest(claim[: len(expected_prefix)], expected_prefix)
+            if not hmac.compare_digest(claim[: len(expected_prefix)], expected_prefix):
+                return None
         except (BadSignature, SignatureExpired, UnicodeDecodeError):
-            return False
+            return None
+        key = hashlib.sha256(token.encode()).digest()
+        session = self._sessions.get(key)
+        now = self._clock()
+        if session is None or now >= min(session.expires, session.idle_until):
+            self._sessions.pop(key, None)
+            return None
+        session.idle_until = now + self._idle_seconds
+        return session
 
 
 class AdminAuthenticator:
@@ -150,6 +211,8 @@ class AdminAuthenticator:
         self.sessions = AdminSessionManager(
             secret_key=settings.admin_session_secret.get_secret_value(),
             max_age_seconds=ADMIN_SESSION_MAX_AGE_SECONDS,
+            idle_seconds=settings.admin_session_idle_seconds,
+            clock=clock,
         )
 
     def verify_pin(self, candidate_pin: str) -> bool:

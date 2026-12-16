@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from http import HTTPStatus
 
-from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app.constants import (
@@ -53,7 +53,7 @@ from app.repositories.recovery_queue import QueueUnavailableError, RecoveryQueue
 from app.routes.pairing_editor import build_pairing_editor
 from app.routes.templating import create_jinja_templates
 from app.security.crypto import CryptoDecryptionError
-from app.security.mfa import AdminAuthenticator
+from app.security.mfa import AdminAuthenticator, AdminSession
 from app.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
 from app.services.campaigns import (
     MissingPinVaultError,
@@ -187,6 +187,18 @@ def build_admin_router(
     router = APIRouter(prefix=settings.admin_secret_path)
     templates = create_jinja_templates()
     nav_urls = _build_admin_nav_urls(settings.admin_secret_path)
+    setup_pages = {
+        nav_urls["setup_page_url"],
+        nav_urls["toggle_registration_url"],
+        nav_urls["init_draw_url"],
+        nav_urls["init_from_reg_url"],
+    }
+    action_pages = {
+        nav_urls["actions_page_url"],
+        nav_urls["email_action_url"],
+        nav_urls["confirm_fallback_url"],
+        nav_urls["reset_status_url"],
+    }
     cached_pairings: dict[str, dict[str, str]] = {}
     queue = RecoveryQueue(settings) if settings.outlook_recovery_enabled else None
 
@@ -204,9 +216,40 @@ def build_admin_router(
         cached_pairings[manifest.manifest_hash] = decrypted
         return decrypted
 
-    def _is_authenticated(request: Request) -> bool:
+    def _load_session(request: Request) -> bool:
         cookie_val = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
-        return authenticator.sessions.verify_session_token(cookie_val)
+        session = authenticator.sessions.active_session(cookie_val)
+        request.state.admin_session = session
+        return session is not None
+
+    def _is_authenticated(request: Request) -> bool:
+        if _load_session(request):
+            return True
+        if "text/html" in request.headers.get("accept", "").lower():
+            raise HTTPException(
+                status_code=HTTPStatus.SEE_OTHER,
+                headers={"Location": f"{settings.admin_secret_path}?expired=1"},
+            )
+        return False
+
+    def _success(request: Request, destination: str, message: str) -> Response:
+        session: AdminSession = request.state.admin_session
+        session.notices[destination] = message
+        return RedirectResponse(destination, status_code=HTTPStatus.SEE_OTHER)
+
+    async def _check_submission(
+        request: Request, submission_id: str, *, download: bool = False
+    ) -> Response | None:
+        if not _is_authenticated(request):
+            return _unauthorized_json()
+        session: AdminSession = request.state.admin_session
+        if download or session.consume(submission_id, request.url.path):
+            return None
+        return await _render_dashboard(
+            request,
+            status_code=HTTPStatus.CONFLICT,
+            error_message="This form is no longer active. Check the result before retrying.",
+        )
 
     assignment_lock = asyncio.Lock()
 
@@ -263,11 +306,18 @@ def build_admin_router(
     async def _render_dashboard(
         request: Request,
         *,
-        template_name: str = "admin_dashboard.html",
         status_code: int = HTTPStatus.OK,
-        flash_message: str | None = None,
         error_message: str | None = None,
     ) -> Response:
+        path = request.url.path
+        if path in setup_pages:
+            template_name = "admin_setup.html"
+        elif path in action_pages:
+            template_name = "admin_actions.html"
+        else:
+            template_name = "admin_dashboard.html"
+        session: AdminSession = request.state.admin_session
+        notice = session.notices.pop(path, None) if request.method == "GET" else None
         manifest: DrawManifest | None = None
         registrations: list[ParticipantInput] = []
         registration_open = True
@@ -288,7 +338,7 @@ def build_admin_router(
                 effective_error = _STORAGE_UNAVAILABLE_MSG
 
         summary = None
-        if queue is not None and manifest is not None and template_name == "admin_dashboard.html":
+        if queue is not None and manifest is not None and path == nav_urls["dashboard_url"]:
             try:
                 summary = await queue.summary(manifest)
             except QueueUnavailableError:
@@ -317,7 +367,8 @@ def build_admin_router(
                 "registration_open": registration_open,
                 "vault_unavailable": vault_unavailable,
                 "integrity_ok": manifest.verify_integrity() if manifest else False,
-                "flash_message": flash_message,
+                "flash_message": notice,
+                "issue_submission": session.issue,
                 "error_message": effective_error,
                 **_manifest_counts(manifest),
                 **nav_urls,
@@ -371,9 +422,10 @@ def build_admin_router(
                     "Check configuration and try again."
                 ),
             )
-        return await _render_dashboard(
+        return _success(
             request,
-            flash_message=(
+            nav_urls["dashboard_url"],
+            (
                 f"Initialized draw '{bundle.manifest.draw_id}' {source_label} "
                 "(Zero-Knowledge Self-Test: VERIFIED)."
             ),
@@ -381,7 +433,17 @@ def build_admin_router(
 
     @router.get("", response_class=HTMLResponse)
     async def admin_entry(request: Request) -> Response:
-        if not _is_authenticated(request):
+        if not _load_session(request):
+            if (
+                request.query_params.get("expired") == "1"
+                or ADMIN_SESSION_COOKIE_NAME in request.cookies
+            ):
+                login = _render_login(
+                    request,
+                    error_message="Your admin session has expired. Sign in again to continue.",
+                )
+                login.delete_cookie(ADMIN_SESSION_COOKIE_NAME, path=settings.admin_secret_path)
+                return login
             return _render_login(request)
         return await _render_dashboard(request)
 
@@ -389,13 +451,13 @@ def build_admin_router(
     async def admin_setup_page(request: Request) -> Response:
         if not _is_authenticated(request):
             return _unauthorized_json()
-        return await _render_dashboard(request, template_name="admin_setup.html")
+        return await _render_dashboard(request)
 
     @router.get(ADMIN_SUBROUTE_ACTIONS_PAGE, response_class=HTMLResponse)
     async def admin_actions_page(request: Request) -> Response:
         if not _is_authenticated(request):
             return _unauthorized_json()
-        return await _render_dashboard(request, template_name="admin_actions.html")
+        return await _render_dashboard(request)
 
     @router.get(ADMIN_SUBROUTE_PAIRINGS_PAGE, response_class=HTMLResponse)
     async def admin_pairings_page(request: Request) -> Response:
@@ -590,10 +652,17 @@ def build_admin_router(
     @router.post(ADMIN_SUBROUTE_TOGGLE_REGISTRATION, response_class=HTMLResponse)
     async def admin_toggle_registration(
         request: Request,
-        action: str = Form(default=RegistrationAction.CLOSE),
+        action: str = Form(default=""),
+        submission_id: str = Form(default=""),
     ) -> Response:
-        if not _is_authenticated(request):
-            return _unauthorized_json()
+        if rejected := await _check_submission(request, submission_id):
+            return rejected
+        if action not in RegistrationAction:
+            return await _render_dashboard(
+                request,
+                status_code=HTTPStatus.BAD_REQUEST,
+                error_message="Choose open or close registration.",
+            )
         want_open = action.strip().lower() == RegistrationAction.OPEN
         try:
             is_open = await repository.set_registration_open(want_open)
@@ -601,7 +670,6 @@ def build_admin_router(
             logger.exception("Failed to toggle registration lock state.")
             return await _render_dashboard(
                 request,
-                template_name="admin_setup.html",
                 status_code=HTTPStatus.SERVICE_UNAVAILABLE,
                 error_message=(
                     "Unable to update registration state because storage is temporarily "
@@ -613,19 +681,16 @@ def build_admin_router(
             if is_open
             else "Participant registration is now CLOSED (roster locked for the draw)."
         )
-        return await _render_dashboard(
-            request,
-            template_name="admin_setup.html",
-            flash_message=state_msg,
-        )
+        return _success(request, nav_urls["setup_page_url"], state_msg)
 
     @router.post(ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS, response_class=HTMLResponse)
     async def admin_init_draw_from_registrations(
         request: Request,
         force_reinitialize: str = Form(default=""),
+        submission_id: str = Form(default=""),
     ) -> Response:
-        if not _is_authenticated(request):
-            return _unauthorized_json()
+        if rejected := await _check_submission(request, submission_id):
+            return rejected
         force_flag = force_reinitialize.strip().lower() in TRUTHY_FORM_VALUES
         try:
             registrations = await repository.fetch_registrations()
@@ -649,9 +714,10 @@ def build_admin_router(
         excel_file: UploadFile | None = File(default=None),  # noqa: B008
         sheet_name: str = Form(default=""),
         force_reinitialize: str = Form(default=""),
+        submission_id: str = Form(default=""),
     ) -> Response:
-        if not _is_authenticated(request):
-            return _unauthorized_json()
+        if rejected := await _check_submission(request, submission_id):
+            return rejected
         if excel_file is None:
             return await _render_dashboard(
                 request,
@@ -705,9 +771,12 @@ def build_admin_router(
         include_revealed: str = Form(default=""),
         retry_at: str | None = Form(default=None),
         draw_id: str = Form(default=""),
+        submission_id: str = Form(default=""),
     ) -> Response:
-        if not _is_authenticated(request):
-            return _unauthorized_json()
+        if rejected := await _check_submission(
+            request, submission_id, download=delivery_mode == EmailDeliveryMode.ZIP
+        ):
+            return rejected
 
         try:
             manifest = await _sync_and_get_live_manifest()
@@ -830,17 +899,15 @@ def build_admin_router(
             if failed:
                 return await _render_dashboard(
                     request,
-                    template_name="admin_actions.html",
                     status_code=HTTPStatus.BAD_GATEWAY,
                     error_message=(
                         f"Sent {sent_count}. Failed {len(failed)}. Check sent mail before retrying."
                     ),
                 )
-            return await _render_dashboard(
+            return _success(
                 request,
-                flash_message=(
-                    f"Dispatched {sent_count} '{parsed_kind.value}' emails via Google Apps Script."
-                ),
+                nav_urls["actions_page_url"],
+                f"Dispatched {sent_count} '{parsed_kind.value}' emails via Google Apps Script.",
             )
 
         zip_bytes = await asyncio.to_thread(build_eml_zip_bytes, batch.named_emails)
@@ -857,12 +924,13 @@ def build_admin_router(
     )
     async def confirm_fallback(
         request: Request,
-        draw_id: str = Form(),
-        giver_id: str = Form(),
+        draw_id: str = Form(default=""),
+        giver_id: str = Form(default=""),
         confirmed: str = Form(default=""),
+        submission_id: str = Form(default=""),
     ) -> Response:
-        if not _is_authenticated(request):
-            return _unauthorized_json()
+        if rejected := await _check_submission(request, submission_id):
+            return rejected
         try:
             manifest = await repository.refresh_if_clean()
             if (
@@ -889,33 +957,50 @@ def build_admin_router(
             )
         except ManifestStorageError:
             logger.exception("Could not record manual fallback delivery")
-            return _storage_unavailable_json()
-        return await _render_dashboard(
+            return await _render_dashboard(
+                request,
+                status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                error_message=_STORAGE_UNAVAILABLE_MSG,
+            )
+        return _success(
             request,
-            template_name="admin_actions.html",
-            flash_message="Manual direct reveal recorded. No additional email sent.",
+            nav_urls["actions_page_url"],
+            "Manual direct reveal recorded. No additional email sent.",
         )
 
     @router.post(ADMIN_SUBROUTE_RESET_STATUS, response_class=HTMLResponse)
     async def admin_reset_status(
         request: Request,
-        reset_scope: str = Form(default=ResetScope.FALLBACK_ONLY),
+        reset_scope: str = Form(default=""),
         giver_id: str = Form(default=""),
+        submission_id: str = Form(default=""),
     ) -> Response:
-        if not _is_authenticated(request):
-            return _unauthorized_json()
+        if rejected := await _check_submission(request, submission_id):
+            return rejected
 
-        cleaned_giver = giver_id.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
+        cleaned_giver = giver_id.strip()
+        if (
+            reset_scope not in ResetScope
+            or (reset_scope == ResetScope.SINGLE) != bool(cleaned_giver)
+            or len(cleaned_giver) > MAX_CREDENTIAL_INPUT_LENGTH
+        ):
+            return await _render_dashboard(
+                request,
+                status_code=HTTPStatus.BAD_REQUEST,
+                error_message="Choose a reset scope and select a participant for a single reset.",
+            )
         try:
-            if reset_scope == ResetScope.SINGLE and cleaned_giver:
+            if reset_scope == ResetScope.SINGLE:
                 await repository.reset_status(giver_ids=[cleaned_giver])
                 msg = f"Reset status and reveal_count for '{cleaned_giver}' back to PENDING."
             elif reset_scope == ResetScope.ALL:
                 await repository.reset_status()
                 msg = "Reset all participants back to PENDING (reveal_count = 0)."
-            else:
+            elif reset_scope == ResetScope.FALLBACK_ONLY:
                 await repository.reset_status(only_fallback_sent=True)
                 msg = "Reverted all FALLBACK_SENT participants back to PENDING."
+            else:
+                raise ValueError("Unsupported reset scope.")
         except KeyError:
             return await _render_dashboard(
                 request,
@@ -930,10 +1015,11 @@ def build_admin_router(
                 error_message=_STORAGE_UNAVAILABLE_MSG,
             )
 
-        return await _render_dashboard(request, flash_message=msg)
+        return _success(request, nav_urls["actions_page_url"], msg)
 
     @router.post(ADMIN_SUBROUTE_LOGOUT)
-    async def admin_logout() -> Response:
+    async def admin_logout(request: Request) -> Response:
+        authenticator.sessions.end_session(request.cookies.get(ADMIN_SESSION_COOKIE_NAME))
         redirect = RedirectResponse(
             url=settings.admin_secret_path, status_code=HTTPStatus.SEE_OTHER
         )
