@@ -1,0 +1,334 @@
+@import 'tailwindcss' source('./');
+
+@theme inline {
+  --color-wine: var(--wine);
+  --color-pine: var(--pine);
+  --color-cream: var(--cream);
+  --color-paper: var(--paper);
+  --color-gold: var(--gold);
+  --color-rule: var(--rule);
+  --font-display: var(--serif);
+}
+
+@layer base {
+  :root {
+    --wine: #941f2d;
+    --dark: #711621;
+    --pine: #144e42;
+    --ink: #252e2b;
+    --cream: #fff8e9;
+    --paper: #fffefa;
+    --gold: #dfb866;
+    --rule: #d9d9cf;
+    --serif: 'Fraunces Variable', Georgia, serif;
+    color: var(--ink);
+    background: var(--cream);
+    font:
+      16px/1.5 'DM Sans Variable',
+      sans-serif;
+    font-synthesis: none;
+    letter-spacing: 0;
+    overflow-wrap: anywhere;
+  }
+  body {
+    min-height: 100dvh;
+  }
+  h1,
+  h2,
+  h3 {
+    font-family: var(--serif);
+    line-height: 1.15;
+    font-weight: 620;
+    color: var(--pine);
+    text-wrap: balance;
+  }
+  h2 {
+    font-size: 1.85rem;
+  }
+  h3 {
+    font-size: 1.25rem;
+  }
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    letter-spacing: 0;
+    max-width: 100%;
+  }
+  button,
+  a {
+    cursor: pointer;
+    color: var(--pine);
+    font-weight: 680;
+  }
+  button {
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-md border border-transparent bg-wine px-4 py-3 text-white transition-colors;
+  }
+  button:hover {
+    background: var(--dark);
+  }
+  button:disabled {
+    opacity: 0.6;
+    cursor: wait;
+  }
+  button[aria-pressed='true'] {
+    background: var(--pine);
+  }
+  button[aria-pressed='false'],
+  button.secondary {
+    background: var(--paper);
+    color: var(--pine);
+    border-color: var(--pine);
+  }
+  button.secondary:hover,
+  button[aria-pressed='false']:hover {
+    background: #e2eee8;
+  }
+  button.link {
+    color: var(--pine);
+    background: transparent;
+    padding: 0.25rem;
+    text-decoration: underline;
+    text-underline-offset: 4px;
+    font-size: 0.92rem;
+  }
+  button.link:hover,
+  a:hover {
+    color: var(--wine);
+  }
+  svg {
+    display: inline-block;
+    flex: none;
+    width: 1.2em;
+    height: 1.2em;
+    vertical-align: middle;
+  }
+  form,
+  label,
+  .sheet,
+  .recipient {
+    display: grid;
+    gap: 1.15rem;
+    min-width: 0;
+  }
+  label {
+    gap: 0.35rem;
+    text-align: left;
+    font-weight: 650;
+    font-size: 0.94rem;
+  }
+  input,
+  select,
+  textarea {
+    color: var(--ink);
+    background: white;
+    border: 1px solid #a8b5ae;
+    border-radius: 5px;
+    padding: 0.73rem;
+    font-size: 1rem;
+    font-weight: 420;
+    min-width: 0;
+    width: 100%;
+  }
+  input[type='checkbox'],
+  input[type='radio'] {
+    width: 1.15rem;
+    height: 1.15rem;
+    accent-color: var(--pine);
+  }
+  textarea {
+    resize: vertical;
+  }
+  :focus-visible {
+    outline: 3px solid #00716e;
+    outline-offset: 3px;
+  }
+  [role='alert'],
+  [role='status'] {
+    padding: 0.8rem 1rem;
+    background: #e2eee8;
+    color: var(--pine);
+    border-left: 4px solid currentColor;
+    text-align: left;
+  }
+  [role='alert'] {
+    background: #fff0ee;
+    color: var(--dark);
+  }
+  .row,
+  nav {
+    @apply flex flex-wrap items-center gap-3;
+  }
+}
+@layer components {
+  .public {
+    background:
+      repeating-linear-gradient(90deg, #fff1 0 1px, transparent 1px 38px),
+      repeating-linear-gradient(0deg, #fff1 0 1px, transparent 1px 38px),
+      linear-gradient(180deg, var(--wine) 0 20rem, var(--cream) 20rem);
+  }
+  .ribbon:before,
+  .ribbon:after {
+    content: '';
+    width: 6rem;
+    border-block: 1px solid var(--gold);
+    height: 5px;
+  }
+  .dates li {
+    flex: 1;
+    padding: 0 0.6rem;
+    min-width: 0;
+  }
+  .dates li + li {
+    border-left: 1px solid #fffcdf70;
+  }
+  .dates svg {
+    margin-right: 0.45rem;
+    color: #ffe1a0;
+  }
+  .dates strong {
+    display: block;
+    font-size: 1.1rem;
+  }
+  .sheet {
+    box-shadow:
+      0 14px 44px #561a1417,
+      0 1px 3px #45171526;
+    animation: arrive 0.35s ease-out;
+  }
+  .sheet nav,
+  .sheet .row {
+    justify-content: center;
+  }
+  .check-in {
+    display: grid;
+    gap: 0.65rem;
+    padding-bottom: 1.2rem;
+    border-bottom: 1px solid var(--rule);
+  }
+  .unwrap,
+  .unwrap:hover {
+    background: none;
+    color: var(--wine);
+    flex-direction: column;
+    font: 600 1.4rem var(--serif);
+    gap: 1.6rem;
+  }
+  .parcel,
+  .parcel > span {
+    position: relative;
+    display: block;
+    width: 140px;
+    height: 102px;
+    background:
+      linear-gradient(90deg, transparent 42%, var(--gold) 42% 58%, transparent 58%),
+      repeating-linear-gradient(45deg, #ac2036 0 12px, var(--wine) 12px 24px);
+    border-radius: 4px;
+    margin-top: 62px;
+    box-shadow:
+      inset 0 10px #520e1829,
+      0 9px 0 #891c2510;
+  }
+  .parcel > span {
+    position: absolute;
+    inset: -25px -7px auto;
+    width: auto;
+    margin: 0;
+    height: 30px;
+    box-shadow: 0 5px 0 #60122433;
+    transition: transform 0.35s ease-in;
+  }
+  .parcel > span:before,
+  .parcel > span:after {
+    content: '';
+    width: 40px;
+    height: 26px;
+    position: absolute;
+    bottom: 100%;
+    left: 50%;
+    border: 9px solid var(--gold);
+    border-radius: 70% 50% 60% 0;
+    transform-origin: left bottom;
+    transform: rotate(-12deg);
+  }
+  .parcel > span:after {
+    transform: scaleX(-1) rotate(-12deg);
+  }
+  .unwrap:hover .parcel > span {
+    transform: translateY(-5px) rotate(-4deg);
+  }
+  .opening .parcel > span,
+  .opening:hover .parcel > span {
+    transform: translate(25px, -70px) rotate(28deg);
+    opacity: 0;
+    transition:
+      transform 0.36s,
+      opacity 0.36s;
+  }
+  .recipient {
+    animation: arrive 0.4s ease-out;
+  }
+  .recipient > svg {
+    margin: auto;
+    color: var(--wine);
+    font-size: 1.7rem;
+  }
+  .recipient dl {
+    text-align: left;
+  }
+  .recipient dl div {
+    padding: 0.65rem 0;
+    border-top: 1px solid var(--rule);
+  }
+  dt {
+    color: var(--pine);
+    font-size: 0.88rem;
+    font-weight: 700;
+  }
+  dd {
+    white-space: pre-wrap;
+  }
+  output {
+    font: 600 1.7rem monospace;
+    display: block;
+    margin-top: 1rem;
+  }
+  @keyframes arrive {
+    from {
+      transform: translateY(14px);
+      opacity: 0;
+    }
+    to {
+      transform: none;
+      opacity: 1;
+    }
+  }
+  @media (max-width: 540px) {
+    .dates li {
+      padding: 0 0.35rem;
+    }
+    .dates strong {
+      font-size: 0.97rem;
+    }
+    .dates svg {
+      display: block;
+      margin: 0 auto 0.25rem;
+    }
+    .sheet nav {
+      gap: 0.5rem;
+    }
+    .public h2 {
+      font-size: 1.5rem;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

@@ -278,8 +278,7 @@ secret_santa_app/
 │       ├── admin_setup.html             # Dedicated Participant Setup & Draw Initialization page
 │       ├── admin_actions.html           # Dedicated Email Dispatch & Status Reset page
 │       └── admin_pairings.html          # Fixed-layout interactive Reveal Day pairings board
-├── google_apps_script/
-│   └── Code.gs                          # Ready-to-deploy free Google Apps Script HTTPS mail relay
+├── Code.gs                              # Ready-to-deploy free Google Apps Script HTTPS mail relay
 ├── tests/                               # 76 automated unit, 500-run property, DB, Redis & E2E tests
 ├── cli.py                               # Optional local CLI (init-draw, send-reminders, send-unrevealed)
 ├── .env.example                         # Documented environment variable template
@@ -441,9 +440,9 @@ Set `REDIS_URL=redis://localhost:6379/0` (or Upstash / Render Redis URL) in `.en
 
 ### 3. Setting Up the Free Google Apps Script Email Relay (`2 Minutes`)
 
-Because free cloud hosts block outbound SMTP ports, the project includes [google_apps_script/Code.gs](google_apps_script/Code.gs) so your hosted Render app can send emails over **HTTPS (`port 443`)** for free:
+Because free cloud hosts block outbound SMTP ports, the project includes [Code.gs](Code.gs) so your hosted Render app can send emails over **HTTPS (`port 443`)** for free:
 
-1. Open [script.google.com](https://script.google.com) $\rightarrow$ **New Project** $\rightarrow$ paste [google_apps_script/Code.gs](google_apps_script/Code.gs).
+1. Open [script.google.com](https://script.google.com) $\rightarrow$ **New Project** $\rightarrow$ paste [Code.gs](Code.gs).
 2. Open **Project Settings (⚙️)** $\rightarrow$ **Script Properties** $\rightarrow$ add `WEBHOOK_SECRET` with a strong 32-character secret.
 3. Click **Deploy** $\rightarrow$ **New deployment** $\rightarrow$ **Web app** (*Execute as: Me*, *Who has access: Anyone*).
 4. Paste the Web App URL into `GOOGLE_SCRIPT_WEBHOOK_URL` and the secret into `GOOGLE_SCRIPT_SECRET` in your `.env`.

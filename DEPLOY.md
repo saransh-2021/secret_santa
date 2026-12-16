@@ -126,7 +126,7 @@ Each nonempty CLI campaign writes to `<output-dir>/<draw-id>/<campaign>_<UTC tim
 
 #### Retrying a partial campaign
 
-Update and redeploy `google_apps_script/Code.gs` for per-message failures. Older relays can still acknowledge a fully successful send. The encrypted draw stores the latest acknowledged recipient results for each campaign. A normal campaign replaces the previous result for that type; it is **not** a retry.
+Update and redeploy `Code.gs` for per-message failures. Older relays can still acknowledge a fully successful send. The encrypted draw stores the latest acknowledged recipient results for each campaign. A normal campaign replaces the previous result for that type; it is **not** a retry.
 
 After checking Sent Items and Outbox, use **Retry failed via Apps Script** in **Email & Status Actions**, or retry through Classic Outlook:
 

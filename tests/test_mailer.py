@@ -868,7 +868,7 @@ async def test_eml_zip_builder_and_google_apps_script_https_relay() -> None:
         )
 
     def _read_code_gs() -> str:
-        code_gs = Path(__file__).resolve().parent.parent / "google_apps_script" / "Code.gs"
+        code_gs = Path(__file__).resolve().parent.parent / "Code.gs"
         assert code_gs.is_file()
         return code_gs.read_text(encoding="utf-8")
 

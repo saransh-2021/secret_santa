@@ -33,3 +33,7 @@ out/
 sandbox/
 .local_sandbox/
 *.local.json
+
+frontend/node_modules/
+frontend/test-results/
+frontend/playwright-report/
