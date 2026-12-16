@@ -195,7 +195,9 @@ Use **one web worker and one running instance**. Client limits are process-local
 
 `PAIRING_SWAPS_ENABLED` defaults to `false`. Turn it on only for the organizer interface you intend to use, then restart that process. This does not enable the separate Reveal Day board or spreadsheet. The editor and CLI show all giver and recipient names. Keep them off shared screens and out of redirected logs.
 
-**Portal:** Sign in as an organizer and open **Pairing Editor**. Select exactly three eligible givers. Check the current and proposed recipients in **Preview three-way swap**. Cancel or confirm the displayed rotation. The server tries both directions and accepts only a single complete loop without self or mutual matches.
+**Portal:** Sign in as an organizer and open **Pairing Editor**. Search for one eligible Secret Santa. Choose **Anyone eligible** or **Shortlist**, select the allowed recipients, then **Generate Preview**. The first row shows the chosen giver. Review all three changes before choosing **Reroll Again**, **Cancel** or **Confirm Swap**. Only confirmation writes the rotation. The server preserves one complete loop without self or mutual matches.
+
+The shortlist controls only the chosen giver's new recipient. A person's own gift-giving assignment can be locked while they are still a possible recipient. All three givers whose assignments change must be eligible.
 
 **Local organizer CLI:** Use the same environment, draw store and encryption settings. Listing and previewing do not save assignments. Example IDs below are placeholders. Only the last command writes.
 

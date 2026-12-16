@@ -30,6 +30,13 @@ class OutlookMode(StrEnum):
     SEND = "send"
 
 
+class RecipientPreference(StrEnum):
+    """Recipient pool for a private pairing preview."""
+
+    ANY = "any"
+    SHORTLIST = "shortlist"
+
+
 class RecoveryKind(StrEnum):
     """Participant requests supported by both delivery methods."""
 

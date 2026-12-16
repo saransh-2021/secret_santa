@@ -491,7 +491,7 @@ Without Apps Script, the portal can queue **Forgot PIN?** and **Resend Dispatch 
 | `POST` | `<ADMIN_SECRET_PATH>/confirm-fallback` | Records an externally sent direct reveal for one pending participant without sending another email. |
 | `POST` | `<ADMIN_SECRET_PATH>/reset-status` | Resets `FALLBACK_SENT` or individual participant status back to `PENDING` (`reveal_count = 0`) |
 | `GET` | `<ADMIN_SECRET_PATH>/pairings` | Renders the interactive Reveal Day click-to-reveal pairings board (requires `REVEAL_DAY_PAIRINGS_ENABLED=true`) |
-| `GET`, `POST` | `<ADMIN_SECRET_PATH>/pairing-editor` | Private organizer list, preview and confirmation for exactly three unopened assignments. Off by default. See [Pairing editor](DEPLOY.md#pairing-editor). |
+| `GET`, `POST` | `<ADMIN_SECRET_PATH>/pairing-editor` | Reroll one giver automatically or from a recipient shortlist. Preview all three changes before confirming. Off by default. See [Pairing editor](DEPLOY.md#pairing-editor). |
 | `GET` | `<ADMIN_SECRET_PATH>/download-unrevealed.xlsx` | Exports formula-safe `.xlsx` of currently `PENDING` participants |
 | `GET` | `<ADMIN_SECRET_PATH>/download-undispatched.xlsx` | Exports formula-safe `.xlsx` of participants who have not yet confirmed gift dispatch (`NO` / `UNANSWERED`) |
 | `GET` | `<ADMIN_SECRET_PATH>/download-pairings.xlsx` | Exports full `Secret Santa -> Recipient` `.xlsx` on Reveal Day |

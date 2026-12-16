@@ -203,33 +203,6 @@ async def plan_reroll(
     return SwapPlan(rows, order, signer.dumps(order), allowed)
 
 
-async def plan_swap(
-    manifest: DrawManifest,
-    selected: tuple[str, ...],
-    settings: AppSettings,
-    *,
-    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
-) -> SwapPlan:
-    """Preview the selected rotation, trying both directions for a three-way change."""
-    _check_enabled(settings, manifest)
-    if len(selected) != PAIRING_SWAP_SIZE or len(set(selected)) != PAIRING_SWAP_SIZE:
-        raise SwapError("Choose exactly three different givers.")
-    if any(entry.pin_encrypted_blob is None for entry in manifest.entries):
-        raise SwapError("This draw lacks the encrypted PIN records needed for verification.")
-    if not set(selected).issubset(
-        entry.giver_id for entry in manifest.entries if entry.swap_eligible
-    ):
-        raise SwapError("Only unopened, pending givers without a confirmed dispatch can change.")
-    rows = await pairing_rows(manifest, settings, pbkdf2_iterations=pbkdf2_iterations)
-    original = _assignments(rows)
-    for order in (selected, (selected[0], selected[2], selected[1])):
-        if _valid_rotation(original, order):
-            return SwapPlan(
-                rows, order, _preview_signer(manifest, settings, order[0], ()).dumps(order)
-            )
-    raise SwapError("No valid three-way rotation preserves the single loop.")
-
-
 def _rebuild(
     manifest: DrawManifest, plan: SwapPlan, pins: dict[str, str], master_key: str, iterations: int
 ) -> DrawManifest:

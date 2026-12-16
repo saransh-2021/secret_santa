@@ -9,7 +9,7 @@ from fastapi import APIRouter, Form, Request, Response
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from app.constants import ADMIN_SUBROUTE_PAIRING_EDITOR, PAIRING_SWAP_SIZE
+from app.constants import ADMIN_SUBROUTE_PAIRING_EDITOR, RecipientPreference
 from app.repositories.base import BaseManifestRepository
 from app.repositories.exceptions import ManifestOverwriteError, ManifestStorageError
 from app.security.crypto import CryptoDecryptionError
@@ -20,7 +20,7 @@ from app.services.pairing_swaps import (
     SwapPlan,
     confirm_swap,
     pairing_rows,
-    plan_swap,
+    plan_reroll,
 )
 from app.settings import AppSettings
 
@@ -43,7 +43,10 @@ def build_pairing_editor(
     @router.post(ADMIN_SUBROUTE_PAIRING_EDITOR)
     async def editor(
         request: Request,
-        giver_ids: Annotated[list[str] | None, Form()] = None,
+        giver_id: Annotated[str, Form()] = "",
+        preference: Annotated[RecipientPreference | None, Form()] = None,
+        recipients: Annotated[list[str] | None, Form()] = None,
+        previous: Annotated[str | None, Form()] = None,
         confirmation: Annotated[str | None, Form()] = None,
     ) -> Response:
         if not settings.pairing_swaps_enabled:
@@ -60,8 +63,19 @@ def build_pairing_editor(
             if manifest is None:
                 raise SwapError("No active draw.")
             if request.method == "POST":
-                plan = await plan_swap(
-                    manifest, tuple(giver_ids or ()), settings, pbkdf2_iterations=pbkdf2_iterations
+                if preference is None or (preference == RecipientPreference.ANY and recipients):
+                    raise SwapError("Choose a recipient preference and preview again.")
+                shortlist = (
+                    tuple(recipients or ()) if preference == RecipientPreference.SHORTLIST else None
+                )
+                plan = await plan_reroll(
+                    manifest,
+                    giver_id,
+                    settings,
+                    recipients=shortlist,
+                    previous=previous,
+                    confirmation=confirmation,
+                    pbkdf2_iterations=pbkdf2_iterations,
                 )
                 if confirmation is not None:
                     await confirm_swap(
@@ -95,7 +109,9 @@ def build_pairing_editor(
                 "settings": settings.for_draw(manifest),
                 "rows": rows,
                 "plan": plan,
-                "size": PAIRING_SWAP_SIZE,
+                "preference": preference,
+                "RecipientPreference": RecipientPreference,
+                "only_option": plan is not None and plan.confirmation == previous,
                 "error_message": error,
                 "flash_message": "Three assignments updated."
                 if rows and request.query_params.get("saved") == "1"

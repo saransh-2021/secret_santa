@@ -6,16 +6,40 @@
 {% block admin_extra_head %}
 <style>
   .pairing-tools { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin:12px 0; }
-  .pairing-tools input[type=search] { width:min(100%,320px); padding:10px; border:1px solid #cbb799; border-radius:6px; font:inherit; }
-  .pairing-tools button { margin:0 0 0 auto; width:auto; max-width:100%; }
+  .pairing-tools input[type=search], .reroll input[type=search] { width:100%; min-width:0; padding:11px; border:1px solid #cbb799; border-radius:6px; font:inherit; }
+  .pairing-tools input[type=search] { width:min(100%,320px); margin-left:auto; }
+  .pairing-tools button, .reroll button { margin:0; width:auto; max-width:100%; min-height:44px; }
+  .pairing-tools a { margin-right:auto; }
+  .reroll { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; align-items:start; gap:18px; padding-bottom:22px; border-bottom:1px solid #dfd0b4; }
+  .reroll fieldset { min-width:0; padding:0; border:0; margin:0; }
+  .reroll legend, .reroll > div > label { display:block; padding:0; font-size:14px; font-weight:700; margin:0 0 8px; }
+  .reroll button { margin-top:24px; }
+  .reroll button:disabled { opacity:.55; cursor:not-allowed; }
+  .reroll small { display:block; overflow-wrap:anywhere; color:var(--forest); margin-top:6px; }
+  .mode { display:flex; gap:4px; padding:3px; background:#f5ebd6; border-radius:8px; }
+  .mode label { flex:1; cursor:pointer; margin:0; position:relative; }
+  .mode input { position:absolute; opacity:0; width:1px; height:1px; }
+  .mode span { display:grid; place-items:center; height:100%; min-height:38px; padding:6px; font-size:13px; text-align:center; border-radius:6px; }
+  .mode input:checked + span { background:var(--forest); color:white; }
+  .mode input:focus-visible + span { outline:2px solid var(--crimson); outline-offset:2px; }
+  #shortlist { grid-column:1 / -1; }
+  .choices { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:4px; max-height:220px; overflow:auto; margin-top:8px; }
+  .choices label { display:flex; align-items:center; gap:8px; margin:0; padding:10px; font-weight:400; cursor:pointer; overflow-wrap:anywhere; border-radius:6px; }
+  .choices label:has(:checked) { background:#e4f4ed; color:var(--forest); }
+  .choices input { width:18px; height:18px; flex:none; accent-color:var(--forest); margin:0; }
+  .choices label[hidden], #shortlist[hidden] { display:none; }
+  .pairing-tools h2 { font-size:18px; }
   .pairing-list td { overflow-wrap:anywhere; }
-  .pairing-list input[type=checkbox] { width:18px; height:18px; accent-color:var(--forest); vertical-align:middle; margin:0; }
-  .pairing-list label { display:flex; gap:10px; align-items:center; margin:0; cursor:pointer; }
   .pairing-list small { display:block; margin-top:3px; color:#705649; }
-  .pairing-list tr:has(:checked) { background:#eef9f2; }
+  .pairing-list tr.primary { background:#eef9f2; }
   .pairing-list tr[hidden] { display:none; }
   .pairing-tools button:disabled { opacity:.55; cursor:not-allowed; }
   .pairing-tools a, .new-match { color:var(--forest); font-weight:700; }
+  @media(max-width:850px) {
+    .reroll { grid-template-columns:minmax(0,1fr); }
+    .reroll button { margin:0; width:100%; }
+    .pairing-tools input[type=search] { width:100%; }
+  }
   @media(max-width:580px) {
     .pairing-list :is(td,th) { padding:9px 6px !important; font-size:12px; }
     .pairing-tools button { width:100%; }
@@ -27,59 +51,99 @@
   <div class="pairing-tools"><a href="{{ pairing_editor_url }}">Return to pairings</a></div>
 {% elif plan %}
   <h2>Review three-way swap</h2>
+  {% if only_option %}<p role="status">Only one valid rotation is available for this selection.</p>{% endif %}
   <div class="status-table-wrap">
     <table class="status-table pairing-list">
       <thead><tr><th>Secret Santa</th><th>Current recipient</th><th>New recipient</th></tr></thead>
       <tbody>{% for row, recipient in plan.changes %}
-        <tr><td>{{ row.giver }}<small>{{ row.giver_id }}</small></td><td>{{ row.recipient }}</td><td class="new-match">{{ recipient }}</td></tr>
+        <tr{% if loop.first %} class="primary"{% endif %}><td>{{ row.giver }}<small>{{ row.giver_id }}</small></td><td>{{ row.recipient }}</td><td class="new-match">{{ recipient }}</td></tr>
       {% endfor %}</tbody>
     </table>
   </div>
   <p>One full loop &middot; PINs unchanged &middot; No email sent</p>
   <form class="pairing-tools" method="post" action="{{ pairing_editor_url }}">
-    {% for giver_id in plan.order %}<input type="hidden" name="giver_ids" value="{{ giver_id }}">{% endfor %}
-    <input type="hidden" name="confirmation" value="{{ plan.confirmation }}">
+    <input type="hidden" name="giver_id" value="{{ plan.order[0] }}">
+    <input type="hidden" name="preference" value="{{ preference }}">
+    {% for recipient_id in plan.recipients %}<input type="hidden" name="recipients" value="{{ recipient_id }}">{% endfor %}
     <a href="{{ pairing_editor_url }}">Cancel</a>
-    <button class="btn-primary" type="submit">Confirm three-way swap</button>
+    <button class="btn-secondary" type="submit" name="previous" value="{{ plan.confirmation }}" {% if only_option %}disabled{% endif %}>Reroll Again</button>
+    <button class="btn-primary" type="submit" name="confirmation" value="{{ plan.confirmation }}">Confirm Swap</button>
   </form>
 {% else %}
-  <form method="post" action="{{ pairing_editor_url }}" id="swap-form" data-size="{{ size }}">
+  <form method="post" action="{{ pairing_editor_url }}" id="reroll-form" class="reroll">
+    <div>
+      <label for="giver">Secret Santa</label>
+      <input id="giver" type="search" name="giver_id" list="givers" placeholder="Find an eligible giver" required autocomplete="off">
+      <datalist id="givers">
+        {% for row in rows if row.eligible %}<option value="{{ row.giver_id }}" label="{{ row.giver }}"></option>{% endfor %}
+      </datalist>
+      <small id="giver-name" role="status"></small>
+    </div>
+    <fieldset>
+      <legend>Recipient preference</legend>
+      <div class="mode">
+        <label><input type="radio" name="preference" value="{{ RecipientPreference.ANY }}" checked><span>Anyone eligible</span></label>
+        <label><input type="radio" id="use-shortlist" name="preference" value="{{ RecipientPreference.SHORTLIST }}"><span>Shortlist</span></label>
+      </div>
+    </fieldset>
+    <button class="btn-primary" type="submit">Generate Preview</button>
+    <fieldset id="shortlist" hidden disabled>
+      <legend>Allowed recipients &middot; <span id="selection-count" role="status"></span></legend>
+      <input type="search" id="recipient-search" aria-label="Search recipients" placeholder="Search recipients by name or ID">
+      <div class="choices">
+        {% for row in rows %}
+        <label><input type="checkbox" name="recipients" value="{{ row.giver_id }}"><span>{{ row.giver }} <small>{{ row.giver_id }}</small></span></label>
+        {% endfor %}
+      </div>
+    </fieldset>
+  </form>
     <div class="pairing-tools">
+      <h2>Current pairings</h2>
       <input type="search" id="pair-search" aria-label="Find a giver or recipient" placeholder="Find a giver or recipient">
-      <span id="selection-count" role="status">{{ rows|selectattr('eligible')|list|length }} eligible</span>
-      <button class="btn-primary" type="submit">Preview three-way swap</button>
     </div>
     <div class="status-table-wrap">
       <table class="status-table pairing-list">
         <thead><tr><th>Secret Santa</th><th>Recipient</th><th>Eligibility</th></tr></thead>
         <tbody>{% for row in rows %}
-          <tr><td><label><input type="checkbox" name="giver_ids" value="{{ row.giver_id }}" {% if not row.eligible %}disabled data-locked{% endif %}>
-            <span>{{ row.giver }}<small>{{ row.giver_id }}</small></span></label></td>
+          <tr><td>{{ row.giver }}<small>{{ row.giver_id }}</small></td>
             <td>{{ row.recipient }}</td>
             <td><span class="pill {{ 'pill-revealed' if row.eligible else 'pill-no' }}">{{ 'Eligible' if row.eligible else 'Locked' }}</span></td></tr>
         {% endfor %}</tbody>
       </table>
     </div>
-  </form>
 {% endif %}
 {% endblock %}
 {% block admin_scripts %}
 {% if rows %}
 <script>
-  const form = document.getElementById('swap-form');
-  const size = Number(form.dataset.size);
-  const boxes = [...form.querySelectorAll('[name=giver_ids]:not([data-locked])')];
+  const form = document.getElementById('reroll-form');
+  const giver = document.getElementById('giver');
+  const givers = new Map([...giver.list.options].map(option => [option.value, option.label]));
+  const shortlist = document.getElementById('shortlist');
+  const boxes = [...shortlist.querySelectorAll('[name=recipients]')];
+  const filter = document.getElementById('recipient-search');
   const search = document.getElementById('pair-search');
   function updateSelection() {
-    const count = boxes.filter(box => box.checked).length;
-    for (const box of boxes) box.disabled = count >= size && !box.checked;
-    form.querySelector('button').disabled = count !== size;
-    document.getElementById('selection-count').textContent = `${count} / ${size} selected, ${boxes.length} eligible`;
-    const term = search.value.trim().toLowerCase();
-    for (const row of form.querySelectorAll('tbody tr')) {
-      row.hidden = !row.querySelector(':checked') && !row.textContent.toLowerCase().includes(term);
+    const restricted = document.getElementById('use-shortlist').checked;
+    shortlist.disabled = shortlist.hidden = !restricted;
+    document.getElementById('giver-name').textContent = givers.get(giver.value) || '';
+    const term = filter.value.trim().toLowerCase();
+    for (const box of boxes) {
+      box.disabled = box.value === giver.value;
+      if (box.disabled) box.checked = false;
+      const label = box.closest('label');
+      label.hidden = box.disabled || !label.textContent.toLowerCase().includes(term);
     }
+    const count = boxes.filter(box => box.checked).length;
+    document.getElementById('selection-count').textContent = `${count} selected`;
+    form.querySelector('button').disabled = !givers.has(giver.value) || (restricted && !count);
   }
+  search.addEventListener('input', () => {
+    const term = search.value.trim().toLowerCase();
+    for (const row of document.querySelectorAll('.pairing-list tbody tr')) {
+      row.hidden = !row.textContent.toLowerCase().includes(term);
+    }
+  });
   form.addEventListener('input', updateSelection);
   updateSelection();
 </script>

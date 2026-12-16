@@ -22,7 +22,7 @@ from app.repositories.sql_store import SqlManifestRepository
 from app.security.crypto import build_entry_aad, decrypt_recipient_payload
 from app.security.mfa import AdminAuthenticator
 from app.services.matcher import DrawGenerationBundle, generate_verified_draw
-from app.services.pairing_swaps import SwapError, plan_reroll, plan_swap, prepare_swap
+from app.services.pairing_swaps import SwapError, plan_reroll, prepare_swap
 from app.settings import AppSettings
 from tests.conftest import MockGistBackend
 from tests.test_matcher_and_proof import _make_participants
@@ -133,8 +133,7 @@ async def test_rotate_preserves_pins_and_untouched_assignments(
     settings, bundle = draw
     original = bundle.manifest.model_copy(deep=True)
     order = _cycle(bundle, original)
-    selected = tuple(order[::3])
-    plan = await plan_swap(bundle.manifest, selected, settings, pbkdf2_iterations=ITERATIONS)
+    plan = await plan_reroll(bundle.manifest, order[0], settings, pbkdf2_iterations=ITERATIONS)
     result = await prepare_swap(bundle.manifest, plan, settings, pbkdf2_iterations=ITERATIONS)
     assert bundle.manifest == original
     assert result.verify_integrity()
@@ -143,7 +142,7 @@ async def test_rotate_preserves_pins_and_untouched_assignments(
     assert len(_cycle(bundle, result)) == len(original.entries)
     for before, after in zip(original.entries, result.entries, strict=True):
         assert after.pin_encrypted_blob == before.pin_encrypted_blob
-        if before.giver_id not in selected:
+        if before.giver_id not in plan.order:
             assert after == before
         else:
             assert after.user_encrypted_blob != before.user_encrypted_blob
@@ -156,24 +155,18 @@ async def test_swap_rejects_invalid_or_opened_givers(
     settings, bundle = draw
     manifest = bundle.manifest
     order = _cycle(bundle, manifest)
-    for invalid in (
-        order[:1],
-        order[::3][:2],
-        order[:4],
-        [order[0], order[0], order[1]],
-        [order[0], order[1], "unknown"],
-    ):
+    for invalid in ("", "unknown"):
         with pytest.raises(SwapError):
-            await plan_swap(manifest, tuple(invalid), settings, pbkdf2_iterations=ITERATIONS)
+            await plan_reroll(manifest, invalid, settings, pbkdf2_iterations=ITERATIONS)
     entry = manifest.entries[0]
     for status in (ParticipantStatus.REVEALED, ParticipantStatus.FALLBACK_SENT):
         entry.status = status
         with pytest.raises(SwapError):
-            await plan_swap(manifest, tuple(order[::3]), settings, pbkdf2_iterations=ITERATIONS)
+            await plan_reroll(manifest, order[0], settings, pbkdf2_iterations=ITERATIONS)
     entry.status = ParticipantStatus.PENDING
     entry.reveal_count = 1
     with pytest.raises(SwapError):
-        await plan_swap(manifest, tuple(order[::3]), settings, pbkdf2_iterations=ITERATIONS)
+        await plan_reroll(manifest, order[0], settings, pbkdf2_iterations=ITERATIONS)
 
 
 @pytest.mark.parametrize("store", ["gist", "sql", "mongodb", "redis"])
@@ -213,14 +206,14 @@ async def test_swap_write_is_conditional_and_future_reveals_persist(
     try:
         original = await repo.initialize_manifest(bundle.manifest)
         order = _cycle(bundle, original)
-        plan = await plan_swap(original, tuple(order[::3]), settings, pbkdf2_iterations=ITERATIONS)
+        plan = await plan_reroll(original, order[0], settings, pbkdf2_iterations=ITERATIONS)
         updated = await prepare_swap(original, plan, settings, pbkdf2_iterations=ITERATIONS)
         await repo.record_reveal(order[1], "now")
         with pytest.raises(ManifestOverwriteError):
             await repo.replace_pairings(original, updated, plan.order)
         current = await repo.refresh_if_clean()
         assert current is not None
-        plan = await plan_swap(current, plan.order, settings, pbkdf2_iterations=ITERATIONS)
+        plan = await plan_reroll(current, order[0], settings, pbkdf2_iterations=ITERATIONS)
         updated = await prepare_swap(current, plan, settings, pbkdf2_iterations=ITERATIONS)
         await repo.replace_pairings(current, updated, plan.order)
         assert await repo.refresh_if_clean() == updated
@@ -249,8 +242,9 @@ async def test_swap_preserves_queued_recovery_scope(
     settings.database_url = SecretStr(f"sqlite:///{(tmp_path / 'queue.db').as_posix()}")
     queue = RecoveryQueue(settings)
     original = bundle.manifest
-    order = tuple(_cycle(bundle, original)[::3])
-    plan = await plan_swap(original, order, settings, pbkdf2_iterations=ITERATIONS)
+    plan = await plan_reroll(
+        original, original.entries[0].giver_id, settings, pbkdf2_iterations=ITERATIONS
+    )
     updated = await prepare_swap(original, plan, settings, pbkdf2_iterations=ITERATIONS)
     assert queue.scope(updated) == queue.scope(original)
     assert queue.scope(updated) != queue.scope(original.model_copy(update={"draw_id": "new"}))
@@ -263,7 +257,8 @@ async def test_editor_requires_flag_and_admin_and_applies_preview_once(
     repo = MockGistBackend().make_repo(master_key=settings.master_encryption_key.get_secret_value())
     original = await repo.initialize_manifest(bundle.manifest)
     route = settings.admin_secret_path + "/pairing-editor"
-    selected = _cycle(bundle, original)[::3]
+    order = _cycle(bundle, original)
+    giver = order[0]
     auth = AdminAuthenticator(settings=settings)
 
     def client_for(config: AppSettings) -> httpx.AsyncClient:
@@ -279,7 +274,7 @@ async def test_editor_requires_flag_and_admin_and_applies_preview_once(
         assert (await client.post(route)).status_code == HTTPStatus.NOT_FOUND
         assert route not in (await client.get(settings.admin_secret_path)).text
     async with client_for(settings) as client:
-        data = {"giver_ids": selected}
+        data = {"giver_id": giver, "preference": "shortlist", "recipients": [order[4]]}
         assert (await client.get(route)).status_code == HTTPStatus.UNAUTHORIZED
         assert (await client.post(route, data=data)).status_code == HTTPStatus.UNAUTHORIZED
         client.cookies.set(ADMIN_SESSION_COOKIE_NAME, cookie)
@@ -288,15 +283,32 @@ async def test_editor_requires_flag_and_admin_and_applies_preview_once(
         assert "no-store" in board.headers["cache-control"]
         assert original.entries[0].giver_name in board.text
         assert original.entries[0].giver_email not in board.text
-        assert bundle.pins_by_giver_id[selected[0]] not in board.text
-        invalid = await client.post(route, data={"giver_ids": selected[:2]})
-        assert invalid.status_code == HTTPStatus.BAD_REQUEST
+        assert bundle.pins_by_giver_id[giver] not in board.text
+        assert 'name="giver_ids"' not in board.text
+        assert 'name="recipients"' in board.text
+        for invalid in (
+            {"giver_ids": order[::3]},
+            {"giver_id": giver, "preference": "shortlist"},
+            {**data, "preference": "any"},
+            {**data, "recipients": [order[1]]},
+        ):
+            assert (await client.post(route, data=invalid)).status_code == HTTPStatus.BAD_REQUEST
+        automatic = await client.post(route, data={"giver_id": giver, "preference": "any"})
+        assert automatic.status_code == HTTPStatus.OK
+        assert "Reroll Again" in automatic.text
         preview = await client.post(route, data=data)
         assert preview.status_code == HTTPStatus.OK
         assert await repo.refresh_if_clean() == original
         match = re.search(r'name="confirmation" value="([^"]+)"', preview.text)
         assert match
-        confirm = {"giver_ids": selected, "confirmation": match.group(1)}
+        rerolled = await client.post(route, data={**data, "previous": match.group(1)})
+        assert rerolled.status_code == HTTPStatus.OK
+        assert f'name="recipients" value="{order[4]}"' in rerolled.text
+        assert await repo.refresh_if_clean() == original
+        confirm = {**data, "confirmation": match.group(1)}
+        assert (
+            await client.post(route, data={**confirm, "recipients": [order[2]]})
+        ).status_code == HTTPStatus.CONFLICT
         applied = await client.post(route, data=confirm)
         assert applied.status_code == HTTPStatus.SEE_OTHER
         assert (await client.post(route, data=confirm)).status_code == HTTPStatus.CONFLICT
@@ -306,7 +318,7 @@ async def test_editor_requires_flag_and_admin_and_applies_preview_once(
         recipient = next(entry for entry in saved.entries if entry.giver_id == next_id)
         assert next_id == _cycle(bundle, original)[4]
         reveal = await client.post(
-            "/reveal", data={"giver_id": selected[0], "pin": bundle.pins_by_giver_id[selected[0]]}
+            "/reveal", data={"giver_id": giver, "pin": bundle.pins_by_giver_id[giver]}
         )
         assert reveal.status_code == HTTPStatus.OK
         assert recipient.giver_name in reveal.text
