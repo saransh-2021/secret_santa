@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from http import HTTPStatus
 
-from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app.constants import (
@@ -208,6 +208,15 @@ def build_admin_router(
         cookie_val = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
         return authenticator.sessions.verify_session_token(cookie_val)
 
+    def _page_authenticated(request: Request) -> bool:
+        if _is_authenticated(request):
+            return True
+        if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
+            raise HTTPException(
+                status_code=HTTPStatus.SEE_OTHER, headers={"Location": settings.admin_secret_path}
+            )
+        return False
+
     assignment_lock = asyncio.Lock()
 
     async def serialize_assignments(request: Request) -> AsyncIterator[None]:
@@ -227,7 +236,7 @@ def build_admin_router(
                 settings=settings,
                 repository=repository,
                 templates=templates,
-                authenticated=_is_authenticated,
+                authenticated=_page_authenticated,
                 nav_urls=nav_urls,
                 pbkdf2_iterations=pbkdf2_iterations,
             ),
@@ -387,19 +396,19 @@ def build_admin_router(
 
     @router.get(ADMIN_SUBROUTE_SETUP_PAGE, response_class=HTMLResponse)
     async def admin_setup_page(request: Request) -> Response:
-        if not _is_authenticated(request):
+        if not _page_authenticated(request):
             return _unauthorized_json()
         return await _render_dashboard(request, template_name="admin_setup.html")
 
     @router.get(ADMIN_SUBROUTE_ACTIONS_PAGE, response_class=HTMLResponse)
     async def admin_actions_page(request: Request) -> Response:
-        if not _is_authenticated(request):
+        if not _page_authenticated(request):
             return _unauthorized_json()
         return await _render_dashboard(request, template_name="admin_actions.html")
 
     @router.get(ADMIN_SUBROUTE_PAIRINGS_PAGE, response_class=HTMLResponse)
     async def admin_pairings_page(request: Request) -> Response:
-        if not _is_authenticated(request):
+        if not _page_authenticated(request):
             return _unauthorized_json()
         if not settings.reveal_day_pairings_enabled:
             return _pairings_disabled_json()
@@ -933,7 +942,8 @@ def build_admin_router(
         return await _render_dashboard(request, flash_message=msg)
 
     @router.post(ADMIN_SUBROUTE_LOGOUT)
-    async def admin_logout() -> Response:
+    async def admin_logout(request: Request) -> Response:
+        authenticator.sessions.end_session(request.cookies.get(ADMIN_SESSION_COOKIE_NAME))
         redirect = RedirectResponse(
             url=settings.admin_secret_path, status_code=HTTPStatus.SEE_OTHER
         )

@@ -16,9 +16,11 @@ from app.constants import (
     ADMIN_CLAIM_PREFIX,
     ADMIN_SESSION_MAX_AGE_SECONDS,
     ADMIN_SESSION_SIGNER_SALT,
+    DEFAULT_ADMIN_SESSION_IDLE_SECONDS,
     DISPATCH_CLAIM_MAX_AGE_SECONDS,
     DISPATCH_CLAIM_PREFIX,
     DISPATCH_SIGNER_SALT,
+    MAX_ACTIVE_ADMIN_SESSIONS,
     MAX_SIGNED_TOKEN_LENGTH,
     SESSION_NONCE_BYTES,
     SHA256_HEX_LENGTH,
@@ -96,13 +98,15 @@ def verify_dispatch_token(
 
 
 class AdminSessionManager:
-    """Signs and validates bounded-lifetime admin session tokens via itsdangerous."""
+    """Enforce both inactivity and absolute limits for this server's admin sessions."""
 
     def __init__(
         self,
         *,
         secret_key: str,
         max_age_seconds: int = ADMIN_SESSION_MAX_AGE_SECONDS,
+        idle_seconds: int = DEFAULT_ADMIN_SESSION_IDLE_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
         boot_id: str | None = None,
     ) -> None:
         if not secret_key:
@@ -110,6 +114,9 @@ class AdminSessionManager:
             raise ValueError(msg)
         self._signer = TimestampSigner(secret_key, salt=ADMIN_SESSION_SIGNER_SALT)
         self._max_age_seconds = max_age_seconds
+        self._idle_seconds = idle_seconds
+        self._clock = clock
+        self._deadlines: dict[bytes, tuple[float, float]] = {}
         self._boot_id = boot_id or secrets.token_hex(SESSION_NONCE_BYTES)
 
     def create_session_token(self) -> str:
@@ -117,10 +124,25 @@ class AdminSessionManager:
         nonce = secrets.token_hex(SESSION_NONCE_BYTES)
         raw_claim = f"{ADMIN_CLAIM_PREFIX}:{self._boot_id}:{nonce}"
         signed: bytes = self._signer.sign(raw_claim.encode("utf-8"))
+        now = self._clock()
+        self._deadlines = {
+            key: limits for key, limits in self._deadlines.items() if now < min(limits)
+        }
+        if len(self._deadlines) >= MAX_ACTIVE_ADMIN_SESSIONS:
+            del self._deadlines[next(iter(self._deadlines))]
+        self._deadlines[hashlib.sha256(signed).digest()] = (
+            now + self._max_age_seconds,
+            now + self._idle_seconds,
+        )
         return signed.decode("utf-8")
 
+    def end_session(self, token: str | None) -> None:
+        """Forget the active session immediately on sign-out."""
+        if token and len(token) <= MAX_SIGNED_TOKEN_LENGTH:
+            self._deadlines.pop(hashlib.sha256(token.encode()).digest(), None)
+
     def verify_session_token(self, token: str | None) -> bool:
-        """Verify token signature, age, and server boot instance in constant time."""
+        """Refresh only the idle deadline after a valid admin request."""
         if not token or len(token) > MAX_SIGNED_TOKEN_LENGTH:
             return False
         try:
@@ -130,9 +152,18 @@ class AdminSessionManager:
             )
             claim = unsigned.decode("utf-8")
             expected_prefix = f"{ADMIN_CLAIM_PREFIX}:{self._boot_id}:"
-            return hmac.compare_digest(claim[: len(expected_prefix)], expected_prefix)
+            if not hmac.compare_digest(claim[: len(expected_prefix)], expected_prefix):
+                return False
         except (BadSignature, SignatureExpired, UnicodeDecodeError):
             return False
+        key = hashlib.sha256(token.encode()).digest()
+        limits = self._deadlines.get(key)
+        now = self._clock()
+        if limits is None or now >= min(limits):
+            self._deadlines.pop(key, None)
+            return False
+        self._deadlines[key] = (limits[0], now + self._idle_seconds)
+        return True
 
 
 class AdminAuthenticator:
@@ -150,6 +181,8 @@ class AdminAuthenticator:
         self.sessions = AdminSessionManager(
             secret_key=settings.admin_session_secret.get_secret_value(),
             max_age_seconds=ADMIN_SESSION_MAX_AGE_SECONDS,
+            idle_seconds=settings.admin_session_idle_seconds,
+            clock=clock,
         )
 
     def verify_pin(self, candidate_pin: str) -> bool:

@@ -191,6 +191,12 @@ Failed sends are not retried by the watcher. Check Outbox and Sent Items before 
 
 Use **one web worker and one running instance**. Client limits are process-local (default ten requests per five minutes across both actions). Apps Script PIN links are also process-local and expire on restart. Outlook PIN links survive restarts while the same queue and draw remain active. The default participant cooldown is five minutes per action.
 
+### Sharing registration
+
+In **Participant Setup**, **Copy Registration Link** copies the full public registration URL. **Preview Registration Form** opens the same public page in a new tab. Organizers who participate must submit the same form as everyone else. Previewing does not create a registration or reopen a closed roster.
+
+The admin session expires after 15 minutes without an authenticated admin request, or one hour from login, whichever comes first. Public registration activity does not extend it. Use **Sign Out** before leaving a shared computer.
+
 ### Pairing editor
 
 `PAIRING_SWAPS_ENABLED` defaults to `false`. Turn it on only for the organizer interface you intend to use, then restart that process. This does not enable the separate Reveal Day board or spreadsheet. The editor and CLI show all giver and recipient names. Keep them off shared screens and out of redirected logs.
@@ -264,6 +270,7 @@ In Render -> **Service -> Environment**, set these variables:
 | `ADMIN_PIN` *(or `ADMIN_PIN_HASH`)* | Your Admin PIN (`>= 6` chars) or its 64-char SHA-256 hex hash |
 | `ADMIN_MFA_SECRET` | Your 32-char Base32 Authenticator secret |
 | `ADMIN_SESSION_SECRET` | Any random `>= 32`-char secret string |
+| `ADMIN_SESSION_IDLE_SECONDS` | Seconds of admin inactivity before login is required again (1-3600, default 900). |
 | `APP_URL` | `https://<your-service>.onrender.com` *(self-ping keep-alive every 10 min to `/ping` so Render never sleeps; also auto-detects `RENDER_EXTERNAL_URL`)* |
 | `REVEAL_DAY_PAIRINGS_ENABLED` | `false` *(flip to `true` on Reveal Day to view & download `Santa -> Recipient` `.xlsx` pairings in the Admin Dashboard)* |
 | `PAIRING_SWAPS_ENABLED` | `false` by default. Enables the separate [private pairing editor](#pairing-editor) and local `pairings` command. |

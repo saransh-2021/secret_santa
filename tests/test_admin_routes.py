@@ -24,6 +24,7 @@ from app.constants import (
     ADMIN_SESSION_COOKIE_NAME,
     ADMIN_SESSION_MAX_AGE_SECONDS,
     ROUTE_DISPATCH_EMAIL,
+    ROUTE_REGISTER,
     AppEnv,
     EmailCampaignKind,
     ParticipantStatus,
@@ -509,6 +510,50 @@ def test_admin_session_manager_rejects_expired_tampered_or_restarted_tokens() ->
     assert manager_boot_2.verify_session_token(token) is False
 
 
+async def test_public_registration_does_not_extend_admin_idle_timeout(tmp_path: Path) -> None:
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    assert settings.admin_session_idle_seconds == 15 * 60
+    settings.admin_session_idle_seconds = 60
+    now = 1_765_460_000.0
+    auth = AdminAuthenticator(settings=settings, clock=lambda: now)
+    app = create_app(settings=settings, repository=repo, admin_authenticator=auth)
+    setup = f"{TEST_SECRET_PATH}/setup"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        login = await client.post(
+            TEST_SECRET_PATH,
+            data={
+                "admin_pin": TEST_ADMIN_PIN,
+                "totp_code": pyotp.TOTP(TEST_MFA_SECRET).at(int(now)),
+            },
+        )
+        assert login.status_code == HTTPStatus.SEE_OTHER
+        now += 45
+        assert (await client.get(setup)).status_code == HTTPStatus.OK
+        now += 45
+        assert (await client.get(ROUTE_REGISTER)).status_code == HTTPStatus.OK
+        now += 15
+        expired = await client.get(setup, headers={"Accept": "text/html"})
+        assert expired.status_code == HTTPStatus.SEE_OTHER
+        assert expired.headers["location"] == TEST_SECRET_PATH
+        login_page = await client.get(TEST_SECRET_PATH)
+        assert 'name="admin_pin"' in login_page.text
+        assert 'name="totp_code"' in login_page.text
+        assert (await client.get(setup)).status_code == HTTPStatus.UNAUTHORIZED
+
+
+def test_admin_activity_does_not_extend_absolute_lifetime() -> None:
+    now = 0.0
+    manager = AdminSessionManager(secret_key="k" * 48, clock=lambda: now)
+    token = manager.create_session_token()
+    for minute in (10, 20, 30, 40, 50, 59):
+        now = minute * 60
+        assert manager.verify_session_token(token)
+    now = ADMIN_SESSION_MAX_AGE_SECONDS
+    assert not manager.verify_session_token(token)
+
+
 async def test_admin_session_persists_on_reload_but_invalidates_on_server_restart(
     tmp_path: Path,
 ) -> None:
@@ -973,6 +1018,18 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
         assert setup_resp.status_code == 200
         assert f'<a href="{TEST_SECRET_PATH}/setup" class="active">' in setup_resp.text
         assert "Option A: Self-Service Registration Form" in setup_resp.text
+        assert "Copy Registration Link" in setup_resp.text
+        assert "Preview Registration Form" in setup_resp.text
+        assert setup_resp.text.count(f'href="{ROUTE_REGISTER}"') == 1
+        assert (
+            f'href="{ROUTE_REGISTER}" target="_blank" rel="noopener noreferrer"' in setup_resp.text
+        )
+        assert f"{TEST_SECRET_PATH}{ROUTE_REGISTER}" not in setup_resp.text
+        public_form = await client.get(ROUTE_REGISTER)
+        assert public_form.status_code == HTTPStatus.OK
+        assert f'<form method="post" action="{ROUTE_REGISTER}"' in public_form.text
+        assert TEST_SECRET_PATH not in public_form.text
+        assert not await repo.fetch_registrations()
         assert "Option B: Upload Excel (.xlsx) or CSV (.csv)" in setup_resp.text
         assert "Phase" not in setup_resp.text
 

@@ -406,6 +406,8 @@ FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
 # Session, MFA & Rate Limiting parameters
 ADMIN_SESSION_COOKIE_NAME = "ss_admin_session"
 ADMIN_SESSION_MAX_AGE_SECONDS = 3600
+DEFAULT_ADMIN_SESSION_IDLE_SECONDS = 15 * 60
+MAX_ACTIVE_ADMIN_SESSIONS = 128
 ADMIN_SESSION_SIGNER_SALT = "secret-santa-admin-session-v1"
 ADMIN_CLAIM_PREFIX = "admin"
 DISPATCH_SIGNER_SALT = "secret-santa-dispatch-signer-v1"
