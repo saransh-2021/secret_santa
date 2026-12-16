@@ -1,0 +1,278 @@
+"""Organizer-only changes to unopened assignments on synthetic draws."""
+
+import asyncio
+import re
+from http import HTTPStatus
+from pathlib import Path
+
+import httpx
+import pytest
+
+import cli
+from app.constants import ADMIN_SESSION_COOKIE_NAME, ParticipantStatus
+from app.main import create_app
+from app.models.domain import DrawManifest
+from app.repositories.base import BaseManifestRepository
+from app.repositories.exceptions import ManifestOverwriteError
+from app.repositories.mongo_store import MongoManifestRepository
+from app.repositories.recovery_queue import RecoveryQueue
+from app.repositories.redis_buffer import RedisBufferedRepository
+from app.repositories.sql_store import SqlManifestRepository
+from app.security.crypto import build_entry_aad, decrypt_recipient_payload
+from app.security.mfa import AdminAuthenticator
+from app.services.matcher import DrawGenerationBundle, generate_verified_draw
+from app.services.pairing_swaps import SwapError, plan_swap, prepare_swap
+from app.settings import AppSettings
+from tests.conftest import MockGistBackend
+from tests.test_matcher_and_proof import _make_participants
+from tests.test_mongo_store import InMemoryAsyncMongoCollection
+from tests.test_redis_buffer import InMemoryAsyncRedisClient
+
+ITERATIONS = 1_000
+
+
+@pytest.fixture
+def draw() -> tuple[AppSettings, DrawGenerationBundle]:
+    settings = AppSettings(deterministic_seed=55, pairing_swaps_enabled=True)
+    return settings, generate_verified_draw(
+        _make_participants(9), settings, pbkdf2_iterations=ITERATIONS
+    )
+
+
+def _cycle(bundle: DrawGenerationBundle, manifest: DrawManifest) -> list[str]:
+    ids = {entry.giver_name: entry.giver_id for entry in manifest.entries}
+    links = {}
+    for entry in manifest.entries:
+        recipient = decrypt_recipient_payload(
+            entry.user_encrypted_blob,
+            bundle.pins_by_giver_id[entry.giver_id],
+            associated_data=build_entry_aad(manifest.draw_id, entry.giver_id),
+            iterations=ITERATIONS,
+        )
+        links[entry.giver_id] = ids[recipient.name]
+    order = [manifest.entries[0].giver_id]
+    while links[order[-1]] not in order:
+        order.append(links[order[-1]])
+    return order
+
+
+async def test_rotate_preserves_pins_and_untouched_assignments(
+    draw: tuple[AppSettings, DrawGenerationBundle],
+) -> None:
+    settings, bundle = draw
+    original = bundle.manifest.model_copy(deep=True)
+    order = _cycle(bundle, original)
+    selected = tuple(order[::3])
+    plan = await plan_swap(bundle.manifest, selected, settings, pbkdf2_iterations=ITERATIONS)
+    result = await prepare_swap(bundle.manifest, plan, settings, pbkdf2_iterations=ITERATIONS)
+    assert bundle.manifest == original
+    assert result.verify_integrity()
+    assert result.manifest_hash != original.manifest_hash
+    assert result.proof_report.single_cycle_verified
+    assert len(_cycle(bundle, result)) == len(original.entries)
+    for before, after in zip(original.entries, result.entries, strict=True):
+        assert after.pin_encrypted_blob == before.pin_encrypted_blob
+        if before.giver_id not in selected:
+            assert after == before
+        else:
+            assert after.user_encrypted_blob != before.user_encrypted_blob
+            assert after.fallback_encrypted_blob != before.fallback_encrypted_blob
+
+
+async def test_swap_rejects_invalid_or_opened_givers(
+    draw: tuple[AppSettings, DrawGenerationBundle],
+) -> None:
+    settings, bundle = draw
+    manifest = bundle.manifest
+    order = _cycle(bundle, manifest)
+    for invalid in (
+        order[:1],
+        order[::3][:2],
+        order[:4],
+        [order[0], order[0], order[1]],
+        [order[0], order[1], "unknown"],
+    ):
+        with pytest.raises(SwapError):
+            await plan_swap(manifest, tuple(invalid), settings, pbkdf2_iterations=ITERATIONS)
+    entry = manifest.entries[0]
+    for status in (ParticipantStatus.REVEALED, ParticipantStatus.FALLBACK_SENT):
+        entry.status = status
+        with pytest.raises(SwapError):
+            await plan_swap(manifest, tuple(order[::3]), settings, pbkdf2_iterations=ITERATIONS)
+    entry.status = ParticipantStatus.PENDING
+    entry.reveal_count = 1
+    with pytest.raises(SwapError):
+        await plan_swap(manifest, tuple(order[::3]), settings, pbkdf2_iterations=ITERATIONS)
+
+
+@pytest.mark.parametrize("store", ["gist", "sql", "mongodb", "redis"])
+async def test_swap_write_is_conditional_and_future_reveals_persist(
+    draw: tuple[AppSettings, DrawGenerationBundle], tmp_path: Path, store: str
+) -> None:
+    settings, bundle = draw
+    master = settings.master_encryption_key.get_secret_value()
+    repo: BaseManifestRepository
+    if store == "sql":
+        repo = SqlManifestRepository(
+            database_url=f"sqlite:///{(tmp_path / 'swap.db').as_posix()}",
+            environment=settings.app_env,
+            master_encryption_key=master,
+            pbkdf2_iterations=ITERATIONS,
+        )
+    elif store == "mongodb":
+        repo = MongoManifestRepository(
+            mongodb_uri="mongodb://test",
+            database_name="test",
+            environment=settings.app_env,
+            master_encryption_key=master,
+            pbkdf2_iterations=ITERATIONS,
+            collection=InMemoryAsyncMongoCollection(),
+        )
+    else:
+        repo = MockGistBackend().make_repo(master_key=master)
+        if store == "redis":
+            repo = RedisBufferedRepository(
+                primary=repo,
+                redis_url="redis://test",
+                environment=settings.app_env,
+                master_encryption_key=master,
+                redis_client=InMemoryAsyncRedisClient(),
+                pbkdf2_iterations=ITERATIONS,
+            )
+    try:
+        original = await repo.initialize_manifest(bundle.manifest)
+        order = _cycle(bundle, original)
+        plan = await plan_swap(original, tuple(order[::3]), settings, pbkdf2_iterations=ITERATIONS)
+        updated = await prepare_swap(original, plan, settings, pbkdf2_iterations=ITERATIONS)
+        await repo.record_reveal(order[1], "now")
+        with pytest.raises(ManifestOverwriteError):
+            await repo.replace_pairings(original, updated, plan.order)
+        current = await repo.refresh_if_clean()
+        assert current is not None
+        plan = await plan_swap(current, plan.order, settings, pbkdf2_iterations=ITERATIONS)
+        updated = await prepare_swap(current, plan, settings, pbkdf2_iterations=ITERATIONS)
+        await repo.replace_pairings(current, updated, plan.order)
+        assert await repo.refresh_if_clean() == updated
+        with pytest.raises(ManifestOverwriteError):
+            await repo.record_current_reveal(original.entries[0], "during swap")
+        assert await repo.fetch_manifest() == updated
+        with pytest.raises(ManifestOverwriteError):
+            await repo.replace_pairings(current, updated, plan.order)
+        await repo.record_reveal(order[0], "later")
+        assert await repo.flush()
+        saved = await repo.refresh_if_clean()
+        assert saved is not None
+        assert saved.entries[0].reveal_count == 1
+        reset = await repo.reset_status(giver_ids=[order[0]])
+        assert not reset.entries[0].swap_eligible
+    finally:
+        await repo.close()
+
+
+async def test_swap_preserves_queued_recovery_scope(
+    draw: tuple[AppSettings, DrawGenerationBundle], tmp_path: Path
+) -> None:
+    from pydantic import SecretStr
+
+    settings, bundle = draw
+    settings.database_url = SecretStr(f"sqlite:///{(tmp_path / 'queue.db').as_posix()}")
+    queue = RecoveryQueue(settings)
+    original = bundle.manifest
+    order = tuple(_cycle(bundle, original)[::3])
+    plan = await plan_swap(original, order, settings, pbkdf2_iterations=ITERATIONS)
+    updated = await prepare_swap(original, plan, settings, pbkdf2_iterations=ITERATIONS)
+    assert queue.scope(updated) == queue.scope(original)
+    assert queue.scope(updated) != queue.scope(original.model_copy(update={"draw_id": "new"}))
+
+
+async def test_editor_requires_flag_and_admin_and_applies_preview_once(
+    draw: tuple[AppSettings, DrawGenerationBundle],
+) -> None:
+    settings, bundle = draw
+    repo = MockGistBackend().make_repo(master_key=settings.master_encryption_key.get_secret_value())
+    original = await repo.initialize_manifest(bundle.manifest)
+    route = settings.admin_secret_path + "/pairing-editor"
+    selected = _cycle(bundle, original)[::3]
+    auth = AdminAuthenticator(settings=settings)
+
+    def client_for(config: AppSettings) -> httpx.AsyncClient:
+        app = create_app(
+            settings=config, repository=repo, admin_authenticator=auth, pbkdf2_iterations=ITERATIONS
+        )
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+    cookie = auth.sessions.create_session_token()
+    async with client_for(settings.model_copy(update={"pairing_swaps_enabled": False})) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, cookie)
+        assert (await client.get(route)).status_code == HTTPStatus.NOT_FOUND
+        assert (await client.post(route)).status_code == HTTPStatus.NOT_FOUND
+        assert route not in (await client.get(settings.admin_secret_path)).text
+    async with client_for(settings) as client:
+        data = {"giver_ids": selected}
+        assert (await client.get(route)).status_code == HTTPStatus.UNAUTHORIZED
+        assert (await client.post(route, data=data)).status_code == HTTPStatus.UNAUTHORIZED
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, cookie)
+        board = await client.get(route)
+        assert board.status_code == HTTPStatus.OK
+        assert "no-store" in board.headers["cache-control"]
+        assert original.entries[0].giver_name in board.text
+        assert original.entries[0].giver_email not in board.text
+        assert bundle.pins_by_giver_id[selected[0]] not in board.text
+        invalid = await client.post(route, data={"giver_ids": selected[:2]})
+        assert invalid.status_code == HTTPStatus.BAD_REQUEST
+        preview = await client.post(route, data=data)
+        assert preview.status_code == HTTPStatus.OK
+        assert await repo.refresh_if_clean() == original
+        match = re.search(r'name="confirmation" value="([a-f0-9]+)"', preview.text)
+        assert match
+        confirm = {"giver_ids": selected, "confirmation": match.group(1)}
+        applied = await client.post(route, data=confirm)
+        assert applied.status_code == HTTPStatus.SEE_OTHER
+        assert (await client.post(route, data=confirm)).status_code == HTTPStatus.CONFLICT
+        saved = await repo.refresh_if_clean()
+        assert saved is not None
+        next_id = _cycle(bundle, saved)[1]
+        recipient = next(entry for entry in saved.entries if entry.giver_id == next_id)
+        assert next_id == _cycle(bundle, original)[4]
+        reveal = await client.post(
+            "/reveal", data={"giver_id": selected[0], "pin": bundle.pins_by_giver_id[selected[0]]}
+        )
+        assert reveal.status_code == HTTPStatus.OK
+        assert recipient.giver_name in reveal.text
+        assert (await client.post(route, data=data)).status_code == HTTPStatus.BAD_REQUEST
+    await repo.close()
+
+
+async def test_cli_lists_previews_and_confirms_only_three(
+    draw: tuple[AppSettings, DrawGenerationBundle],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    settings, bundle = draw
+    repo = MockGistBackend().make_repo(master_key=settings.master_encryption_key.get_secret_value())
+    original = await repo.initialize_manifest(bundle.manifest)
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "build_manifest_repository", lambda config: repo)
+    monkeypatch.setattr(cli, "PBKDF2_ITERATIONS", ITERATIONS)
+    settings.pairing_swaps_enabled = False
+    assert await asyncio.to_thread(cli.main, ["pairings"]) == 1
+    assert original.entries[0].giver_name not in capsys.readouterr().out
+    settings.pairing_swaps_enabled = True
+    assert await asyncio.to_thread(cli.main, ["pairings"]) == 0
+    assert original.entries[0].giver_name in capsys.readouterr().out
+    args = ["pairings", "--swap", *_cycle(bundle, original)[::3]]
+    with pytest.raises(SystemExit):
+        cli.main(args[:-1])
+    assert await asyncio.to_thread(cli.main, args) == 0
+    match = re.search(r"--confirm ([a-f0-9]{64})", capsys.readouterr().out)
+    assert match
+    confirm = [*args, "--confirm", match.group(1)]
+    assert await asyncio.to_thread(cli.main, confirm) == 1
+    assert await repo.refresh_if_clean() == original
+    assert await asyncio.to_thread(cli.main, [*confirm, "--exclusive"]) == 0
+    saved = await repo.refresh_if_clean()
+    assert saved is not None
+    assert saved.manifest_hash != original.manifest_hash
+    assert await asyncio.to_thread(cli.main, [*confirm, "--exclusive"]) == 1
+    assert await repo.refresh_if_clean() == saved
+    await repo.close()

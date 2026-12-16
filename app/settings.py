@@ -91,6 +91,7 @@ class AppSettings(BaseSettings):
         default=SecretStr("test-only-admin-session-secret-placeholder-32b")
     )
     reveal_day_pairings_enabled: bool = Field(default=False)
+    pairing_swaps_enabled: bool = Field(default=False)
     trust_proxy_headers: bool = Field(default=False)
 
     # Event metadata, portal link & Render keep-alive self-ping

@@ -17,6 +17,7 @@ from app.constants import (
     DRAFT_STEMS,
     DRAFTS_DIR,
     INVITE_DIR,
+    PAIRING_SWAP_SIZE,
     PARTICIPANT_TEMPLATE_PATH,
     PBKDF2_ITERATIONS,
     RECOVERY_POLL_SECONDS,
@@ -29,9 +30,10 @@ from app.constants import (
     OutlookMode,
 )
 from app.repositories.base import BaseManifestRepository
-from app.repositories.exceptions import ManifestStorageError
+from app.repositories.exceptions import ManifestOverwriteError, ManifestStorageError
 from app.repositories.factory import build_manifest_repository
 from app.repositories.recovery_queue import QueueUnavailableError
+from app.security.crypto import CryptoDecryptionError
 from app.services.campaigns import (
     CampaignBatch,
     build_campaign_batch,
@@ -51,8 +53,9 @@ from app.services.mailer import (
     safe_filename_slug,
     write_prepared_eml_files,
 )
-from app.services.matcher import generate_verified_draw
+from app.services.matcher import ZeroKnowledgeProofError, generate_verified_draw
 from app.services.outlook_recovery import OutlookRecoveryWorker
+from app.services.pairing_swaps import SwapError, confirm_swap, pairing_rows, plan_swap
 from app.services.progress import announce, cli_progress, report
 from app.settings import AppSettings, get_settings
 
@@ -442,6 +445,53 @@ async def _retry_campaign(settings: AppSettings, kind: EmailCampaignKind, output
         return 0
 
 
+async def _run_pairings(args: argparse.Namespace, settings: AppSettings) -> int:
+    if not settings.pairing_swaps_enabled:
+        announce("Pairing editor is disabled.")
+        return 1
+    if args.confirm is not None and (not args.swap or not args.exclusive):
+        announce("Stop the portal and other writers, then confirm with --swap and --exclusive.")
+        return 1
+    try:
+        async with _managed_repository(settings, None) as repo:
+            manifest = await repo.refresh_if_clean()
+            if manifest is None:
+                raise SwapError("No active draw.")
+            if not args.swap:
+                rows = await pairing_rows(manifest, settings, pbkdf2_iterations=PBKDF2_ITERATIONS)
+                announce("Secret Santa -> Recipient")
+                for row in rows:
+                    print(
+                        f"{row.giver_id}  {row.giver} -> {row.recipient}  "
+                        f"[{'eligible' if row.eligible else 'locked'}]"
+                    )
+                return 0
+            plan = await plan_swap(
+                manifest, tuple(args.swap), settings, pbkdf2_iterations=PBKDF2_ITERATIONS
+            )
+            if args.confirm is None:
+                announce("Preview only: current recipient -> new recipient")
+                for row, recipient in plan.changes:
+                    print(f"{row.giver_id}  {row.giver}: {row.recipient} -> {recipient}")
+                    print(
+                        f"Repeat with --confirm {plan.confirmation} --exclusive "
+                        "after stopping other writers."
+                    )
+                return 0
+            await confirm_swap(
+                repo, manifest, plan, args.confirm, settings, pbkdf2_iterations=PBKDF2_ITERATIONS
+            )
+            announce("Three assignments updated. PINs unchanged. No email sent.")
+            return 0
+    except SwapError as exc:
+        announce(str(exc))
+    except ManifestOverwriteError:
+        announce("Draw or selection changed. Preview again.")
+    except (ManifestStorageError, CryptoDecryptionError, ZeroKnowledgeProofError):
+        announce("Could not verify or save the draw. Check assignments before retrying.")
+    return 1
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Zero-Knowledge Secret Santa Organizer CLI (local .eml drafting by default)."
@@ -594,6 +644,18 @@ def _build_parser() -> argparse.ArgumentParser:
                 "--retry-failed", action="store_true", help="Include failed and abandoned sends"
             )
 
+    pairings = sub.add_parser(OrganizerCommand.PAIRINGS, help="Review private organizer pairings")
+    pairings.add_argument(
+        "--swap",
+        nargs=PAIRING_SWAP_SIZE,
+        metavar="GIVER_ID",
+        help="Preview a single-loop rotation of three unopened assignments",
+    )
+    pairings.add_argument("--confirm", metavar="PREVIEW", help="Apply the reviewed preview")
+    pairings.add_argument(
+        "--exclusive", action="store_true", help="Confirm other writers are stopped"
+    )
+
     mfa_cmd = sub.add_parser(
         OrganizerCommand.SETUP_MFA, help="Generate a fresh TOTP MFA secret and URI"
     )
@@ -644,6 +706,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run_command(args: argparse.Namespace, settings: AppSettings) -> int:
+    if args.command == OrganizerCommand.PAIRINGS:
+        return asyncio.run(_run_pairings(args, settings))
     if args.command == OrganizerCommand.RETRY_CAMPAIGN:
         return asyncio.run(_retry_campaign(settings, EmailCampaignKind(args.kind), args.output_dir))
     if args.command in (

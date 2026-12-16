@@ -191,6 +191,26 @@ Failed sends are not retried by the watcher. Check Outbox and Sent Items before 
 
 Use **one web worker and one running instance**. Client limits are process-local (default ten requests per five minutes across both actions). Apps Script PIN links are also process-local and expire on restart. Outlook PIN links survive restarts while the same queue and draw remain active. The default participant cooldown is five minutes per action.
 
+### Pairing editor
+
+`PAIRING_SWAPS_ENABLED` defaults to `false`. Turn it on only for the organizer interface you intend to use, then restart that process. This does not enable the separate Reveal Day board or spreadsheet. The editor and CLI show all giver and recipient names. Keep them off shared screens and out of redirected logs.
+
+**Portal:** Sign in as an organizer and open **Pairing Editor**. Select exactly three eligible givers. Check the current and proposed recipients in **Preview three-way swap**. Cancel or confirm the displayed rotation. The server tries both directions and accepts only a single complete loop without self or mutual matches.
+
+**Local organizer CLI:** Use the same environment, draw store and encryption settings. Listing and previewing do not save assignments. Example IDs below are placeholders. Only the last command writes.
+
+```powershell
+python cli.py pairings
+python cli.py pairings --swap p_001 p_004 p_007
+python cli.py pairings --swap p_001 p_004 p_007 --confirm PREVIEW_CODE --exclusive
+```
+
+For CLI changes, stop the portal gracefully so pending reveals are flushed. Stop other writers and preview again before confirming. `--exclusive` is your acknowledgement, not a distributed lock. For browser changes use one web worker and no other writers. Gist does not provide an atomic compare-and-swap: the editor checks the current encrypted content before writing, but independent writers must not run concurrently.
+
+Only pending givers with no recorded reveal, fallback disclosure or confirmed dispatch can move. Draws must have encrypted PIN records. A status reset cannot make a previously disclosed assignment eligible again going forward. The application cannot reconstruct disclosures erased by older resets or detect unrecorded manual email sends. Record any external fallback sends before editing. Discard outdated direct-reveal drafts, exports and printed lists for affected participants.
+
+The preview expires when the draw or selection changes. Applying it re-encrypts three assignments, verifies the entire draw, keeps the original PINs and sends no mail. With editing enabled the portal verifies and records a reveal before displaying it. Turn the flag off and restart after use. Confirmed rotations remain saved.
+
 ## Part 2: Deploying the Web Portal on Render
 
 The hosted Render web service serves the zero-knowledge web portal (`GET /`, `GET /register`, `POST /reveal`, `POST /dispatch-status`, `GET /health`, and your hidden `ADMIN_SECRET_PATH`). Email delivery stays disabled on the web portal unless you explicitly configure the optional Google Apps Script HTTPS relay (`GOOGLE_SCRIPT_WEBHOOK_URL` + `GOOGLE_SCRIPT_SECRET`).
@@ -238,6 +258,7 @@ In Render -> **Service -> Environment**, set these variables:
 | `ADMIN_SESSION_SECRET` | Any random `>= 32`-char secret string |
 | `APP_URL` | `https://<your-service>.onrender.com` *(self-ping keep-alive every 10 min to `/ping` so Render never sleeps; also auto-detects `RENDER_EXTERNAL_URL`)* |
 | `REVEAL_DAY_PAIRINGS_ENABLED` | `false` *(flip to `true` on Reveal Day to view & download `Santa -> Recipient` `.xlsx` pairings in the Admin Dashboard)* |
+| `PAIRING_SWAPS_ENABLED` | `false` by default. Enables the separate [private pairing editor](#pairing-editor) and local `pairings` command. |
 | `EVENT_NAME` | Event name without the year, e.g. `Secret Santa`. The reveal year is appended. |
 | `EVENT_BUDGET` | Positive amount, e.g. `500`. |
 | `EVENT_CURRENCY` | Currency code, e.g. `INR`. |

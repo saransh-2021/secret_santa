@@ -437,12 +437,19 @@ def build_public_router(
         reveal_count = entry.reveal_count + 1
         current_entry = entry
         try:
-            current_entry = await repository.record_reveal(
-                entry.giver_id,
-                datetime.now(UTC).isoformat(),
-            )
+            revealed_at = datetime.now(UTC).isoformat()
+            if settings.pairing_swaps_enabled:
+                current_entry = await repository.record_current_reveal(entry, revealed_at)
+            else:
+                current_entry = await repository.record_reveal(entry.giver_id, revealed_at)
             reveal_count = current_entry.reveal_count
         except ManifestStorageError:
+            if settings.pairing_swaps_enabled:
+                return _render_index(
+                    request,
+                    status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                    error_message="Could not confirm your match. Please reopen the portal.",
+                )
             logger.warning(
                 "Transient status update error after verified decrypt for giver_id=%s",
                 entry.giver_id,

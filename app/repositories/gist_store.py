@@ -102,6 +102,7 @@ class GitHubGistRepository(BaseManifestRepository):
             pool=HTTP_POOL_TIMEOUT,
         )
         self._client: httpx.AsyncClient | None = None
+        self._last_read_envelope: str | None = None
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -186,6 +187,7 @@ class GitHubGistRepository(BaseManifestRepository):
             self._filename,
             context_label="GitHub Gist",
         )
+        self._last_read_envelope = raw_content
         if not raw_content or raw_content == "{}":
             return None
 
@@ -208,13 +210,16 @@ class GitHubGistRepository(BaseManifestRepository):
         expected_manifest_hash: str | None = None,
         allow_overwrite: bool = True,
     ) -> None:
-        _ = (expected_draw_id, expected_manifest_hash, allow_overwrite)
         encrypted_envelope = await asyncio.to_thread(
             encrypt_manifest_envelope,
             manifest,
             self._master_encryption_key,
             iterations=self._pbkdf2_iterations,
         )
+        if expected_manifest_hash is not None and expected_manifest_hash != manifest.manifest_hash:
+            latest = await self._get_gist_file_content(self._filename, context_label="GitHub Gist")
+            if not latest or latest != self._last_read_envelope:
+                raise ManifestOverwriteError("The draw changed. Preview again.")
         await self._patch_gist_file_content(
             self._filename,
             encrypted_envelope,

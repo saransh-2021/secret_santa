@@ -14,6 +14,7 @@ from app.constants import (
     GIST_BATCH_FLUSH_INTERVAL_SECONDS,
     GIST_MAX_RETRIES,
     GIST_RETRY_BASE_DELAY_SECONDS,
+    PAIRING_SWAP_SIZE,
     EmailCampaignKind,
 )
 from app.models.domain import (
@@ -269,24 +270,88 @@ class BaseManifestRepository(abc.ABC):
                     )
             return manifest.model_copy(deep=True)
 
+    async def replace_pairings(
+        self, original: DrawManifest, updated: DrawManifest, selected: Sequence[str]
+    ) -> None:
+        """Publish one verified rotation without using the draw reinitialization path."""
+        targets = set(selected)
+        if (
+            len(targets) != PAIRING_SWAP_SIZE
+            or len(selected) != PAIRING_SWAP_SIZE
+            or not updated.verify_integrity()
+            or not original.verify_integrity()
+            or not targets.issubset(
+                entry.giver_id for entry in original.entries if entry.swap_eligible
+            )
+        ):
+            raise ManifestImmutabilityError("Invalid three-way assignment change.")
+        expected = original.model_copy(deep=True)
+        expected.initial_manifest_hash = original.recovery_scope
+        expected.proof_report = updated.proof_report
+        expected.manifest_hash = updated.manifest_hash
+        for before, after in zip(expected.entries, updated.entries, strict=True):
+            if before.giver_id in targets:
+                if before.match_commitment_hash == after.match_commitment_hash:
+                    raise ManifestImmutabilityError("Each selected assignment must change.")
+                before.user_encrypted_blob = after.user_encrypted_blob
+                before.fallback_encrypted_blob = after.fallback_encrypted_blob
+                before.commitment_salt_hex = after.commitment_salt_hex
+                before.match_commitment_hash = after.match_commitment_hash
+        if expected != updated:
+            raise ManifestImmutabilityError("Unrelated draw changes are not permitted.")
+        async with self._lock:
+            if self._dirty and not await self._flush_unlocked():
+                raise ManifestStorageError("Unable to flush pending changes.", retryable=False)
+            current = await self._load_into_cache_unlocked()
+            if current != original:
+                raise ManifestOverwriteError("The draw changed. Preview again.")
+            await self._publish_rotation(original, updated, selected)
+            self._cached_manifest = updated.model_copy(deep=True)
+
+    async def _publish_rotation(
+        self, original: DrawManifest, updated: DrawManifest, selected: Sequence[str]
+    ) -> None:
+        await self._write_raw_manifest(
+            updated,
+            expected_draw_id=original.draw_id,
+            expected_manifest_hash=original.manifest_hash,
+        )
+
+    async def record_current_reveal(
+        self, opened: EncryptedEntry, revealed_at_iso: str
+    ) -> EncryptedEntry:
+        """Do not disclose an old recipient if a rotation won the race with decryption."""
+        async with self._lock:
+            if not self._dirty:
+                await self._load_into_cache_unlocked()
+            current = self._cached_manifest
+            if current is None or not any(
+                entry.giver_id == opened.giver_id
+                and entry.match_commitment_hash == opened.match_commitment_hash
+                for entry in current.entries
+            ):
+                raise ManifestOverwriteError("The match changed during reveal.")
+            result = await self._record_reveal_unlocked(opened.giver_id, revealed_at_iso)
+            if self._dirty and not await self._flush_unlocked():
+                raise ManifestStorageError("Reveal not recorded.", retryable=False)
+            return result
+
     async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
         """Record a participant reveal in memory (<1 ms) and mark dirty for batched sync."""
         async with self._lock:
-            if not self._cache_loaded:
-                await self._load_into_cache_unlocked()
-            if self._cached_manifest is None:
-                msg = "No active DrawManifest found in repository."
-                raise ManifestNotFoundError(msg)
+            return await self._record_reveal_unlocked(giver_id, revealed_at_iso)
 
-            updated, matched_entry = apply_reveal_mutation(
-                self._cached_manifest,
-                giver_id,
-                revealed_at_iso,
-            )
-            validate_update_preserves_immutability(self._cached_manifest, updated)
-            self._cached_manifest = updated
-            self._dirty = True
-            return matched_entry
+    async def _record_reveal_unlocked(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
+        if not self._cache_loaded:
+            await self._load_into_cache_unlocked()
+        if self._cached_manifest is None:
+            raise ManifestNotFoundError("No active draw.")
+        updated, matched_entry = apply_reveal_mutation(
+            self._cached_manifest, giver_id, revealed_at_iso
+        )
+        self._cached_manifest = updated
+        self._dirty = True
+        return matched_entry
 
     async def mark_dispatch_requested(
         self, *, draw_id: str, giver_ids: Sequence[str], arrival_date_label: str

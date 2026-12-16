@@ -90,6 +90,7 @@ class MongoManifestRepository(BaseManifestRepository):
             raise ValueError(msg)
 
         self._environment = environment
+        self._last_read_envelope: str | None = None
         self._master_encryption_key = master_encryption_key
         self._pbkdf2_iterations = pbkdf2_iterations
         self._client: AsyncMongoClient[dict[str, Any]] | None = None
@@ -118,6 +119,7 @@ class MongoManifestRepository(BaseManifestRepository):
         if not isinstance(doc, dict):
             return None
         raw_envelope = str(doc.get("encrypted_envelope") or "").strip()
+        self._last_read_envelope = raw_envelope
         if not raw_envelope:
             return None
 
@@ -150,14 +152,18 @@ class MongoManifestRepository(BaseManifestRepository):
         env_key = self._environment.value
         try:
             if expected_draw_id is not None and expected_manifest_hash is not None:
+                condition: dict[str, str | None] = {
+                    "_id": env_key,
+                    "draw_id": expected_draw_id,
+                    "manifest_hash": expected_manifest_hash,
+                }
+                if expected_manifest_hash != manifest.manifest_hash:
+                    condition["encrypted_envelope"] = self._last_read_envelope
                 cas_result = await self._collection.update_one(
-                    {
-                        "_id": env_key,
-                        "draw_id": expected_draw_id,
-                        "manifest_hash": expected_manifest_hash,
-                    },
+                    condition,
                     {
                         "$set": {
+                            "manifest_hash": manifest.manifest_hash,
                             "encrypted_envelope": encrypted_envelope,
                             "updated_at": now_iso,
                         }

@@ -165,7 +165,7 @@ class RecoveryMailer:
         token = secrets.token_urlsafe(PIN_RECOVERY_TOKEN_BYTES)
         digest = hashlib.sha256(token.encode()).digest()
         self._pending[digest] = _PendingPin(
-            manifest.manifest_hash, entry.giver_id, now + self.settings.pin_recovery_seconds
+            manifest.recovery_scope, entry.giver_id, now + self.settings.pin_recovery_seconds
         )
         delivered = False
         try:
@@ -198,7 +198,7 @@ class RecoveryMailer:
         if (
             not item
             or item.expires_at <= monotonic()
-            or item.manifest_hash != manifest.manifest_hash
+            or item.manifest_hash != manifest.recovery_scope
         ):
             return None
         return next((entry for entry in manifest.entries if entry.giver_id == item.giver_id), None)

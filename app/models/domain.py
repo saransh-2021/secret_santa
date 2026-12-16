@@ -117,9 +117,23 @@ class EncryptedEntry(BaseModel):
     first_revealed_at: str | None = Field(default=None)
     last_revealed_at: str | None = Field(default=None)
     reveal_count: int = Field(default=0, ge=0)
+    previously_disclosed: bool = False
     dispatch_request: DispatchRequest | None = None
     dispatched: bool | None = Field(default=None)
     dispatched_at: str | None = Field(default=None)
+
+    @property
+    def swap_eligible(self) -> bool:
+        """A reset does not undo an earlier disclosure."""
+        return (
+            self.status == ParticipantStatus.PENDING
+            and not self.previously_disclosed
+            and self.reveal_count == 0
+            and not self.first_revealed_at
+            and not self.last_revealed_at
+            and self.dispatched is not True
+            and self.pin_encrypted_blob is not None
+        )
 
     def immutable_fingerprint(
         self,
@@ -195,7 +209,13 @@ class DrawManifest(BaseModel):
     proof_report: ProofReport
     entries: list[EncryptedEntry]
     manifest_hash: str
+    initial_manifest_hash: str | None = None
     deliveries: dict[EmailCampaignKind, CampaignDelivery] = Field(default_factory=dict)
+
+    @property
+    def recovery_scope(self) -> str:
+        """A rotation changes recipients, not participant inboxes or PIN ownership."""
+        return self.initial_manifest_hash or self.manifest_hash
 
     def verify_integrity(self) -> bool:
         """Recompute manifest_hash and verify proof_report invariants in constant time."""

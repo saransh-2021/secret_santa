@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from http import HTTPStatus
 
-from fastapi import APIRouter, File, Form, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app.constants import (
@@ -25,6 +25,7 @@ from app.constants import (
     ADMIN_SUBROUTE_INIT_DRAW,
     ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
     ADMIN_SUBROUTE_LOGOUT,
+    ADMIN_SUBROUTE_PAIRING_EDITOR,
     ADMIN_SUBROUTE_PAIRINGS_PAGE,
     ADMIN_SUBROUTE_RESET_STATUS,
     ADMIN_SUBROUTE_SETUP_PAGE,
@@ -49,6 +50,7 @@ from app.repositories.exceptions import (
     ManifestStorageError,
 )
 from app.repositories.recovery_queue import QueueUnavailableError, RecoveryQueue
+from app.routes.pairing_editor import build_pairing_editor
 from app.routes.templating import create_jinja_templates
 from app.security.crypto import CryptoDecryptionError
 from app.security.mfa import AdminAuthenticator
@@ -159,6 +161,7 @@ def _build_admin_nav_urls(base_path: str) -> dict[str, str]:
         "unrevealed_download_url": f"{base_path}{ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED}",
         "undispatched_download_url": f"{base_path}{ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED}",
         "pairings_page_url": f"{base_path}{ADMIN_SUBROUTE_PAIRINGS_PAGE}",
+        "pairing_editor_url": f"{base_path}{ADMIN_SUBROUTE_PAIRING_EDITOR}",
         "pairings_download_url": f"{base_path}{ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS}",
         "registrations_download_url": f"{base_path}{ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS}",
         "template_download_url": f"{base_path}{ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE}",
@@ -204,6 +207,32 @@ def build_admin_router(
     def _is_authenticated(request: Request) -> bool:
         cookie_val = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
         return authenticator.sessions.verify_session_token(cookie_val)
+
+    assignment_lock = asyncio.Lock()
+
+    async def serialize_assignments(request: Request) -> AsyncIterator[None]:
+        if (
+            settings.pairing_swaps_enabled
+            and request.method == "POST"
+            and _is_authenticated(request)
+        ):
+            async with assignment_lock:
+                yield
+        else:
+            yield
+
+    if settings.pairing_swaps_enabled:
+        router.include_router(
+            build_pairing_editor(
+                settings=settings,
+                repository=repository,
+                templates=templates,
+                authenticated=_is_authenticated,
+                nav_urls=nav_urls,
+                pbkdf2_iterations=pbkdf2_iterations,
+            ),
+            dependencies=[Depends(serialize_assignments)],
+        )
 
     def _render_login(
         request: Request,
@@ -667,7 +696,7 @@ def build_admin_router(
             source_label=f"for {len(participants)} participants",
         )
 
-    @router.post(ADMIN_SUBROUTE_EMAIL_ACTION)
+    @router.post(ADMIN_SUBROUTE_EMAIL_ACTION, dependencies=[Depends(serialize_assignments)])
     async def admin_email_action(
         request: Request,
         email_kind: str = Form(default=EmailCampaignKind.INVITES),
@@ -821,7 +850,11 @@ def build_admin_router(
             media_type=_ZIP_MEDIA_TYPE,
         )
 
-    @router.post(ADMIN_SUBROUTE_CONFIRM_FALLBACK, response_class=HTMLResponse)
+    @router.post(
+        ADMIN_SUBROUTE_CONFIRM_FALLBACK,
+        response_class=HTMLResponse,
+        dependencies=[Depends(serialize_assignments)],
+    )
     async def confirm_fallback(
         request: Request,
         draw_id: str = Form(),

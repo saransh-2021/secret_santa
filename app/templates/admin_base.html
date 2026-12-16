@@ -119,6 +119,9 @@
     <a href="{{ dashboard_url }}"{% if active_tab == "dashboard" %} class="active"{% endif %}>&#128202; Live Status Dashboard</a>
     <a href="{{ setup_page_url }}"{% if active_tab == "setup" %} class="active"{% endif %}>&#128221; Participant Setup &amp; Draw</a>
     <a href="{{ actions_page_url }}"{% if active_tab == "actions" %} class="active"{% endif %}>&#9993; Email &amp; Status Actions</a>
+    {% if settings.pairing_swaps_enabled %}
+    <a href="{{ pairing_editor_url }}"{% if active_tab == "pairing-editor" %} class="active"{% endif %}>Pairing Editor</a>
+    {% endif %}
     {% if settings.reveal_day_pairings_enabled %}
     <a href="{{ pairings_page_url }}"{% if active_tab == "pairings" %} class="active"{% endif %}>&#127881; Reveal Day Board</a>
     {% endif %}

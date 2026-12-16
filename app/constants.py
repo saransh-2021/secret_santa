@@ -74,6 +74,7 @@ class OrganizerCommand(StrEnum):
     GENERATE_TEMPLATE = "generate-template"
     PROCESS_EMAIL_REQUESTS = "process-email-requests"
     RETRY_CAMPAIGN = "retry-campaign"
+    PAIRINGS = "pairings"
     WATCH_EMAIL_REQUESTS = "watch-email-requests"
 
 
@@ -279,6 +280,7 @@ COMMITMENT_DISPLAY_PREFIX_LENGTH = 12
 
 # Bounded input limits
 MIN_PARTICIPANTS = 2
+PAIRING_SWAP_SIZE = 3
 MAX_PARTICIPANTS = 500
 MAX_EXCEL_FILE_BYTES = 5 * 1024 * 1024
 MAX_XLSX_ARCHIVE_ENTRIES = 128
@@ -360,6 +362,7 @@ ADMIN_SUBROUTE_LOGOUT = "/logout"
 ADMIN_SUBROUTE_SETUP_PAGE = "/setup"
 ADMIN_SUBROUTE_ACTIONS_PAGE = "/actions"
 ADMIN_SUBROUTE_PAIRINGS_PAGE = "/pairings"
+ADMIN_SUBROUTE_PAIRING_EDITOR = "/pairing-editor"
 ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED = "/download-unrevealed.xlsx"
 ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED = "/download-undispatched.xlsx"
 ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS = "/download-pairings.xlsx"

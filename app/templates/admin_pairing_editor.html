@@ -1,0 +1,87 @@
+{% extends "admin_base.html" %}
+{% block title %}Pairing Editor | {{ settings.event_title }}{% endblock %}
+{% block active_nav %}pairing-editor{% endblock %}
+{% block admin_heading %}Pairing Editor{% endblock %}
+{% block admin_subheading %}{{ settings.event_title }} &middot; Private organizer view{% endblock %}
+{% block admin_extra_head %}
+<style>
+  .pairing-tools { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin:12px 0; }
+  .pairing-tools input[type=search] { width:min(100%,320px); padding:10px; border:1px solid #cbb799; border-radius:6px; font:inherit; }
+  .pairing-tools button { margin:0 0 0 auto; width:auto; max-width:100%; }
+  .pairing-list td { overflow-wrap:anywhere; }
+  .pairing-list input[type=checkbox] { width:18px; height:18px; accent-color:var(--forest); vertical-align:middle; margin:0; }
+  .pairing-list label { display:flex; gap:10px; align-items:center; margin:0; cursor:pointer; }
+  .pairing-list small { display:block; margin-top:3px; color:#705649; }
+  .pairing-list tr:has(:checked) { background:#eef9f2; }
+  .pairing-list tr[hidden] { display:none; }
+  .pairing-tools button:disabled { opacity:.55; cursor:not-allowed; }
+  .pairing-tools a, .new-match { color:var(--forest); font-weight:700; }
+  @media(max-width:580px) {
+    .pairing-list :is(td,th) { padding:9px 6px !important; font-size:12px; }
+    .pairing-tools button { width:100%; }
+  }
+</style>
+{% endblock %}
+{% block admin_body %}
+{% if error_message %}
+  <div class="pairing-tools"><a href="{{ pairing_editor_url }}">Return to pairings</a></div>
+{% elif plan %}
+  <h2>Review three-way swap</h2>
+  <div class="status-table-wrap">
+    <table class="status-table pairing-list">
+      <thead><tr><th>Secret Santa</th><th>Current recipient</th><th>New recipient</th></tr></thead>
+      <tbody>{% for row, recipient in plan.changes %}
+        <tr><td>{{ row.giver }}<small>{{ row.giver_id }}</small></td><td>{{ row.recipient }}</td><td class="new-match">{{ recipient }}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+  <p>One full loop &middot; PINs unchanged &middot; No email sent</p>
+  <form class="pairing-tools" method="post" action="{{ pairing_editor_url }}">
+    {% for giver_id in plan.order %}<input type="hidden" name="giver_ids" value="{{ giver_id }}">{% endfor %}
+    <input type="hidden" name="confirmation" value="{{ plan.confirmation }}">
+    <a href="{{ pairing_editor_url }}">Cancel</a>
+    <button class="btn-primary" type="submit">Confirm three-way swap</button>
+  </form>
+{% else %}
+  <form method="post" action="{{ pairing_editor_url }}" id="swap-form" data-size="{{ size }}">
+    <div class="pairing-tools">
+      <input type="search" id="pair-search" aria-label="Find a giver or recipient" placeholder="Find a giver or recipient">
+      <span id="selection-count" role="status">{{ rows|selectattr('eligible')|list|length }} eligible</span>
+      <button class="btn-primary" type="submit">Preview three-way swap</button>
+    </div>
+    <div class="status-table-wrap">
+      <table class="status-table pairing-list">
+        <thead><tr><th>Secret Santa</th><th>Recipient</th><th>Eligibility</th></tr></thead>
+        <tbody>{% for row in rows %}
+          <tr><td><label><input type="checkbox" name="giver_ids" value="{{ row.giver_id }}" {% if not row.eligible %}disabled data-locked{% endif %}>
+            <span>{{ row.giver }}<small>{{ row.giver_id }}</small></span></label></td>
+            <td>{{ row.recipient }}</td>
+            <td><span class="pill {{ 'pill-revealed' if row.eligible else 'pill-no' }}">{{ 'Eligible' if row.eligible else 'Locked' }}</span></td></tr>
+        {% endfor %}</tbody>
+      </table>
+    </div>
+  </form>
+{% endif %}
+{% endblock %}
+{% block admin_scripts %}
+{% if rows %}
+<script>
+  const form = document.getElementById('swap-form');
+  const size = Number(form.dataset.size);
+  const boxes = [...form.querySelectorAll('[name=giver_ids]:not([data-locked])')];
+  const search = document.getElementById('pair-search');
+  function updateSelection() {
+    const count = boxes.filter(box => box.checked).length;
+    for (const box of boxes) box.disabled = count >= size && !box.checked;
+    form.querySelector('button').disabled = count !== size;
+    document.getElementById('selection-count').textContent = `${count} / ${size} selected, ${boxes.length} eligible`;
+    const term = search.value.trim().toLowerCase();
+    for (const row of form.querySelectorAll('tbody tr')) {
+      row.hidden = !row.querySelector(':checked') && !row.textContent.toLowerCase().includes(term);
+    }
+  }
+  form.addEventListener('input', updateSelection);
+  updateSelection();
+</script>
+{% endif %}
+{% endblock %}
