@@ -36,6 +36,7 @@ from app.repositories.recovery_queue import QueueUnavailableError
 from app.services.campaigns import (
     CampaignBatch,
     build_campaign_batch,
+    build_retry_batch,
     validate_unrevealed_rows_for_manifest,
 )
 from app.services.excel_io import (
@@ -45,6 +46,7 @@ from app.services.excel_io import (
 )
 from app.services.mailer import (
     OutlookAppFactory,
+    PartialDeliveryError,
     PreparedEmail,
     dispatch_messages_via_outlook,
     safe_filename_slug,
@@ -127,12 +129,15 @@ async def _deliver_cli_batch(
     batch: CampaignBatch,
     *,
     draw_id: str,
+    repository: BaseManifestRepository,
     output_dir: Path,
     effective_outlook: OutlookMode,
     outlook_app_factory: OutlookAppFactory | None,
 ) -> tuple[int, int]:
     """Write .eml drafts to output_dir and optionally dispatch via Desktop Outlook."""
     if not batch.named_emails:
+        if batch.previous is not None:
+            await batch.record_delivery(repository, draw_id, 0)
         announce("No eligible recipients. No drafts written.")
         return 0, 0
     run = f"{batch.kind}_{datetime.now(UTC):%Y%m%dT%H%M%SZ}_{uuid4().hex[:8]}"
@@ -143,11 +148,17 @@ async def _deliver_cli_batch(
     outlook_count = 0
     if effective_outlook != OutlookMode.NONE:
         report("Connecting to Outlook")
-        outlook_count = await dispatch_messages_via_outlook(
-            [prepared for _, prepared in batch.named_emails],
-            mode=effective_outlook,
-            app_factory=outlook_app_factory,
-        )
+        try:
+            outlook_count = await dispatch_messages_via_outlook(
+                [prepared for _, prepared in batch.named_emails],
+                mode=effective_outlook,
+                app_factory=outlook_app_factory,
+            )
+        except PartialDeliveryError as partial:
+            await batch.record_delivery(repository, draw_id, partial.sent, partial.failed)
+            raise
+        if effective_outlook == OutlookMode.SEND:
+            await batch.record_delivery(repository, draw_id, outlook_count)
     return len(drafted), outlook_count
 
 
@@ -194,6 +205,7 @@ async def run_init_draw(
         drafted_count, outlook_count = await _deliver_cli_batch(
             batch,
             draw_id=bundle.manifest.draw_id,
+            repository=repo,
             output_dir=output_dir,
             effective_outlook=effective_outlook,
             outlook_app_factory=outlook_app_factory,
@@ -246,16 +258,11 @@ async def run_send_unrevealed(
         drafted_count, outlook_count = await _deliver_cli_batch(
             batch,
             draw_id=manifest.draw_id,
+            repository=repo,
             output_dir=output_dir,
             effective_outlook=effective_outlook,
             outlook_app_factory=outlook_app_factory,
         )
-
-        if batch.pending_fallback_ids:
-            await repo.mark_fallback_sent(
-                giver_ids=batch.pending_fallback_ids,
-                sent_at_iso=datetime.now(UTC).isoformat(),
-            )
 
     announce(
         f"Processed unrevealed fallback for draw '{manifest.draw_id}': "
@@ -310,6 +317,7 @@ async def run_send_reminders(
         drafted_count, outlook_count = await _deliver_cli_batch(
             batch,
             draw_id=manifest.draw_id,
+            repository=repo,
             output_dir=output_dir,
             effective_outlook=effective_outlook,
             outlook_app_factory=outlook_app_factory,
@@ -318,7 +326,7 @@ async def run_send_reminders(
     announce(
         f"Processed individualistic reminders for draw '{manifest.draw_id}': "
         f"drafted={drafted_count}, outlook_{effective_outlook.value}={outlook_count}, "
-        f"skipped_already_revealed={batch.skipped_count}."
+        f"skipped_non_pending={batch.skipped_count}."
     )
     return SendRemindersResult(
         draw_id=manifest.draw_id,
@@ -362,12 +370,11 @@ async def run_send_dispatch_reminders(
         drafted_count, outlook_count = await _deliver_cli_batch(
             batch,
             draw_id=manifest.draw_id,
+            repository=repo,
             output_dir=output_dir,
             effective_outlook=effective_outlook,
             outlook_app_factory=outlook_app_factory,
         )
-        if effective_outlook == OutlookMode.SEND:
-            await batch.record_dispatch_delivery(repo, manifest.draw_id, outlook_count)
 
     announce(
         f"Processed {campaign.value} for draw '{manifest.draw_id}': "
@@ -409,6 +416,28 @@ async def _run_email_requests(settings: AppSettings, *, watch: bool, retry_faile
                     return int(bool(counts.failed))
             report(f"Watching queue (poll every {RECOVERY_POLL_SECONDS}s)")
             await asyncio.sleep(RECOVERY_POLL_SECONDS)
+
+
+async def _retry_campaign(settings: AppSettings, kind: EmailCampaignKind, output: Path) -> int:
+    async with _managed_repository(settings, None) as repo:
+        manifest = await repo.refresh_if_clean()
+        if manifest is None:
+            announce("No active draw.")
+            return 1
+        batch = await build_retry_batch(manifest, kind, settings)
+        if batch is None:
+            announce("No recorded failures for this campaign.")
+            return 0
+        _, sent = await _deliver_cli_batch(
+            batch,
+            draw_id=manifest.draw_id,
+            repository=repo,
+            output_dir=output,
+            effective_outlook=OutlookMode.SEND,
+            outlook_app_factory=None,
+        )
+        announce(f"Retried {kind}: sent={sent}.")
+        return 0
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -547,6 +576,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Write .eml files only without invoking Desktop Outlook",
     )
 
+    retry = sub.add_parser(OrganizerCommand.RETRY_CAMPAIGN, help="Retry only failed recipients")
+    retry.add_argument("--kind", choices=list(EmailCampaignKind), required=True)
+    retry.add_argument("--outlook-send", action="store_true", required=True)
+    retry.add_argument("--output-dir", type=Path, default=DRAFTS_DIR / "retries")
+
     for command, help_text in (
         (OrganizerCommand.PROCESS_EMAIL_REQUESTS, "Send one batch of queued participant emails"),
         (OrganizerCommand.WATCH_EMAIL_REQUESTS, "Poll for queued participant emails until stopped"),
@@ -600,10 +634,16 @@ def main(argv: list[str] | None = None) -> int:
 
     with cli_progress():
         report("Loading settings and draw")
-        return _run_command(args, get_settings())
+        try:
+            return _run_command(args, get_settings())
+        except PartialDeliveryError as partial:
+            announce(f"{partial} Check sent mail before using {OrganizerCommand.RETRY_CAMPAIGN}.")
+            return 1
 
 
 def _run_command(args: argparse.Namespace, settings: AppSettings) -> int:
+    if args.command == OrganizerCommand.RETRY_CAMPAIGN:
+        return asyncio.run(_retry_campaign(settings, EmailCampaignKind(args.kind), args.output_dir))
     if args.command in (
         OrganizerCommand.PROCESS_EMAIL_REQUESTS,
         OrganizerCommand.WATCH_EMAIL_REQUESTS,

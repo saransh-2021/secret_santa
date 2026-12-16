@@ -569,6 +569,25 @@ class OutlookApplicationProtocol(Protocol):
 OutlookAppFactory = Callable[[], OutlookApplicationProtocol]
 
 
+class PartialDeliveryError(RuntimeError):
+    """A complete per-message acknowledgement containing at least one failure."""
+
+    def __init__(self, total: int, failed: list[int]) -> None:
+        self.failed = frozenset(failed)
+        self.sent = total - len(failed)
+        super().__init__(f"Campaign results: sent={self.sent}, failed={len(failed)}.")
+
+
+def outlook_errors() -> tuple[type[Exception], ...]:
+    """Include native automation failures only on machines with pywin32."""
+    errors: tuple[type[Exception], ...] = (OSError, RuntimeError, ValueError)
+    try:
+        native = importlib.import_module("pywintypes")
+    except ImportError:
+        return errors
+    return (*errors, native.com_error)
+
+
 def _coerce_prepared_email(message: MailMessageInput) -> PreparedEmail:
     """Return PreparedEmail directly, or extract fields once if given a legacy EmailMessage."""
     if isinstance(message, PreparedEmail):
@@ -606,28 +625,34 @@ def _dispatch_outlook_sync(
         if callable(co_init):
             co_init()
             coinit_done = True
-        dispatch_fn = getattr(win32_client, "Dispatch")  # noqa: B009
-        outlook_app: OutlookApplicationProtocol = dispatch_fn("Outlook.Application")
-    else:
-        outlook_app = app_factory()
-
     try:
-        processed = 0
-        for raw_msg in messages:
+        outlook_app: OutlookApplicationProtocol = (
+            app_factory()
+            if app_factory is not None
+            else win32_client.Dispatch("Outlook.Application")
+        )
+        failed: list[int] = []
+        errors = outlook_errors()
+        for index, raw_msg in enumerate(track(f"Outlook {mode} processed", messages)):
             prepared = _coerce_prepared_email(raw_msg)
-            item = outlook_app.CreateItem(OUTLOOK_OL_MAIL_ITEM)
-            item.To = prepared.to
-            item.Subject = prepared.subject
-            item.Body = prepared.plain_body
-            if prepared.html_body:
-                item.HTMLBody = prepared.html_body
-
-            if mode == OutlookMode.DRAFTS:
-                item.Save()
-            elif mode == OutlookMode.SEND:
-                item.Send()
-            processed += 1
-        return processed
+            try:
+                item = outlook_app.CreateItem(OUTLOOK_OL_MAIL_ITEM)
+                item.To = prepared.to
+                item.Subject = prepared.subject
+                item.Body = prepared.plain_body
+                if prepared.html_body:
+                    item.HTMLBody = prepared.html_body
+                if mode == OutlookMode.DRAFTS:
+                    item.Save()
+                elif mode == OutlookMode.SEND:
+                    item.Send()
+            except errors:
+                if mode != OutlookMode.SEND:
+                    raise
+                failed.append(index)
+        if failed:
+            raise PartialDeliveryError(len(messages), failed)
+        return len(messages)
     finally:
         if coinit_done and pythoncom_mod is not None:
             co_uninit = getattr(pythoncom_mod, "CoUninitialize", None)
@@ -744,6 +769,15 @@ async def dispatch_messages_via_google_script(
         raise RuntimeError("Google Apps Script webhook rejected the request.")
 
     sent_count = data.get("sent_count")
-    if type(sent_count) is not int or sent_count != len(serialized_msgs):
+    failed = data.get("failed_indexes", [])
+    if (
+        not isinstance(failed, list)
+        or any(type(index) is not int or not 0 <= index < len(messages) for index in failed)
+        or len(set(failed)) != len(failed)
+        or type(sent_count) is not int
+        or sent_count + len(failed) != len(messages)
+    ):
         raise RuntimeError("Google Apps Script returned an invalid or incomplete delivery count.")
+    if failed:
+        raise PartialDeliveryError(len(messages), failed)
     return sent_count

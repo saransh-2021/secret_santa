@@ -8,7 +8,7 @@
 <style>
   .actions-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
     gap: 18px;
   }
   .action-panel {
@@ -37,6 +37,16 @@
       <strong>No Active DrawManifest:</strong> Go to <a href="{{ setup_page_url }}" style="color:var(--crimson);font-weight:700;">Participant Setup &amp; Draw</a> first to initialize a draw.
     </div>
     {% else %}
+    {% for kind, delivery in manifest.deliveries.items() if delivery.failed %}
+    <form method="post" action="{{ email_action_url }}" class="info-pill">
+      <input type="hidden" name="email_kind" value="{{ kind }}">
+      <input type="hidden" name="delivery_mode" value="{{ EmailDeliveryMode.WEBHOOK }}">
+      <input type="hidden" name="draw_id" value="{{ manifest.draw_id }}">
+      <input type="hidden" name="retry_at" value="{{ delivery.recorded_at }}">
+      <strong>{{ kind.value|replace('_', ' ')|title }}</strong> &middot; {{ delivery.sent|length }} sent &middot; {{ delivery.failed|length }} failed
+      <button type="submit" class="btn-secondary">Retry failed via Apps Script</button>
+    </form>
+    {% endfor %}
     <div class="actions-grid">
       <div class="action-panel">
         <h2>&#128232; Automated Email Dispatch</h2>
@@ -68,6 +78,23 @@
         </form>
       </div>
 
+      {% if pending_entries %}
+      <div class="action-panel">
+        <h2>Manual direct reveal</h2>
+        <form method="post" action="{{ confirm_fallback_url }}">
+          <input type="hidden" name="draw_id" value="{{ manifest.draw_id }}">
+          <label for="fallback-participant">Pending participant</label>
+          <select name="giver_id" id="fallback-participant" required>
+            <option value="">Select participant</option>
+            {% for entry in pending_entries %}
+            <option value="{{ entry.giver_id }}">{{ entry.giver_name }} ({{ entry.giver_id }})</option>
+            {% endfor %}
+          </select>
+          <label><input type="checkbox" name="confirmed" value="yes" required> I sent this participant their match outside the app.</label>
+          <button type="submit" class="btn-secondary">Record manual send</button>
+        </form>
+      </div>
+      {% endif %}
       <div class="action-panel">
         <h2>&#128260; Participant Status Reset</h2>
         <p>

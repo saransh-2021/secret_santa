@@ -115,13 +115,26 @@ uvicorn app.main:get_asgi_app --factory --port 8000
    python cli.py send-unrevealed --unrevealed-file "$HOME\Downloads\unrevealed_<draw_id>.xlsx" --outlook-send
    ```
    - If someone revealed online a second before you ran the command, `cli.py` re-checks the live Gist state and **skips** them automatically.
-   - Everyone processed is marked `FALLBACK_SENT` in the Gist.
+   - Only acknowledged sends mark recipients `FALLBACK_SENT`. A ZIP, `.eml` or Outlook draft leaves them `PENDING`. After sending a direct reveal yourself, use **Email & Status Actions > Manual direct reveal**, select the participant and confirm. This records the send without sending another message.
+   - Unwrap reminders include only `PENDING` participants. `--include-revealed` also sends ordering reminders to `REVEALED` participants. Neither mode targets `FALLBACK_SENT`.
 
 #### CLI progress and draft folders
 
 Campaign commands show stage names, real item counts and elapsed time on stderr. During long operations, the interactive display updates every second and shows the time since the last progress update. A moving timer alone does not confirm delivery. Redirected logs use periodic updates instead of terminal redraws.
 
 Each nonempty CLI campaign writes to `<output-dir>/<draw-id>/<campaign>_<UTC timestamp>_<unique suffix>/`. Use only the printed run folder. Older files stay untouched. For legacy draws without an encrypted PIN vault, point `--invites-dir` directly at that draw's invite files.
+
+#### Retrying a partial campaign
+
+Update and redeploy `google_apps_script/Code.gs` for per-message failures. Older relays can still acknowledge a fully successful send. The encrypted draw stores the latest acknowledged recipient results for each campaign. A normal campaign replaces the previous result for that type; it is **not** a retry.
+
+After checking Sent Items and Outbox, use **Retry failed via Apps Script** in **Email & Status Actions**, or retry through Classic Outlook:
+
+```powershell
+python cli.py retry-campaign --kind dispatch_request --outlook-send
+```
+
+Kinds: `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `unrevealed_fallback`. The retry rebuilds messages for failed participants who are still eligible. It never initializes another draw. Use one sender at a time. A provider acknowledgement means submission, not inbox delivery. If the process stops mid-send, storage fails or the relay response is missing, check sent mail before taking further action. Unconfirmed results cannot be retried reliably from a count alone.
 
 ---
 

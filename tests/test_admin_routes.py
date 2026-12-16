@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import secrets
 import zipfile
 from email import policy
 from email.parser import BytesParser
@@ -24,6 +26,7 @@ from app.constants import (
     ROUTE_DISPATCH_EMAIL,
     AppEnv,
     EmailCampaignKind,
+    ParticipantStatus,
 )
 from app.main import create_app
 from app.models.domain import ParticipantInput
@@ -32,6 +35,7 @@ from app.repositories.gist_store import GitHubGistRepository
 from app.routes.templating import format_activity_utc
 from app.security.mfa import AdminAuthenticator, AdminSessionManager
 from app.services.excel_io import read_unrevealed_excel
+from app.services.mailer import PreparedEmail, dispatch_messages_via_google_script
 from app.services.matcher import DrawGenerationBundle, generate_verified_draw
 from app.settings import AppSettings
 from tests.conftest import MockGistBackend
@@ -156,6 +160,64 @@ async def test_active_draw_keeps_its_event_details_after_settings_change(tmp_pat
         assert draw.dispatch_date_label in str(body.get_content())
         assert draw.reveal_date_label in str(body.get_content())
         assert changed.event_title == "Next season"
+
+
+async def test_admin_partial_campaign_and_manual_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings.test_safe_recipient_override = ""
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
+    )
+    recipients: list[list[str]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        recipients.append([message["to"] for message in messages])
+        failed = [1] if len(recipients) == 1 else []
+        return httpx.Response(
+            HTTPStatus.OK,
+            json={"ok": True, "sent_count": len(messages) - len(failed), "failed_indexes": failed},
+        )
+
+    async def relay(messages: list[PreparedEmail], **kwargs: str) -> int:
+        return await dispatch_messages_via_google_script(
+            messages,
+            webhook_url="https://script.google.com/macros/s/deployment_id/exec",
+            webhook_secret=secrets.token_urlsafe(),
+            transport=httpx.MockTransport(respond),
+        )
+
+    monkeypatch.setattr("app.routes.admin.dispatch_messages_via_google_script", relay)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        url = f"{TEST_SECRET_PATH}/email-action"
+        kind = EmailCampaignKind.DISPATCH_REQUEST
+        data = {"email_kind": kind.value, "delivery_mode": "webhook"}
+        partial = await client.post(url, data=data)
+        assert partial.status_code == HTTPStatus.BAD_GATEWAY
+        assert "Retry failed" in partial.text
+        draw = await repo.refresh_if_clean()
+        assert draw is not None
+        assert draw.deliveries[kind].failed == ("p_002",)
+        assert [bool(entry.dispatch_request) for entry in draw.entries] == [True, False, True]
+        retry = {**data, "retry_at": draw.deliveries[kind].recorded_at, "draw_id": draw.draw_id}
+        assert (await client.post(url, data=retry)).status_code == HTTPStatus.OK
+        assert (await client.post(url, data=retry)).status_code == HTTPStatus.CONFLICT
+        assert len(recipients) == 2
+        assert recipients[-1] == [bundle.manifest.entries[1].giver_email]
+        confirm = f"{TEST_SECRET_PATH}/confirm-fallback"
+        manual = {"giver_id": "p_002", "draw_id": draw.draw_id, "confirmed": "yes"}
+        assert (await client.post(confirm, data=manual)).status_code == HTTPStatus.OK
+        updated = await repo.refresh_if_clean()
+        assert updated is not None
+        assert updated.entries[1].status == ParticipantStatus.FALLBACK_SENT
+        assert updated.entries[0].status == ParticipantStatus.PENDING
+        assert (await client.post(confirm, data=manual)).status_code == HTTPStatus.CONFLICT
 
 
 async def test_dispatch_aside_opens_only_after_confirmed_admin_delivery(
@@ -954,7 +1016,6 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
         assert manifest_after_rem.entries[1].status == ParticipantStatus.PENDING
         assert manifest_after_rem.entries[2].status == ParticipantStatus.PENDING
 
-        # 5) Download Unrevealed Fallback .zip online (marks 2 PENDING -> FALLBACK_SENT)
         fb_zip_resp = await client.post(
             f"{TEST_SECRET_PATH}/email-action",
             data={"email_kind": "unrevealed_fallback", "delivery_mode": "zip"},
@@ -966,8 +1027,9 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
         manifest_after_fb = await repo.fetch_manifest()
         assert manifest_after_fb is not None
         assert manifest_after_fb.entries[0].status == ParticipantStatus.REVEALED
-        assert manifest_after_fb.entries[1].status == ParticipantStatus.FALLBACK_SENT
-        assert manifest_after_fb.entries[2].status == ParticipantStatus.FALLBACK_SENT
+        assert manifest_after_fb.entries[1].status == ParticipantStatus.PENDING
+        assert manifest_after_fb.entries[2].status == ParticipantStatus.PENDING
+        await repo.mark_fallback_sent(["p_002", "p_003"], "2026-12-13T11:00:00+00:00")
 
         # 6) Reset FALLBACK_SENT -> PENDING via online reset-status endpoint
         reset_fb_resp = await client.post(

@@ -73,6 +73,7 @@ class OrganizerCommand(StrEnum):
     SETUP_MFA = "setup-mfa"
     GENERATE_TEMPLATE = "generate-template"
     PROCESS_EMAIL_REQUESTS = "process-email-requests"
+    RETRY_CAMPAIGN = "retry-campaign"
     WATCH_EMAIL_REQUESTS = "watch-email-requests"
 
 
@@ -368,6 +369,7 @@ ADMIN_SUBROUTE_INIT_DRAW = "/init-draw"
 ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS = "/init-draw-from-registrations"
 ADMIN_SUBROUTE_TOGGLE_REGISTRATION = "/toggle-registration"
 ADMIN_SUBROUTE_EMAIL_ACTION = "/email-action"
+ADMIN_SUBROUTE_CONFIRM_FALLBACK = "/confirm-fallback"
 ADMIN_SUBROUTE_RESET_STATUS = "/reset-status"
 
 FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(

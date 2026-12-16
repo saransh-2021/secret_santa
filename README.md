@@ -105,7 +105,7 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
 - **3-Stage Email Lifecycle (Online Webhook or `.zip` Download)**:
   1. **Initial Invites**: Sends each participant their Base62 PIN and portal URL.
   2. **Individualistic Reminders**: Targets only `PENDING` participants, re-includes their Private PIN and arrival deadline, and keeps their status `PENDING`.
-  3. **Direct Reveal Fallback**: Decrypts and sends match details only to remaining `PENDING` participants on deadline day and marks them `FALLBACK_SENT`.
+  3. **Direct Reveal Fallback**: Targets only `PENDING` participants. Drafts and ZIPs do not change status. Acknowledged sends or manual confirmation mark participants `FALLBACK_SENT`. See [campaign progress and selective retries](DEPLOY.md#retrying-a-partial-campaign).
 - **Interactive Reveal Day Pairings Board**: Feature-flag gated (`REVEAL_DAY_PAIRINGS_ENABLED=true`) dedicated board with fixed table geometry where the organizer can click **Reveal** row-by-row during the live call or click **Reveal All**.
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
@@ -487,6 +487,7 @@ Without Apps Script, the portal can queue **Forgot PIN?** and **Resend Dispatch 
 | `POST` | `<ADMIN_SECRET_PATH>/init-draw-from-registrations` | Closes registration and generates a verified single-loop draw from the encrypted `/register` roster |
 | `GET` | `<ADMIN_SECRET_PATH>/download-registrations.xlsx` | Exports all collected `/register` signups as a formula-safe `.xlsx` workbook |
 | `POST` | `<ADMIN_SECRET_PATH>/email-action` | Builds `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, or `unrevealed_fallback` emails and dispatches via Google Apps Script or returns `.zip` |
+| `POST` | `<ADMIN_SECRET_PATH>/confirm-fallback` | Records an externally sent direct reveal for one pending participant without sending another email. |
 | `POST` | `<ADMIN_SECRET_PATH>/reset-status` | Resets `FALLBACK_SENT` or individual participant status back to `PENDING` (`reveal_count = 0`) |
 | `GET` | `<ADMIN_SECRET_PATH>/pairings` | Renders the interactive Reveal Day click-to-reveal pairings board (requires `REVEAL_DAY_PAIRINGS_ENABLED=true`) |
 | `GET` | `<ADMIN_SECRET_PATH>/download-unrevealed.xlsx` | Exports formula-safe `.xlsx` of currently `PENDING` participants |

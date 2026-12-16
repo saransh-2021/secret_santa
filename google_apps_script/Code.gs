@@ -49,23 +49,29 @@ function doPost(e) {
 
     var messages = Array.isArray(data.messages) ? data.messages : [];
     var sentCount = 0;
+    var failed = [];
 
     for (var i = 0; i < messages.length; i++) {
       var msg = messages[i];
       if (!msg || !msg.to || !msg.subject) {
+        failed.push(i);
         continue;
       }
-      MailApp.sendEmail({
-        to: String(msg.to),
-        subject: String(msg.subject),
-        body: String(msg.plain_body || ""),
-        htmlBody: String(msg.html_body || "")
-      });
-      sentCount += 1;
+      try {
+        MailApp.sendEmail({
+          to: String(msg.to),
+          subject: String(msg.subject),
+          body: String(msg.plain_body || ""),
+          htmlBody: String(msg.html_body || "")
+        });
+        sentCount += 1;
+      } catch (sendError) {
+        failed.push(i);
+      }
     }
 
-    return jsonResponse_({ ok: true, sent_count: sentCount });
+    return jsonResponse_({ ok: true, sent_count: sentCount, failed_indexes: failed });
   } catch (err) {
-    return jsonResponse_({ ok: false, error: String(err) });
+    return jsonResponse_({ ok: false, error: "Unable to process email request." });
   }
 }

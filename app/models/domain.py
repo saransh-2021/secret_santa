@@ -9,7 +9,7 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.constants import AppEnv, ParticipantStatus
+from app.constants import AppEnv, EmailCampaignKind, ParticipantStatus
 
 
 class ParticipantInput(BaseModel):
@@ -171,6 +171,16 @@ def compute_manifest_hash(
     return hashlib.sha256(encoded).hexdigest()
 
 
+class CampaignDelivery(BaseModel, frozen=True):
+    """Latest provider results per campaign; no message bodies, addresses or PINs."""
+
+    recorded_at: str
+    sent: tuple[str, ...]
+    failed: tuple[str, ...]
+    arrival_date_label: str = ""
+    include_revealed: bool = False
+
+
 class DrawManifest(BaseModel):
     """Top-level immutable Secret Santa draw manifest persisted across encrypted stores."""
 
@@ -185,6 +195,7 @@ class DrawManifest(BaseModel):
     proof_report: ProofReport
     entries: list[EncryptedEntry]
     manifest_hash: str
+    deliveries: dict[EmailCampaignKind, CampaignDelivery] = Field(default_factory=dict)
 
     def verify_integrity(self) -> bool:
         """Recompute manifest_hash and verify proof_report invariants in constant time."""

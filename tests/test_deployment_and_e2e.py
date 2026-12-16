@@ -275,9 +275,7 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
     assert final_manifest.verify_integrity() is True
     assert final_manifest.entries[0].reveal_count == 10
     assert sum(1 for e in final_manifest.entries if e.status == ParticipantStatus.REVEALED) == 7
-    assert (
-        sum(1 for e in final_manifest.entries if e.status == ParticipantStatus.FALLBACK_SENT) == 5
-    )
+    assert sum(1 for e in final_manifest.entries if e.status == ParticipantStatus.PENDING) == 5
 
 
 def test_single_source_of_truth_constants_guard() -> None:

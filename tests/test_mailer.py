@@ -249,6 +249,57 @@ async def test_initial_dispatch_cli_drafts_for_everyone(
     assert all(entry.dispatch_request is None for entry in unchanged.entries)
 
 
+async def test_partial_outlook_campaign_retries_only_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, manifest = await _dispatch_draw(tmp_path)
+    settings.test_safe_recipient_override = ""
+    outlook = Mock()
+    items = [Mock() for _ in manifest.entries]
+    items[1].Send.side_effect = OSError("mail unavailable")
+    outlook.CreateItem.side_effect = items
+    with pytest.raises(RuntimeError, match="failed=1"):
+        await run_send_dispatch_reminders(
+            output_dir=tmp_path / "drafts",
+            settings=settings,
+            repository=repo,
+            campaign=DispatchCampaign.REQUEST,
+            arrival_date_label="Dec 21st",
+            outlook_mode=OutlookMode.SEND,
+            outlook_app_factory=lambda: outlook,
+        )
+    saved = await repo.refresh_if_clean()
+    assert saved is not None
+    assert [entry.dispatch_request is not None for entry in saved.entries] == [
+        True,
+        False,
+        True,
+        True,
+    ]
+    send = AsyncMock(return_value=1)
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "build_manifest_repository", lambda config: repo)
+    monkeypatch.setattr(cli, "dispatch_messages_via_outlook", send)
+    args = [
+        "retry-campaign",
+        "--kind",
+        "dispatch_request",
+        "--outlook-send",
+        "--output-dir",
+        str(tmp_path / "retry"),
+    ]
+    assert await asyncio.to_thread(cli.main, args) == 0
+    assert await asyncio.to_thread(cli.main, args) == 0
+    send.assert_awaited_once()
+    assert send.await_args is not None
+    (message,) = send.await_args.args[0]
+    assert message.to == manifest.entries[1].giver_email
+    assert "Dec 21st" in message.plain_body
+    saved = await repo.refresh_if_clean()
+    assert saved is not None
+    assert all(entry.dispatch_request for entry in saved.entries)
+
+
 async def test_dispatch_outlook_send_records_only_confirmed_targets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -526,8 +577,17 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
     status_by_id = {e.giver_id: e.status for e in final_manifest.entries}
     assert status_by_id["p_001"] == ParticipantStatus.REVEALED
     assert status_by_id["p_002"] == ParticipantStatus.REVEALED
-    assert status_by_id["p_003"] == ParticipantStatus.FALLBACK_SENT
-    assert status_by_id["p_004"] == ParticipantStatus.FALLBACK_SENT
+    assert status_by_id["p_003"] == ParticipantStatus.PENDING
+    assert status_by_id["p_004"] == ParticipantStatus.PENDING
+    await fresh_repo.mark_fallback_sent(["p_003"], "2026-12-12T11:00:00+00:00")
+    reminders = await cli.run_send_reminders(
+        output_dir=tmp_path / "pending",
+        settings=settings,
+        repository=fresh_repo,
+        pbkdf2_iterations=1_000,
+        draft_only=True,
+    )
+    assert reminders.drafted_count == 1
 
 
 async def test_eml_double_click_plus_desktop_outlook_drafts_and_send_modes(

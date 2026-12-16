@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 from app.constants import (
@@ -14,7 +15,13 @@ from app.constants import (
     EmailCampaignKind,
     ParticipantStatus,
 )
-from app.models.domain import DrawManifest, EncryptedEntry, RecipientPayload, UnrevealedExportRow
+from app.models.domain import (
+    CampaignDelivery,
+    DrawManifest,
+    EncryptedEntry,
+    RecipientPayload,
+    UnrevealedExportRow,
+)
 from app.repositories.base import BaseManifestRepository
 from app.security.crypto import (
     build_entry_aad,
@@ -48,26 +55,38 @@ class CampaignBatch:
     kind: EmailCampaignKind
     zip_filename: str
     named_emails: list[tuple[str, PreparedEmail]]
-    pending_fallback_ids: list[str]
+    giver_ids: tuple[str, ...]
     skipped_count: int = 0
-    dispatch_giver_ids: tuple[str, ...] = ()
     arrival_date_label: str = ""
+    include_revealed: bool = False
+    previous: CampaignDelivery | None = None
 
-    async def record_dispatch_delivery(
-        self, repository: BaseManifestRepository, draw_id: str, sent_count: int
+    async def record_delivery(
+        self,
+        repository: BaseManifestRepository,
+        draw_id: str,
+        sent_count: int,
+        failed: frozenset[int] = frozenset(),
     ) -> None:
-        """Enable the participant panel only for a fully acknowledged dispatch campaign."""
-        if not self.dispatch_giver_ids:
+        """Map provider positions to participants even with a shared test inbox."""
+        if (
+            type(sent_count) is not int
+            or len(self.giver_ids) != len(self.named_emails)
+            or sent_count + len(failed) != len(self.giver_ids)
+            or not failed.issubset(range(len(self.giver_ids)))
+        ):
+            raise RuntimeError("Incomplete delivery count. Check sent mail before retrying.")
+        if not self.giver_ids and self.previous is None:
             return
-        if sent_count != len(self.dispatch_giver_ids):
-            raise RuntimeError(
-                "Incomplete dispatch delivery count. Check sent mail before retrying."
-            )
-        await repository.mark_dispatch_requested(
-            draw_id=draw_id,
-            giver_ids=self.dispatch_giver_ids,
+        delivery = CampaignDelivery(
+            recorded_at=datetime.now(UTC).isoformat(),
+            sent=tuple(giver for index, giver in enumerate(self.giver_ids) if index not in failed),
+            failed=tuple(self.giver_ids[index] for index in sorted(failed)),
             arrival_date_label=self.arrival_date_label,
+            include_revealed=self.include_revealed,
         )
+        report("Saving delivery results")
+        await repository.record_campaign(draw_id, self.kind, delivery, previous=self.previous)
 
 
 def validate_unrevealed_rows_for_manifest(
@@ -88,7 +107,7 @@ def validate_unrevealed_rows_for_manifest(
             msg = f"Unknown giver_id '{row.giver_id}' in unrevealed Excel."
             raise RuntimeError(msg)
         ordered_ids.append(row.giver_id)
-    return ordered_ids
+    return list(dict.fromkeys(ordered_ids))
 
 
 def decrypt_verified_fallback_payload_sync(
@@ -243,9 +262,8 @@ def _prepare_dispatch_batch(
         kind=kind,
         zip_filename=f"{DRAFT_STEMS[kind]}s_{safe_filename_slug(manifest.draw_id)}.zip",
         named_emails=named_emails,
-        pending_fallback_ids=[],
         skipped_count=len(manifest.entries) - len(named_emails),
-        dispatch_giver_ids=tuple(targets),
+        giver_ids=tuple(targets),
         arrival_date_label=arrival,
     )
 
@@ -310,7 +328,7 @@ async def build_campaign_batch(
             kind=kind,
             zip_filename=f"{kind.value}_{draw_slug}.zip",
             named_emails=named_invites,
-            pending_fallback_ids=[],
+            giver_ids=tuple(entry.giver_id for entry in manifest.entries),
         )
 
     if kind == EmailCampaignKind.REMINDERS:
@@ -319,7 +337,9 @@ async def build_campaign_batch(
         for entry in manifest.entries:
             if candidate_giver_ids is not None and entry.giver_id not in candidate_giver_ids:
                 continue
-            if not include_revealed and entry.status == ParticipantStatus.REVEALED:
+            if entry.status != ParticipantStatus.PENDING and not (
+                include_revealed and entry.status == ParticipantStatus.REVEALED
+            ):
                 skipped_revealed += 1
                 continue
             to_remind.append(entry)
@@ -353,7 +373,9 @@ async def build_campaign_batch(
             kind=kind,
             zip_filename=f"{kind.value}_{draw_slug}.zip",
             named_emails=named_reminders,
-            pending_fallback_ids=[],
+            giver_ids=tuple(entry.giver_id for entry in to_remind),
+            include_revealed=include_revealed,
+            arrival_date_label=settings.target_arrival(arrival_date_label),
             skipped_count=skipped_revealed,
         )
 
@@ -399,9 +421,37 @@ async def build_campaign_batch(
             kind=kind,
             zip_filename=f"{kind.value}_{draw_slug}.zip",
             named_emails=named_fallbacks,
-            pending_fallback_ids=[entry.giver_id for entry, _ in decrypted_pairs],
+            giver_ids=tuple(entry.giver_id for entry, _ in decrypted_pairs),
             skipped_count=skipped_non_pending,
         )
 
     msg = f"Unsupported email campaign kind: '{kind}'."
     raise ValueError(msg)
+
+
+async def build_retry_batch(
+    manifest: DrawManifest,
+    kind: EmailCampaignKind,
+    settings: AppSettings,
+    *,
+    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+) -> CampaignBatch | None:
+    """Regenerate fresh messages for failed recipients who are still eligible."""
+    previous = manifest.deliveries.get(kind)
+    if previous is None or not previous.failed:
+        return None
+    targets = set(previous.failed)
+    entries = [
+        entry
+        for entry in manifest.entries
+        if entry.giver_id in targets and not (kind in DISPATCH_KINDS and entry.dispatched is True)
+    ]
+    batch = await build_campaign_batch(
+        manifest=manifest.model_copy(update={"entries": entries}),
+        kind=kind,
+        settings=settings,
+        arrival_date_label=previous.arrival_date_label or None,
+        include_revealed=previous.include_revealed,
+        pbkdf2_iterations=pbkdf2_iterations,
+    )
+    return replace(batch, previous=previous)

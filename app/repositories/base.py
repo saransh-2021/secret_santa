@@ -10,11 +10,19 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from app.constants import (
+    DISPATCH_KINDS,
     GIST_BATCH_FLUSH_INTERVAL_SECONDS,
     GIST_MAX_RETRIES,
     GIST_RETRY_BASE_DELAY_SECONDS,
+    EmailCampaignKind,
 )
-from app.models.domain import DispatchRequest, DrawManifest, EncryptedEntry, ParticipantInput
+from app.models.domain import (
+    CampaignDelivery,
+    DispatchRequest,
+    DrawManifest,
+    EncryptedEntry,
+    ParticipantInput,
+)
 from app.repositories.exceptions import (
     ManifestImmutabilityError,
     ManifestNotFoundError,
@@ -284,24 +292,58 @@ class BaseManifestRepository(abc.ABC):
         self, *, draw_id: str, giver_ids: Sequence[str], arrival_date_label: str
     ) -> None:
         """Persist acknowledged check-ins without changing or resetting participant answers."""
-        targets = set(giver_ids)
-        if not targets:
+        if not giver_ids:
             return
+        await self.record_campaign(
+            draw_id,
+            EmailCampaignKind.DISPATCH_REQUEST,
+            CampaignDelivery(
+                recorded_at=datetime.now(UTC).isoformat(),
+                sent=tuple(giver_ids),
+                failed=(),
+                arrival_date_label=arrival_date_label,
+            ),
+            manual=True,
+        )
+
+    async def record_campaign(
+        self,
+        draw_id: str,
+        kind: EmailCampaignKind,
+        delivery: CampaignDelivery,
+        *,
+        previous: CampaignDelivery | None = None,
+        manual: bool = False,
+    ) -> None:
+        """Persist confirmed recipients and the retry set in the same draw write."""
+        targets = set(delivery.sent)
         async with self._lock:
             if self._dirty and not await self._flush_unlocked():
                 raise ManifestStorageError("Unable to flush pending updates.", retryable=False)
             current = await self._load_into_cache_unlocked()
             if current is None or current.draw_id != draw_id:
                 raise ManifestStorageError("The active draw has changed.", retryable=False)
-            if not targets.issubset(entry.giver_id for entry in current.entries):
-                raise ManifestStorageError("The dispatch audience has changed.", retryable=False)
-            receipt = DispatchRequest(
-                sent_at=datetime.now(UTC).isoformat(), arrival_date_label=arrival_date_label
-            )
-            updated = current.model_copy(deep=True)
-            for entry in updated.entries:
-                if entry.giver_id in targets:
-                    entry.dispatch_request = receipt
+            if not targets.union(delivery.failed).issubset(
+                entry.giver_id for entry in current.entries
+            ):
+                raise ManifestStorageError("The campaign audience has changed.", retryable=False)
+            if previous is not None and current.deliveries.get(kind) != previous:
+                raise ManifestStorageError("The campaign has changed.", retryable=False)
+            if kind == EmailCampaignKind.UNREVEALED_FALLBACK:
+                updated = apply_fallback_sent_mutation(current, delivery.sent, delivery.recorded_at)
+            else:
+                updated = current.model_copy(deep=True)
+            if kind in DISPATCH_KINDS:
+                receipt = DispatchRequest(
+                    sent_at=delivery.recorded_at, arrival_date_label=delivery.arrival_date_label
+                )
+                for entry in updated.entries:
+                    if entry.giver_id in targets:
+                        entry.dispatch_request = receipt
+            if not manual:
+                if previous is not None:
+                    delivery = delivery.model_copy(update={"sent": previous.sent + delivery.sent})
+                updated.deliveries[kind] = delivery
             validate_update_preserves_immutability(current, updated)
             await self._write_with_retries_unlocked(
                 updated, expected_draw_id=draw_id, expected_manifest_hash=current.manifest_hash

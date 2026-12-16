@@ -15,6 +15,7 @@ from app.constants import (
     ADMIN_SESSION_COOKIE_NAME,
     ADMIN_SESSION_MAX_AGE_SECONDS,
     ADMIN_SUBROUTE_ACTIONS_PAGE,
+    ADMIN_SUBROUTE_CONFIRM_FALLBACK,
     ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS,
     ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS,
     ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE,
@@ -39,7 +40,7 @@ from app.constants import (
     RegistrationAction,
     ResetScope,
 )
-from app.models.domain import DrawManifest, ParticipantInput
+from app.models.domain import CampaignDelivery, DrawManifest, ParticipantInput
 from app.repositories.base import BaseManifestRepository
 from app.repositories.exceptions import (
     ManifestOverwriteError,
@@ -52,6 +53,7 @@ from app.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
 from app.services.campaigns import (
     MissingPinVaultError,
     build_campaign_batch,
+    build_retry_batch,
     decrypt_pairings_map,
 )
 from app.services.excel_io import (
@@ -64,6 +66,7 @@ from app.services.excel_io import (
     read_participants_tabular_bytes,
 )
 from app.services.mailer import (
+    PartialDeliveryError,
     WebhookConfigurationError,
     build_eml_zip_bytes,
     dispatch_messages_via_google_script,
@@ -160,6 +163,7 @@ def _build_admin_nav_urls(base_path: str) -> dict[str, str]:
         "init_from_reg_url": f"{base_path}{ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS}",
         "toggle_registration_url": f"{base_path}{ADMIN_SUBROUTE_TOGGLE_REGISTRATION}",
         "email_action_url": f"{base_path}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+        "confirm_fallback_url": f"{base_path}{ADMIN_SUBROUTE_CONFIRM_FALLBACK}",
         "reset_status_url": f"{base_path}{ADMIN_SUBROUTE_RESET_STATUS}",
         "logout_url": f"{base_path}{ADMIN_SUBROUTE_LOGOUT}",
     }
@@ -257,6 +261,11 @@ def build_admin_router(
             context={
                 "settings": settings.for_draw(manifest),
                 "manifest": manifest,
+                "pending_entries": [
+                    entry for entry in manifest.entries if entry.status == ParticipantStatus.PENDING
+                ]
+                if manifest
+                else [],
                 "registrations": registrations,
                 "registered_count": len(registrations),
                 "registration_open": registration_open,
@@ -648,6 +657,8 @@ def build_admin_router(
         delivery_mode: str = Form(default=EmailDeliveryMode.ZIP),
         arrival_date: str = Form(default=""),
         include_revealed: str = Form(default=""),
+        retry_at: str | None = Form(default=None),
+        draw_id: str = Form(default=""),
     ) -> Response:
         if not _is_authenticated(request):
             return _unauthorized_json()
@@ -680,14 +691,39 @@ def build_admin_router(
 
         include_rev_flag = include_revealed.strip().lower() in TRUTHY_FORM_VALUES
         try:
-            batch = await build_campaign_batch(
-                manifest=manifest,
-                kind=parsed_kind,
-                settings=settings,
-                arrival_date_label=arrival_date,
-                include_revealed=include_rev_flag,
-                pbkdf2_iterations=pbkdf2_iterations,
-            )
+            if retry_at is not None:
+                previous = manifest.deliveries.get(parsed_kind)
+                if (
+                    delivery_mode != EmailDeliveryMode.WEBHOOK
+                    or draw_id != manifest.draw_id
+                    or not previous
+                    or previous.recorded_at != retry_at
+                    or not previous.failed
+                ):
+                    return await _render_dashboard(
+                        request,
+                        status_code=HTTPStatus.CONFLICT,
+                        error_message="Campaign changed. Refresh before retrying.",
+                    )
+                retry = await build_retry_batch(
+                    manifest, parsed_kind, settings, pbkdf2_iterations=pbkdf2_iterations
+                )
+                if retry is None:
+                    return await _render_dashboard(
+                        request,
+                        status_code=HTTPStatus.CONFLICT,
+                        error_message="No failed recipients remain.",
+                    )
+                batch = retry
+            else:
+                batch = await build_campaign_batch(
+                    manifest=manifest,
+                    kind=parsed_kind,
+                    settings=settings,
+                    arrival_date_label=arrival_date,
+                    include_revealed=include_rev_flag,
+                    pbkdf2_iterations=pbkdf2_iterations,
+                )
         except MissingPinVaultError as exc:
             return await _render_dashboard(
                 request,
@@ -705,13 +741,17 @@ def build_admin_router(
             )
 
         if delivery_mode == EmailDeliveryMode.WEBHOOK:
+            failed: frozenset[int] = frozenset()
             try:
-                sent_count = await dispatch_messages_via_google_script(
-                    [prepared for _, prepared in batch.named_emails],
-                    webhook_url=settings.google_script_webhook_url,
-                    webhook_secret=settings.google_script_secret.get_secret_value(),
-                )
-                await batch.record_dispatch_delivery(repository, manifest.draw_id, sent_count)
+                try:
+                    sent_count = await dispatch_messages_via_google_script(
+                        [prepared for _, prepared in batch.named_emails],
+                        webhook_url=settings.google_script_webhook_url,
+                        webhook_secret=settings.google_script_secret.get_secret_value(),
+                    )
+                except PartialDeliveryError as partial:
+                    sent_count, failed = partial.sent, partial.failed
+                await batch.record_delivery(repository, manifest.draw_id, sent_count, failed)
             except ManifestStorageError:
                 logger.exception("Failed to persist dispatch requests after delivery")
                 return await _render_dashboard(
@@ -738,23 +778,18 @@ def build_admin_router(
                     request,
                     status_code=HTTPStatus.BAD_GATEWAY,
                     error_message=(
-                        "Email relay failed to deliver messages. Check server logs and "
-                        "Google Apps Script deployment."
+                        "Delivery could not be confirmed. Check sent mail before resending."
                     ),
                 )
-            if batch.pending_fallback_ids:
-                try:
-                    await repository.mark_fallback_sent(
-                        giver_ids=batch.pending_fallback_ids,
-                        sent_at_iso=datetime.now(UTC).isoformat(),
-                    )
-                except ManifestStorageError:
-                    logger.exception("Failed to persist fallback_sent status after webhook send.")
-                    return await _render_dashboard(
-                        request,
-                        status_code=HTTPStatus.SERVICE_UNAVAILABLE,
-                        error_message=_STORAGE_UNAVAILABLE_MSG,
-                    )
+            if failed:
+                return await _render_dashboard(
+                    request,
+                    template_name="admin_actions.html",
+                    status_code=HTTPStatus.BAD_GATEWAY,
+                    error_message=(
+                        f"Sent {sent_count}. Failed {len(failed)}. Check sent mail before retrying."
+                    ),
+                )
             return await _render_dashboard(
                 request,
                 flash_message=(
@@ -763,23 +798,52 @@ def build_admin_router(
             )
 
         zip_bytes = await asyncio.to_thread(build_eml_zip_bytes, batch.named_emails)
-        if batch.pending_fallback_ids:
-            try:
-                await repository.mark_fallback_sent(
-                    giver_ids=batch.pending_fallback_ids,
-                    sent_at_iso=datetime.now(UTC).isoformat(),
-                )
-            except ManifestStorageError:
-                logger.exception("Failed to persist fallback_sent status before .zip download.")
-                return await _render_dashboard(
-                    request,
-                    status_code=HTTPStatus.SERVICE_UNAVAILABLE,
-                    error_message=_STORAGE_UNAVAILABLE_MSG,
-                )
         return _attachment_response(
             zip_bytes,
             filename=batch.zip_filename,
             media_type=_ZIP_MEDIA_TYPE,
+        )
+
+    @router.post(ADMIN_SUBROUTE_CONFIRM_FALLBACK, response_class=HTMLResponse)
+    async def confirm_fallback(
+        request: Request,
+        draw_id: str = Form(),
+        giver_id: str = Form(),
+        confirmed: str = Form(default=""),
+    ) -> Response:
+        if not _is_authenticated(request):
+            return _unauthorized_json()
+        try:
+            manifest = await repository.refresh_if_clean()
+            if (
+                confirmed not in TRUTHY_FORM_VALUES
+                or manifest is None
+                or manifest.draw_id != draw_id
+                or not any(
+                    entry.giver_id == giver_id and entry.status == ParticipantStatus.PENDING
+                    for entry in manifest.entries
+                )
+            ):
+                return await _render_dashboard(
+                    request,
+                    status_code=HTTPStatus.CONFLICT,
+                    error_message="Select a pending participant and confirm the manual send.",
+                )
+            await repository.record_campaign(
+                draw_id,
+                EmailCampaignKind.UNREVEALED_FALLBACK,
+                CampaignDelivery(
+                    recorded_at=datetime.now(UTC).isoformat(), sent=(giver_id,), failed=()
+                ),
+                manual=True,
+            )
+        except ManifestStorageError:
+            logger.exception("Could not record manual fallback delivery")
+            return _storage_unavailable_json()
+        return await _render_dashboard(
+            request,
+            template_name="admin_actions.html",
+            flash_message="Manual direct reveal recorded. No additional email sent.",
         )
 
     @router.post(ADMIN_SUBROUTE_RESET_STATUS, response_class=HTMLResponse)
