@@ -231,7 +231,22 @@ The preview expires when the draw or selection changes. Applying it re-encrypts 
 
 ## Part 2: Deploying the Web Portal on Render
 
-The hosted Render web service serves the zero-knowledge web portal (`GET /`, `GET /register`, `POST /reveal`, `POST /dispatch-status`, `GET /health`, and your hidden `ADMIN_SECRET_PATH`). Email delivery stays disabled on the web portal unless you explicitly configure the optional Google Apps Script HTTPS relay (`GOOGLE_SCRIPT_WEBHOOK_URL` + `GOOGLE_SCRIPT_SECRET`).
+Nginx serves the React portal and proxies browser API requests, organizer downloads, and health checks to FastAPI. The legacy pages are retained for migration comparisons, not served by the Version 3 container. Email delivery stays disabled on the web portal unless you explicitly configure the optional Google Apps Script HTTPS relay (`GOOGLE_SCRIPT_WEBHOOK_URL` + `GOOGLE_SCRIPT_SECRET`).
+
+### Rehearse locally with Docker
+
+Run from the Version 3 repository with a test-only `.env` and synthetic data. Keep relay and Outlook delivery disabled. Docker needs BuildKit; the Redis profile uses Docker Compose v2.24 or newer.
+
+```powershell
+docker build --tag secret-santa:v3 .
+docker run --rm --stop-timeout 60 --env-file .env -e PORT=8090 -p 127.0.0.1:8090:8090 secret-santa:v3
+```
+
+From a second terminal, check `curl.exe --fail http://127.0.0.1:8090/health`. Nginx listens on the published port; the single Uvicorn worker is reachable only inside the container. Open `http://127.0.0.1:8090/` for the React portal. Unknown URLs return `404` rather than the React shell.
+
+For Compose, optionally set `PORT` in the test `.env`, then run `docker compose config --quiet` and `docker compose up --build`. To test the private buffer, set `REDIS_URL=redis://redis:6379/0` in that file and run `docker compose --profile redis up --build`. Leave `REDIS_URL` unset to run without Redis. The Compose Redis service has no published port and is reachable only on the private buffer network.
+
+Keep the `redis-data` volume across stops and restarts. Stop the web service gracefully first so it can flush the buffer. After stopping Redis, back up its volume and the primary store separately. Restore into an isolated copy using the matching draw configuration before restarting the app. Do not remove the Redis volume while writes are pending. Its append-only file syncs once per second; a forced stop can also interrupt writes that have not reached the primary store. Live deployments need their own persistent primary store and, if enabled, a private, authenticated Redis service.
 
 ### 2.1 Push `secret_santa_app` to Your Private GitHub Repository
 
@@ -249,11 +264,10 @@ git push -u origin main
 
 1. Sign in to [Render Dashboard](https://dashboard.render.com/) -> **New +** -> **Web Service** (or **Blueprint** using `render.yaml`).
 2. Connect your private GitHub repository:
-   - **Root Directory**: leave blank if `secret_santa_app/` is the repo root, or set to `secret_santa_app` if pushing from a parent folder.
-   - **Runtime**: `Python 3`
-   - **Build Command**: `pip install -r requirements.txt`
-   - **Start Command**: `uvicorn backend.main:get_asgi_app --factory --workers 1 --host 0.0.0.0 --port $PORT`
+   - **Root Directory**: select the directory containing the Version 3 `Dockerfile`.
+   - **Runtime**: `Docker`, with `./Dockerfile` and no Docker command override.
    - **Health Check Path**: `/health`
+   - **Auto-Deploy**: Off. Deploy manually only after the container rehearsal passes.
 
 ---
 
@@ -263,7 +277,6 @@ In Render -> **Service -> Environment**, set these variables:
 
 | Key | Value on Render |
 | :--- | :--- |
-| `PYTHON_VERSION` | `3.12.7` |
 | `APP_ENV` | `live` *(or `test` while rehearsing against `GITHUB_GIST_ID_TEST`)* |
 | `GITHUB_TOKEN` | Your fine-grained GitHub token (`Gists: Read and write`) |
 | `GITHUB_GIST_ID_LIVE` | Your live Secret GitHub Gist ID |

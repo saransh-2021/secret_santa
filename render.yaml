@@ -1,15 +1,12 @@
 services:
   - type: web
     name: secret-santa-portal
-    runtime: python
+    runtime: docker
     plan: free
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn backend.main:get_asgi_app --factory --workers 1 --host 0.0.0.0 --port $PORT
+    dockerfilePath: ./Dockerfile
     healthCheckPath: /health
-    autoDeploy: false
+    autoDeployTrigger: "off"
     envVars:
-      - key: PYTHON_VERSION
-        value: "3.12.7"
       - key: APP_ENV
         value: "live"
       - key: REVEAL_DAY_PAIRINGS_ENABLED

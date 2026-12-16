@@ -1,0 +1,32 @@
+services:
+  web:
+    image: secret-santa:v3
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: "${PORT:-8080}"
+    ports:
+      - "127.0.0.1:${PORT:-8080}:${PORT:-8080}"
+    networks: [default, buffer]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 60s
+
+  redis:
+    image: redis:8.2.0-bookworm
+    profiles: [redis]
+    command: [redis-server, --appendonly, "yes", --appendfsync, everysec, --maxmemory, 64mb]
+    networks: [buffer]
+    volumes:
+      - redis-data:/data
+
+networks:
+  buffer:
+    internal: true
+
+volumes:
+  redis-data:

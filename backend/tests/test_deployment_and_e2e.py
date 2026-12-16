@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -14,6 +15,7 @@ import pytest
 import yaml
 from pydantic import SecretStr
 
+from backend import container
 from backend.constants import EXPECTED_INPUT_HEADERS, AppEnv, ParticipantStatus
 from backend.main import create_app, get_asgi_app
 from backend.security.mfa import AdminAuthenticator
@@ -49,8 +51,11 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
     assert len(services) == 1
     web = services[0]
     assert web["type"] == "web"
+    assert web["runtime"] == "docker"
+    assert web["autoDeployTrigger"] == "off"
     assert web["healthCheckPath"] == "/health"
-    assert "uvicorn backend.main:get_asgi_app --factory --workers 1" in web["startCommand"]
+    assert (PROJECT_ROOT / web["dockerfilePath"]).is_file()
+    assert not {"buildCommand", "startCommand", "dockerCommand"}.intersection(web)
 
     env_vars = {item["key"]: item for item in web["envVars"]}
     for secret_key in (
@@ -99,6 +104,87 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
     deploy_text = deploy_path.read_text(encoding="utf-8")
     assert "## Part 1: Running the Local Organizer CLI (`cli.py`)" in deploy_text
     assert "## Part 2: Deploying the Web Portal on Render" in deploy_text
+
+
+def test_compose_uses_shared_image_and_private_optional_redis() -> None:
+    compose = yaml.safe_load((PROJECT_ROOT / "compose.yaml").read_text(encoding="utf-8"))
+    web, redis = (compose["services"][name] for name in ("web", "redis"))
+
+    assert web["build"] == {"context": ".", "dockerfile": "Dockerfile"}
+    assert "command" not in web
+    assert "depends_on" not in web
+    assert web["stop_grace_period"] == "60s"
+    assert redis["profiles"] == ["redis"]
+    assert "ports" not in redis
+    assert set(redis["networks"]) < set(web["networks"])
+    assert all(compose["networks"][network]["internal"] for network in redis["networks"])
+    assert "redis-data:/data" in redis["volumes"]
+    assert "redis-data" in compose["volumes"]
+
+
+def test_container_spa_routes_are_read_only_and_exact() -> None:
+    entries = container.spa_route_entries(
+        {"public": ["/", "/register"], "organizer": ["", "/setup"]},
+        "/private-organizer",
+    )
+    patterns = [re.compile(line.split()[0].removeprefix("~")) for line in entries.splitlines()]
+
+    assert patterns[0].fullmatch("GET:/")
+    assert patterns[1].fullmatch("HEAD:/register")
+    assert patterns[2].fullmatch("GET:/private-organizer")
+    assert patterns[3].fullmatch("GET:/private-organizer/setup")
+    for fallback in (
+        "POST:/register",
+        "GET:/unknown",
+        "GET:/private-organizer-extra",
+        "GET:/private-organizer/api/setup",
+        "GET:/private-organizer/download-pairings.xlsx",
+    ):
+        assert not any(pattern.fullmatch(fallback) for pattern in patterns)
+
+    with pytest.raises(ValueError, match="ADMIN_SECRET_PATH"):
+        container.spa_route_entries({"public": ["/"], "organizer": [""]}, "/unsafe;path")
+
+
+def test_container_generates_react_only_routes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    template = (PROJECT_ROOT / "docker" / "nginx.conf.template").read_text(encoding="utf-8")
+    (tmp_path / "nginx.conf.template").write_text(template, encoding="utf-8")
+    (tmp_path / "routes.json").write_text('{"public":["/"],"organizer":[""]}', encoding="utf-8")
+    (tmp_path / "index.html").write_text("<head></head><body></body>", encoding="utf-8")
+    monkeypatch.setattr(container, "_CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(container, "_STATIC_DIR", tmp_path)
+    monkeypatch.setattr(
+        container,
+        "get_settings",
+        lambda: AppSettings(app_env=AppEnv.TEST, admin_secret_path="/private-organizer"),
+    )
+    monkeypatch.setattr(sys, "argv", ["container", str(tmp_path), "8090", "8001"])
+    monkeypatch.delenv("PORTAL_UI", raising=False)
+
+    container.main()
+
+    config = (tmp_path / "nginx.conf").read_text(encoding="utf-8")
+    assert "listen 0.0.0.0:8090" in config
+    assert "proxy_pass http://127.0.0.1:8001" in config
+    assert "__SPA_ROUTES__" not in config
+    assert "organizer-root" not in (tmp_path / "public.html").read_text(encoding="utf-8")
+    assert "%2Fprivate-organizer" in (tmp_path / "organizer.html").read_text(encoding="utf-8")
+
+    assert "map $uri $backend_route {" in config
+    assert 'if ($portal_shell = "") { return 404; }' in config
+    proxy_patterns = re.findall(r"^\s+~(.+) 1;$", config, re.MULTILINE)
+    for path in (
+        "/health",
+        "/ping",
+        "/api/reveal",
+        "/private-organizer/api/actions",
+        "/private-organizer/download-pairings.xlsx",
+    ):
+        assert any(re.match(pattern, path) for pattern in proxy_patterns)
+    for path in ("/reveal", "/register", "/private-organizer/setup", "/unknown"):
+        assert not any(re.match(pattern, path) for pattern in proxy_patterns)
 
 
 async def test_uvicorn_factory_entrypoint_health_smoke(
