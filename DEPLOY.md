@@ -244,30 +244,35 @@ docker run --rm --stop-timeout 60 --env-file .env -e PORT=8090 -p 127.0.0.1:8090
 
 From a second terminal, check `curl.exe --fail http://127.0.0.1:8090/health`. Nginx listens on the published port; the single Uvicorn worker is reachable only inside the container. Open `http://127.0.0.1:8090/` for the React portal. Unknown URLs return `404` rather than the React shell.
 
+Run the same read-only browser smoke checks against local Docker or a Render test deployment. The target must report `APP_ENV=test` on `/health`. The checks use real HTTP responses, do not start Vite, and use no credentials or form submissions.
+
+```powershell
+$env:PORTAL_SMOKE_URL = 'http://127.0.0.1:8090'
+npm --prefix frontend run e2e
+Remove-Item Env:PORTAL_SMOKE_URL
+```
+
+Set `PORTAL_SMOKE_ORGANIZER_PATH` as well to check organizer deep links and session-required downloads. Use only a synthetic test path, not the live one. Clear both variables after the run. The public smoke checks still run when no organizer path is set.
+
 For Compose, optionally set `PORT` in the test `.env`, then run `docker compose config --quiet` and `docker compose up --build`. To test the private buffer, set `REDIS_URL=redis://redis:6379/0` in that file and run `docker compose --profile redis up --build`. Leave `REDIS_URL` unset to run without Redis. The Compose Redis service has no published port and is reachable only on the private buffer network.
 
 Keep the `redis-data` volume across stops and restarts. Stop the web service gracefully first so it can flush the buffer. After stopping Redis, back up its volume and the primary store separately. Restore into an isolated copy using the matching draw configuration before restarting the app. Do not remove the Redis volume while writes are pending. Its append-only file syncs once per second; a forced stop can also interrupt writes that have not reached the primary store. Live deployments need their own persistent primary store and, if enabled, a private, authenticated Redis service.
 
-### 2.1 Push `secret_santa_app` to Your Private GitHub Repository
+### 2.1 Select the Version 3 test revision
 
-Inside `secret_santa_app/` (which uses repo-local Git configuration only — `.env`, `*.xlsx`, `*.eml`, and `drafts/` are excluded by `.gitignore`):
-
-```powershell
-cd "secret_santa_app"
-git status
-git push -u origin main
-```
+Use the reviewed Version 3 commit on the upgrade branch for the Render test service. Do not change the production branch or service for this rehearsal. Use a separate test store and signing settings, disable delivery, and keep `.env`, participant files, and drafts out of Git and the image.
 
 ---
 
 ### 2.2 Create the Web Service on Render
 
-1. Sign in to [Render Dashboard](https://dashboard.render.com/) -> **New +** -> **Web Service** (or **Blueprint** using `render.yaml`).
+1. Sign in to [Render Dashboard](https://dashboard.render.com/) -> **New +** -> **Web Service**. Create a separate test service manually. The checked-in `render.yaml` sets `APP_ENV=live`, so do not import it for this rehearsal.
 2. Connect your private GitHub repository:
-   - **Root Directory**: select the directory containing the Version 3 `Dockerfile`.
+   - **Branch**: `version3-techstack-upgrade`. Render can deploy only commits published to GitHub.
+   - **Root Directory**: leave it blank if the Version 3 `Dockerfile` is at the repository root.
    - **Runtime**: `Docker`, with `./Dockerfile` and no Docker command override.
    - **Health Check Path**: `/health`
-   - **Auto-Deploy**: Off. Deploy manually only after the container rehearsal passes.
+   - **Auto-Deploy**: Off. Configure test-only environment variables before deploying the reviewed commit.
 
 ---
 
@@ -316,7 +321,16 @@ An active draw keeps its saved title, budget and deadline labels. Changing the d
 
 For mail, `PORTAL_BASE_URL` takes precedence over `RENDER_EXTERNAL_URL`. Local TEST runs can fall back to loopback. LIVE mail with participant links requires an HTTPS public URL. `APP_URL` is for keep-alive only.
 
+### Rehearse cutover and rollback
+
+1. Verify the exact test revision in Render's deploy history. Leave Render in charge of HTTPS and the public `PORT`; Uvicorn remains private. Confirm `/health` and run the browser smoke checks against the test URL. Review startup and shutdown logs without capturing private links or credentials.
+2. With synthetic data only, exercise registration, match reveal, dispatch and recovery links, organizer sign-in and downloads. Check durable queue and primary-store state after restart. Run the separate Docker and Compose lifecycle checks with Redis disabled and enabled; the hosted smoke suite does not verify Redis persistence or process shutdown.
+3. Before production cutover, pause CLI and Outlook writers, let the old web process finish requests and flush pending writes, and confirm it has stopped before the replacement can use the same store. [Render's normal deploy and restart can overlap instances](https://render.com/docs/deploys#zero-downtime-deploys), even with one configured instance. Keep cutover blocked until a stop-before-start procedure has been rehearsed and approved.
+4. Rehearse rollback to the last verified revision against the current synthetic data. Stop and flush the replacement first. Verify that rollback preserves confirmed rotations, pending email requests, and delivery history without restoring an older snapshot over newer data. Legacy UI files stay until React parity has been verified.
+
 ### 2.4 Go-Live Checklist
+
+Use this checklist only after the cutover rehearsal passes and the production rollout is approved separately. For an existing draw, reuse its verified store and keys; do not run `init-draw` to deploy or roll back the web app.
 
 1. Deploy on Render and verify `https://<your-service>.onrender.com/health` returns `{"status":"ok","environment":"live"}`.
 2. Verify `https://<your-service>.onrender.com/admin` returns `404`.
@@ -324,5 +338,5 @@ For mail, `PORTAL_BASE_URL` takes precedence over `RENDER_EXTERNAL_URL`. Local T
    - `APP_ENV=live`
    - `PORTAL_BASE_URL=https://<your-service>.onrender.com`
    - Ensure `MASTER_ENCRYPTION_KEY` in local `.env` is identical to Render's `MASTER_ENCRYPTION_KEY`.
-4. Run `init-draw` locally against your final verified Excel file (`--outlook-drafts` or `--outlook-send`) to populate `GITHUB_GIST_ID_LIVE` and send each teammate their private Base62 PIN + Render portal link.
+4. For an existing draw, verify it loads from the existing store without initializing or sending anything. Only for a new event, run `init-draw` against the verified Excel file and follow the chosen delivery workflow in [Section 1.3](#13-initialize-the-draw--deliver-invite-pins-init-draw).
 5. Open `https://<your-service>.onrender.com<ADMIN_SECRET_PATH>`, log in with `ADMIN_PIN` + Authenticator 6-digit code, and confirm the **Zero-Knowledge Integrity Proof** card shows `VERIFIED ✓`.
