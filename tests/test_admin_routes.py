@@ -29,6 +29,7 @@ from app.constants import (
     EmailCampaignKind,
     ParticipantStatus,
     RecoveryKind,
+    ResetScope,
 )
 from app.main import create_app
 from app.models.domain import ParticipantInput
@@ -508,6 +509,30 @@ def test_admin_session_manager_rejects_expired_tampered_or_restarted_tokens() ->
     # Simulated server restart / redeploy creates a new AdminSessionManager -> old token rejected
     manager_boot_2 = AdminSessionManager(secret_key="k" * 48, max_age_seconds=3600)
     assert manager_boot_2.verify_session_token(token) is False
+
+
+async def test_reset_requires_explicit_scope_and_valid_target(tmp_path: Path) -> None:
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(settings=settings, repository=repo, admin_authenticator=auth)
+    before = await repo.mark_fallback_sent(["p_002", "p_003"], "2026-12-13T11:00:00+00:00")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        invalid: list[dict[str, str]] = [
+            {"reset_scope": ResetScope.SINGLE, "giver_id": "  "},
+            {"reset_scope": ResetScope.SINGLE},
+            {"reset_scope": ResetScope.SINGLE, "giver_id": "unknown"},
+            {"reset_scope": ResetScope.SINGLE, "giver_id": "x" * 500},
+            {"reset_scope": ResetScope.ALL, "giver_id": "p_002"},
+            {"reset_scope": "unknown"},
+            {},
+        ]
+        for data in invalid:
+            response = await client.post(f"{TEST_SECRET_PATH}/reset-status", data=data)
+            assert response.status_code == HTTPStatus.BAD_REQUEST
+            assert await repo.refresh_if_clean() == before
 
 
 async def test_public_registration_does_not_extend_admin_idle_timeout(tmp_path: Path) -> None:

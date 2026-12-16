@@ -908,23 +908,36 @@ def build_admin_router(
     @router.post(ADMIN_SUBROUTE_RESET_STATUS, response_class=HTMLResponse)
     async def admin_reset_status(
         request: Request,
-        reset_scope: str = Form(default=ResetScope.FALLBACK_ONLY),
+        reset_scope: str = Form(default=""),
         giver_id: str = Form(default=""),
     ) -> Response:
         if not _is_authenticated(request):
             return _unauthorized_json()
 
-        cleaned_giver = giver_id.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
+        cleaned_giver = giver_id.strip()
+        if (
+            reset_scope not in ResetScope
+            or (reset_scope == ResetScope.SINGLE) != bool(cleaned_giver)
+            or len(cleaned_giver) > MAX_CREDENTIAL_INPUT_LENGTH
+        ):
+            return await _render_dashboard(
+                request,
+                template_name="admin_actions.html",
+                status_code=HTTPStatus.BAD_REQUEST,
+                error_message="Choose a reset scope and select a participant for a single reset.",
+            )
         try:
-            if reset_scope == ResetScope.SINGLE and cleaned_giver:
+            if reset_scope == ResetScope.SINGLE:
                 await repository.reset_status(giver_ids=[cleaned_giver])
                 msg = f"Reset status and reveal_count for '{cleaned_giver}' back to PENDING."
             elif reset_scope == ResetScope.ALL:
                 await repository.reset_status()
                 msg = "Reset all participants back to PENDING (reveal_count = 0)."
-            else:
+            elif reset_scope == ResetScope.FALLBACK_ONLY:
                 await repository.reset_status(only_fallback_sent=True)
                 msg = "Reverted all FALLBACK_SENT participants back to PENDING."
+            else:
+                raise ValueError("Unsupported reset scope.")
         except KeyError:
             return await _render_dashboard(
                 request,

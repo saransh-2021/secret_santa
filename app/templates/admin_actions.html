@@ -102,14 +102,20 @@
         </p>
         <form method="post" action="{{ reset_status_url }}">
           <label for="reset_scope">Reset Scope</label>
-          <select id="reset_scope" name="reset_scope">
+          <select id="reset_scope" name="reset_scope" required>
+            <option value="" selected disabled>Choose a reset scope</option>
             <option value="{{ ResetScope.FALLBACK_ONLY }}">Revert FALLBACK_SENT &rarr; PENDING ({{ fallback_count }})</option>
             <option value="{{ ResetScope.SINGLE }}">Reset Single Participant (by Giver ID)</option>
             <option value="{{ ResetScope.ALL }}">Reset All Participants &rarr; PENDING (reveal_count = 0)</option>
           </select>
 
           <label for="giver_id">Participant Giver ID (for Single Reset)</label>
-          <input id="giver_id" type="text" name="giver_id" placeholder="e.g. p_001">
+          <select id="giver_id" name="giver_id">
+            <option value="">Select participant</option>
+            {% for entry in manifest.entries %}
+            <option value="{{ entry.giver_id }}">{{ entry.giver_name }} ({{ entry.giver_id }})</option>
+            {% endfor %}
+          </select>
 
           <button type="submit" class="btn-secondary" style="width:100%;padding:13px 18px;font-size:15px;">
             Apply Status Reset
@@ -122,4 +128,20 @@
 
 {% block admin_footer %}
     Zero-Knowledge Email &amp; Status Controls &bull; All pairings and commitment hashes remain 100% immutable
+{% endblock %}
+
+{% block admin_scripts %}
+<script>
+  const scope = document.getElementById('reset_scope');
+  if (scope) {
+    const participant = document.getElementById('giver_id');
+    function updateResetTarget() {
+      participant.required = scope.value === {{ ResetScope.SINGLE.value|tojson }};
+      participant.disabled = !participant.required;
+      if (participant.disabled) participant.value = '';
+    }
+    scope.addEventListener('change', updateResetTarget);
+    updateResetTarget();
+  }
+</script>
 {% endblock %}
