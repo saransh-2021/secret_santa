@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { render, screen, fireEvent } from '@testing-library/react'
 import { expect, test } from 'vitest'
-import { Gift } from './gift'
+import { Gift } from '../../src/features/participant/gift'
 test('delivery details are not displayed before unwrapping', async () => {
   render(
     <Gift

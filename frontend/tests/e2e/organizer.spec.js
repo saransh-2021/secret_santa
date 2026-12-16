@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer'
 import { test, expect } from '@playwright/test'
+
 const root = '/test-organizer'
 const api = root + '/api'
 const entries = Array.from({ length: 3 }, (_, index) => ({

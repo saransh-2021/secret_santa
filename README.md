@@ -241,6 +241,7 @@ secret_santa_app/
 │   └── 14b. Reveal Day Live Click Demo.gif   # Step 14B: Live GIF of Reveal Day board
 ├── backend/
 │   ├── api/                             # Browser responses and same-origin checks (API.md)
+│   ├── tests/                           # Python API, service, legacy, CLI and deployment tests
 │   ├── __init__.py
 │   ├── constants.py                     # Single source of truth for all domain constants & enums
 │   ├── settings.py                      # Typed Pydantic settings (TEST/LIVE fail-closed checks)
@@ -279,7 +280,11 @@ secret_santa_app/
 │       ├── admin_actions.html           # Dedicated Email Dispatch & Status Reset page
 │       └── admin_pairings.html          # Fixed-layout interactive Reveal Day pairings board
 ├── Code.gs                              # Ready-to-deploy free Google Apps Script HTTPS mail relay
-├── tests/                               # 76 automated unit, 500-run property, DB, Redis & E2E tests
+├── frontend/
+│   ├── src/                             # React application
+│   └── tests/
+│       ├── unit/                        # Vitest component tests
+│       └── e2e/                         # Playwright desktop and mobile tests
 ├── cli.py                               # Optional local CLI (init-draw, send-reminders, send-unrevealed)
 ├── .env.example                         # Documented environment variable template
 ├── DEPLOY.md                            # Cloud & CLI operations runbook
@@ -501,8 +506,20 @@ Without Apps Script, the portal can queue **Forgot PIN?** and **Resend Dispatch 
 ```bash
 ruff check .
 ruff format --check .
-mypy --strict backend legacy tests cli.py
+mypy --strict backend legacy cli.py
 pytest -v
+```
+
+Pytest discovers `backend/tests/` by default. Run the frontend checks separately:
+
+```bash
+cd frontend
+npm ci
+npx playwright install chromium --only-shell
+npm run lint
+npm test
+npm run e2e
+npm run build
 ```
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
@@ -530,7 +547,7 @@ Contributions, issues, and feature requests are welcome!
 
 1. Fork the Project
 2. Create your Feature Branch (`git checkout -b feat/AmazingFeature`)
-3. Run the verification suite (`ruff check . && mypy --strict backend legacy tests cli.py && pytest`)
+3. Run the Python and frontend checks under [Running the Automated Verification Suite](#running-the-automated-verification-suite).
 4. Commit your Changes (`git commit -m 'feat: add AmazingFeature'`)
 5. Push to the Branch (`git push origin feat/AmazingFeature`)
 6. Open a Pull Request

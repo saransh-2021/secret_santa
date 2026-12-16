@@ -22,7 +22,7 @@ from backend.repositories.gist_store import GitHubGistRepository, build_manifest
 from backend.repositories.mutations import apply_dispatch_status_mutation
 from backend.repositories.redis_buffer import RedisBufferedRepository
 from backend.settings import AppSettings
-from tests.conftest import MockGistBackend
+from backend.tests.conftest import MockGistBackend
 
 
 class InMemoryAsyncRedisClient:

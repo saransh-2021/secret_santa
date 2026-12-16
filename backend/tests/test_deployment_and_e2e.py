@@ -19,10 +19,9 @@ from backend.main import create_app, get_asgi_app
 from backend.security.mfa import AdminAuthenticator
 from backend.services.matcher import verify_pairing_invariants
 from backend.settings import AppSettings, get_settings
+from backend.tests import APP_DIR, PROJECT_ROOT, web_sources
+from backend.tests.conftest import MockGistBackend
 from cli import run_init_draw, run_send_unrevealed
-from tests.conftest import MockGistBackend
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
@@ -280,8 +279,7 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
 
 def test_single_source_of_truth_constants_guard() -> None:
     """Domain constants belong in backend/constants.py."""
-    app_dir = PROJECT_ROOT / "backend"
-    constants_file = app_dir / "constants.py"
+    constants_file = APP_DIR / "constants.py"
     guarded_literals = (
         "#a31d24",
         "#faf3e3",
@@ -290,7 +288,7 @@ def test_single_source_of_truth_constants_guard() -> None:
         "/reveal_yourself/admin/superuser",
         "Please Avoid (Optional)",
     )
-    for py_file in (*app_dir.rglob("*.py"), *(PROJECT_ROOT / "legacy").rglob("*.py")):
+    for py_file in web_sources():
         if py_file == constants_file:
             continue
         source = py_file.read_text(encoding="utf-8")

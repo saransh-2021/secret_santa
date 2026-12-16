@@ -46,7 +46,7 @@ from backend.security.mfa import create_dispatch_token, parse_dispatch_token, ve
 from backend.services import mailer
 from backend.services.matcher import DrawGenerationBundle, generate_verified_draw
 from backend.settings import AppSettings
-from tests.conftest import MockGistBackend
+from backend.tests.conftest import MockGistBackend
 
 
 def _sample_participants() -> list[ParticipantInput]:

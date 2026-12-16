@@ -47,6 +47,7 @@ py-modules = ["cli"]
 
 [tool.setuptools.packages.find]
 include = ["backend", "backend.*", "legacy", "legacy.*"]
+exclude = ["backend.tests", "backend.tests.*"]
 namespaces = true
 
 [tool.setuptools.package-data]
@@ -56,7 +57,7 @@ legacy = ["templates/*.html", "templates/*.css"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-testpaths = ["tests"]
+testpaths = ["backend/tests"]
 pythonpath = ["."]
 addopts = "-q --strict-markers"
 
@@ -87,7 +88,7 @@ select = [
 ignore = ["S101"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["S105", "S106"]
+"backend/tests/**/*.py" = ["S105", "S106"]
 
 [tool.mypy]
 python_version = "3.12"

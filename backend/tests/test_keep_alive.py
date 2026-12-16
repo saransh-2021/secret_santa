@@ -19,7 +19,7 @@ from backend.services.keep_alive import (
     resolve_validated_ping_url,
 )
 from backend.settings import AppSettings
-from tests.conftest import MockGistBackend
+from backend.tests.conftest import MockGistBackend
 
 
 def test_ping_constants_and_url_validation_anti_ssrf() -> None:

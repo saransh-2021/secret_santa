@@ -38,7 +38,7 @@ from backend.security.crypto import (
     encrypt_manifest_envelope,
 )
 from backend.settings import AppSettings
-from tests.conftest import MockGistBackend
+from backend.tests.conftest import MockGistBackend
 
 TEST_GIST_MASTER_KEY = "m" * 40
 

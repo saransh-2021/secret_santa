@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+
 const event = {
   event_title: 'Secret Santa',
   budget_label: 'INR 500',

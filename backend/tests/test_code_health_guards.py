@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import logging
 from http import HTTPStatus
-from pathlib import Path
 
 import httpx
 import pyotp
@@ -32,25 +31,13 @@ from backend.services.mailer import (
 )
 from backend.services.matcher import generate_verified_draw
 from backend.settings import AppSettings
-from tests.conftest import MockGistBackend
+from backend.tests import APP_DIR, LEGACY_DIR, PROJECT_ROOT, web_sources
+from backend.tests.conftest import MockGistBackend
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-APP_DIR = PROJECT_ROOT / "backend"
-LEGACY_DIR = PROJECT_ROOT / "legacy"
 CLI_FILE = PROJECT_ROOT / "cli.py"
 GUARD_SECRET_PATH = "/reveal_yourself/admin/superuser"
 GUARD_ADMIN_PIN = "AdminGuard#2026"
 GUARD_MFA_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
-
-
-def _iter_python_files(*roots: Path) -> list[Path]:
-    collected: list[Path] = []
-    for root in roots:
-        if root.is_file():
-            collected.append(root)
-        elif root.is_dir():
-            collected.extend(sorted(root.rglob("*.py")))
-    return collected
 
 
 def test_templates_reuse_public_routes_and_input_lengths() -> None:
@@ -76,7 +63,7 @@ def test_templates_reuse_public_routes_and_input_lengths() -> None:
 def test_ast_guard_zero_raw_http_status_integers_in_app() -> None:
     """Enforce http.HTTPStatus across both web packages."""
     violations: list[str] = []
-    for py_file in _iter_python_files(APP_DIR, LEGACY_DIR):
+    for py_file in web_sources():
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         rel = py_file.relative_to(PROJECT_ROOT).as_posix()
         for node in ast.walk(tree):
@@ -103,7 +90,7 @@ def test_ast_guard_zero_catch_all_except_exception_and_logged_tracebacks() -> No
     catch_violations: list[str] = []
     log_violations: list[str] = []
 
-    for py_file in _iter_python_files(APP_DIR, LEGACY_DIR, CLI_FILE):
+    for py_file in (*web_sources(), CLI_FILE):
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         rel = py_file.relative_to(PROJECT_ROOT).as_posix()
         for node in ast.walk(tree):

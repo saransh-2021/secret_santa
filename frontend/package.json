@@ -6,7 +6,7 @@
     "dev": "vite",
     "lint": "eslint src tests *.config.js",
     "build": "vite build",
-    "test": "vitest run src",
+    "test": "vitest run tests/unit",
     "e2e": "playwright test"
   },
   "dependencies": {

@@ -12,13 +12,13 @@ from pydantic import ValidationError
 from backend.constants import DispatchAnswer
 from backend.main import create_app
 from backend.settings import AppSettings
-from tests.test_admin_routes import (
+from backend.tests.test_admin_routes import (
     TEST_ADMIN_PIN,
     TEST_MFA_SECRET,
     TEST_SECRET_PATH,
     _build_admin_env,
 )
-from tests.test_public_routes import _email_token
+from backend.tests.test_public_routes import _email_token
 
 ADMIN = TEST_SECRET_PATH + "/api"
 ORIGIN = "https://testserver"

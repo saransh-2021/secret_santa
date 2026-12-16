@@ -42,8 +42,8 @@ from backend.services.excel_io import read_unrevealed_excel
 from backend.services.mailer import PreparedEmail, dispatch_messages_via_google_script
 from backend.services.matcher import DrawGenerationBundle, generate_verified_draw
 from backend.settings import AppSettings
+from backend.tests.conftest import MockGistBackend
 from legacy.routes.templating import format_activity_utc
-from tests.conftest import MockGistBackend
 
 TEST_MFA_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
 TEST_ADMIN_PIN = "SantaAdmin#2026"

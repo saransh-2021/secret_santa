@@ -49,13 +49,14 @@ from backend.services.mailer import (
 )
 from backend.services.recovery import RecoveryMailer
 from backend.settings import AppSettings
+from backend.tests import PROJECT_ROOT
+from backend.tests.conftest import MockGistBackend
 from cli import (
     run_init_draw,
     run_send_dispatch_reminders,
     run_send_reminders,
     run_send_unrevealed,
 )
-from tests.conftest import MockGistBackend
 
 
 def _extract_html_body(eml_bytes: bytes) -> str:
@@ -868,7 +869,7 @@ async def test_eml_zip_builder_and_google_apps_script_https_relay() -> None:
         )
 
     def _read_code_gs() -> str:
-        code_gs = Path(__file__).resolve().parent.parent / "Code.gs"
+        code_gs = PROJECT_ROOT / "Code.gs"
         assert code_gs.is_file()
         return code_gs.read_text(encoding="utf-8")
 
