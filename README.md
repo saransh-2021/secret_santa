@@ -1,6 +1,6 @@
 # 🎅 Zero-Knowledge Secret Santa Platform
 
-> **Cryptographically Verifiable, Zero-Knowledge Gift Exchange Engine** — A 100% online, Server-Side Rendered (SSR) Secret Santa platform engineered with **FastAPI**, **Single-Cycle Hamiltonian Graph Pairing**, **AES-256-GCM Dual-Lock + Envelope Encryption**, **Redis Transaction Buffering**, pluggable **GitHub Gist / PostgreSQL / MongoDB** persistence, and a zero-cost **Google Apps Script HTTPS Mail Relay**.
+> **Cryptographically Verifiable, Zero-Knowledge Gift Exchange Engine** — A 100% online Secret Santa platform with a **React** single-page portal, a **FastAPI** JSON API, **Single-Cycle Hamiltonian Graph Pairing**, **AES-256-GCM Dual-Lock + Envelope Encryption**, optional **Redis Transaction Buffering**, pluggable **GitHub Gist / PostgreSQL / MongoDB** persistence, and a zero-cost **Google Apps Script HTTPS Mail Relay**.
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.167.0-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -8,7 +8,8 @@
 [![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2.1%20Async-D71F00?logo=sqlalchemy&logoColor=white)](https://www.sqlalchemy.org/)
 [![MongoDB](https://img.shields.io/badge/MongoDB-Async%20PyMongo-47A248?logo=mongodb&logoColor=white)](https://www.mongodb.com/)
 [![Redis](https://img.shields.io/badge/Redis-Write--Behind%20Buffer-DC382D?logo=redis&logoColor=white)](https://redis.io/)
-[![Architecture](https://img.shields.io/badge/Architecture-Zero--Knowledge%20SSR-FF6F00?logo=render&logoColor=white)](WALKTHROUGH.md)
+[![React](https://img.shields.io/badge/React-19%20%2B%20Vite-61DAFB?logo=react&logoColor=white)](https://react.dev/)
+[![Architecture](https://img.shields.io/badge/Architecture-Zero--Knowledge%20SPA-FF6F00?logo=render&logoColor=white)](WALKTHROUGH.md)
 
 <div align="center">
   <img src="./Images/0.%20Unwrap%20Animation%20Demo.gif" alt="Zero-Knowledge Secret Santa Unwrapping Demo" width="820" style="border-radius: 10px; box-shadow: 0 4px 20px rgba(0,0,0,0.4);" />
@@ -31,8 +32,7 @@
 10. [🔌 API & Route Reference](#api-reference)
 11. [💼 Resume & Portfolio Highlights](#portfolio-highlights)
 12. [🤝 Contributing](#contributing)
-13. [👤 Author](#author)
-14. [📸 Visual UI & Email Walkthrough (WALKTHROUGH.md)](WALKTHROUGH.md)
+13. [ Visual UI & Email Walkthrough (WALKTHROUGH.md)](WALKTHROUGH.md)
 
 ---
 
@@ -58,9 +58,9 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
 |---|---|---|
 | **Organizer Privacy** | **True Zero-Knowledge** — Matches & addresses are AES-256-GCM encrypted; even DB admins see only ciphertext | Organizer sees the full plaintext spreadsheet or database table |
 | **Pairing Topology** | **Single Hamiltonian Cycle ($N$-loop)** — 0 self-draws, 0 mutual `A <-> B` swaps, verified by pre-flight proof | Naive random shuffle prone to disjoint sub-loops (`A <-> B`) or self-match retries |
-| **Reveal Consistency** | **Cryptographic Commitment (`SHA-256` + `AAD`)** — Verified via `hmac.compare_digest` on every login | Stateless or mutable rows that can drift if re-run |
+| **Reveal Consistency** | **Cryptographic Commitment (`SHA-256` + `AAD`)** — Verified via `hmac.compare_digest` on every reveal | Stateless or mutable rows that can drift if re-run |
 | **Database Flexibility** | **Pluggable Multi-Engine** — **GitHub Secret Gist**, **PostgreSQL** (Neon / Supabase), or **MongoDB Atlas** | Hardcoded to a single vendor or local CSV file |
-| **Write Scalability** | **Redis Transaction Buffer** — `< 1ms` buffered writes with background batched polling to SQL/NoSQL/Gist | Synchronous whole-file rewrites or unpooled DB connections |
+| **Write Scalability** | **Write-Behind Buffer** — in-memory (or optional Redis) buffered writes with background batched flushes to SQL/NoSQL/Gist | Synchronous whole-file rewrites or unpooled DB connections |
 | **Cloud Email Delivery** | **Free HTTPS (`port 443`) Google Apps Script Relay** + `.zip` `.eml` bundler + Desktop Outlook COM | Blocked on free cloud hosts due to SMTP port (`25/465/587`) restrictions |
 | **Admin Security** | **Stealth Route (`404` on `/admin`)** + Constant-Time PIN + **6-Digit TOTP MFA** with Anti-Replay | Basic password prompt on predictable `/admin` or `/login` URLs |
 
@@ -94,9 +94,9 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
   - `gist`: Stores the encrypted manifest inside a free **GitHub Secret Gist**.
   - `sql`: Stores the encrypted manifest in **PostgreSQL** (**Neon**, **Supabase**, RDS) or **SQLite** via async SQLAlchemy (`asyncpg` / `aiosqlite`).
   - `mongodb`: Stores the encrypted manifest in **MongoDB Atlas** via `pymongo` (`AsyncMongoClient`).
-- **Redis Write-Behind Transaction Buffer (`REDIS_URL`)**:
-  - Queues `record_reveal`, `mark_fallback_sent`, and `reset_status` operations in `< 1ms` (`RPUSH secret_santa:{env}:tx_queue`) and updates the Redis-cached manifest atomically.
-  - A background poller drains the Redis queue at configurable intervals (`GIST_FLUSH_INTERVAL_SECONDS=180`) and commits a single batched write to the primary SQL/NoSQL/Gist database—plus an automatic zero-loss flush on `SIGTERM` shutdown.
+- **Write-Behind Buffer (in memory by default, Redis with `REDIS_URL`)**:
+  - Reveals and dispatch answers are recorded in the buffer and flushed in batches. With Redis, reveal, dispatch-status, fallback-sent and reset-status operations are queued with `RPUSH secret_santa:{env}:tx_queue` next to an encrypted cached manifest.
+  - A background worker flushes every `GIST_FLUSH_INTERVAL_SECONDS` (default `180`) to the primary SQL/NoSQL/Gist store, and flushes once more on graceful shutdown. A forced stop can still lose unflushed writes.
 
 <a id="feature-online-admin"></a>
 ### 👑 4. Unified Online Admin Portal & Interactive Reveal Day Board
@@ -106,7 +106,7 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
   1. **Initial Invites**: Sends each participant their Base62 PIN and portal URL.
   2. **Individualistic Reminders**: Targets only `PENDING` participants, re-includes their Private PIN and arrival deadline, and keeps their status `PENDING`.
   3. **Direct Reveal Fallback**: Targets only `PENDING` participants. Drafts and ZIPs do not change status. Acknowledged sends or manual confirmation mark participants `FALLBACK_SENT`. See [campaign progress and selective retries](DEPLOY.md#retrying-a-partial-campaign).
-- **Interactive Reveal Day Pairings Board**: Feature-flag gated (`REVEAL_DAY_PAIRINGS_ENABLED=true`) dedicated board with fixed table geometry where the organizer can click **Reveal** row-by-row during the live call or click **Reveal All**.
+- **Interactive Reveal Day Pairings Board**: Feature-flag gated (`REVEAL_DAY_PAIRINGS_ENABLED=true`). A fixed-layout table with **Participant (Recipient)** and **Secret Santa** columns. Each Santa stays hidden until the organizer clicks **Reveal** on that row, or **Reveal all**.
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -115,24 +115,24 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
 <a id="system-architecture"></a>
 ## 🏛️ System Architecture
 
-The platform follows a 4-tier cloud architecture comprising the **Client & Stealth Admin Presentation Layer**, **FastAPI SSR & Security Gateway**, **Cryptographic & Hamiltonian Engine**, and **Redis-Buffered Multi-Database & HTTPS Relay Layer**.
+The platform runs as one Docker container: **Nginx** serves the built React portal on Render's `$PORT` and proxies `/api`, organizer downloads, `/health` and `/ping` to a single **Uvicorn** worker on `127.0.0.1:8001`. The tiers are the **React Portal**, the **Nginx + FastAPI JSON API**, the **Cryptographic & Hamiltonian Engine**, and the **Buffered Multi-Database & HTTPS Relay Layer**.
 
 ```mermaid
 flowchart TB
     %% TIER 1: PRESENTATION LAYER
-    subgraph Tier1 ["🖥️ Tier 1: SSR Client & Stealth Admin Layer"]
+    subgraph Tier1 ["🖥️ Tier 1: React Portal (browser)"]
         direction LR
         UI_Public["🎄 Participant Portal<br/>(Name Select + Base62 PIN + Gift Unwrap)"]
-        UI_Admin["👑 Stealth Admin Console<br/>(Upload .xlsx, Email Center, ZK Proof)"]
-        UI_Board["🎉 Reveal Day Board<br/>(Row-by-Row Click-to-Reveal + .xlsx)"]
+        UI_Admin["👑 Stealth Organizer Console<br/>(Upload .xlsx, Email Center, Integrity Proof)"]
+        UI_Board["🎉 Reveal Day Board<br/>(Recipient + Hidden Santa, Click-to-Reveal)"]
     end
 
-    %% TIER 2: FASTAPI SECURITY GATEWAY
-    subgraph Tier2 ["🛡️ Tier 2: FastAPI SSR & Security Middleware"]
+    %% TIER 2: NGINX + FASTAPI
+    subgraph Tier2 ["🛡️ Tier 2: Nginx + FastAPI JSON API"]
         direction LR
-        CSP_Guard["Security Headers & CSP<br/>(nosniff, DENY, no-store)"]
-        Public_Router["Public Router<br/>GET / | POST /reveal | GET /health"]
-        Admin_Guard["Stealth Admin Router<br/>PIN Hash + TOTP MFA + Anti-Replay"]
+        Nginx["Nginx on PORT<br/>(React pages, assets, security headers)"]
+        Public_Router["Public API + Probes<br/>GET /api/ | POST /api/reveal | GET /health"]
+        Admin_Guard["Stealth Organizer API<br/>PIN Hash + TOTP MFA + Anti-Replay"]
     end
 
     %% TIER 3: CRYPTOGRAPHIC & PAIRING ENGINE
@@ -143,27 +143,27 @@ flowchart TB
         Crypto_Vault["AES-256-GCM Vault<br/>(210k PBKDF2 + 512B Padding + AAD)"]
     end
 
-    %% TIER 4: REDIS BUFFER, MULTI-DB & HTTPS RELAY
-    subgraph Tier4 ["☁️ Tier 4: Redis Buffer, Pluggable DBs & Mail Relay"]
+    %% TIER 4: BUFFER, MULTI-DB & HTTPS RELAY
+    subgraph Tier4 ["☁️ Tier 4: Write-Behind Buffer, Pluggable DBs & Mail Relay"]
         direction LR
-        Redis_Buf[("⚡ Redis Buffer<br/>(tx_queue + Poller)")]
-        DB_Engines[("💾 Primary Store<br/>• GitHub Gist<br/>• PostgreSQL (Neon/Supabase)<br/>• MongoDB Atlas")]
+        Redis_Buf[("⚡ Write-Behind Buffer<br/>(memory or Redis tx_queue)")]
+        DB_Engines[("💾 Primary Store<br/>• GitHub Gist<br/>• PostgreSQL / SQLite<br/>• MongoDB Atlas")]
         GAS_Relay["✉️ Google Apps Script<br/>(HTTPS Port 443 Mail Relay)"]
     end
 
-    UI_Public -->|HTTPS Form POST| CSP_Guard
-    UI_Admin -->|Stealth Path + MFA| CSP_Guard
-    UI_Board -->|Authenticated Session| CSP_Guard
+    UI_Public -->|Same-origin JSON| Nginx
+    UI_Admin -->|Stealth Path + MFA| Nginx
+    UI_Board -->|Authenticated Session| Nginx
 
-    CSP_Guard --> Public_Router
-    CSP_Guard --> Admin_Guard
+    Nginx -->|Proxy to 127.0.0.1:8001| Public_Router
+    Nginx -->|Proxy to 127.0.0.1:8001| Admin_Guard
 
     Public_Router -->|Verify PIN & Commitment| Crypto_Vault
     Admin_Guard -->|Upload .xlsx| Excel_IO
     Excel_IO --> Matcher
     Matcher --> Crypto_Vault
 
-    Public_Router <-->|< 1ms Reveal Tx| Redis_Buf
+    Public_Router <-->|Buffered Reveal| Redis_Buf
     Admin_Guard <-->|Manage State| Redis_Buf
     Redis_Buf <-->|Batched Flush & Sync| DB_Engines
     Admin_Guard -->|1-Click HTTPS Dispatch| GAS_Relay
@@ -189,28 +189,28 @@ flowchart LR
 ```
 
 - **Step 1 (Dual-Mode Ingestion & Roster Lock)**:
-  - **Self-Service Registration Form (`GET & POST /register`)**: Before the draw is initialized, visiting `GET /` displays a **Vault Standby** screen with a live signup counter and a one-click **Register for Secret Santa Now →** button. Teammates submit their `Name`, `Email-id`, `Address`, `Phone Number`, `Interests`, and `Please Avoid` notes directly into the encrypted vault (`Gist`, `PostgreSQL`, or `MongoDB`).
-  - **Close Registration & Lock Roster (`POST <ADMIN_SECRET_PATH>/toggle-registration`)**: Once everyone has signed up, the organizer can lock `/register` in one click (blocking late signups with `HTTP 403`) or click **Close Registration & Initialize Draw** to lock signups and run the draw simultaneously.
-  - **Spreadsheet Upload (`.xlsx` or `.csv`)**: Or upload an existing Excel/CSV sheet directly on the dedicated **Participant Setup & Draw** page (`<ADMIN_SECRET_PATH>/setup`).
+  - **Self-Service Registration Form (`/register`)**: Before the draw is initialized, the home page shows **Registration is open** (or **Draw pending** once closed) with the signup count and a **Join the exchange** button. Teammates submit their `Name`, `Email-id`, `Address`, `Phone Number`, `Interests`, and `Please Avoid` notes directly into the encrypted vault (`Gist`, `PostgreSQL`, or `MongoDB`).
+  - **Close Registration & Lock Roster (`POST <ADMIN_SECRET_PATH>/api/toggle-registration`)**: The organizer can close `/register` in one click (late signups get `HTTP 403`). **Initialize from registrations** runs the draw from the signups. Initializing any draw also closes registration. When an active draw exists without web registrations (for example, one imported by Excel or the CLI), registration defaults to closed and the registration page shows the active draw's participant count.
+  - **Spreadsheet Upload (`.xlsx` or `.csv`)**: Or upload an existing Excel/CSV sheet on the organizer **Setup** page (`<ADMIN_SECRET_PATH>/setup`).
 - **Step 2 (Single-Cycle Topology & Triple-Lock Proof)**: Shuffles participants using OS CSPRNG (`secrets.SystemRandom`) into a single closed Hamiltonian loop (`0 -> 1 -> ... -> N-1 -> 0`), encrypts each payload under the giver's Base62 PIN and `MASTER_ENCRYPTION_KEY`, encrypts the PIN into `pin_encrypted_blob`, and runs `run_preflight_zk_self_test()` before writing the outer encrypted envelope to storage.
 
 ---
 
 <a id="pipeline-2"></a>
-### 2️⃣ Pipeline 2: Participant Unwrapping, Reminders & Redis Write-Behind Buffering
+### 2️⃣ Pipeline 2: Participant Unwrapping, Reminders & Write-Behind Buffering
 
 ```mermaid
 flowchart LR
     A["🎄 Participant<br/>Selects Name + Enters PIN"] --> B["🔑 PBKDF2-SHA256<br/>Derives 256-Bit Key (210k)"]
     B --> C["🛡️ AES-GCM + Commitment<br/>Verifies AAD & SHA-256 Hash"]
-    C --> D["⚡ Redis Buffer<br/>Queues Reveal Tx (< 1ms)"]
-    D --> E["🎁 SSR Reveal Page<br/>Unwrap Animation + Match Card"]
-    D -.-> F["⏱️ Background Poller<br/>Batched Flush to Primary DB"]
+    C --> D["⚡ Write-Behind Buffer<br/>Records Reveal (memory or Redis)"]
+    D --> E["🎁 React Reveal View<br/>Unwrap Animation + Match Card"]
+    D -.-> F["⏱️ Background Worker<br/>Batched Flush to Primary DB"]
 ```
 
 - **Step 1 (Authenticated Decryption)**: Derives the AES-256 key from the submitted PIN and verifies the GCM authentication tag bound to `draw_id:giver_id`.
 - **Step 2 (Commitment Proof)**: Recomputes `SHA-256` over the canonical payload and verifies it in constant time (`hmac.compare_digest`), guaranteeing the exact same match on every visit.
-- **Step 3 (Buffered Persistence & Reveal Day)**: Updates `status = REVEALED` and increments `reveal_count` in the Redis / in-memory buffer in under `1 ms`, while the background worker flushes batched updates to the primary store.
+- **Step 3 (Buffered Persistence & Reveal Day)**: Updates `status = REVEALED` and increments `reveal_count` in the in-memory or Redis buffer, while the background worker flushes batched updates to the primary store. With `PAIRING_SWAPS_ENABLED=true`, the reveal is saved to the primary store before the match is shown.
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -220,78 +220,63 @@ flowchart LR
 ## 📂 Directory Structure
 
 ```text
-secret_santa_app/
-├── Images/                              # Chronological UI & Email walkthrough screenshots
-│   ├── 0. Unwrap Animation Demo.gif     # Live animated GIF of the gift unwrapping flow
-│   ├── 1. Vault Standby and Registration Open.png # Step 1: Root portal before draw (Vault Standby + CTA)
-│   ├── 2. Participant Registration Form.png       # Step 2: Self-service signup form (/register)
-│   ├── 3. Stealth Admin Login.png       # Step 3: Hidden organizer login (PIN + TOTP MFA)
-│   ├── 4. Admin Participant Setup and Lock.png    # Step 4: Dedicated Setup, Close Registration & Draw page
-│   ├── 5. Registration Closed Locked State.png    # Step 5: Locked /register state once signups close
-│   ├── 6. Admin Email and Status Actions.png      # Step 6: Dedicated Email & Status Actions page (/actions)
-│   ├── 7. Invite PIN Email.png          # Step 7: Initial crimson/cream invite email with PIN
-│   ├── 8. Participant Portal.png        # Step 8: Active landing page with name selector & PIN
-│   ├── 9. Gift Box Unwrap Stage.png     # Step 9: Over-the-shoulder privacy gift box stage
-│   ├── 10. Revealed Match Card.png      # Step 10: Unwrapped recipient card with hints
-│   ├── 11. Admin Live Status Dashboard.png   # Step 11: Clean, uncluttered Live Status Dashboard
-│   ├── 12. Individualistic Reminder Email.png # Step 12A: Mid-week reminder for pending users
-│   ├── 12b. Urgent Gift Dispatch Reminder Email.png # Step 12B: Urgent shipping nudge for undispatched users
-│   ├── 13. Direct Reveal Fallback Email.png  # Step 13: Deadline fallback email with match card
-│   ├── 14. Interactive Reveal Day Board.png  # Step 14A: Fixed-layout Reveal Day board (/pairings)
-│   └── 14b. Reveal Day Live Click Demo.gif   # Step 14B: Live GIF of Reveal Day board
+<repository root>/
+├── Images/                              # Walkthrough screenshots (captured from an earlier UI; labels may differ)
 ├── backend/
-│   ├── api/                             # Browser responses and same-origin checks (API.md)
-│   ├── tests/                           # Python API, service, legacy, CLI and deployment tests
-│   ├── __init__.py
-│   ├── constants.py                     # Single source of truth for all domain constants & enums
+│   ├── api/                             # JSON response models and same-origin checks (API.md)
+│   ├── routes/                          # Public, organizer, dispatch-link, PIN-recovery and pairing-editor routers
+│   ├── tests/                           # Python API, service, CLI and deployment tests
+│   ├── constants.py                     # Single source of truth for domain constants & enums
+│   ├── container.py                     # Writes the Nginx config and React page shells at container start
+│   ├── event.py                         # Event date, arrival and budget labels
 │   ├── settings.py                      # Typed Pydantic settings (TEST/LIVE fail-closed checks)
-│   ├── main.py                          # FastAPI SSR app factory, CSP middleware & lifespan hooks
-│   ├── models/
-│   │   └── domain.py                    # DrawManifest, EncryptedEntry, ProofReport & SHA-256 hashes
+│   ├── main.py                          # FastAPI app factory, security headers & lifespan hooks
+│   ├── models/domain.py                 # DrawManifest, EncryptedEntry, ProofReport & SHA-256 hashes
 │   ├── repositories/
-│   │   ├── gist_store.py                # Base write-behind repo, GitHub Gist store & factory
-│   │   ├── sql_store.py                 # Async SQLAlchemy repo (PostgreSQL, Neon, Supabase, SQLite)
-│   │   ├── mongo_store.py               # Async MongoDB Atlas repository (PyMongo AsyncMongoClient)
-│   │   └── redis_buffer.py              # Async Redis transaction queue & batched DB poller
+│   │   ├── base.py                      # Shared write-behind repository (cache, batched flush)
+│   │   ├── factory.py                   # Picks gist / sql / mongodb and wraps it with Redis when set
+│   │   ├── gist_store.py                # GitHub Gist store
+│   │   ├── sql_store.py                 # Async SQLAlchemy store (PostgreSQL, Neon, Supabase, SQLite)
+│   │   ├── mongo_store.py               # Async MongoDB store (PyMongo AsyncMongoClient)
+│   │   ├── redis_buffer.py              # Optional Redis transaction queue in front of the primary store
+│   │   ├── recovery_queue.py            # SQL queue for the Outlook email-request worker
+│   │   └── mutations.py, exceptions.py  # Manifest updates and storage errors
 │   ├── security/
 │   │   ├── crypto.py                    # Base62 PINs, PBKDF2-SHA256, AES-256-GCM & envelope crypto
-│   │   ├── mfa.py                       # Constant-time PIN check, TOTP anti-replay & signed cookies
+│   │   ├── mfa.py                       # Constant-time PIN check, TOTP anti-replay & signed sessions
+│   │   ├── dispatch_email.py            # Signed, expiring dispatch email links
 │   │   ├── rate_limit.py                # Sliding-window brute-force protection
-│   │   └── sanitize.py                  # Excel formula injection neutralization & phone/email normalizer
+│   │   └── sanitize.py                  # Formula-injection neutralization, phone/email/webhook checks
 │   ├── services/
-│   │   ├── excel_io.py                  # Bounded .xlsx/.csv parser, template & pairings exporter
+│   │   ├── excel_io.py                  # Bounded .xlsx/.csv parser, template & exports
 │   │   ├── matcher.py                   # Single-cycle Hamiltonian matcher & pre-flight ZK verifier
-│   │   ├── mailer.py                    # Jinja2 HTML email builder, .zip bundler & Google Script relay
-│   │   └── keep_alive.py                # Background self-ping service for Render free tier
-│   └── templates/emails/                # Invite, reminder, recovery and direct reveal mail
-├── legacy/
-│   ├── routes/
-│   │   ├── public.py                    # GET /, GET/POST /register, POST /reveal, POST /dispatch-status
-│   │   ├── admin.py                     # Multi-page stealth admin console (/setup, /actions, /pairings)
-│   │   └── templating.py                # Auto-escaped Jinja2 template environment
-│   └── templates/
-│       ├── base.html                    # Crimson/cream layout with snowfall CSS
-│       ├── index.html                   # Participant PIN entry screen
-│       ├── register.html                # Self-service participant registration form
-│       ├── reveal.html                  # Interactive gift box unwrapping, match card & Yes/No dispatch prompt
-│       ├── admin_login.html             # Stealth Admin PIN + TOTP login page
-│       ├── admin_dashboard.html         # Clean Admin Live Status Dashboard
-│       ├── admin_setup.html             # Dedicated Participant Setup & Draw Initialization page
-│       ├── admin_actions.html           # Dedicated Email Dispatch & Status Reset page
-│       └── admin_pairings.html          # Fixed-layout interactive Reveal Day pairings board
-├── Code.gs                              # Ready-to-deploy free Google Apps Script HTTPS mail relay
+│   │   ├── campaigns.py                 # Shared web/CLI campaign builder and retries
+│   │   ├── mailer.py                    # Jinja2 email builder, .eml/.zip, Outlook COM & Apps Script relay
+│   │   ├── recovery.py, outlook_recovery.py # PIN recovery / dispatch resend delivery and Outlook worker
+│   │   ├── pairing_swaps.py             # Private pairing editor previews and rotations
+│   │   ├── progress.py                  # CLI progress display
+│   │   └── keep_alive.py                # Background self-ping for the Render free tier
+│   └── templates/emails/                # Invite, reminder, dispatch, recovery and direct reveal mail
 ├── frontend/
-│   ├── src/                             # React application
-│   └── tests/
-│       ├── unit/                        # Vitest component tests
-│       └── e2e/                         # Playwright desktop and mobile tests
-├── cli.py                               # Optional local CLI (init-draw, send-reminders, send-unrevealed)
+│   ├── src/app/                         # App shell, providers and public page routes
+│   ├── src/features/                    # participant, registration, dispatch, recovery, organizer
+│   ├── src/shared/                      # Same-origin API client and helpers
+│   ├── tests/unit/                      # Vitest component and helper tests
+│   ├── tests/e2e/                       # Playwright desktop and mobile tests (+ deployment smoke)
+│   ├── package.json                     # dev, lint, test, e2e and build scripts
+│   └── vite.config.js                   # Dev server and API proxy
+├── docker/                              # entrypoint.sh and nginx.conf.template
+├── Dockerfile                           # Single image: React build + Nginx + one Uvicorn worker
+├── compose.yaml                         # Local container rehearsal (optional Redis profile)
+├── Code.gs                              # Google Apps Script HTTPS mail relay
+├── cli.py                               # Local organizer CLI (draws, campaigns, retries, queue, pairings)
 ├── .env.example                         # Documented environment variable template
+├── API.md                               # Browser API contract
 ├── DEPLOY.md                            # Cloud & CLI operations runbook
 ├── WALKTHROUGH.md                       # Visual step-by-step UI & email walkthrough
-├── render.yaml                          # Render Blueprint deployment spec
-├── pyproject.toml                       # Ruff, Mypy (--strict), and Pytest configuration
-└── requirements.txt                     # Pinned production dependencies
+├── render.yaml                          # Render Blueprint (Docker runtime)
+├── pyproject.toml                       # Package, dev extras, Ruff, Mypy and Pytest configuration
+└── requirements.txt                     # Pinned runtime dependencies
 ```
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
@@ -304,7 +289,7 @@ secret_santa_app/
 ### Backend & Cryptography
 - **Core Framework**: [Python 3.12+](https://www.python.org/) | [FastAPI](https://fastapi.tiangolo.com/) | [Uvicorn](https://www.uvicorn.org/)
 - **Authenticated Encryption**: [pyca/cryptography](https://cryptography.io/) (`AESGCM` 256-bit, `PBKDF2HMAC` SHA-256 with `210,000` iterations, `hmac.compare_digest`)
-- **Multi-Factor Auth & Sessions**: [PyOTP](https://pyauth.github.io/pyotp/) (RFC 6238 TOTP) | [ItsDangerous](https://itsdangerous.palletsprojects.com/) (`TimestampSigner`)
+- **Multi-Factor Auth & Sessions**: [PyOTP](https://pyauth.github.io/pyotp/) (RFC 6238 TOTP) | [ItsDangerous](https://itsdangerous.palletsprojects.com/) (`TimestampSigner` sessions, signed dispatch links)
 - **Configuration & Validation**: [Pydantic v2](https://docs.pydantic.dev/) | [pydantic-settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/)
 
 ### Pluggable Persistence & Buffering
@@ -313,10 +298,12 @@ secret_santa_app/
 - **Cloud Key-Value / Blob**: [HTTPX Async](https://www.python-httpx.org/) (GitHub Secret Gist REST API)
 - **Transaction Buffer**: [redis-py Async](https://redis.readthedocs.io/) (`redis.asyncio`)
 
-### SSR Presentation, Spreadsheets & Quality Assurance
-- **Server-Side Rendering**: [Jinja2](https://jinja.palletsprojects.com/) (strict HTML/XML autoescaping + inline-styled email templates)
+### Frontend, Delivery, Spreadsheets & Quality Assurance
+- **Portal**: [React 19](https://react.dev/) (JavaScript/JSX) | [Vite](https://vite.dev/) | [Tailwind CSS 4](https://tailwindcss.com/)
+- **Container**: one Docker image. [Nginx](https://nginx.org/) serves the React build and proxies to a single Uvicorn worker. No Gunicorn.
+- **Email Templates**: [Jinja2](https://jinja.palletsprojects.com/) (HTML/XML autoescaping, inline-styled mail in `backend/templates/emails`)
 - **Spreadsheet Engine**: [OpenPyXL](https://openpyxl.readthedocs.io/) (formula-safe `.xlsx` ingestion and export)
-- **Testing & Static Analysis**: [Pytest](https://docs.pytest.org/) | [pytest-asyncio](https://pytest-asyncio.readthedocs.io/) | [Mypy (`--strict`)](https://mypy-lang.org/) | [Ruff](https://docs.astral.sh/ruff/)
+- **Testing & Static Analysis**: [Pytest](https://docs.pytest.org/) | [pytest-asyncio](https://pytest-asyncio.readthedocs.io/) | [Mypy (`--strict`)](https://mypy-lang.org/) | [Ruff](https://docs.astral.sh/ruff/) | [Vitest](https://vitest.dev/) | [Playwright](https://playwright.dev/) | [ESLint](https://eslint.org/)
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -328,7 +315,9 @@ secret_santa_app/
 ### Prerequisites
 
 - **Python 3.12+** ([Download](https://www.python.org/))
-- [`uv`](https://github.com/astral-sh/uv) *(recommended for instant dependency installation)* or standard `pip`
+- [`uv`](https://github.com/astral-sh/uv) *(recommended)* or standard `pip`
+- **Node.js and npm** for the React portal (the Docker build uses Node 26)
+- **Docker** *(optional)* for the single-container rehearsal in [DEPLOY.md](DEPLOY.md#rehearse-locally-with-docker)
 
 ---
 
@@ -365,6 +354,8 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+`requirements.txt` holds runtime packages only. For tests, lint and type checks also install the dev extras: `uv pip install -e ".[dev]"` (or `pip install -e ".[dev]"`).
+
 ---
 
 ### 3. Generate Your Cryptographic Keys & TOTP Secret
@@ -400,27 +391,44 @@ APP_ENV=test
 STORAGE_BACKEND=sql
 DATABASE_URL=sqlite+aiosqlite:///./local_santa.db
 
-MASTER_ENCRYPTION_KEY=your_generated_32_char_master_key
+MASTER_ENCRYPTION_KEY=your_generated_key_at_least_32_chars
 ADMIN_SECRET_PATH=/reveal_yourself/admin/superuser
 ADMIN_PIN_HASH=your_generated_64_char_sha256_pin_hash
 ADMIN_MFA_SECRET=your_generated_base32_totp_secret
-ADMIN_SESSION_SECRET=your_generated_32_char_session_secret
+ADMIN_SESSION_SECRET=your_generated_secret_at_least_32_chars
 REVEAL_DAY_PAIRINGS_ENABLED=false
 PAIRING_SWAPS_ENABLED=false
 ```
 
+Use your own `ADMIN_SECRET_PATH`; the example value is the public built-in default.
+
 ---
 
-### 5. Launch the Server
+### 5. Launch the API and the React Portal
+
+Uvicorn serves only the JSON API (`/api/...` and `<ADMIN_SECRET_PATH>/api/...`), organizer downloads, `/health` and `/ping`. The pages come from the Vite dev server, which proxies `/api` and organizer API/download paths to `BACKEND_URL` (default `http://127.0.0.1:8000`).
 
 ```bash
+# Terminal 1 (repository root, virtual environment active)
 uvicorn backend.main:get_asgi_app --factory --workers 1 --port 8000
 ```
 
-Open your browser at:
-- **Participant Portal**: `http://127.0.0.1:8000/`
-- **Stealth Admin Dashboard**: `http://127.0.0.1:8000/reveal_yourself/admin/superuser`
-- **Health Check**: `http://127.0.0.1:8000/health`
+```powershell
+# Terminal 2 (Windows PowerShell)
+cd frontend
+npm ci
+$env:ADMIN_SECRET_PATH = '/reveal_yourself/admin/superuser'   # same value as the backend .env
+npm run dev
+```
+
+On Linux/macOS use `ADMIN_SECRET_PATH=/reveal_yourself/admin/superuser npm run dev`. Vite does not read the backend `.env`, and the setting must not use a `VITE_` prefix.
+
+Open your browser at (Vite's default port is `5173`; use the URL Vite prints):
+- **Participant Portal**: `http://localhost:5173/`
+- **Stealth Organizer Console**: `http://localhost:5173/reveal_yourself/admin/superuser`
+- **Health Check** (Uvicorn directly): `http://127.0.0.1:8000/health`
+
+In TEST, email links default to `http://127.0.0.1:8000`, which has no pages. Set `PORTAL_BASE_URL` to the Vite URL when you open email links locally. To run the production layout (Nginx + one Uvicorn worker), use the Docker steps in [DEPLOY.md](DEPLOY.md#rehearse-locally-with-docker).
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -433,28 +441,28 @@ Open your browser at:
 
 | Backend | `.env` Configuration | Ideal Use Case |
 |---|---|---|
-| **GitHub Secret Gist** | `STORAGE_BACKEND=gist`<br/>`GITHUB_TOKEN=github_pat_...`<br/>`GITHUB_GIST_ID_LIVE=<32-char-id>` | 100% free serverless JSON blob storage with revision history |
+| **GitHub Secret Gist** | `STORAGE_BACKEND=gist`<br/>`GITHUB_TOKEN=github_pat_...`<br/>`GITHUB_GIST_ID_TEST=<gist-id>` (TEST)<br/>`GITHUB_GIST_ID_LIVE=<gist-id>` (LIVE) | 100% free serverless JSON blob storage with revision history |
 | **PostgreSQL / RDBMS** | `STORAGE_BACKEND=sql`<br/>`DATABASE_URL=postgresql://user:pass@ep-xyz.neon.tech/neondb?sslmode=require` | **Neon**, **Supabase**, AWS RDS, or local SQLite (`sqlite:///./santa.db`) |
 | **MongoDB Atlas** | `STORAGE_BACKEND=mongodb`<br/>`MONGODB_URI=mongodb+srv://...`<br/>`MONGODB_DATABASE=secret_santa` | Serverless NoSQL document storage on MongoDB Atlas |
 
 ### 2. Enabling the Optional Redis Transaction Buffer (`REDIS_URL`)
 
 Set `REDIS_URL=redis://localhost:6379/0` (or Upstash / Render Redis URL) in `.env`:
-- Every participant reveal is written to Redis in `< 1ms` (`secret_santa:{env}:tx_queue`) and served immediately to all workers.
-- The background poller drains the queue every `GIST_FLUSH_INTERVAL_SECONDS` (default `180s`) and commits a single consolidated update to your SQL, MongoDB, or Gist backend.
+- Each participant reveal is added to the Redis queue (`secret_santa:{env}:tx_queue`) and the encrypted cached manifest. The app runs exactly one Uvicorn worker.
+- The background worker drains the queue every `GIST_FLUSH_INTERVAL_SECONDS` (default `180`) and commits a single consolidated update to your SQL, MongoDB, or Gist backend.
 
 ### 3. Setting Up the Free Google Apps Script Email Relay (`2 Minutes`)
 
 Because free cloud hosts block outbound SMTP ports, the project includes [Code.gs](Code.gs) so your hosted Render app can send emails over **HTTPS (`port 443`)** for free:
 
 1. Open [script.google.com](https://script.google.com) $\rightarrow$ **New Project** $\rightarrow$ paste [Code.gs](Code.gs).
-2. Open **Project Settings (⚙️)** $\rightarrow$ **Script Properties** $\rightarrow$ add `WEBHOOK_SECRET` with a strong 32-character secret.
+2. Open **Project Settings (⚙️)** $\rightarrow$ **Script Properties** $\rightarrow$ add `WEBHOOK_SECRET` with a strong random secret (LIVE requires at least 16 characters; 32 or more is better).
 3. Click **Deploy** $\rightarrow$ **New deployment** $\rightarrow$ **Web app** (*Execute as: Me*, *Who has access: Anyone*).
 4. Paste the Web App URL into `GOOGLE_SCRIPT_WEBHOOK_URL` and the secret into `GOOGLE_SCRIPT_SECRET` in your `.env`.
 
 ### 4. Participant recovery with local Outlook
 
-Without Apps Script, the portal can queue **Forgot PIN?** and **Resend Dispatch Email** requests for Classic Outlook on Windows. Set `OUTLOOK_RECOVERY_ENABLED=true` and use the same persistent `DATABASE_URL` on the portal and sender. The draw can still use Gist, SQL or MongoDB. See [Outlook setup and retries](DEPLOY.md#17-participant-email-recovery).
+Without Apps Script, the portal can queue **Forgot PIN?** and **Resend dispatch email** requests for Classic Outlook on Windows. Set `OUTLOOK_RECOVERY_ENABLED=true` and use the same persistent `DATABASE_URL` on the portal and sender. The draw can still use Gist, SQL or MongoDB. See [Outlook setup and retries](DEPLOY.md#17-participant-email-recovery).
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -463,41 +471,55 @@ Without Apps Script, the portal can queue **Forgot PIN?** and **Resend Dispatch 
 <a id="api-reference"></a>
 ## 🔌 API & Route Reference
 
-### Public Participant Routes
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/` | Renders the SSR participant selector and Base62 PIN entry portal |
-| `GET` | `/register` | Renders the Self-Service Participant Registration Form |
-| `POST` | `/register` | Validates, sanitizes, and encrypts participant signup into Gist / SQL / MongoDB / Redis |
-| `POST` | `/reveal` | Authenticates Base62 PIN, verifies `match_commitment_hash`, records reveal, and renders the gift box, match card & Yes/No dispatch prompt |
-| `POST` | `/dispatch-status` | Records authenticated `Yes` / `No` gift dispatch confirmation (`TimestampSigner` anti-IDOR claim) |
-| `GET`, `POST` | `/dispatch-confirm` | Preview a signed email choice. Only explicit confirmation updates the active draw. |
-| `GET`, `POST` | `/resend-dispatch` | Request fresh links after a recorded dispatch email to that participant. |
-| `GET`, `POST` | `/forgot-pin` | Request a single-use PIN link through Apps Script or the Outlook queue. |
-| `GET`, `POST` | `/recover-pin` | Show the existing PIN only after explicit confirmation of a valid one-time link. |
-| `GET` | `/health` | Returns `{"status": "ok", "environment": "live"}` for cloud health probes |
-| `GET` | `/ping` | Lightweight `pong` keep-alive endpoint polled every 10 minutes to prevent free-tier spin-down |
+The React portal serves the pages; FastAPI returns JSON only. In the container, Nginx serves built `/assets/` files and React pages only for exact known `GET`/`HEAD` page paths, and returns `404` for anything else. It proxies `/api/...`, `<ADMIN_SECRET_PATH>/api/...`, the five organizer `.xlsx` downloads, `/health` and `/ping` to Uvicorn. API `POST` requests need a matching `Origin` and `X-Requested-With: XMLHttpRequest`. Full contract: [API.md](API.md).
 
-### Stealth Organizer Admin Routes (`Prefix: <ADMIN_SECRET_PATH>`)
+### Public Participant API (prefix `/api`)
 | Method | Endpoint | Description |
 |---|---|---|
-| `GET` | `<ADMIN_SECRET_PATH>` | Renders login screen (if unauthenticated) or the Live Status Dashboard |
-| `POST` | `<ADMIN_SECRET_PATH>` | Verifies constant-time Admin PIN + 6-digit TOTP MFA with anti-replay and sets signed session cookie |
-| `GET` | `<ADMIN_SECRET_PATH>/setup` | Renders the dedicated Participant Setup, Registration Lock & Draw Initialization page |
-| `GET` | `<ADMIN_SECRET_PATH>/actions` | Renders the dedicated Email Dispatch & Participant Status Reset page |
-| `POST` | `<ADMIN_SECRET_PATH>/toggle-registration` | Closes or reopens self-service participant signups (`/register`) and persists encrypted state |
-| `POST` | `<ADMIN_SECRET_PATH>/init-draw` | Accepts uploaded `.xlsx` or `.csv` file, runs Hamiltonian matcher + ZK self-test, and saves encrypted manifest |
-| `POST` | `<ADMIN_SECRET_PATH>/init-draw-from-registrations` | Closes registration and generates a verified single-loop draw from the encrypted `/register` roster |
-| `GET` | `<ADMIN_SECRET_PATH>/download-registrations.xlsx` | Exports all collected `/register` signups as a formula-safe `.xlsx` workbook |
-| `POST` | `<ADMIN_SECRET_PATH>/email-action` | Builds `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, or `unrevealed_fallback` emails and dispatches via Google Apps Script or returns `.zip` |
-| `POST` | `<ADMIN_SECRET_PATH>/confirm-fallback` | Records an externally sent direct reveal for one pending participant without sending another email. |
-| `POST` | `<ADMIN_SECRET_PATH>/reset-status` | Resets `FALLBACK_SENT` or individual participant status back to `PENDING` (`reveal_count = 0`) |
-| `GET` | `<ADMIN_SECRET_PATH>/pairings` | Renders the interactive Reveal Day click-to-reveal pairings board (requires `REVEAL_DAY_PAIRINGS_ENABLED=true`) |
-| `GET`, `POST` | `<ADMIN_SECRET_PATH>/pairing-editor` | Reroll one giver automatically or from a recipient shortlist. Preview all three changes before confirming. Off by default. See [Pairing editor](DEPLOY.md#pairing-editor). |
-| `GET` | `<ADMIN_SECRET_PATH>/download-unrevealed.xlsx` | Exports formula-safe `.xlsx` of currently `PENDING` participants |
-| `GET` | `<ADMIN_SECRET_PATH>/download-undispatched.xlsx` | Exports formula-safe `.xlsx` of participants who have not yet confirmed gift dispatch (`NO` / `UNANSWERED`) |
-| `GET` | `<ADMIN_SECRET_PATH>/download-pairings.xlsx` | Exports full `Secret Santa -> Recipient` `.xlsx` on Reveal Day |
-| `GET` | `<ADMIN_SECRET_PATH>/download-template.xlsx` | Downloads a clean sample `.xlsx` workbook with the exact required headers |
+| `GET` | `/api/` | Event, registration and draw state; participant name list once a draw exists |
+| `GET` | `/api/register` | Registration availability and count |
+| `POST` | `/api/register` | Validates, sanitizes, and encrypts a participant signup into Gist / SQL / MongoDB / Redis |
+| `POST` | `/api/reveal` | Checks the Base62 PIN, verifies `match_commitment_hash`, records the reveal, and returns the match card and dispatch check-in state |
+| `POST` | `/api/dispatch-status` | Records a `yes` / `no` gift dispatch answer, authenticated by the participant's PIN |
+| `GET`, `POST` | `/api/dispatch-confirm` | Preview a signed email choice. Only explicit confirmation updates the active draw. |
+| `GET`, `POST` | `/api/resend-dispatch` | Request fresh links after a recorded dispatch email to that participant. |
+| `GET`, `POST` | `/api/forgot-pin` | Request a single-use PIN link through Apps Script or the Outlook queue. |
+| `GET`, `POST` | `/api/recover-pin` | Show the existing PIN only after explicit confirmation of a valid one-time link. |
+
+The React pages for these live at the same paths without `/api` (`/`, `/register`, `/dispatch-confirm`, `/resend-dispatch`, `/forgot-pin`, `/recover-pin`).
+
+### Probes (no prefix)
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/health` | Returns `{"status": "ok", "environment": "<APP_ENV>"}` for health checks |
+| `GET` | `/ping` | Returns `pong`. When `APP_URL` or `RENDER_EXTERNAL_URL` is set, the app pings itself here every 10 minutes |
+
+### Stealth Organizer API (prefix `<ADMIN_SECRET_PATH>/api`)
+React pages: `<ADMIN_SECRET_PATH>`, `/setup`, `/actions`, `/pairings`, `/pairing-editor`. Each page reads the matching API path below.
+
+| Method | Endpoint (after the prefix) | Description |
+|---|---|---|
+| `GET` | *(empty)* | Overview data, or `401` without a session |
+| `POST` | *(empty)* | Verifies Admin PIN + 6-digit TOTP with anti-replay and sets the signed session cookie |
+| `POST` | `/logout` | Ends the session and clears the cookie |
+| `GET` | `/setup`, `/actions` | Setup and campaign/status data |
+| `POST` | `/toggle-registration` | Opens or closes self-service signups (`/register`) |
+| `POST` | `/init-draw` | Accepts an uploaded `.xlsx` or `.csv` file, runs the matcher + ZK self-test, saves the encrypted manifest and closes registration |
+| `POST` | `/init-draw-from-registrations` | Generates a verified single-loop draw from the `/register` roster and closes registration |
+| `POST` | `/email-action` | Builds `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, or `unrevealed_fallback` emails; sends via Google Apps Script or returns a `.zip` |
+| `POST` | `/confirm-fallback` | Records an externally sent direct reveal for one pending participant without sending another email |
+| `POST` | `/reset-status` | Resets one participant, everyone, or only `FALLBACK_SENT` participants back to `PENDING` (`reveal_count = 0`) |
+| `GET` | `/pairings` | Reveal Day board data (requires `REVEAL_DAY_PAIRINGS_ENABLED=true`) |
+| `GET`, `POST` | `/pairing-editor` | Reroll one giver automatically or from a recipient shortlist. Preview all three changes before confirming. Returns `404` unless `PAIRING_SWAPS_ENABLED=true`. See [Pairing editor](DEPLOY.md#pairing-editor). |
+
+### Organizer Downloads (prefix `<ADMIN_SECRET_PATH>`, session required)
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/download-registrations.xlsx` | All collected `/register` signups |
+| `GET` | `/download-unrevealed.xlsx` | Currently `PENDING` participants |
+| `GET` | `/download-undispatched.xlsx` | Participants who have not confirmed gift dispatch (`NO` / `UNANSWERED`) |
+| `GET` | `/download-pairings.xlsx` | Full Secret Santa and recipient list (requires `REVEAL_DAY_PAIRINGS_ENABLED=true`) |
+| `GET` | `/download-template.xlsx` | Sample workbook with the required headers |
 
 ---
 
@@ -506,11 +528,11 @@ Without Apps Script, the portal can queue **Forgot PIN?** and **Resend Dispatch 
 ```bash
 ruff check .
 ruff format --check .
-mypy --strict backend legacy cli.py
+mypy --strict backend cli.py
 pytest -v
 ```
 
-Pytest discovers `backend/tests/` by default. Run the frontend checks separately:
+Install the dev extras first (`pip install -e ".[dev]"`). Pytest discovers `backend/tests/` by default. Run the frontend checks separately:
 
 ```bash
 cd frontend
@@ -522,6 +544,8 @@ npm run e2e
 npm run build
 ```
 
+`npm test` runs Vitest on `tests/unit`. `npm run e2e` starts Vite on port `4175` with mocked API responses, so no backend is needed. To smoke-test a running deployment instead, set `PORTAL_SMOKE_URL` (and optionally `PORTAL_SMOKE_ORGANIZER_PATH`); see [DEPLOY.md](DEPLOY.md#rehearse-locally-with-docker).
+
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
 ---
@@ -529,12 +553,12 @@ npm run build
 <a id="portfolio-highlights"></a>
 ## 💼 Resume & Portfolio Highlights
 
-If you are reviewing this project as part of **Saransh Shukla's** software engineering portfolio, here is a concise summary of the core architectural achievements:
+A concise summary of the core engineering work:
 
 - **Zero-Knowledge Applied Cryptography**: Engineered a triple-lock `AES-256-GCM` encryption pipeline (`PBKDF2-HMAC-SHA256` at `210,000` iterations) with uniform `512`-byte payload padding, Associated Authenticated Data (`AAD`) binding, and constant-time SHA-256 commitment verification so even database administrators cannot see who gifted whom.
 - **Graph-Theoretic Single-Cycle Matcher & Automated Proof Verifier**: Designed a Hamiltonian cycle generator verified by a 500-run randomized property test suite and a fail-closed pre-flight self-test that proves bijection, zero self-matches, and zero mutual swaps before any state is persisted.
-- **High-Throughput Redis Write-Behind Buffer & Multi-DB Abstraction**: Built an async repository layer supporting **GitHub Gist**, **PostgreSQL** (`SQLAlchemy 2.1` + `asyncpg`), and **MongoDB** (`PyMongo Async`), fronted by a **Redis** transaction queue (`redis.asyncio`) that absorbs concurrent reveal spikes in `< 1ms` and flushes consolidated batches via a background poller.
-- **Defense-in-Depth Stealth Admin Console**: Implemented a hidden administrative control center protected by constant-time PIN hashing, RFC 6238 TOTP MFA with 30-second window replay prevention, spreadsheet formula-injection sanitization, and strict Content Security Policy (`CSP`) headers.
+- **Write-Behind Buffer & Multi-DB Abstraction**: Built an async repository layer supporting **GitHub Gist**, **PostgreSQL** (`SQLAlchemy 2.1` + `asyncpg`), and **MongoDB** (`PyMongo Async`), with an in-memory write-behind cache and an optional **Redis** transaction queue (`redis.asyncio`); a background worker flushes consolidated batches.
+- **Defense-in-Depth Stealth Organizer Console**: A hidden organizer console protected by constant-time PIN hashing, RFC 6238 TOTP MFA with 30-second window replay prevention, spreadsheet formula-injection sanitization, same-origin API checks, and Content Security Policy (`CSP`) headers.
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -551,14 +575,6 @@ Contributions, issues, and feature requests are welcome!
 4. Commit your Changes (`git commit -m 'feat: add AmazingFeature'`)
 5. Push to the Branch (`git push origin feat/AmazingFeature`)
 6. Open a Pull Request
-
----
-
-<a id="author"></a>
-## 👤 Author
-
-**Saransh Shukla**
-- GitHub: [@saransh-2021](https://github.com/saransh-2021)
 
 ---
 

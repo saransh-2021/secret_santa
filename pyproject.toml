@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "secret-santa-platform"
 version = "1.0.0"
-description = "Zero-knowledge Secret Santa platform with Hamiltonian single-cycle pairing and SSR portal"
+description = "Zero-knowledge Secret Santa platform with Hamiltonian single-cycle pairing and React portal"
 requires-python = ">=3.12"
 dependencies = [
     "aiosqlite==0.22.1",
@@ -46,13 +46,12 @@ dev = [
 py-modules = ["cli"]
 
 [tool.setuptools.packages.find]
-include = ["backend", "backend.*", "legacy", "legacy.*"]
+include = ["backend", "backend.*"]
 exclude = ["backend.tests", "backend.tests.*"]
 namespaces = true
 
 [tool.setuptools.package-data]
 backend = ["templates/emails/*.html"]
-legacy = ["templates/*.html", "templates/*.css"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

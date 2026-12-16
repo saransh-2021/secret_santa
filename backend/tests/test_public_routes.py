@@ -1,9 +1,8 @@
-"""TDD tests for FastAPI SSR participant portal, rate limiting, and security headers."""
+"""Tests for FastAPI participant JSON API, rate limiting, and security headers."""
 
 from __future__ import annotations
 
 import asyncio
-import re
 import secrets
 import time
 from http import HTTPStatus
@@ -19,6 +18,7 @@ from pydantic import SecretStr
 import cli
 from backend.constants import (
     ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
+    API_PREFIX,
     HEADER_CACHE_CONTROL,
     HEADER_CSP,
     HEADER_REFERRER_POLICY,
@@ -47,6 +47,8 @@ from backend.services import mailer
 from backend.services.matcher import DrawGenerationBundle, generate_verified_draw
 from backend.settings import AppSettings
 from backend.tests.conftest import MockGistBackend
+
+API_HEADERS = {"Origin": "http://testserver", "X-Requested-With": "XMLHttpRequest"}
 
 
 def _sample_participants() -> list[ParticipantInput]:
@@ -110,32 +112,32 @@ def _email_token(settings: AppSettings, manifest: DrawManifest, answer: Dispatch
 
 
 @pytest.mark.parametrize(
-    ("answer", "label"),
-    [(DispatchAnswer.YES, "Confirm Dispatch"), (DispatchAnswer.NO, "Confirm Not Yet")],
+    ("answer", "expected_choice"),
+    [(DispatchAnswer.YES, True), (DispatchAnswer.NO, False)],
 )
 async def test_email_preview_never_records_an_answer(
-    tmp_path: Path, answer: DispatchAnswer, label: str
+    tmp_path: Path, answer: DispatchAnswer, expected_choice: bool
 ) -> None:
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     original = bundle.manifest.model_copy(deep=True)
     token = _email_token(settings, original, answer)
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    route = API_PREFIX + ROUTE_DISPATCH_EMAIL
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
-        page = await client.get(ROUTE_DISPATCH_EMAIL)
+        page = await client.get(route)
         assert page.status_code == HTTPStatus.OK
-        assert "location.hash" in page.text
-        assert 'name="confirm"' not in page.text
-        preview = await client.post(ROUTE_DISPATCH_EMAIL, data={"dispatch_token": token})
+        assert page.json()["choice"] is None
+        preview = await client.post(route, data={"dispatch_token": token})
         assert preview.status_code == HTTPStatus.OK
-        assert label in preview.text
-        assert 'name="confirm"' in preview.text
-        assert 'name="pin"' not in preview.text
+        assert preview.json()["choice"] is expected_choice
+        assert token not in preview.text
         assert not any(entry.giver_name in preview.text for entry in original.entries)
-        invalid = await client.post(ROUTE_DISPATCH_EMAIL, data={"dispatch_token": "invalid"})
+        invalid = await client.post(route, data={"dispatch_token": "invalid"})
         assert invalid.status_code == HTTPStatus.FORBIDDEN
-        assert 'name="confirm"' not in invalid.text
     assert await repo.fetch_manifest() == original
 
 
@@ -147,18 +149,20 @@ async def test_email_expiry_between_preview_and_confirmation(
     now = 100
     monkeypatch.setattr(time, "time", lambda: now)
     token = _email_token(settings, bundle.manifest, DispatchAnswer.YES)
+    route = API_PREFIX + ROUTE_DISPATCH_EMAIL
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
         data = {"dispatch_token": token}
-        preview = await client.post(ROUTE_DISPATCH_EMAIL, data=data)
+        preview = await client.post(route, data=data)
         assert preview.status_code == HTTPStatus.OK
         now += settings.dispatch_email_max_age_seconds + 1
-        result = await client.post(ROUTE_DISPATCH_EMAIL, data={**data, "confirm": "1"})
+        result = await client.post(route, data={**data, "confirm": "1"})
         assert result.status_code == HTTPStatus.FORBIDDEN
         assert token not in result.text
-        assert "expired" in result.text
-        assert "Open Secret Santa Portal" in result.text
+        assert "expired" in result.json()["detail"]
     assert await repo.fetch_manifest() == bundle.manifest
 
 
@@ -179,14 +183,15 @@ async def test_portal_dispatch_resend_requires_individual_delivery(
     relay = _mock_relay(settings, monkeypatch)
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
     first, second, _ = bundle.manifest.entries
+    route = API_PREFIX + ROUTE_RESEND_DISPATCH
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
-        home = await client.get("/")
-        assert "Resend Dispatch Email" in home.text
-        route = ROUTE_RESEND_DISPATCH
-        assert f'href="{route}"' in home.text
-        assert 'name="email"' in (await client.get(route)).text
+        home = await client.get("/api/")
+        assert home.status_code == HTTPStatus.OK
+        assert (await client.get(route)).status_code == HTTPStatus.OK
         data = {"email": first.giver_email.upper()}
         before = await client.post(route, data=data)
         assert before.status_code == HTTPStatus.ACCEPTED
@@ -240,14 +245,18 @@ async def test_outlook_requests_survive_restart_and_redeem_once(
 
     def portal() -> httpx.AsyncClient:
         app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
-        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"Origin": "http://test", "X-Requested-With": "XMLHttpRequest"},
+        )
 
     for _ in range(2):
         async with portal() as client:
-            for route in (ROUTE_FORGOT_PIN, ROUTE_RESEND_DISPATCH):
+            for route in (API_PREFIX + ROUTE_FORGOT_PIN, API_PREFIX + ROUTE_RESEND_DISPATCH):
                 result = await client.post(route, data={"email": entry.giver_email})
                 assert result.status_code == HTTPStatus.ACCEPTED
-                assert "queued" in result.text
+                assert "queued" in result.json()["message"]
                 unknown = await client.post(route, data={"email": "unknown@example.com"})
                 assert unknown.text == result.text
     relay.assert_not_awaited()
@@ -267,13 +276,13 @@ async def test_outlook_requests_survive_restart_and_redeem_once(
     assert pin not in recovery.plain_body + recovery.html_body
     async with portal() as client:
         responses = await asyncio.gather(
-            *(client.post(link.path, data={"token": link.fragment}) for _ in range(2))
+            *(client.post(API_PREFIX + link.path, data={"token": link.fragment}) for _ in range(2))
         )
         assert sorted(result.status_code for result in responses) == [
             HTTPStatus.OK,
             HTTPStatus.FORBIDDEN,
         ]
-        assert sum(pin in result.text for result in responses) == 1
+        assert sum(result.json().get("pin") == pin for result in responses) == 1
     assert await repo.fetch_manifest() == original
 
 
@@ -334,12 +343,14 @@ async def test_outlook_queue_outage_does_not_confirm_eligibility(
     outlook = _enable_outlook(settings, tmp_path / "missing-directory", monkeypatch)
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
         for address in (bundle.manifest.entries[0].giver_email, "unknown@example.com"):
-            result = await client.post(ROUTE_FORGOT_PIN, data={"email": address})
+            result = await client.post(API_PREFIX + ROUTE_FORGOT_PIN, data={"email": address})
             assert result.status_code == HTTPStatus.SERVICE_UNAVAILABLE
-            assert "contact your organizer" in result.text
+            assert "contact your organizer" in result.json()["detail"]
             assert "queued" not in result.text
     outlook.assert_not_awaited()
 
@@ -355,16 +366,19 @@ async def test_expired_link_requests_fresh_choices_only_on_explicit_action(
     now = 100
     monkeypatch.setattr(time, "time", lambda: now)
     token = _email_token(settings, bundle.manifest, DispatchAnswer.NO)
+    route = API_PREFIX + ROUTE_DISPATCH_EMAIL
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
         data = {"dispatch_token": token, "resend": "1", "email": "ignored@example.com"}
-        fresh = await client.post(ROUTE_DISPATCH_EMAIL, data=data)
+        fresh = await client.post(route, data=data)
         assert fresh.status_code == HTTPStatus.BAD_REQUEST
         now += settings.dispatch_email_max_age_seconds + 1
-        invalid = await client.post(ROUTE_DISPATCH_EMAIL, data={**data, "dispatch_token": "bad"})
+        invalid = await client.post(route, data={**data, "dispatch_token": "bad"})
         assert invalid.status_code == HTTPStatus.FORBIDDEN
-        blocked = await client.post(ROUTE_DISPATCH_EMAIL, data=data)
+        blocked = await client.post(route, data=data)
         assert blocked.status_code == HTTPStatus.FORBIDDEN
         await repo.mark_dispatch_requested(
             draw_id=bundle.manifest.draw_id,
@@ -372,17 +386,17 @@ async def test_expired_link_requests_fresh_choices_only_on_explicit_action(
             arrival_date_label=settings.reveal_date_label,
         )
         original = await repo.fetch_manifest()
-        preview = await client.post(ROUTE_DISPATCH_EMAIL, data={"dispatch_token": token})
-        assert "Send Me a New Link" in preview.text
-        assert 'name="confirm"' not in preview.text
+        preview = await client.post(route, data={"dispatch_token": token})
+        assert preview.status_code == HTTPStatus.FORBIDDEN
+        assert preview.json()["renewable"] is True
         relay.assert_not_awaited()
-        result = await client.post(ROUTE_DISPATCH_EMAIL, data=data)
+        result = await client.post(route, data=data)
         assert result.status_code == (
             HTTPStatus.OK if delivered else HTTPStatus.SERVICE_UNAVAILABLE
         )
         assert token not in result.text
         assert ("Check your inbox" in result.text) is delivered
-        repeat = await client.post(ROUTE_DISPATCH_EMAIL, data=data)
+        repeat = await client.post(route, data=data)
         assert repeat.status_code == HTTPStatus.TOO_MANY_REQUESTS
         relay.assert_awaited_once()
         assert relay.await_args is not None
@@ -405,15 +419,18 @@ async def test_expired_dispatch_preview_checks_signature_once(
     token = _email_token(settings, bundle.manifest, DispatchAnswer.YES)
     now += settings.dispatch_email_max_age_seconds + 1
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
         with patch.object(
             URLSafeTimedSerializer, "loads", autospec=True, side_effect=URLSafeTimedSerializer.loads
         ) as loads:
-            result = await client.post(ROUTE_DISPATCH_EMAIL, data={"dispatch_token": token})
+            result = await client.post(
+                API_PREFIX + ROUTE_DISPATCH_EMAIL, data={"dispatch_token": token}
+            )
     assert result.status_code == HTTPStatus.FORBIDDEN
-    assert "Send Me a New Link" not in result.text
-    assert 'name="confirm"' not in result.text
+    assert result.json()["renewable"] is False
     relay.assert_not_awaited()
     assert loads.call_count == 1
 
@@ -427,16 +444,18 @@ async def test_pin_recovery_uses_registered_inbox_and_requires_one_time_confirma
     entry = bundle.manifest.entries[0]
     pin = bundle.pins_by_giver_id[entry.giver_id]
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
-        assert "Forgot PIN?" in (await client.get("/")).text
-        form = await client.get("/forgot-pin")
-        assert 'name="email"' in form.text
-        unknown = await client.post("/forgot-pin", data={"email": "notregistered@example.com"})
+        assert (await client.get("/api/")).status_code == HTTPStatus.OK
+        form = await client.get("/api/forgot-pin")
+        assert form.status_code == HTTPStatus.OK
+        unknown = await client.post("/api/forgot-pin", data={"email": "notregistered@example.com"})
         relay.assert_not_awaited()
         data = {"email": entry.giver_email.upper(), "giver_id": "p_002"}
-        accepted = await client.post("/forgot-pin", data=data)
-        duplicate = await client.post("/forgot-pin", data=data)
+        accepted = await client.post("/api/forgot-pin", data=data)
+        duplicate = await client.post("/api/forgot-pin", data=data)
         assert accepted.status_code == HTTPStatus.ACCEPTED
         assert unknown.text == accepted.text == duplicate.text
         assert pin not in accepted.text
@@ -453,19 +472,21 @@ async def test_pin_recovery_uses_registered_inbox_and_requires_one_time_confirma
         link = urlsplit(url)
         assert link.fragment
         assert not link.query
-        landing = await client.get(link.path)
-        assert "Show My PIN" in landing.text
+        api_link_path = API_PREFIX + link.path
+        landing = await client.get(api_link_path)
+        assert landing.status_code == HTTPStatus.OK
+        assert landing.json()["pin"] is None
         assert pin not in landing.text
-        invalid = await client.post(link.path, data={"token": "bad"})
+        invalid = await client.post(api_link_path, data={"token": "bad"})
         assert invalid.status_code == HTTPStatus.FORBIDDEN
         assert pin not in invalid.text
-        result = await client.post(link.path, data={"token": link.fragment})
+        result = await client.post(api_link_path, data={"token": link.fragment})
         assert result.status_code == HTTPStatus.OK
         assert "no-store" in result.headers[HEADER_CACHE_CONTROL]
-        assert pin in result.text
+        assert result.json()["pin"] == pin
         assert link.fragment not in result.text
         assert not any(person.address in result.text for person in _sample_participants())
-        replay = await client.post(link.path, data={"token": link.fragment})
+        replay = await client.post(api_link_path, data={"token": link.fragment})
         assert replay.status_code == HTTPStatus.FORBIDDEN
         assert pin not in replay.text
     assert await repo.fetch_manifest() == bundle.manifest
@@ -482,20 +503,22 @@ async def test_recovery_uses_configured_expiry_and_client_limit(
     now = 100.0
     monkeypatch.setattr("backend.services.recovery.monotonic", lambda: now)
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
         data = {"email": bundle.manifest.entries[0].giver_email}
-        assert (await client.post("/forgot-pin", data=data)).status_code == HTTPStatus.ACCEPTED
+        assert (await client.post("/api/forgot-pin", data=data)).status_code == HTTPStatus.ACCEPTED
         assert relay.await_args is not None
         (message,) = relay.await_args.args[0]
         assert "2 minutes" in message.plain_body
-        response = await client.post("/forgot-pin", data=data)
+        response = await client.post("/api/forgot-pin", data=data)
         assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS
         link = urlsplit(
             next(word for word in message.plain_body.split() if word.startswith("https://"))
         )
         now += 121
-        result = await client.post(link.path, data={"token": link.fragment})
+        result = await client.post(API_PREFIX + link.path, data={"token": link.fragment})
         assert result.status_code == HTTPStatus.FORBIDDEN
 
 
@@ -512,9 +535,11 @@ async def test_pin_recovery_invalidation_and_test_recipient(
     now = 100.0
     monkeypatch.setattr("backend.services.recovery.monotonic", lambda: now)
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
-        await client.post("/forgot-pin", data={"email": bundle.manifest.entries[0].giver_email})
+        await client.post("/api/forgot-pin", data={"email": bundle.manifest.entries[0].giver_email})
         assert relay.await_args is not None
         (email,) = relay.await_args.args[0]
         assert email.to == settings.test_safe_recipient_override
@@ -530,7 +555,7 @@ async def test_pin_recovery_invalidation_and_test_recipient(
                 pbkdf2_iterations=1_000,
             )
             await repo.initialize_manifest(replacement.manifest, force_reinitialize=True)
-        result = await client.post(link.path, data={"token": link.fragment})
+        result = await client.post(API_PREFIX + link.path, data={"token": link.fragment})
         assert result.status_code == HTTPStatus.FORBIDDEN
         assert bundle.pins_by_giver_id["p_001"] not in result.text
 
@@ -540,25 +565,29 @@ async def test_pin_recovery_without_relay_has_an_organizer_fallback(tmp_path: Pa
     settings.google_script_webhook_url = ""
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
-        response = await client.get("/forgot-pin")
+        response = await client.get("/api/forgot-pin")
         assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
-        assert "organizer" in response.text
-        assert 'name="email"' not in response.text
+        assert "organizer" in response.json()["detail"]
 
 
 async def test_confirm_email_response_preserves_first_yes(tmp_path: Path) -> None:
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
     links = {choice: _email_token(settings, bundle.manifest, choice) for choice in DispatchAnswer}
+    route = API_PREFIX + ROUTE_DISPATCH_EMAIL
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
 
         async def confirm(choice: DispatchAnswer, expected: bool) -> str:
             response = await client.post(
-                ROUTE_DISPATCH_EMAIL,
+                route,
                 data={
                     "dispatch_token": links[choice],
                     "confirm": "1",
@@ -567,12 +596,12 @@ async def test_confirm_email_response_preserves_first_yes(tmp_path: Path) -> Non
                 },
             )
             assert response.status_code == HTTPStatus.OK
-            assert 'name="confirm"' not in response.text
+            assert response.json()["choice"] is None
             assert links[choice] not in response.text
             stale = choice == DispatchAnswer.NO and expected
-            assert ("already" if stale else "Thank you") in response.text
+            assert ("already" if stale else "Thank you") in response.json()["message"]
             if stale:
-                assert "Open Secret Santa Portal" in response.text
+                assert "portal" in response.json()["message"]
             manifest = await repo.fetch_manifest()
             assert manifest is not None
             assert manifest.verify_integrity()
@@ -605,19 +634,18 @@ async def test_confirm_email_response_does_not_hide_failure(
         raise ManifestStorageError("storage details")
 
     monkeypatch.setattr(repo, "record_dispatch_status", unavailable)
+    route = API_PREFIX + ROUTE_DISPATCH_EMAIL
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
         token = _email_token(settings, bundle.manifest, DispatchAnswer.YES)
-        response = await client.post(
-            ROUTE_DISPATCH_EMAIL, data={"confirm": "1", "dispatch_token": token}
-        )
+        response = await client.post(route, data={"confirm": "1", "dispatch_token": token})
         assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
         assert "storage details" not in response.text
         assert "Thank you" not in response.text
-        invalid = await client.post(
-            ROUTE_DISPATCH_EMAIL, data={"confirm": "1", "dispatch_token": "invalid"}
-        )
+        invalid = await client.post(route, data={"confirm": "1", "dispatch_token": "invalid"})
         assert invalid.status_code == HTTPStatus.FORBIDDEN
 
 
@@ -641,37 +669,40 @@ async def test_dispatch_confirmation_is_bound_to_the_authenticated_participant(
         arrival_date_label=settings.reveal_date_label,
     )
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    pin = bundle.pins_by_giver_id["p_001"]
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
-        reveal = await client.post(
-            "/reveal", data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]}
+        reveal = await client.post("/api/reveal", data={"giver_id": "p_001", "pin": pin})
+        assert reveal.status_code == 200
+        assert reveal.json()["dispatch_visible"] is True
+        token = create_dispatch_token(
+            secret_key=settings.admin_session_secret.get_secret_value(),
+            draw_id=bundle.manifest.draw_id,
+            giver_id="p_001",
         )
-        assert 'class="dispatch-action dispatch-yes">Dispatched!</button>' in reveal.text
-        assert 'class="dispatch-action dispatch-no">Not Yet</button>' in reveal.text
-        token_match = re.search(r'name="dispatch_token" value="([^"]+)"', reveal.text)
-        assert token_match is not None
-        token = token_match.group(1)
         data = {"giver_id": "p_001", "dispatched": "yes", "dispatch_token": token}
-        headers = {"Accept": "application/json"}
         assert (
-            await client.post("/dispatch-status", data={**data, "dispatched": "maybe"})
+            await client.post("/api/dispatch-status", data={**data, "dispatched": "maybe"})
         ).status_code == 400
         assert (
-            await client.post("/dispatch-status", data={**data, "giver_id": "p_002"})
+            await client.post("/api/dispatch-status", data={**data, "giver_id": "p_002"})
         ).status_code == 403
         assert (
-            await client.post("/dispatch-status", data={**data, "dispatch_token": token + "x"})
+            await client.post("/api/dispatch-status", data={**data, "dispatch_token": token + "x"})
         ).status_code == 403
-        assert (
-            await client.post("/dispatch-status", data=data, headers=headers)
-        ).status_code == 200
+        assert (await client.post("/api/dispatch-status", data=data)).status_code == 200
         manifest = await repo.fetch_manifest()
         assert manifest is not None
         assert manifest.entries[0].dispatched is True
         assert manifest.entries[1].dispatched is None
         assert (
-            await client.post("/dispatch-status", data={**data, "dispatched": "no"})
+            await client.post(
+                "/api/dispatch-status",
+                data={"giver_id": "p_001", "pin": pin, "dispatched": "no"},
+            )
         ).status_code == 200
         manifest = await repo.fetch_manifest()
         assert manifest is not None
@@ -683,7 +714,7 @@ async def test_dispatch_confirmation_is_bound_to_the_authenticated_participant(
             raise ManifestStorageError("storage unavailable")
 
         monkeypatch.setattr(repo, "record_dispatch_status", fail_dispatch_update)
-        response = await client.post("/dispatch-status", data=data, headers=headers)
+        response = await client.post("/api/dispatch-status", data=data)
         assert response.status_code == 503
         assert "storage unavailable" not in response.text
         manifest = await repo.fetch_manifest()
@@ -692,13 +723,14 @@ async def test_dispatch_confirmation_is_bound_to_the_authenticated_participant(
 
 
 async def test_health_and_index_security_headers_and_zero_spoilers(tmp_path: Path) -> None:
-    """Verify /health, /, disabled docs/admin routes, and strict HTTP security headers."""
+    """Verify /health, /api/, disabled docs/SSR routes, and strict HTTP security headers."""
     settings, repo, _, _ = await _setup_draw(tmp_path)
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
         health_resp = await client.get("/health")
         assert health_resp.status_code == 200
@@ -709,27 +741,22 @@ async def test_health_and_index_security_headers_and_zero_spoilers(tmp_path: Pat
         assert health_resp.headers[HEADER_REFERRER_POLICY] == "no-referrer"
         assert "no-store" in health_resp.headers[HEADER_CACHE_CONTROL]
 
-        index_resp = await client.get("/")
+        index_resp = await client.get("/api/")
         assert index_resp.status_code == 200
-        html = index_resp.text
-        assert "johndoe" in html
-        assert "janedoe" in html
-        assert "alexroe" in html
-        assert "TEST ENVIRONMENT" in html
-        assert "Base62" not in html
-        # Ensure emails / delivery addresses / phones are never leaked on GET /
-        assert "johndoe@example.com" not in html
-        assert "101 Maple Street" not in html
-        assert "9876543210" not in html
+        names = [p["name"] for p in index_resp.json()["participants"]]
+        assert names == ["johndoe", "janedoe", "alexroe"]
+        assert "johndoe@example.com" not in index_resp.text
+        assert "101 Maple Street" not in index_resp.text
+        assert "9876543210" not in index_resp.text
 
-        # Obvious / unconfigured paths return 404
-        for hidden in ("/admin", "/login", "/docs", "/openapi.json"):
+        # Legacy SSR and obvious / unconfigured paths return 404 on FastAPI
+        for hidden in ("/", "/register", "/reveal", "/admin", "/login", "/docs", "/openapi.json"):
             resp_404 = await client.get(hidden)
             assert resp_404.status_code == 404
 
 
 async def test_reveal_consistency_across_multiple_visits_and_wrong_pin(tmp_path: Path) -> None:
-    """Repeating POST /reveal with valid PIN yields the exact same match and increments count."""
+    """Repeated POST /api/reveal with a valid PIN returns the same match and counts each view."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
     pin_p1 = bundle.pins_by_giver_id["p_001"]
@@ -737,10 +764,10 @@ async def test_reveal_consistency_across_multiple_visits_and_wrong_pin(tmp_path:
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
-        # Wrong PIN rejected with 401 and does not mark REVEALED
         bad_resp = await client.post(
-            "/reveal",
+            "/api/reveal",
             data={"giver_id": "p_001", "pin": "WrongPin9"},
         )
         assert bad_resp.status_code == 401
@@ -748,32 +775,30 @@ async def test_reveal_consistency_across_multiple_visits_and_wrong_pin(tmp_path:
         assert manifest_after_bad is not None
         assert manifest_after_bad.entries[0].status == ParticipantStatus.PENDING
 
-        # Valid PIN on visit 1, 2, and 3 produces identical match & increments reveal_count
-        revealed_snapshots: list[str] = []
+        revealed_names: list[str] = []
         for expected_count in (1, 2, 3):
             ok_resp = await client.post(
-                "/reveal",
+                "/api/reveal",
                 data={"giver_id": "p_001", "pin": pin_p1},
             )
             assert ok_resp.status_code == 200
-            assert "Consistent Match Verified" in ok_resp.text
-            revealed_snapshots.append(ok_resp.text)
+            payload = ok_resp.json()
+            assert payload["reveal_count"] == expected_count
+            revealed_names.append(payload["recipient"]["name"])
 
             updated = await repo.fetch_manifest()
             assert updated is not None
             assert updated.entries[0].status == ParticipantStatus.REVEALED
             assert updated.entries[0].reveal_count == expected_count
 
-        # Verify recipient name rendered identically across all visits
-        for other_name in ("janedoe", "alexroe"):
-            if other_name in revealed_snapshots[0]:
-                assert all(other_name in snap for snap in revealed_snapshots)
+        assert len(set(revealed_names)) == 1
+        assert revealed_names[0] in {"janedoe", "alexroe"}
 
 
 async def test_reveal_wrong_pins_never_lock_out_other_participants(
     tmp_path: Path,
 ) -> None:
-    """Repeated wrong PINs on /reveal never lock out the participant or friends on the same IP."""
+    """Repeated wrong PINs on /api/reveal never lock out the participant or friends on same IP."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     app = create_app(
         settings=settings,
@@ -784,40 +809,37 @@ async def test_reveal_wrong_pins_never_lock_out_other_participants(
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
-        # Enter 10 wrong PINs (more than ADMIN_RATE_LIMIT_MAX_ATTEMPTS) from the same IP
         assert ADMIN_RATE_LIMIT_MAX_ATTEMPTS < 10
         for _ in range(10):
             resp = await client.post(
-                "/reveal",
+                "/api/reveal",
                 data={"giver_id": "p_001", "pin": "BadPin00"},
             )
             assert resp.status_code == 401
-            assert "That PIN is not correct. Please check the private invite sent to you." in (
-                resp.text
+            assert (
+                resp.json()["detail"]
+                == "That PIN is not correct. Please check the private invite sent to you."
             )
-            # Participant dropdown remains populated
-            assert "johndoe" in resp.text
-            assert "janedoe" in resp.text
 
-        # Friend (p_002) and original user (p_001) on the same IP can still reveal immediately!
         friend_resp = await client.post(
-            "/reveal",
+            "/api/reveal",
             data={"giver_id": "p_002", "pin": bundle.pins_by_giver_id["p_002"]},
         )
         assert friend_resp.status_code == 200
-        assert "Consistent Match Verified" in friend_resp.text
+        assert friend_resp.json()["recipient"]["name"]
 
         user_resp = await client.post(
-            "/reveal",
+            "/api/reveal",
             data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]},
         )
         assert user_resp.status_code == 200
-        assert "Consistent Match Verified" in user_resp.text
+        assert user_resp.json()["recipient"]["name"]
 
 
 async def test_graceful_reveal_when_gist_status_write_fails_transiently(tmp_path: Path) -> None:
-    """Valid PIN + verified commitment still renders match card if Gist PATCH fails transiently."""
+    """Valid PIN + verified commitment still returns match JSON if Gist PATCH fails transiently."""
     settings, base_repo, bundle, sim = await _setup_draw(tmp_path)
 
     class WriteFailingRepo(GitHubGistRepository):
@@ -838,18 +860,19 @@ async def test_graceful_reveal_when_gist_status_write_fails_transiently(tmp_path
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
         resp = await client.post(
-            "/reveal",
+            "/api/reveal",
             data={"giver_id": "p_002", "pin": bundle.pins_by_giver_id["p_002"]},
         )
         assert resp.status_code == 200
-        assert "Consistent Match Verified" in resp.text
+        assert resp.json()["recipient"]["name"]
 
 
 @pytest.mark.asyncio
 async def test_tampered_commitment_hash_fails_closed_on_reveal(tmp_path: Path) -> None:
-    """If commitment hash does not match decrypted payload, POST /reveal fails closed."""
+    """If commitment hash does not match decrypted payload, POST /api/reveal fails closed."""
     settings, repo, bundle, sim = await _setup_draw(tmp_path)
 
     class TamperedCommitmentRepo(GitHubGistRepository):
@@ -872,17 +895,18 @@ async def test_tampered_commitment_hash_fails_closed_on_reveal(tmp_path: Path) -
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
         resp = await client.post(
-            "/reveal",
+            "/api/reveal",
             data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]},
         )
         assert resp.status_code == 500
         assert "101 Maple Street" not in resp.text
 
 
-async def test_ssr_ui_unwrap_animation_optional_hints_and_xss_escaping(tmp_path: Path) -> None:
-    """Verify snowfall, ribbon/confetti unwrap UI, optional hints, copy button, and XSS safety."""
+async def test_reveal_api_optional_hints_and_nosniff_json_safety(tmp_path: Path) -> None:
+    """Verify /api/reveal returns nosniff JSON with exact recipient fields and optional hints."""
     xss_participants = [
         ParticipantInput(
             giver_id="p_001",
@@ -909,51 +933,37 @@ async def test_ssr_ui_unwrap_animation_optional_hints_and_xss_escaping(tmp_path:
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
-        # p_002 gifts p_001 (since N=2 single cycle: p_001 <-> p_002), so p_002 sees XSS payloads
         resp_xss = await client.post(
-            "/reveal",
+            "/api/reveal",
             data={"giver_id": "p_002", "pin": bundle.pins_by_giver_id["p_002"]},
         )
         assert resp_xss.status_code == 200
-        html_xss = resp_xss.text
-        assert "<script>alert(" not in html_xss
-        assert "<img src=x" not in html_xss
-        assert "<svg onload=" not in html_xss
-        assert "&lt;script&gt;" in html_xss
-        assert "&lt;img src=x" in html_xss
-        assert "&lt;svg onload=" in html_xss
+        assert resp_xss.headers["content-type"].startswith("application/json")
+        assert resp_xss.headers[HEADER_X_CONTENT_TYPE_OPTIONS] == "nosniff"
+        recipient_xss = resp_xss.json()["recipient"]
+        assert recipient_xss["email"] == "johndoe@example.com"
+        assert recipient_xss["phone"] == "9876543210"
+        assert recipient_xss["interests"] == "Chess <svg onload=alert(2)>"
+        assert recipient_xss["please_avoid"] == "Perfume <b>tag</b>"
 
-        # Festive UI elements: snowfall, ribbon bow, confetti burst, copy button, helpful hint label
-        assert 'class="snow-layer"' in html_xss
-        assert 'id="unwrapStage"' in html_xss
-        assert 'id="ribbonBow"' in html_xss
-        assert 'id="confettiBurst"' in html_xss
-        assert 'id="copyAddressBtn"' in html_xss
-        assert 'id="recipientEmailText"' in html_xss
-        assert "johndoe@example.com" in html_xss
-        assert "9876543210" in html_xss
-        assert "Interests (Helpful hint — not restrictive!)" in html_xss
-        assert "Please Avoid (if any)" in html_xss
-        assert "Consistent Match Verified" in html_xss
-
-        # p_001 gifts p_002 (empty interests & please_avoid -> omitted; Name/Email/Addr/Phone shown)
         resp_clean = await client.post(
-            "/reveal",
+            "/api/reveal",
             data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]},
         )
         assert resp_clean.status_code == 200
-        html_clean = resp_clean.text
-        assert 'id="interestsSection"' not in html_clean
-        assert 'id="pleaseAvoidSection"' not in html_clean
-        assert "janedoe" in html_clean
-        assert "janedoe@example.com" in html_clean
-        assert "202 Plain Avenue" in html_clean
-        assert "9876543211" in html_clean
+        recipient_clean = resp_clean.json()["recipient"]
+        assert recipient_clean["name"] == "janedoe"
+        assert recipient_clean["email"] == "janedoe@example.com"
+        assert recipient_clean["address"] == "202 Plain Avenue"
+        assert recipient_clean["phone"] == "9876543211"
+        assert recipient_clean["interests"] == ""
+        assert recipient_clean["please_avoid"] == ""
 
 
 async def test_index_immediately_opens_after_external_cli_init_draw() -> None:
-    """If GET / is opened while Gist is empty, running init-draw opens GET / on next refresh."""
+    """If GET /api/ is opened while Gist is empty, running init-draw opens it on next refresh."""
     sim = MockGistBackend()
     settings = AppSettings(
         app_env=AppEnv.TEST,
@@ -967,13 +977,13 @@ async def test_index_immediately_opens_after_external_cli_init_draw() -> None:
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
-        # 1. Server accessed BEFORE init-draw -> shows Vault Standby
-        before_resp = await client.get("/")
+        before_resp = await client.get("/api/")
         assert before_resp.status_code == 200
-        assert "Vault Standby" in before_resp.text
+        assert before_resp.json()["draw_ready"] is False
+        assert before_resp.json()["participants"] == []
 
-        # 2. Separate CLI process initializes the draw in GitHub Gist
         cli_repo = sim.make_repo(master_key="m" * 40)
         bundle = generate_verified_draw(
             _sample_participants(),
@@ -982,16 +992,18 @@ async def test_index_immediately_opens_after_external_cli_init_draw() -> None:
         )
         await cli_repo.initialize_manifest(bundle.manifest)
 
-        # 3. Very next browser refresh on GET / immediately displays participant login form!
-        after_resp = await client.get("/")
+        after_resp = await client.get("/api/")
         assert after_resp.status_code == 200
-        assert "Vault Standby" not in after_resp.text
-        assert "johndoe" in after_resp.text
-        assert "Base62" not in after_resp.text
+        assert after_resp.json()["draw_ready"] is True
+        assert [p["name"] for p in after_resp.json()["participants"]] == [
+            "johndoe",
+            "janedoe",
+            "alexroe",
+        ]
 
 
 async def test_self_service_participant_registration_form() -> None:
-    """Verify GET /register and POST /register store encrypted signups and reject duplicates."""
+    """Verify GET /api/register and POST /api/register store encrypted signups and block dupes."""
     sim = MockGistBackend()
     master_key = "m" * 40
     settings = AppSettings(
@@ -1005,19 +1017,15 @@ async def test_self_service_participant_registration_form() -> None:
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
-        # GET /register renders clean participant registration form
-        get_resp = await client.get("/register")
+        get_resp = await client.get("/api/register")
         assert get_resp.status_code == 200
-        assert "Participant Registration" in get_resp.text
-        assert "Phase" not in get_resp.text
-        assert 'name="name"' in get_resp.text
-        assert 'name="email"' in get_resp.text
-        assert 'name="address"' in get_resp.text
+        assert get_resp.json()["registration_open"] is True
+        assert get_resp.json()["registered_count"] == 0
 
-        # Submit 2 valid participants via POST /register
         r1 = await client.post(
-            "/register",
+            "/api/register",
             data={
                 "name": "John Doe",
                 "email": "johndoe@example.com",
@@ -1028,11 +1036,11 @@ async def test_self_service_participant_registration_form() -> None:
             },
         )
         assert r1.status_code == 200
-        assert "John Doe" in r1.text
-        assert "1 participant" in r1.text or "registered" in r1.text.lower()
+        assert "John Doe" in r1.json()["message"]
+        assert r1.json()["registered_count"] == 1
 
         r2 = await client.post(
-            "/register",
+            "/api/register",
             data={
                 "name": "Jane Smith",
                 "email": "janesmith@example.com",
@@ -1044,9 +1052,8 @@ async def test_self_service_participant_registration_form() -> None:
         )
         assert r2.status_code == 200
 
-        # Duplicate email or name returns 400 with clear validation error
         dup_resp = await client.post(
-            "/register",
+            "/api/register",
             data={
                 "name": "John Doe",
                 "email": "other@example.com",
@@ -1054,9 +1061,8 @@ async def test_self_service_participant_registration_form() -> None:
             },
         )
         assert dup_resp.status_code == 400
-        assert "duplicate" in dup_resp.text.lower()
+        assert "duplicate" in dup_resp.json()["detail"].lower()
 
-        # Verify registrations are persisted encrypted in Gist (zero plaintext in raw Gist file)
         raw_reg_file = sim.files.get("secret_santa_registrations.json", "")
         assert "johndoe@example.com" not in raw_reg_file
         assert "Mountain climbing" not in raw_reg_file
@@ -1070,8 +1076,6 @@ async def test_self_service_participant_registration_form() -> None:
 
 async def test_gift_dispatch_yes_no_confirmation_and_anti_idor(tmp_path: Path) -> None:
     """Verify participants can answer Yes/No on gift dispatch while blocking IDOR spoofing."""
-    import re
-
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     await repo.mark_dispatch_requested(
         draw_id=bundle.manifest.draw_id,
@@ -1084,49 +1088,43 @@ async def test_gift_dispatch_yes_no_confirmation_and_anti_idor(tmp_path: Path) -
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
-        # 1) Unauthenticated or forged dispatch-status request is blocked (403)
         unauth_resp = await client.post(
-            "/dispatch-status",
+            "/api/dispatch-status",
             data={"giver_id": "p_001", "dispatched": "yes", "dispatch_token": "forged.token"},
-            headers={"Accept": "application/json"},
         )
         assert unauth_resp.status_code == 403
 
-        # 2) Invalid dispatched value is rejected (400)
         bad_val_resp = await client.post(
-            "/dispatch-status",
+            "/api/dispatch-status",
             data={"giver_id": "p_001", "dispatched": "maybe", "dispatch_token": "forged.token"},
-            headers={"Accept": "application/json"},
         )
         assert bad_val_resp.status_code == 400
 
-        # 3) Participant p_001 unwraps their match -> page renders Yes/No dispatch prompt + token
         rev_resp = await client.post(
-            "/reveal",
+            "/api/reveal",
             data={"giver_id": "p_001", "pin": pin_p001},
         )
         assert rev_resp.status_code == 200
-        assert "Have you dispatched your Secret Santa gift yet?" in rev_resp.text
-        assert "Awaiting Confirmation" in rev_resp.text
+        assert rev_resp.json()["dispatch_visible"] is True
+        assert rev_resp.json()["dispatched"] is None
 
-        token_match = re.search(r'name="dispatch_token"\s+value="([^"]+)"', rev_resp.text)
-        assert token_match is not None
-        p001_token = token_match.group(1)
+        p001_token = create_dispatch_token(
+            secret_key=settings.admin_session_secret.get_secret_value(),
+            draw_id=bundle.manifest.draw_id,
+            giver_id="p_001",
+        )
 
-        # 4) IDOR check: p_001 cannot use their token to mark p_002 as dispatched!
         idor_resp = await client.post(
-            "/dispatch-status",
+            "/api/dispatch-status",
             data={"giver_id": "p_002", "dispatched": "yes", "dispatch_token": p001_token},
-            headers={"Accept": "application/json"},
         )
         assert idor_resp.status_code == 403
 
-        # 5) p_001 answers "No, Not Yet" via JSON fetch
         no_resp = await client.post(
-            "/dispatch-status",
+            "/api/dispatch-status",
             data={"giver_id": "p_001", "dispatched": "no", "dispatch_token": p001_token},
-            headers={"Accept": "application/json"},
         )
         assert no_resp.status_code == 200
         assert no_resp.json()["dispatched"] is False
@@ -1137,20 +1135,19 @@ async def test_gift_dispatch_yes_no_confirmation_and_anti_idor(tmp_path: Path) -
         assert manifest_after_no.entries[0].dispatched_at is not None
         assert manifest_after_no.entries[1].dispatched is None
 
-        # 6) Later, p_001 answers "Yes, I've Dispatched It!" via standard HTML SSR form
-        yes_ssr_resp = await client.post(
-            "/dispatch-status",
-            data={"giver_id": "p_001", "dispatched": "yes", "dispatch_token": p001_token},
+        yes_pin_resp = await client.post(
+            "/api/dispatch-status",
+            data={"giver_id": "p_001", "dispatched": "yes", "pin": pin_p001},
         )
-        assert yes_ssr_resp.status_code == 200
-        assert "Dispatched (Yes)" in yes_ssr_resp.text
+        assert yes_pin_resp.status_code == 200
+        assert yes_pin_resp.json()["dispatched"] is True
+        assert "Dispatched (Yes)" in yes_pin_resp.json()["message"]
 
         manifest_after_yes = await repo.fetch_manifest()
         assert manifest_after_yes is not None
         assert manifest_after_yes.entries[0].dispatched is True
         assert manifest_after_yes.manifest_hash == bundle.manifest.manifest_hash
 
-        # 7) Token-only request derives identity directly from the signed token
         p002_token = create_dispatch_token(
             secret_key=settings.admin_session_secret.get_secret_value(),
             draw_id=bundle.manifest.draw_id,
@@ -1169,24 +1166,21 @@ async def test_gift_dispatch_yes_no_confirmation_and_anti_idor(tmp_path: Path) -
         )
 
         token_only_resp = await client.post(
-            "/dispatch-status",
+            "/api/dispatch-status",
             data={"dispatched": "yes", "dispatch_token": p002_token},
-            headers={"Accept": "application/json"},
         )
         assert token_only_resp.status_code == 200
         assert token_only_resp.json()["giver_id"] == "p_002"
         assert token_only_resp.json()["dispatched"] is True
 
-        # 8) Validly signed token for a stale draw_id is rejected (403)
         stale_draw_token = create_dispatch_token(
             secret_key=settings.admin_session_secret.get_secret_value(),
             draw_id="ss-stale-draw-000",
             giver_id="p_002",
         )
         stale_resp = await client.post(
-            "/dispatch-status",
+            "/api/dispatch-status",
             data={"dispatched": "no", "dispatch_token": stale_draw_token},
-            headers={"Accept": "application/json"},
         )
         assert stale_resp.status_code == 403
 

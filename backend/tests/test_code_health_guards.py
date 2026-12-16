@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import logging
+from collections.abc import Sequence
 from http import HTTPStatus
 
 import httpx
@@ -31,37 +32,31 @@ from backend.services.mailer import (
 )
 from backend.services.matcher import generate_verified_draw
 from backend.settings import AppSettings
-from backend.tests import APP_DIR, LEGACY_DIR, PROJECT_ROOT, web_sources
+from backend.tests import APP_DIR, PROJECT_ROOT, web_sources
 from backend.tests.conftest import MockGistBackend
 
 CLI_FILE = PROJECT_ROOT / "cli.py"
 GUARD_SECRET_PATH = "/reveal_yourself/admin/superuser"
 GUARD_ADMIN_PIN = "AdminGuard#2026"
 GUARD_MFA_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+API_HEADERS = {"Origin": "http://testserver", "X-Requested-With": "XMLHttpRequest"}
 
 
-def test_templates_reuse_public_routes_and_input_lengths() -> None:
-    """Keep participant routes and credential lengths in the shared definitions."""
-    from backend.constants import (
-        MAX_CREDENTIAL_INPUT_LENGTH,
-        ROUTE_INDEX,
-        ROUTE_REGISTER,
-        ROUTE_REVEAL,
-        TOTP_DIGITS,
-    )
-
-    templates = LEGACY_DIR / "templates"
-    for name in ("index", "register", "reveal", "admin_setup", "admin_login"):
-        source = (templates / f"{name}.html").read_text(encoding="utf-8")
-        for route in (ROUTE_REGISTER, ROUTE_REVEAL, ROUTE_INDEX):
-            for attribute in ("href", "action"):
-                assert f'{attribute}="{route}"' not in source, name
-        for limit in (TOTP_DIGITS, MAX_CREDENTIAL_INPUT_LENGTH):
-            assert f'maxlength="{limit}"' not in source, name
+def test_legacy_ssr_package_and_templates_removed() -> None:
+    """Ensure the legacy SSR package is removed and only active email templates remain."""
+    assert not (PROJECT_ROOT / "legacy").exists()
+    assert list((APP_DIR / "templates").glob("*.html")) == []
+    email_templates = list((APP_DIR / "templates" / "emails").glob("*.html"))
+    assert len(email_templates) >= 5
+    for py_file in web_sources():
+        text = py_file.read_text(encoding="utf-8")
+        assert "TemplateResponse" not in text, py_file
+        assert "from legacy" not in text, py_file
+        assert "import legacy" not in text, py_file
 
 
 def test_ast_guard_zero_raw_http_status_integers_in_app() -> None:
-    """Enforce http.HTTPStatus across both web packages."""
+    """Enforce http.HTTPStatus across the backend package."""
     violations: list[str] = []
     for py_file in web_sources():
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
@@ -104,7 +99,7 @@ def test_ast_guard_zero_catch_all_except_exception_and_logged_tracebacks() -> No
             }:
                 catch_violations.append(f"{rel}:{node.lineno} catch-all except {node.type.id}:")
 
-            if py_file.is_relative_to(APP_DIR) or py_file.is_relative_to(LEGACY_DIR):
+            if py_file.is_relative_to(APP_DIR):
                 for child in ast.walk(node):
                     if (
                         isinstance(child, ast.Call)
@@ -182,38 +177,37 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
-        # 1) Public GET / returns 503 and does NOT fake "Vault Standby" or "0 Signed Up"
-        idx_resp = await client.get("/")
+        # 1) Public GET /api/ returns 503 and does NOT fake empty participants or 0 signups
+        idx_resp = await client.get("/api/")
         assert idx_resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
-        assert "temporarily unreachable" in idx_resp.text.lower()
-        assert "Vault Standby" not in idx_resp.text
-        assert "0 Signed Up" not in idx_resp.text
+        assert "temporarily unreachable" in idx_resp.json()["detail"].lower()
+        assert "participants" not in idx_resp.json()
         for marker in leak_markers:
             assert marker not in idx_resp.text
 
-        # 2) Public GET /register returns 503 and does NOT fake "0 participants registered"
-        reg_resp = await client.get("/register")
+        # 2) Public GET /api/register returns 503 and does NOT fake registered_count=0
+        reg_resp = await client.get("/api/register")
         assert reg_resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
-        assert "temporarily unreachable" in reg_resp.text.lower()
-        assert "0 participants registered" not in reg_resp.text
+        assert "temporarily unreachable" in reg_resp.json()["detail"].lower()
+        assert "registered_count" not in reg_resp.json()
         for marker in leak_markers:
             assert marker not in reg_resp.text
 
         # 3) Authenticate as Admin and verify admin views & mutations return 503 with zero leaks
         totp_code = pyotp.TOTP(GUARD_MFA_SECRET).at(int(fixed_ts))
         login_resp = await client.post(
-            GUARD_SECRET_PATH,
+            f"{GUARD_SECRET_PATH}/api",
             data={"admin_pin": GUARD_ADMIN_PIN, "totp_code": totp_code},
-            follow_redirects=False,
         )
-        assert login_resp.status_code == HTTPStatus.SEE_OTHER
+        assert login_resp.status_code == HTTPStatus.OK
 
         for admin_get_path in (
-            GUARD_SECRET_PATH,
-            f"{GUARD_SECRET_PATH}/setup",
-            f"{GUARD_SECRET_PATH}/actions",
-            f"{GUARD_SECRET_PATH}/pairings",
+            f"{GUARD_SECRET_PATH}/api",
+            f"{GUARD_SECRET_PATH}/api/setup",
+            f"{GUARD_SECRET_PATH}/api/actions",
+            f"{GUARD_SECRET_PATH}/api/pairings",
             f"{GUARD_SECRET_PATH}/download-unrevealed.xlsx",
             f"{GUARD_SECRET_PATH}/download-undispatched.xlsx",
             f"{GUARD_SECRET_PATH}/download-pairings.xlsx",
@@ -221,14 +215,14 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
         ):
             resp = await client.get(admin_get_path)
             assert resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
-            assert "No Active DrawManifest" not in resp.text
+            assert "entries" not in resp.json()
             for marker in leak_markers:
                 assert marker not in resp.text
 
         session = auth.sessions.active_session(client.cookies.get(ADMIN_SESSION_COOKIE_NAME))
         assert session is not None
         toggle_resp = await client.post(
-            f"{GUARD_SECRET_PATH}/toggle-registration",
+            f"{GUARD_SECRET_PATH}/api/toggle-registration",
             data={
                 "action": "close",
                 "submission_id": session.issue(f"{GUARD_SECRET_PATH}/toggle-registration"),
@@ -239,7 +233,7 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
             assert marker not in toggle_resp.text
 
         init_reg_resp = await client.post(
-            f"{GUARD_SECRET_PATH}/init-draw-from-registrations",
+            f"{GUARD_SECRET_PATH}/api/init-draw-from-registrations",
             data={
                 "force_reinitialize": "true",
                 "submission_id": session.issue(f"{GUARD_SECRET_PATH}/init-draw-from-registrations"),
@@ -250,7 +244,7 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
             assert marker not in init_reg_resp.text
 
         reset_resp = await client.post(
-            f"{GUARD_SECRET_PATH}/reset-status",
+            f"{GUARD_SECRET_PATH}/api/reset-status",
             data={
                 "reset_scope": "all",
                 "submission_id": session.issue(f"{GUARD_SECRET_PATH}/reset-status"),
@@ -263,7 +257,7 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
         # 4) Oversized multipart upload (> MAX_EXCEL_FILE_BYTES) rejected with 413
         oversized_payload = b"x" * (MAX_EXCEL_FILE_BYTES + 128)
         upload_413 = await client.post(
-            f"{GUARD_SECRET_PATH}/init-draw",
+            f"{GUARD_SECRET_PATH}/api/init-draw",
             files={"excel_file": ("huge.csv", oversized_payload, "text/csv")},
             data={
                 "sheet_name": "",
@@ -272,7 +266,7 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
             },
         )
         assert upload_413.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
-        assert "exceeds the maximum allowed size" in upload_413.text
+        assert "exceeds the maximum allowed size" in upload_413.json()["detail"]
 
 
 async def test_spoof_safe_client_ip_and_webhook_ssrf_guards() -> None:
@@ -294,17 +288,18 @@ async def test_spoof_safe_client_ip_and_webhook_ssrf_guards() -> None:
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
         for idx in range(ADMIN_RATE_LIMIT_MAX_ATTEMPTS):
             r = await client.post(
-                GUARD_SECRET_PATH,
+                f"{GUARD_SECRET_PATH}/api",
                 data={"admin_pin": "WrongPin", "totp_code": "000000"},
                 headers={"X-Forwarded-For": f"198.51.100.{idx + 1}"},
             )
             assert r.status_code == HTTPStatus.UNAUTHORIZED
 
         blocked = await client.post(
-            GUARD_SECRET_PATH,
+            f"{GUARD_SECRET_PATH}/api",
             data={"admin_pin": "WrongPin", "totp_code": "000000"},
             headers={"X-Forwarded-For": "203.0.113.250"},
         )
@@ -414,7 +409,7 @@ async def test_zero_pii_written_to_logs_across_end_to_end_flows(
         async def _read_raw_registrations(self) -> list[ParticipantInput]:
             return await self._inner._read_raw_registrations()
 
-        async def _write_raw_registrations(self, participants: list[ParticipantInput]) -> None:  # type: ignore[override]
+        async def _write_raw_registrations(self, participants: Sequence[ParticipantInput]) -> None:
             await self._inner._write_raw_registrations(participants)
 
         async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
@@ -456,9 +451,10 @@ async def test_zero_pii_written_to_logs_across_end_to_end_flows(
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
+        headers=API_HEADERS,
     ) as client:
         for person in pii_records:
-            r = await client.post("/register", data=person)
+            r = await client.post("/api/register", data=person)
             assert r.status_code == HTTPStatus.OK
 
         # Initialize draw via generate_verified_draw so we also know exact private PINs
@@ -466,23 +462,26 @@ async def test_zero_pii_written_to_logs_across_end_to_end_flows(
         bundle = generate_verified_draw(roster, settings, pbkdf2_iterations=1_000)
         await repo.initialize_manifest(bundle.manifest)
 
-        # Trigger wrong PIN + transient reveal storage warning + valid reveal + dispatch update
-        await client.post("/reveal", data={"giver_id": "p_001", "pin": "WrongPin99"})
+        # Trigger wrong PIN + transient reveal storage warning + valid reveal
+        await client.post("/api/reveal", data={"giver_id": "p_001", "pin": "WrongPin99"})
         repo.fail_next_reveal_write = True
         ok_rev = await client.post(
-            "/reveal",
+            "/api/reveal",
             data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]},
         )
         assert ok_rev.status_code == HTTPStatus.OK
 
         # Admin login + dashboard + pairings
         totp_code = pyotp.TOTP(GUARD_MFA_SECRET).at(int(fixed_ts))
-        await client.post(
-            GUARD_SECRET_PATH,
+        login_resp = await client.post(
+            f"{GUARD_SECRET_PATH}/api",
             data={"admin_pin": GUARD_ADMIN_PIN, "totp_code": totp_code},
-            follow_redirects=True,
         )
-        await client.get(f"{GUARD_SECRET_PATH}/pairings")
+        assert login_resp.status_code == HTTPStatus.OK
+        dash_resp = await client.get(f"{GUARD_SECRET_PATH}/api")
+        assert dash_resp.status_code == HTTPStatus.OK
+        pairings_resp = await client.get(f"{GUARD_SECRET_PATH}/api/pairings")
+        assert pairings_resp.status_code == HTTPStatus.OK
 
     forbidden_pii_tokens = [
         "PiiGuardAlphaPerson",

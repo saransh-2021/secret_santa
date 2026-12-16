@@ -1,20 +1,14 @@
-"""Same-origin browser endpoints sharing form validation and application state with HTML."""
+"""Same-origin browser JSON API helpers."""
 
 from http import HTTPStatus
 
 from fastapi import HTTPException, Request
-from fastapi.responses import JSONResponse, RedirectResponse
-from starlette.responses import Response
+from fastapi.responses import JSONResponse
 
 from backend.constants import API_PREFIX
 
 
-def api_request(request: Request) -> bool:
-    return bool(getattr(request.state, "browser_api", False))
-
-
 async def browser_api(request: Request) -> None:
-    request.state.browser_api = True
     if request.method == "POST" and (
         request.headers.get("origin") != str(request.base_url).rstrip("/")
         or request.headers.get("x-requested-with") != "XMLHttpRequest"
@@ -23,18 +17,14 @@ async def browser_api(request: Request) -> None:
 
 
 def action_path(request: Request, root: str) -> str:
-    if api_request(request):
-        return root + request.url.path.removeprefix(root + API_PREFIX)
-    return request.url.path
+    return root + request.url.path.removeprefix(root + API_PREFIX)
 
 
-def completed(request: Request, destination: str) -> Response:
-    if api_request(request):
-        return JSONResponse({"destination": destination})
-    return RedirectResponse(destination, status_code=HTTPStatus.SEE_OTHER)
+def completed(destination: str) -> JSONResponse:
+    return JSONResponse({"destination": destination})
 
 
-def failure(status: int, detail: str | None = None, *, renewable: bool = False) -> Response:
+def failure(status: int, detail: str | None = None, *, renewable: bool = False) -> JSONResponse:
     return JSONResponse(
         {"detail": detail or HTTPStatus(status).phrase, "renewable": renewable}, status_code=status
     )

@@ -12,7 +12,6 @@ FROM python:3.13.14-slim-bookworm AS python-build
 WORKDIR /build
 COPY pyproject.toml cli.py ./
 COPY backend/ backend/
-COPY legacy/ legacy/
 RUN pip wheel --no-cache-dir --wheel-dir /wheelhouse .
 
 FROM python:3.13.14-slim-bookworm

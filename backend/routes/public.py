@@ -1,0 +1,409 @@
+"""Participant-facing JSON API and direct health/keep-alive probe routes."""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import logging
+from datetime import UTC, datetime
+from http import HTTPStatus
+
+from fastapi import APIRouter, Form, Response
+from fastapi.responses import JSONResponse, PlainTextResponse
+
+from backend.api import failure
+from backend.api.participant import Event, Match, portal
+from backend.constants import (
+    COMMITMENT_DISPLAY_PREFIX_LENGTH,
+    MAX_CREDENTIAL_INPUT_LENGTH,
+    MAX_DISPATCH_ANSWER_LENGTH,
+    MAX_SIGNED_TOKEN_LENGTH,
+    PING_RESPONSE_TEXT,
+    ROUTE_DISPATCH_STATUS,
+    ROUTE_HEALTH,
+    ROUTE_INDEX,
+    ROUTE_PING,
+    ROUTE_REGISTER,
+    ROUTE_REVEAL,
+    DispatchAnswer,
+)
+from backend.models.domain import DrawManifest, EncryptedEntry
+from backend.repositories.base import BaseManifestRepository
+from backend.repositories.exceptions import ManifestStorageError, RegistrationClosedError
+from backend.routes.dispatch_email import build_dispatch_email_router
+from backend.routes.pin_recovery import build_pin_recovery_router
+from backend.security.crypto import (
+    CryptoDecryptionError,
+    build_entry_aad,
+    decrypt_recipient_payload,
+    verify_match_commitment_hash,
+)
+from backend.security.mfa import parse_dispatch_token
+from backend.services.excel_io import ExcelValidationError
+from backend.services.recovery import RecoveryMailer
+from backend.settings import AppSettings
+
+logger = logging.getLogger(__name__)
+
+
+def _participant_options(manifest: DrawManifest | None) -> list[dict[str, str]]:
+    if manifest is None:
+        return []
+    return [{"giver_id": entry.giver_id, "name": entry.giver_name} for entry in manifest.entries]
+
+
+def build_probe_router(*, settings: AppSettings) -> APIRouter:
+    """Mount direct health and keep-alive endpoints outside /api."""
+    router = APIRouter()
+
+    @router.get(ROUTE_PING, response_class=PlainTextResponse)
+    async def keep_alive_ping() -> PlainTextResponse:
+        return PlainTextResponse(content=PING_RESPONSE_TEXT, status_code=HTTPStatus.OK)
+
+    @router.get(ROUTE_HEALTH)
+    async def health_check() -> JSONResponse:
+        return JSONResponse(
+            status_code=HTTPStatus.OK,
+            content={"status": "ok", "environment": settings.app_env.value},
+        )
+
+    return router
+
+
+def build_public_api_router(
+    *,
+    settings: AppSettings,
+    repository: BaseManifestRepository,
+    pbkdf2_iterations: int,
+) -> APIRouter:
+    """Create participant JSON API router mounted under /api."""
+    router = APIRouter()
+    recovery = RecoveryMailer(settings)
+    router.include_router(build_dispatch_email_router(repository=repository, recovery=recovery))
+    router.include_router(
+        build_pin_recovery_router(
+            repository=repository,
+            recovery=recovery,
+            pbkdf2_iterations=pbkdf2_iterations,
+        )
+    )
+
+    async def _authenticate_dispatch_entry(
+        manifest: DrawManifest,
+        *,
+        cleaned_giver: str,
+        cleaned_token: str,
+        cleaned_pin: str,
+    ) -> EncryptedEntry | None:
+        token_claim = parse_dispatch_token(
+            cleaned_token,
+            secret_key=settings.admin_session_secret.get_secret_value(),
+        )
+        if token_claim is not None:
+            draw_matches = hmac.compare_digest(token_claim.draw_id, manifest.draw_id)
+            giver_matches = not cleaned_giver or hmac.compare_digest(
+                token_claim.giver_id,
+                cleaned_giver,
+            )
+            if draw_matches and giver_matches:
+                matched = next(
+                    (entry for entry in manifest.entries if entry.giver_id == token_claim.giver_id),
+                    None,
+                )
+                if matched is not None:
+                    return matched
+
+        if cleaned_pin and cleaned_giver:
+            candidate_entry = next(
+                (entry for entry in manifest.entries if entry.giver_id == cleaned_giver),
+                None,
+            )
+            if candidate_entry is not None:
+                aad = build_entry_aad(manifest.draw_id, candidate_entry.giver_id)
+                try:
+                    _ = await asyncio.to_thread(
+                        decrypt_recipient_payload,
+                        candidate_entry.user_encrypted_blob,
+                        cleaned_pin,
+                        iterations=pbkdf2_iterations,
+                        associated_data=aad,
+                    )
+                    return candidate_entry
+                except CryptoDecryptionError:
+                    return None
+        return None
+
+    @router.get(ROUTE_INDEX)
+    async def index_page() -> Response:
+        try:
+            manifest = await repository.fetch_manifest()
+            registered_count = 0
+            registration_open = True
+            if manifest is None:
+                registrations = await repository.fetch_registrations()
+                registered_count = len(registrations)
+                registration_open = await repository.is_registration_open()
+        except ManifestStorageError:
+            logger.exception("Vault storage read failed on GET /api/")
+            return failure(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "The Secret Santa vault is temporarily unreachable. Please try again.",
+            )
+
+        return portal(
+            settings.for_draw(manifest),
+            HTTPStatus.OK,
+            None,
+            None,
+            registration_open,
+            registered_count,
+            _participant_options(manifest) if manifest else None,
+        )
+
+    @router.get(ROUTE_REGISTER)
+    async def register_page() -> Response:
+        try:
+            manifest = await repository.fetch_manifest()
+            registrations = await repository.fetch_registrations()
+            registration_open = await repository.is_registration_open()
+        except ManifestStorageError:
+            logger.exception("Registration vault read failed on GET /api/register")
+            return failure(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "Registration vault is temporarily unreachable. Try again.",
+            )
+
+        effective_count = (
+            len(registrations)
+            if registrations
+            else (len(manifest.entries) if manifest is not None else 0)
+        )
+        return portal(
+            settings.for_draw(manifest),
+            HTTPStatus.OK,
+            None,
+            None,
+            registration_open,
+            effective_count,
+            draw_ready=manifest is not None,
+        )
+
+    @router.post(ROUTE_REGISTER)
+    async def submit_registration(
+        name: str = Form(default=""),
+        email: str = Form(default=""),
+        address: str = Form(default=""),
+        phone: str = Form(default=""),
+        interests: str = Form(default=""),
+        please_avoid: str = Form(default=""),
+    ) -> Response:
+        try:
+            updated_roster = await repository.add_registration(
+                name=name,
+                email=email,
+                address=address,
+                phone=phone,
+                interests=interests,
+                please_avoid=please_avoid,
+            )
+        except RegistrationClosedError as exc:
+            return failure(HTTPStatus.FORBIDDEN, str(exc))
+        except ExcelValidationError as exc:
+            return failure(HTTPStatus.BAD_REQUEST, str(exc))
+        except ManifestStorageError:
+            logger.exception("Registration vault write failed on POST /api/register")
+            return failure(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "Registration vault is temporarily unreachable. Try again.",
+            )
+
+        return portal(
+            settings,
+            HTTPStatus.OK,
+            None,
+            (
+                f"You are registered, {name.strip()}! "
+                f"({len(updated_roster)} participant(s) in the encrypted vault)."
+            ),
+            True,
+            len(updated_roster),
+        )
+
+    @router.post(ROUTE_REVEAL)
+    async def reveal_match(
+        giver_id: str = Form(default=""),
+        pin: str = Form(default=""),
+    ) -> Response:
+        cleaned_giver = giver_id.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
+        cleaned_pin = pin.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
+
+        try:
+            manifest = await repository.fetch_manifest()
+        except ManifestStorageError:
+            logger.exception("Manifest store unreachable during POST /api/reveal")
+            return failure(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "The Secret Santa vault is temporarily unreachable. Please try again.",
+            )
+
+        if manifest is None:
+            return failure(
+                HTTPStatus.NOT_FOUND,
+                "The Secret Santa draw has not been initialized yet.",
+            )
+
+        if not cleaned_giver or not cleaned_pin:
+            return failure(
+                HTTPStatus.BAD_REQUEST,
+                "Please select your name and enter your PIN.",
+            )
+
+        entry = next((item for item in manifest.entries if item.giver_id == cleaned_giver), None)
+        if entry is None:
+            return failure(
+                HTTPStatus.UNAUTHORIZED,
+                "Invalid selection or PIN. Please check your invitation email.",
+            )
+
+        aad = build_entry_aad(manifest.draw_id, entry.giver_id)
+        try:
+            recipient = await asyncio.to_thread(
+                decrypt_recipient_payload,
+                entry.user_encrypted_blob,
+                cleaned_pin,
+                iterations=pbkdf2_iterations,
+                associated_data=aad,
+            )
+        except CryptoDecryptionError:
+            return failure(
+                HTTPStatus.UNAUTHORIZED,
+                "That PIN is not correct. Please check the private invite sent to you.",
+            )
+
+        if not verify_match_commitment_hash(
+            expected_hash=entry.match_commitment_hash,
+            draw_id=manifest.draw_id,
+            giver_id=entry.giver_id,
+            payload=recipient,
+            salt_hex=entry.commitment_salt_hex,
+        ):
+            logger.error("Commitment hash mismatch detected for giver_id=%s", entry.giver_id)
+            return failure(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                "Cryptographic commitment check failed. Please contact the organizer.",
+            )
+
+        reveal_count = entry.reveal_count + 1
+        current_entry = entry
+        try:
+            revealed_at = datetime.now(UTC).isoformat()
+            if settings.pairing_swaps_enabled:
+                current_entry = await repository.record_current_reveal(entry, revealed_at)
+            else:
+                current_entry = await repository.record_reveal(entry.giver_id, revealed_at)
+            reveal_count = current_entry.reveal_count
+        except ManifestStorageError:
+            if settings.pairing_swaps_enabled:
+                return failure(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    "Could not confirm your match. Please reopen the portal.",
+                )
+            logger.warning(
+                "Transient status update error after verified decrypt for giver_id=%s",
+                entry.giver_id,
+                exc_info=True,
+            )
+
+        return Match(
+            event=Event.model_validate(settings.for_draw(manifest)),
+            recipient=recipient,
+            reveal_count=reveal_count,
+            dispatched=current_entry.dispatched,
+            dispatch_request=current_entry.dispatch_request,
+            dispatch_visible=current_entry.dispatch_request is not None,
+            commitment_prefix=entry.match_commitment_hash[:COMMITMENT_DISPLAY_PREFIX_LENGTH],
+            draw_id=manifest.draw_id,
+        ).response()
+
+    @router.post(ROUTE_DISPATCH_STATUS)
+    async def update_dispatch_status(
+        giver_id: str = Form(default=""),
+        dispatched: str = Form(default=""),
+        dispatch_token: str = Form(default=""),
+        pin: str = Form(default=""),
+    ) -> Response:
+        cleaned_giver = giver_id.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
+        cleaned_answer = dispatched.strip().lower()[:MAX_DISPATCH_ANSWER_LENGTH]
+        cleaned_token = dispatch_token.strip()[:MAX_SIGNED_TOKEN_LENGTH]
+        cleaned_pin = pin.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
+
+        if cleaned_answer not in {DispatchAnswer.YES, DispatchAnswer.NO}:
+            return failure(
+                HTTPStatus.BAD_REQUEST,
+                "Please select Yes or No to update your gift dispatch status.",
+            )
+
+        try:
+            manifest = await repository.fetch_manifest()
+        except ManifestStorageError:
+            logger.exception("Manifest store unreachable during POST /api/dispatch-status")
+            return failure(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "The Secret Santa vault is temporarily unreachable. Please try again.",
+            )
+
+        if manifest is None:
+            return failure(
+                HTTPStatus.NOT_FOUND,
+                "The Secret Santa draw has not been initialized yet.",
+            )
+
+        authenticated_entry = await _authenticate_dispatch_entry(
+            manifest,
+            cleaned_giver=cleaned_giver,
+            cleaned_token=cleaned_token,
+            cleaned_pin=cleaned_pin,
+        )
+        if authenticated_entry is None or authenticated_entry.dispatch_request is None:
+            return failure(
+                HTTPStatus.FORBIDDEN,
+                "Session expired or unauthorized. Please enter your PIN again.",
+            )
+
+        is_dispatched = cleaned_answer == DispatchAnswer.YES
+        try:
+            updated_entry = await repository.record_dispatch_status(
+                authenticated_entry.giver_id,
+                dispatched=is_dispatched,
+                updated_at_iso=datetime.now(UTC).isoformat(),
+            )
+        except ManifestStorageError:
+            logger.exception(
+                "Failed to record dispatch status for giver_id=%s",
+                authenticated_entry.giver_id,
+            )
+            return failure(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "Unable to save gift dispatch status right now. Please try again.",
+            )
+
+        feedback = (
+            "Saved! Your gift is marked as Dispatched (Yes) — thank you!"
+            if is_dispatched
+            else (
+                "Saved! Marked as Not Dispatched Yet (No). "
+                f"Please deliver by {authenticated_entry.dispatch_request.arrival_date_label}."
+            )
+        )
+        return JSONResponse(
+            status_code=HTTPStatus.OK,
+            content={
+                "status": "ok",
+                "giver_id": updated_entry.giver_id,
+                "dispatched": updated_entry.dispatched,
+                "dispatched_at": updated_entry.dispatched_at,
+                "message": feedback,
+            },
+        )
+
+    return router

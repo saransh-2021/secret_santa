@@ -256,23 +256,27 @@ async def test_editor_requires_flag_and_admin_and_applies_preview_once(
     settings, bundle = draw
     repo = MockGistBackend().make_repo(master_key=settings.master_encryption_key.get_secret_value())
     original = await repo.initialize_manifest(bundle.manifest)
-    route = settings.admin_secret_path + "/pairing-editor"
+    api_root = settings.admin_secret_path + "/api"
+    route = api_root + "/pairing-editor"
     order = _cycle(bundle, original)
     giver = order[0]
     auth = AdminAuthenticator(settings=settings)
+    headers = {"Origin": "http://test", "X-Requested-With": "XMLHttpRequest"}
 
     def client_for(config: AppSettings) -> httpx.AsyncClient:
         app = create_app(
             settings=config, repository=repo, admin_authenticator=auth, pbkdf2_iterations=ITERATIONS
         )
-        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers
+        )
 
     cookie = auth.sessions.create_session_token()
     async with client_for(settings.model_copy(update={"pairing_swaps_enabled": False})) as client:
         client.cookies.set(ADMIN_SESSION_COOKIE_NAME, cookie)
         assert (await client.get(route)).status_code == HTTPStatus.NOT_FOUND
         assert (await client.post(route)).status_code == HTTPStatus.NOT_FOUND
-        assert route not in (await client.get(settings.admin_secret_path)).text
+        assert (await client.get(api_root)).json()["editor"] is False
     async with client_for(settings) as client:
         data = {"giver_id": giver, "preference": "shortlist", "recipients": [order[4]]}
         assert (await client.get(route)).status_code == HTTPStatus.UNAUTHORIZED
@@ -284,8 +288,6 @@ async def test_editor_requires_flag_and_admin_and_applies_preview_once(
         assert original.entries[0].giver_name in board.text
         assert original.entries[0].giver_email not in board.text
         assert bundle.pins_by_giver_id[giver] not in board.text
-        assert 'name="giver_ids"' not in board.text
-        assert 'name="recipients"' in board.text
         for invalid in (
             {"giver_ids": order[::3]},
             {"giver_id": giver, "preference": "shortlist"},
@@ -295,22 +297,23 @@ async def test_editor_requires_flag_and_admin_and_applies_preview_once(
             assert (await client.post(route, data=invalid)).status_code == HTTPStatus.BAD_REQUEST
         automatic = await client.post(route, data={"giver_id": giver, "preference": "any"})
         assert automatic.status_code == HTTPStatus.OK
-        assert "Reroll Again" in automatic.text
+        assert len(automatic.json()["changes"]) == 3
         preview = await client.post(route, data=data)
         assert preview.status_code == HTTPStatus.OK
         assert await repo.refresh_if_clean() == original
-        match = re.search(r'name="confirmation" value="([^"]+)"', preview.text)
-        assert match
-        rerolled = await client.post(route, data={**data, "previous": match.group(1)})
+        confirmation = preview.json()["confirmation"]
+        assert confirmation
+        rerolled = await client.post(route, data={**data, "previous": confirmation})
         assert rerolled.status_code == HTTPStatus.OK
-        assert f'name="recipients" value="{order[4]}"' in rerolled.text
+        assert len(rerolled.json()["changes"]) == 3
         assert await repo.refresh_if_clean() == original
-        confirm = {**data, "confirmation": match.group(1)}
+        confirm = {**data, "confirmation": confirmation}
         assert (
             await client.post(route, data={**confirm, "recipients": [order[2]]})
         ).status_code == HTTPStatus.CONFLICT
         applied = await client.post(route, data=confirm)
-        assert applied.status_code == HTTPStatus.SEE_OTHER
+        assert applied.status_code == HTTPStatus.OK
+        assert applied.json()["destination"].endswith("/pairing-editor?saved=1")
         assert (await client.post(route, data=confirm)).status_code == HTTPStatus.CONFLICT
         saved = await repo.refresh_if_clean()
         assert saved is not None
@@ -318,10 +321,10 @@ async def test_editor_requires_flag_and_admin_and_applies_preview_once(
         recipient = next(entry for entry in saved.entries if entry.giver_id == next_id)
         assert next_id == _cycle(bundle, original)[4]
         reveal = await client.post(
-            "/reveal", data={"giver_id": giver, "pin": bundle.pins_by_giver_id[giver]}
+            "/api/reveal", data={"giver_id": giver, "pin": bundle.pins_by_giver_id[giver]}
         )
         assert reveal.status_code == HTTPStatus.OK
-        assert recipient.giver_name in reveal.text
+        assert reveal.json()["recipient"]["name"] == recipient.giver_name
         assert (await client.post(route, data=data)).status_code == HTTPStatus.BAD_REQUEST
     await repo.close()
 

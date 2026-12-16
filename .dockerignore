@@ -4,8 +4,6 @@
 !pyproject.toml
 !backend/
 !backend/**
-!legacy/
-!legacy/**
 !frontend/
 !frontend/index.html
 !frontend/package.json

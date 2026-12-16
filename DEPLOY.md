@@ -63,7 +63,7 @@ Every `init-draw` run:
 3. Encrypts the entire `DrawManifest` outer envelope with `MASTER_ENCRYPTION_KEY` and uploads it to your active database (`GitHub Gist`, `PostgreSQL`, or `MongoDB`).
 4. Writes double-clickable `.eml` files (`X-Unsent: 1`) into a new run folder under `drafts\invites\<draw-id>\`.
 
-Choose **any** of the 3 email delivery workflows below (works seamlessly with MFA-enabled corporate Desktop Classic Outlook, or you can initialize and send everything online from the Render Admin Dashboard):
+Choose **any** of the 3 email delivery workflows below (works with MFA-enabled corporate Desktop Classic Outlook, or you can initialize and send everything online from the hosted organizer console):
 
 - **Mode A — `.eml` Files Only (Double-Click in Explorer -> Click Send in Outlook)**:
   ```powershell
@@ -86,13 +86,24 @@ Choose **any** of the 3 email delivery workflows below (works seamlessly with MF
 
 ### 1.4 Test the Web Portal Locally Before Going Live
 
+Uvicorn serves only the JSON API, organizer downloads, `/health` and `/ping`. Run the React portal with Vite in a second terminal. Vite proxies API and download requests to `BACKEND_URL` (default `http://127.0.0.1:8000`) and needs the same `ADMIN_SECRET_PATH` as the backend in its own environment.
+
 ```powershell
+# Terminal 1 (repository root)
 uvicorn backend.main:get_asgi_app --factory --workers 1 --port 8000
+
+# Terminal 2
+cd frontend
+npm ci
+$env:ADMIN_SECRET_PATH = '<ADMIN_SECRET_PATH>'
+npm run dev
 ```
 
-- **Participant Portal**: `http://127.0.0.1:8000/`
+- **Participant Portal**: `http://localhost:5173/` (use the URL Vite prints)
 - **Health Check**: `http://127.0.0.1:8000/health`
-- **Hidden Admin Dashboard**: `http://127.0.0.1:8000<ADMIN_SECRET_PATH>` (log in with `ADMIN_PIN` + 6-digit Authenticator code).
+- **Hidden Organizer Console**: `http://localhost:5173<ADMIN_SECRET_PATH>` (log in with `ADMIN_PIN` + 6-digit Authenticator code).
+
+In TEST, email links default to `http://127.0.0.1:8000`, which has no pages; set `PORTAL_BASE_URL` to the Vite URL to open them locally. For the production layout (Nginx + one Uvicorn worker), see [Rehearse locally with Docker](#rehearse-locally-with-docker).
 
 ---
 
@@ -114,8 +125,8 @@ uvicorn backend.main:get_asgi_app --factory --workers 1 --port 8000
    # Or auto-send immediately via Desktop Outlook:
    python cli.py send-unrevealed --unrevealed-file "$HOME\Downloads\unrevealed_<draw_id>.xlsx" --outlook-send
    ```
-   - If someone revealed online a second before you ran the command, `cli.py` re-checks the live Gist state and **skips** them automatically.
-   - Only acknowledged sends mark recipients `FALLBACK_SENT`. A ZIP, `.eml` or Outlook draft leaves them `PENDING`. After sending a direct reveal yourself, use **Email & Status Actions > Manual direct reveal**, select the participant and confirm. This records the send without sending another message.
+   - If someone revealed online a second before you ran the command, `cli.py` re-checks the live draw state and **skips** them automatically.
+   - Only acknowledged sends mark recipients `FALLBACK_SENT`. A ZIP, `.eml` or Outlook draft leaves them `PENDING`. After sending a direct reveal yourself, use **Actions > Manual direct reveal**, select the participant, tick the confirmation and choose **Record manual send**. This records the send without sending another message.
    - Unwrap reminders include only `PENDING` participants. `--include-revealed` also sends ordering reminders to `REVEALED` participants. Neither mode targets `FALLBACK_SENT`.
 
 #### CLI progress and draft folders
@@ -128,7 +139,7 @@ Each nonempty CLI campaign writes to `<output-dir>/<draw-id>/<campaign>_<UTC tim
 
 Update and redeploy `Code.gs` for per-message failures. Older relays can still acknowledge a fully successful send. The encrypted draw stores the latest acknowledged recipient results for each campaign. A normal campaign replaces the previous result for that type; it is **not** a retry.
 
-After checking Sent Items and Outbox, use **Retry failed via Apps Script** in **Email & Status Actions**, or retry through Classic Outlook:
+After checking Sent Items and Outbox, use **Retry failed** under **Latest results** on the **Actions** tab (Apps Script only), or retry through Classic Outlook:
 
 ```powershell
 python cli.py retry-campaign --kind dispatch_request --outlook-send
@@ -140,7 +151,7 @@ Kinds: `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `unreve
 
 ### 1.6 Preview the dispatch emails before sending
 
-The email center and CLI share two campaigns: **Gift Dispatch Check-in** for everyone and **Urgent Gift Dispatch Reminders** for participants who have not confirmed dispatch. Both produce signed response links and a portal fallback, without including PINs. Use the ZIP or local draft option to review them before delivery.
+The email center and CLI share two campaigns: **Dispatch requests** (`send-dispatch-request`, email heading **Gift Dispatch Check-in**) for everyone and **Dispatch reminders** (`send-dispatch-reminders`, heading **Urgent Gift Dispatch Reminder**) for participants who have not confirmed dispatch. Both produce signed response links and a portal fallback, without including PINs. Use the ZIP or local draft option to review them before delivery.
 
 The dispatch panel appears above the gift after PIN entry only for people included in a successful dispatch check-in or reminder send through the Google relay or `--outlook-send`. ZIP downloads and drafts do not confirm sending. The portal cannot detect messages sent manually outside the application. After a separate CLI send, allow the web server's manifest cache to refresh and reopen the match. Older draws without a recorded send start with the panel hidden.
 
@@ -155,17 +166,17 @@ python cli.py send-dispatch-request --draft-only --output-dir drafts/check-in-pr
 1. Open one `.eml` in the target mail client. Check the personalized greeting, arrival date, **Dispatched!** and **Not Yet**. Neither the HTML nor the plain-text message should include a PIN or match details.
 2. Open **Not Yet** on a phone. Before confirming, refresh the dashboard: the answer should still be **UNANSWERED**. Confirm and check for **NO**. No PIN or match reveal is required.
 3. Use **Dispatched!** from the same email on desktop. Confirm, refresh the dashboard and check for **YES** with no change to the reveal count. The participant should disappear from the undispatched spreadsheet.
-4. Reopen **Not Yet** and confirm again. The dashboard should stay at **YES**. After a successful Gist flush, `python cli.py send-dispatch-reminders --draft-only` should skip this participant.
+4. Reopen **Not Yet** and confirm again. The dashboard should stay at **YES**. After the web server flushes pending writes to the primary store, `python cli.py send-dispatch-reminders --draft-only` should skip this participant.
 
 Check the actual delivery path with a designated test inbox before a live campaign. The browser needs JavaScript, and any mail link rewriting must preserve the part after `#`. Do not forward personalized links or paste them into logs.
 
-Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS` (default seven days). After a recorded send to that participant, use **Resend Dispatch Email** on the portal or **Send Me a New Link** on an expired link. Neither action records an answer. Drafts, ZIP exports and manual sends outside the app do not enable resends. Changing a confirmed **Yes** to **No** requires the portal PIN.
+Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS` (default seven days). After a recorded send to that participant, use **Resend dispatch email** on the portal or **Renew link** on an expired link. Neither action records an answer. Drafts, ZIP exports and manual sends outside the app do not enable resends. Changing a confirmed **Yes** to **No** requires the portal PIN.
 
 ---
 
 ### 1.7 Participant email recovery
 
-**Forgot PIN?** sends a one-use link to the registered address, never the PIN itself. Open the link in a browser with JavaScript and select **Show My PIN**. The default 15-minute lifetime starts when the sender prepares the email, not when the participant requests it. Recovery does not count as a reveal, change dispatch status or regenerate the draw. Older draws without an encrypted PIN require organizer help.
+**Forgot PIN?** sends a one-use link to the registered address, never the PIN itself. Open the link in a browser with JavaScript and select **Recover PIN**. The default 15-minute lifetime starts when the sender prepares the email, not when the participant requests it. Recovery does not count as a reveal, change dispatch status or regenerate the draw. Older draws without an encrypted PIN require organizer help.
 
 Both recovery actions prefer a configured Google Apps Script relay. A relay failure does not silently switch providers. Without a relay or an enabled queue the portal directs participants to the organizer.
 
@@ -193,9 +204,9 @@ Use **one web worker and one running instance**. Client limits are process-local
 
 ### Sharing registration
 
-In **Participant Setup**, **Copy Registration Link** copies the full public registration URL. **Preview Registration Form** opens the same public page in a new tab. Organizers who participate must submit the same form as everyone else. Previewing does not create a registration or reopen a closed roster.
+On the organizer **Setup** tab, **Copy registration link** copies the full public registration URL. **Preview registration form** opens the same public page in a new tab. Organizers who participate must submit the same form as everyone else. Previewing does not create a registration or reopen a closed roster.
 
-The admin session expires after 15 minutes without an authenticated admin request, or one hour from login, whichever comes first. Public registration activity does not extend it. Use **Sign Out** before leaving a shared computer.
+The admin session expires after 15 minutes without an authenticated admin request, or one hour from login, whichever comes first. Public registration activity does not extend it. Use **Sign out** before leaving a shared computer.
 
 If an admin page, download or form requires a new login, the browser returns to the sign-in screen. Logging in does not repeat the interrupted action. Check the current draw before trying again. Non-browser requests without an active session still receive `401`.
 
@@ -205,7 +216,7 @@ Admin forms that change data or send email are single-use. Successful submission
 
 `PAIRING_SWAPS_ENABLED` defaults to `false`. Turn it on only for the organizer interface you intend to use, then restart that process. This does not enable the separate Reveal Day board or spreadsheet. The editor and CLI show all giver and recipient names. Keep them off shared screens and out of redirected logs.
 
-**Portal:** Sign in as an organizer and open **Pairing Editor**. Search for one eligible Secret Santa. Choose **Anyone eligible** or **Shortlist**, select the allowed recipients, then **Generate Preview**. The first row shows the chosen giver. Review all three changes before choosing **Reroll Again**, **Cancel** or **Confirm Swap**. Only confirmation writes the rotation. The server preserves one complete loop without self or mutual matches.
+**Portal:** Sign in as an organizer and open the **Pairing editor** tab. Search for one eligible Secret Santa. Choose **Anyone eligible** or **Shortlist**, select the allowed recipients, then **Generate preview**. The first row shows the chosen giver. Review all three changes before choosing **Reroll again**, **Cancel** or **Confirm swap**. Only confirmation writes the rotation. The server preserves one complete loop without self or mutual matches.
 
 The shortlist controls only the chosen giver's new recipient. A person's own gift-giving assignment can be locked while they are still a possible recipient. All three givers whose assignments change must be eligible.
 
@@ -231,7 +242,7 @@ The preview expires when the draw or selection changes. Applying it re-encrypts 
 
 ## Part 2: Deploying the Web Portal on Render
 
-Nginx serves the React portal and proxies browser API requests, organizer downloads, and health checks to FastAPI. The legacy pages are retained for migration comparisons, not served by the Version 3 container. Email delivery stays disabled on the web portal unless you explicitly configure the optional Google Apps Script HTTPS relay (`GOOGLE_SCRIPT_WEBHOOK_URL` + `GOOGLE_SCRIPT_SECRET`).
+Nginx serves the React portal and proxies browser API requests, organizer downloads, `/health` and `/ping` to FastAPI. Email delivery stays disabled on the web portal unless you explicitly configure the optional Google Apps Script HTTPS relay (`GOOGLE_SCRIPT_WEBHOOK_URL` + `GOOGLE_SCRIPT_SECRET`).
 
 ### Rehearse locally with Docker
 
@@ -293,8 +304,8 @@ In Render -> **Service -> Environment**, set these variables:
 | `ADMIN_MFA_SECRET` | Your 32-char Base32 Authenticator secret |
 | `ADMIN_SESSION_SECRET` | Any random `>= 32`-char secret string |
 | `ADMIN_SESSION_IDLE_SECONDS` | Seconds of admin inactivity before login is required again (1-3600, default 900). |
-| `APP_URL` | `https://<your-service>.onrender.com` *(self-ping keep-alive every 10 min to `/ping` so Render never sleeps; also auto-detects `RENDER_EXTERNAL_URL`)* |
-| `REVEAL_DAY_PAIRINGS_ENABLED` | `false` *(flip to `true` on Reveal Day to view & download `Santa -> Recipient` `.xlsx` pairings in the Admin Dashboard)* |
+| `APP_URL` | `https://<your-service>.onrender.com` *(self-ping to `/ping` every 10 min to reduce free-tier spin-down; falls back to `RENDER_EXTERNAL_URL` when unset)* |
+| `REVEAL_DAY_PAIRINGS_ENABLED` | `false` *(flip to `true` on Reveal Day to show the **Reveal day** tab and allow the pairings `.xlsx` download)* |
 | `PAIRING_SWAPS_ENABLED` | `false` by default. Enables the separate [private pairing editor](#pairing-editor) and local `pairings` command. |
 | `EVENT_NAME` | Event name without the year, e.g. `Secret Santa`. The reveal year is appended. |
 | `EVENT_BUDGET` | Positive amount, e.g. `500`. |
@@ -326,7 +337,7 @@ For mail, `PORTAL_BASE_URL` takes precedence over `RENDER_EXTERNAL_URL`. Local T
 1. Verify the exact test revision in Render's deploy history. Leave Render in charge of HTTPS and the public `PORT`; Uvicorn remains private. Confirm `/health` and run the browser smoke checks against the test URL. Review startup and shutdown logs without capturing private links or credentials.
 2. With synthetic data only, exercise registration, match reveal, dispatch and recovery links, organizer sign-in and downloads. Check durable queue and primary-store state after restart. Run the separate Docker and Compose lifecycle checks with Redis disabled and enabled; the hosted smoke suite does not verify Redis persistence or process shutdown.
 3. Before production cutover, pause CLI and Outlook writers, let the old web process finish requests and flush pending writes, and confirm it has stopped before the replacement can use the same store. [Render's normal deploy and restart can overlap instances](https://render.com/docs/deploys#zero-downtime-deploys), even with one configured instance. Keep cutover blocked until a stop-before-start procedure has been rehearsed and approved.
-4. Rehearse rollback to the last verified revision against the current synthetic data. Stop and flush the replacement first. Verify that rollback preserves confirmed rotations, pending email requests, and delivery history without restoring an older snapshot over newer data. Legacy UI files stay until React parity has been verified.
+4. Rehearse rollback to the last verified revision against the current synthetic data. Stop and flush the replacement first. Verify that rollback preserves confirmed rotations, pending email requests, and delivery history without restoring an older snapshot over newer data.
 
 ### 2.4 Go-Live Checklist
 
@@ -339,4 +350,4 @@ Use this checklist only after the cutover rehearsal passes and the production ro
    - `PORTAL_BASE_URL=https://<your-service>.onrender.com`
    - Ensure `MASTER_ENCRYPTION_KEY` in local `.env` is identical to Render's `MASTER_ENCRYPTION_KEY`.
 4. For an existing draw, verify it loads from the existing store without initializing or sending anything. Only for a new event, run `init-draw` against the verified Excel file and follow the chosen delivery workflow in [Section 1.3](#13-initialize-the-draw--deliver-invite-pins-init-draw).
-5. Open `https://<your-service>.onrender.com<ADMIN_SECRET_PATH>`, log in with `ADMIN_PIN` + Authenticator 6-digit code, and confirm the **Zero-Knowledge Integrity Proof** card shows `VERIFIED ✓`.
+5. Open `https://<your-service>.onrender.com<ADMIN_SECRET_PATH>`, log in with `ADMIN_PIN` + Authenticator 6-digit code, and confirm the **Draw integrity** card shows **Verified**.

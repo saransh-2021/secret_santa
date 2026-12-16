@@ -288,6 +288,7 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
+        headers={"Origin": "http://testserver", "X-Requested-With": "XMLHttpRequest"},
     ) as client:
         # 7 participants reveal online; first participant reveals 10 times in a row!
         for idx, entry in enumerate(manifest_init.entries[:7]):
@@ -296,25 +297,25 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
             seen_names: set[str] = set()
             for _ in range(visits):
                 resp = await client.post(
-                    "/reveal",
+                    "/api/reveal",
                     data={"giver_id": entry.giver_id, "pin": pin},
                 )
                 assert resp.status_code == 200
-                m_name = re.search(r'id="recipientName">([^<]+)</div>', resp.text)
-                assert m_name is not None
-                seen_names.add(m_name.group(1))
+                seen_names.add(resp.json()["recipient"]["name"])
             assert len(seen_names) == 1
             revealed_recipients[entry.giver_name] = next(iter(seen_names))
 
         # Admin logs in with PIN + TOTP MFA and downloads unrevealed .xlsx
         totp_code = pyotp.TOTP(mfa_secret).at(int(fixed_ts))
         login_resp = await client.post(
-            secret_path,
+            f"{secret_path}/api",
             data={"admin_pin": admin_pin, "totp_code": totp_code},
-            follow_redirects=True,
         )
         assert login_resp.status_code == 200
-        assert "Single Hamiltonian Cycle (12 / 12 nodes)" in login_resp.text
+        dash_resp = await client.get(f"{secret_path}/api")
+        assert dash_resp.status_code == 200
+        assert dash_resp.json()["integrity_ok"] is True
+        assert dash_resp.json()["proof"]["cycle_length"] == 12
 
         dl_resp = await client.get(f"{secret_path}/download-unrevealed.xlsx")
         assert dl_resp.status_code == 200
@@ -391,14 +392,14 @@ def test_render_web_app_never_uses_smtp_or_desktop_outlook_com() -> None:
 
     for public_file in (
         PROJECT_ROOT / "backend" / "main.py",
-        PROJECT_ROOT / "legacy" / "routes" / "public.py",
+        PROJECT_ROOT / "backend" / "routes" / "public.py",
     ):
         assert "mailer" not in public_file.read_text(encoding="utf-8")
 
     web_python_files = [
         PROJECT_ROOT / "backend" / "main.py",
-        PROJECT_ROOT / "legacy" / "routes" / "public.py",
-        PROJECT_ROOT / "legacy" / "routes" / "admin.py",
+        PROJECT_ROOT / "backend" / "routes" / "public.py",
+        PROJECT_ROOT / "backend" / "routes" / "admin.py",
     ]
     for web_file in web_python_files:
         text = web_file.read_text(encoding="utf-8")

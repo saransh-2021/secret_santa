@@ -1,14 +1,15 @@
 """Private pairing review and explicit three-giver rotation confirmation."""
 
+from __future__ import annotations
+
 import logging
 from collections.abc import Callable
 from http import HTTPStatus
 from typing import Annotated
 
 from fastapi import APIRouter, Form, Request, Response
-from fastapi.templating import Jinja2Templates
 
-from backend.api import api_request, completed, failure
+from backend.api import completed, failure
 from backend.api.pairing_editor import Editor
 from backend.api.participant import Event
 from backend.constants import ADMIN_SUBROUTE_PAIRING_EDITOR, RecipientPreference
@@ -33,12 +34,11 @@ def build_pairing_editor(
     *,
     settings: AppSettings,
     repository: BaseManifestRepository,
-    templates: Jinja2Templates,
     authenticated: Callable[[Request], bool],
-    nav_urls: dict[str, str],
+    editor_url: str,
     pbkdf2_iterations: int,
 ) -> APIRouter:
-    """Share the existing organizer session checks and admin layout."""
+    """Mount JSON endpoints for private pairing inspection, preview, and swap confirmation."""
     router = APIRouter()
 
     @router.get(ADMIN_SUBROUTE_PAIRING_EDITOR)
@@ -54,13 +54,11 @@ def build_pairing_editor(
         if not settings.pairing_swaps_enabled:
             return Response(status_code=HTTPStatus.NOT_FOUND)
         if not authenticated(request):
-            if api_request(request):
-                return failure(HTTPStatus.UNAUTHORIZED)
-            return Response(status_code=HTTPStatus.UNAUTHORIZED)
+            return failure(HTTPStatus.UNAUTHORIZED)
         rows: tuple[PairingRow, ...] = ()
         plan: SwapPlan | None = None
         status = HTTPStatus.OK
-        error = None
+        error: str | None = None
         manifest = None
         try:
             manifest = await repository.refresh_if_clean()
@@ -90,7 +88,7 @@ def build_pairing_editor(
                         settings,
                         pbkdf2_iterations=pbkdf2_iterations,
                     )
-                    return completed(request, nav_urls["pairing_editor_url"] + "?saved=1")
+                    return completed(f"{editor_url}?saved=1")
             else:
                 rows = await pairing_rows(manifest, settings, pbkdf2_iterations=pbkdf2_iterations)
         except SwapError as exc:
@@ -101,36 +99,17 @@ def build_pairing_editor(
             logger.exception("Unable to verify or save pairing changes")
             status = HTTPStatus.SERVICE_UNAVAILABLE
             error = "Could not verify the draw. Check its current state before trying again."
-        if api_request(request):
-            if error:
-                return failure(status, error)
-            return Editor(
-                event=Event.model_validate(settings.for_draw(manifest)),
-                rows=rows,
-                changes=plan.changes if plan else [],
-                confirmation=plan.confirmation if plan else None,
-                only_option=plan is not None and plan.confirmation == previous,
-                message="Three assignments updated."
-                if request.query_params.get("saved") == "1"
-                else None,
-            ).response()
-        return templates.TemplateResponse(
-            request=request,
-            name="admin_pairing_editor.html",
-            status_code=status,
-            context={
-                **nav_urls,
-                "settings": settings.for_draw(manifest),
-                "rows": rows,
-                "plan": plan,
-                "preference": preference,
-                "RecipientPreference": RecipientPreference,
-                "only_option": plan is not None and plan.confirmation == previous,
-                "error_message": error,
-                "flash_message": "Three assignments updated."
-                if rows and request.query_params.get("saved") == "1"
-                else None,
-            },
-        )
+        if error:
+            return failure(status, error)
+        return Editor(
+            event=Event.model_validate(settings.for_draw(manifest)),
+            rows=rows,
+            changes=plan.changes if plan else [],
+            confirmation=plan.confirmation if plan else None,
+            only_option=plan is not None and plan.confirmation == previous,
+            message="Three assignments updated."
+            if request.query_params.get("saved") == "1"
+            else None,
+        ).response()
 
     return router
