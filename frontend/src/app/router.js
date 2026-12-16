@@ -5,10 +5,8 @@ export const routes = {
   resend: '/resend-dispatch',
   dispatch: '/dispatch-confirm',
   recover: '/recover-pin',
-} as const
+}
 export const paths = Object.values(routes)
-export type Navigate = (path: string, replace?: boolean) => void
-
 export function currentPage() {
   const path = location.pathname
   const token = path === routes.dispatch || path === routes.recover ? location.hash.slice(1) : ''

@@ -1,15 +1,13 @@
 import { useState } from 'react'
 import { ArrowRight, LockKeyhole } from 'lucide-react'
 import { useApi, useTask } from '../../app/providers'
-import { routes, type Navigate } from '../../app/router'
-import type { Match, Portal } from '../../shared/types/public'
+import { routes } from '../../app/router'
 import { CheckIn } from '../dispatch/check-in'
 import { Gift } from './gift'
-
-export function Participant({ page, navigate }: { page: Portal; navigate: Navigate }) {
+export function Participant({ page, navigate }) {
   const api = useApi()
   const { run, busy, error } = useTask()
-  const [result, setResult] = useState<{ match: Match; credentials: URLSearchParams }>()
+  const [result, setResult] = useState()
   if (result) {
     const { match } = result
     return (
@@ -50,7 +48,7 @@ export function Participant({ page, navigate }: { page: Portal; navigate: Naviga
             pin: String(form.get('pin')),
           })
           void run(async () =>
-            setResult({ match: await api.submit<Match>('/reveal', credentials), credentials }),
+            setResult({ match: await api.submit('/reveal', credentials), credentials }),
           )
         }}
       >

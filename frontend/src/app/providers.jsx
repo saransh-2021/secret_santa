@@ -1,18 +1,16 @@
 import { createContext, useContext, useRef, useState } from 'react'
-import { ApiError, type Api } from '../shared/api/client'
-
-export const ApiProvider = createContext<Api | null>(null)
+import { ApiError } from '../shared/api/client'
+export const ApiProvider = createContext(null)
 export function useApi() {
   const api = useContext(ApiProvider)
   if (!api) throw new Error('Missing API provider')
   return api
 }
-
 export function useTask() {
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<ApiError>()
+  const [error, setError] = useState()
   const active = useRef(false)
-  async function run(operation: () => Promise<void>) {
+  async function run(operation) {
     if (active.current) return
     active.current = true
     setBusy(true)

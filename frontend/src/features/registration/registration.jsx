@@ -1,12 +1,10 @@
 import { useState } from 'react'
 import { useApi, useTask } from '../../app/providers'
 import { routes } from '../../app/router'
-import type { Portal } from '../../shared/types/public'
-
-export function Registration({ page }: { page: Portal }) {
+export function Registration({ page }) {
   const api = useApi()
   const { busy, error, run } = useTask()
-  const [result, setResult] = useState<Portal>()
+  const [result, setResult] = useState()
   if (result) return <p role="status">{result.message}</p>
   if (!page.registration_open)
     return <p>Registration is closed. {page.registered_count} registered.</p>
@@ -16,7 +14,7 @@ export function Registration({ page }: { page: Portal }) {
       onSubmit={(event) => {
         event.preventDefault()
         const form = new FormData(event.currentTarget)
-        void run(async () => setResult(await api.submit<Portal>(routes.register, form)))
+        void run(async () => setResult(await api.submit(routes.register, form)))
       }}
     >
       <h2>Join the exchange</h2>

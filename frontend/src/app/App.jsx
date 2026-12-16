@@ -3,33 +3,21 @@ import { ArrowLeft, Gift as Present, Truck, CalendarDays } from 'lucide-react'
 import { Participant } from '../features/participant/portal'
 import { Registration } from '../features/registration/registration'
 import { Recovery } from '../features/recovery/recovery'
-import { ApiError } from '../shared/api/client'
-import type { Portal, LinkResult } from '../shared/types/public'
 import { useApi } from './providers'
-import { routes, type Navigate } from './router'
-
-export function App({
-  path,
-  token,
-  navigate,
-}: {
-  path: string
-  token: string
-  navigate: Navigate
-}) {
+import { routes } from './router'
+export function App({ path, token, navigate }) {
   const api = useApi()
-  const [data, setData] = useState<{ portal?: Portal; link?: LinkResult }>()
-  const [error, setError] = useState<ApiError>()
+  const [data, setData] = useState()
+  const [error, setError] = useState()
   useEffect(() => {
     let current = true
     async function load() {
-      if (path === routes.home || path === routes.register)
-        return { portal: await api.read<Portal>(path) }
+      if (path === routes.home || path === routes.register) return { portal: await api.read(path) }
       if (path === routes.dispatch && token)
         return {
-          link: await api.submit<LinkResult>(path, new URLSearchParams({ dispatch_token: token })),
+          link: await api.submit(path, new URLSearchParams({ dispatch_token: token })),
         }
-      return { link: await api.read<LinkResult>(path) }
+      return { link: await api.read(path) }
     }
     load().then(
       (result) => {

@@ -70,6 +70,11 @@ async def test_origin_and_session(browser: tuple[httpx.AsyncClient, str]) -> Non
         ADMIN, data={"admin_pin": TEST_ADMIN_PIN, "totp_code": pyotp.TOTP(TEST_MFA_SECRET).now()}
     )
     assert login.status_code == HTTPStatus.OK
+    overview = await client.get(ADMIN)
+    assert overview.json()["proof"]["cycle_length"] == 3
+    assert overview.json()["entries"][0]["giver_email"].endswith("@example.com")
+    assert int(overview.headers["X-Session-Seconds"]) > 0
+    assert "encrypted_blob" not in overview.text
     page = await client.get(ADMIN + "/actions")
     assert page.status_code == HTTPStatus.OK
     reset = "/reset-status"

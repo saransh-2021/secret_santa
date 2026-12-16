@@ -1,22 +1,10 @@
 import { useState } from 'react'
 import { useApi, useTask } from '../../app/providers'
 import { routes } from '../../app/router'
-import type { LinkResult } from '../../shared/types/public'
-
-export function Recovery({
-  path,
-  token,
-  page,
-  renewable,
-}: {
-  path: string
-  token: string
-  page?: LinkResult
-  renewable?: boolean
-}) {
+export function Recovery({ path, token, page, renewable }) {
   const api = useApi()
   const { run, busy, error } = useTask()
-  const [result, setResult] = useState<LinkResult>()
+  const [result, setResult] = useState()
   const redeem = path === routes.recover
   const dispatch = path === routes.dispatch
   const renew = error?.renewable ?? renewable
@@ -57,7 +45,7 @@ export function Recovery({
           form.set('dispatch_token', token)
           form.set(renew ? 'resend' : 'confirm', '1')
         }
-        void run(async () => setResult(await api.submit<LinkResult>(path, form)))
+        void run(async () => setResult(await api.submit(path, form)))
       }}
     >
       <h2>{action}</h2>

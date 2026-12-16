@@ -1,0 +1,23 @@
+export const pages = {
+  overview: '',
+  setup: '/setup',
+  actions: '/actions',
+  board: '/pairings',
+  editor: '/pairing-editor',
+}
+export const actions = {
+  logout: '/logout',
+  toggle: '/toggle-registration',
+  fromRoster: '/init-draw-from-registrations',
+  upload: '/init-draw',
+  email: '/email-action',
+  manual: '/confirm-fallback',
+  reset: '/reset-status',
+}
+export const exportsByKind = {
+  template: '/download-template.xlsx',
+  registrations: '/download-registrations.xlsx',
+  pending: '/download-unrevealed.xlsx',
+  dispatch: '/download-undispatched.xlsx',
+  board: '/download-pairings.xlsx',
+}

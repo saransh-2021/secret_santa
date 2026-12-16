@@ -1,16 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Sparkles } from 'lucide-react'
-
-export interface Recipient {
-  name: string
-  email: string
-  address: string
-  phone: string
-  interests: string
-  please_avoid: string
-}
-
-export function Gift({ recipient }: { recipient: Recipient }) {
+export function Gift({ recipient }) {
   const [opening, setOpening] = useState(false)
   const [opened, setOpened] = useState(false)
   useEffect(() => {

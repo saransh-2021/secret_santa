@@ -163,6 +163,22 @@
   }
 }
 @layer components {
+  .organizer table {
+    @apply w-full border-collapse text-left text-sm;
+  }
+  .organizer th {
+    @apply bg-cream text-pine;
+  }
+  .organizer th,
+  .organizer td {
+    @apply border-b border-rule px-2 py-3 sm:px-4;
+  }
+  .organizer tbody tr:hover {
+    @apply bg-pine/5;
+  }
+  .organizer h2 {
+    @apply text-2xl;
+  }
   .public {
     background:
       repeating-linear-gradient(90deg, #fff1 0 1px, transparent 1px 38px),

@@ -1,5 +1,4 @@
 import { test, expect } from '@playwright/test'
-
 const event = {
   event_title: 'Secret Santa',
   budget_label: 'INR 500',
@@ -46,7 +45,7 @@ for (const visible of [false, true]) {
   })
 }
 test('link preview requires confirmation and clears the fragment', async ({ page }) => {
-  const submissions: string[] = []
+  const submissions = []
   await page.route('**/api/dispatch-confirm', (route) => {
     submissions.push(route.request().postData() ?? '')
     return route.fulfill({ json: { event, choice: true, message: 'Check your answer' } })

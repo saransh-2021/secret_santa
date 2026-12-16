@@ -15,7 +15,7 @@ from backend.constants import (
     RecoveryKind,
     RecoveryState,
 )
-from backend.models.domain import CampaignDelivery, DrawManifest, ParticipantInput
+from backend.models.domain import CampaignDelivery, DrawManifest, ParticipantInput, ProofReport
 from backend.repositories.recovery_queue import QueueSummary
 from backend.security.mfa import AdminSession
 from backend.settings import AppSettings
@@ -25,6 +25,7 @@ class StatusRow(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     giver_id: str
     giver_name: str
+    giver_email: str | None = None
     status: ParticipantStatus
     dispatched: bool | None
     reveal_count: int
@@ -40,6 +41,8 @@ class Backlog(BaseModel):
 
 
 class Dashboard(Page):
+    proof: ProofReport | None
+    arrival_label: str
     entries: list[StatusRow]
     registrations: list[str]
     registration_open: bool
@@ -84,10 +87,17 @@ def dashboard(
             ADMIN_SUBROUTE_CONFIRM_FALLBACK,
         ):
             submissions[suffix] = session.issue(settings.admin_secret_path + suffix)
+    event_settings = settings.for_draw(manifest)
+    entries = [StatusRow.model_validate(entry) for entry in manifest.entries] if manifest else []
+    if setup or actions:
+        for row in entries:
+            row.giver_email = None
     return Dashboard(
-        event=Event.model_validate(settings.for_draw(manifest)),
+        event=Event.model_validate(event_settings),
+        proof=manifest.proof_report if manifest else None,
+        arrival_label=event_settings.target_arrival(),
         message=notice,
-        entries=[StatusRow.model_validate(entry) for entry in manifest.entries] if manifest else [],
+        entries=entries,
         registrations=[row.name for row in registrations],
         registration_open=registration_open,
         integrity_ok=manifest.verify_integrity() if manifest else None,
