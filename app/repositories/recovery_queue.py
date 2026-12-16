@@ -6,9 +6,21 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import BigInteger, Column, MetaData, String, Table, delete, select, update
+from sqlalchemy import (
+    BigInteger,
+    Column,
+    MetaData,
+    String,
+    Table,
+    case,
+    delete,
+    func,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
@@ -21,6 +33,7 @@ from app.constants import (
     RECOVERY_CLAIM_SECONDS,
     RECOVERY_QUEUE_TABLE,
     RECOVERY_QUEUE_TTL_SECONDS,
+    RECOVERY_WORKER_TABLE,
     SHA256_HEX_LENGTH,
     RecoveryKind,
     RecoveryState,
@@ -42,6 +55,26 @@ _requests = Table(
     Column("pin_digest", String(SHA256_HEX_LENGTH)),
     Column("pin_until", BigInteger),
 )
+
+_worker = Table(
+    RECOVERY_WORKER_TABLE,
+    _requests.metadata,
+    Column("scope", String(SHA256_HEX_LENGTH), primary_key=True),
+    Column("checked_at", BigInteger, nullable=False),
+)
+
+
+@dataclass(frozen=True)
+class QueueSummary:
+    """Current request states, not cumulative delivery totals."""
+
+    counts: dict[RecoveryKind, dict[RecoveryState, int]]
+    oldest_pending: timedelta | None
+    checked_at: str | None
+
+    def total(self, state: RecoveryState) -> int:
+        """Return the backlog across both request types."""
+        return sum(row[state] for row in self.counts.values())
 
 
 class QueueUnavailableError(RuntimeError):
@@ -89,6 +122,53 @@ class RecoveryQueue:
         except (SQLAlchemyError, OSError, TimeoutError) as exc:
             message = f"Email queue unavailable ({type(exc).__name__})."
             raise QueueUnavailableError(message) from None
+
+    async def check_in(self, manifest: DrawManifest) -> None:
+        """Record an idle or busy poll independently of individual request lifetimes."""
+        now = int(time.time())
+        async with self._transaction() as conn:
+            await conn.execute(
+                delete(_worker).where(_worker.c.checked_at < now - RECOVERY_QUEUE_TTL_SECONDS)
+            )
+            insert = sqlite_insert if conn.dialect.name == "sqlite" else pg_insert
+            await conn.execute(
+                insert(_worker)
+                .values(scope=self.scope(manifest), checked_at=now)
+                .on_conflict_do_update(index_elements=[_worker.c.scope], set_={"checked_at": now})
+            )
+
+    async def summary(self, manifest: DrawManifest) -> QueueSummary:
+        """Report expired claims as needing attention, never as ongoing work."""
+        now = int(time.time())
+        scope = self.scope(manifest)
+        fields = _requests.c
+        state = case(
+            (
+                (fields.state == RecoveryState.SENDING) & (fields.ready_at <= now),
+                RecoveryState.FAILED.value,
+            ),
+            else_=fields.state,
+        ).label("effective_state")
+        counts = {kind: dict.fromkeys(RecoveryState, 0) for kind in RecoveryKind}
+        oldest: int | None = None
+        async with self._transaction() as conn:
+            result = await conn.execute(
+                select(fields.kind, state, func.count(), func.min(fields.ready_at))
+                .where(fields.scope == scope, fields.expires_at > now)
+                .group_by(fields.kind, state)
+            )
+            for kind, status, count, first in result:
+                counts[RecoveryKind(kind)][RecoveryState(status)] = count
+                if status == RecoveryState.PENDING:
+                    oldest = first if oldest is None else min(oldest, first)
+            checked_at = await conn.scalar(
+                select(_worker.c.checked_at).where(_worker.c.scope == scope)
+            )
+        return QueueSummary(
+            counts,
+            timedelta(seconds=max(0, now - oldest)) if oldest is not None else None,
+            datetime.fromtimestamp(checked_at, UTC).isoformat() if checked_at is not None else None,
+        )
 
     async def enqueue(
         self, manifest: DrawManifest, giver_id: str | None, kind: RecoveryKind

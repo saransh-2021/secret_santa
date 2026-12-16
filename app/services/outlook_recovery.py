@@ -1,20 +1,19 @@
 """Process participant requests on the organizer's machine only."""
 
 import asyncio
-import importlib
 import secrets
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from dataclasses import dataclass
 
 from jinja2 import TemplateError
 
-from app.constants import PIN_RECOVERY_TOKEN_BYTES, RecoveryKind
+from app.constants import PIN_RECOVERY_TOKEN_BYTES, RecoveryKind, RecoveryState
 from app.models.domain import DrawManifest, EncryptedEntry
 from app.repositories.base import BaseManifestRepository
 from app.repositories.recovery_queue import RecoveryQueue
-from app.services.mailer import PreparedEmail
+from app.services.mailer import PreparedEmail, outlook_errors
+from app.services.progress import report
 from app.services.recovery import eligible_for_recovery, prepare_recovery_message
 from app.settings import AppSettings
 
@@ -25,6 +24,8 @@ class DeliveryCounts:
 
     sent: int = 0
     failed: int = 0
+    pending: int = 0
+    awaiting_retry: int = 0
 
 
 class OutlookRecoveryWorker:
@@ -38,26 +39,22 @@ class OutlookRecoveryWorker:
         self._settings = settings
         self._queue = RecoveryQueue(settings)
         self._send = send
-        self._send_errors: tuple[type[Exception], ...] = (
-            OSError,
-            RuntimeError,
-            TemplateError,
-            ValueError,
-        )
-        with suppress(ImportError):
-            self._send_errors += (importlib.import_module("pywintypes").com_error,)
+        self._send_errors: tuple[type[Exception], ...] = (*outlook_errors(), TemplateError)
 
     async def process(
         self, repository: BaseManifestRepository, *, retry_failed: bool = False
     ) -> DeliveryCounts:
         """Refresh the active draw on each pass before claiming its requests."""
+        report("Checking recovery queue")
         manifest = await repository.refresh_if_clean()
         if manifest is None:
             raise RuntimeError("No active draw for email requests.")
+        await self._queue.check_in(manifest)
         jobs = await self._queue.pending(manifest, retry_failed=retry_failed)
         entries = {entry.giver_id: entry for entry in manifest.entries}
         counts = DeliveryCounts()
-        for job in jobs:
+        for index, job in enumerate(jobs):
+            report("Processing requests", index, len(jobs))
             claim = await self._queue.claim(job, retry_failed=retry_failed)
             if claim is None:
                 continue
@@ -65,6 +62,10 @@ class OutlookRecoveryWorker:
                 counts.sent += 1
             else:
                 counts.failed += 1
+        report("Processing requests", len(jobs), len(jobs))
+        summary = await self._queue.summary(manifest)
+        counts.pending = summary.total(RecoveryState.PENDING)
+        counts.awaiting_retry = summary.total(RecoveryState.FAILED)
         return counts
 
     async def _deliver(

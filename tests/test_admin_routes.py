@@ -27,11 +27,13 @@ from app.constants import (
     AppEnv,
     EmailCampaignKind,
     ParticipantStatus,
+    RecoveryKind,
 )
 from app.main import create_app
 from app.models.domain import ParticipantInput
 from app.repositories.exceptions import ManifestStorageError
 from app.repositories.gist_store import GitHubGistRepository
+from app.repositories.recovery_queue import RecoveryQueue
 from app.routes.templating import format_activity_utc
 from app.security.mfa import AdminAuthenticator, AdminSessionManager
 from app.services.excel_io import read_unrevealed_excel
@@ -160,6 +162,39 @@ async def test_active_draw_keeps_its_event_details_after_settings_change(tmp_pat
         assert draw.dispatch_date_label in str(body.get_content())
         assert draw.reveal_date_label in str(body.get_content())
         assert changed.event_title == "Next season"
+
+
+async def test_dashboard_reports_outlook_backlog_and_worker(tmp_path: Path) -> None:
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings.outlook_recovery_enabled = True
+    settings.google_script_webhook_url = ""
+    settings.database_url = SecretStr(f"sqlite:///{(tmp_path / 'queue.db').as_posix()}")
+    queue = RecoveryQueue(settings)
+    draw = bundle.manifest
+    assert await queue.enqueue(draw, "p_001", RecoveryKind.PIN)
+    assert await queue.enqueue(draw, "p_002", RecoveryKind.DISPATCH)
+    assert await queue.enqueue(draw, "p_003", RecoveryKind.DISPATCH)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(settings=settings, repository=repo, admin_authenticator=auth)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        initial = await client.get(TEST_SECRET_PATH)
+        assert "Email requests" in initial.text
+        assert "No check-in yet" in initial.text
+        await queue.check_in(draw)
+        for job in await queue.pending(draw, retry_failed=False):
+            if job.kind == RecoveryKind.DISPATCH:
+                claim = await queue.claim(job, retry_failed=False)
+                assert claim
+                await queue.finish(claim, sent=job.giver_id == "p_002")
+        response = await client.get(TEST_SECRET_PATH)
+        assert "No check-in yet" not in response.text
+        assert "Oldest pending" in response.text
+        assert "Last worker check-in" in response.text
+        assert "<td>PIN recovery</td><td>1</td><td>0</td><td>0</td><td>0</td>" in response.text
+        assert "<td>Dispatch resend</td><td>0</td><td>0</td><td>1</td><td>1</td>" in response.text
 
 
 async def test_admin_partial_campaign_and_manual_fallback(

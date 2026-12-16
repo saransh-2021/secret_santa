@@ -279,7 +279,10 @@ async def test_outlook_requests_survive_restart_and_redeem_once(
 
 @pytest.mark.parametrize("com_failure", [False, True])
 async def test_outlook_watch_failure_needs_explicit_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, com_failure: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    com_failure: bool,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     outlook = _enable_outlook(settings, tmp_path, monkeypatch)
@@ -312,7 +315,9 @@ async def test_outlook_watch_failure_needs_explicit_retry(
     assert await queue.consume(manifest, link.fragment) is None
     now = time.time() + settings.recovery_email_cooldown_seconds + 1
     monkeypatch.setattr(time, "time", lambda: now)
+    capsys.readouterr()
     assert await asyncio.to_thread(cli.main, command) == 0
+    assert "awaiting_retry=1" in capsys.readouterr().out
     outlook.assert_awaited_once()
     outlook.side_effect = None
     outlook.return_value = 1

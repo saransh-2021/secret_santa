@@ -39,6 +39,12 @@
     padding: 18px 20px;
     margin-bottom: 20px;
   }
+  .queue-summary { margin: 0 0 20px; font-size: 14px; }
+  .queue-summary h2 { font-size: 17px; color: var(--forest); margin-bottom: 8px; }
+  .queue-summary table { width: 100%; min-width: 420px; border-collapse: collapse; }
+  .queue-summary td, .queue-summary th { text-align: right; padding: 8px; border-bottom: 1px solid #e4d4b7; }
+  .queue-summary :is(td,th):first-child { text-align: left; }
+  .queue-summary p { line-height: 1.6; }
   .zk-title {
     font-size: 16px;
     font-weight: 800;
@@ -89,6 +95,26 @@
         <div class="stat-lbl">Not Dispatched</div>
       </div>
     </div>
+
+    {% if queue_enabled %}
+    <section class="queue-summary" aria-labelledby="queue-title">
+      <h2 id="queue-title">Email requests &middot; Outlook</h2>
+      {% if queue_summary %}
+      <div style="overflow-x:auto;">
+        <table>
+          <thead><tr><th>Request</th><th>Pending</th><th>Sending</th><th>Sent</th><th>Failed</th></tr></thead>
+          <tbody>
+          {% for kind, counts in queue_summary.counts.items() %}
+            <tr><td>{{ 'PIN recovery' if kind == RecoveryKind.PIN else 'Dispatch resend' }}</td><td>{{ counts[RecoveryState.PENDING] }}</td><td>{{ counts[RecoveryState.SENDING] }}</td><td>{{ counts[RecoveryState.SENT] }}</td><td>{{ counts[RecoveryState.FAILED] }}</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p>Oldest pending: {{ queue_summary.oldest_pending if queue_summary.oldest_pending is not none else 'None' }} &middot;
+        Last worker check-in: {% if queue_summary.checked_at %}{{ queue_summary.checked_at|activity_utc }} UTC{% else %}No check-in yet{% endif %}</p>
+      {% else %}<p role="alert">Email request status unavailable.</p>{% endif %}
+    </section>
+    {% endif %}
 
     <div class="zk-card">
       <div class="zk-title">&#128737; Zero-Knowledge Integrity Proof — {% if integrity_ok %}VERIFIED &#10003;{% else %}ALERT{% endif %}</div>

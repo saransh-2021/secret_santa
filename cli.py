@@ -19,7 +19,6 @@ from app.constants import (
     INVITE_DIR,
     PARTICIPANT_TEMPLATE_PATH,
     PBKDF2_ITERATIONS,
-    RECOVERY_BATCH_SIZE,
     RECOVERY_POLL_SECONDS,
     REMINDER_DIR,
     TOTP_ISSUER_NAME,
@@ -407,11 +406,14 @@ async def _run_email_requests(settings: AppSettings, *, watch: bool, retry_faile
                 if not watch:
                     return 1
             else:
-                print(f"Outlook requests: sent={counts.sent}, failed={counts.failed}.")
-                if counts.failed:
+                announce(
+                    f"This pass: sent={counts.sent}, failed={counts.failed}. "
+                    f"Queue: pending={counts.pending}, awaiting_retry={counts.awaiting_retry}."
+                )
+                if counts.awaiting_retry:
                     print("Check Outlook before manually using --retry-failed.")
-                if counts.sent + counts.failed == RECOVERY_BATCH_SIZE:
-                    print("Batch limit reached. Run another pass to check for more requests.")
+                if counts.pending and not watch:
+                    print("Pending requests remain. Run another pass.")
                 if not watch:
                     return int(bool(counts.failed))
             report(f"Watching queue (poll every {RECOVERY_POLL_SECONDS}s)")

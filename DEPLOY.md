@@ -171,7 +171,7 @@ Both recovery actions prefer a configured Google Apps Script relay. A relay fail
 
 **Outlook-only setup**
 
-1. On the portal and local CLI, set `OUTLOOK_RECOVERY_ENABLED=true` and `DATABASE_URL` to the same persistent SQL database. Use PostgreSQL for separate hosts, or a persistent SQLite file for both processes on the same machine. The draw backend does not need to change. The queue creates `participant_email_requests` on first use. The database account needs permission to create that table or access to a pre-created table.
+1. On the portal and local CLI, set `OUTLOOK_RECOVERY_ENABLED=true` and `DATABASE_URL` to the same persistent SQL database. Use PostgreSQL for separate hosts, or a persistent SQLite file for both processes on the same machine. The draw backend does not need to change. The queue creates `participant_email_requests` and `participant_email_worker` on first use. Grant permission to create the tables or provision them in advance. The second table keeps one worker timestamp per draw and environment, including idle polls. It does not change existing request rows.
 2. Keep the same active draw, environment, encryption and signing settings, `PORTAL_BASE_URL` and link lifetimes on both sides. Leave the relay unconfigured on the portal. In TEST use a synthetic draw and set `TEST_SAFE_RECIPIENT_OVERRIDE` on the sender to a designated test inbox.
 3. Open signed-in Classic Outlook on Windows. From the app directory run **one** of these commands. Neither command creates `.eml` drafts or starts Outlook on the hosted server. `OUTLOOK_MODE` does not authorize queue sends.
 
@@ -185,7 +185,9 @@ python cli.py watch-email-requests --outlook-send
 
 Requests wait while the worker is offline. Pending requests expire after seven days. Duplicate requests are combined by environment, draw, participant and action. The queue stores identifiers and PIN link digests, not email addresses, raw links or PINs. A successful count means Outlook accepted the message, not that it reached the inbox.
 
-Failed sends are not retried by the watcher. Check Outbox and Sent Items before retrying, especially after an interruption. After the recovery cooldown (default five minutes), run `python cli.py process-email-requests --outlook-send --retry-failed`. This includes pending requests and abandoned claims older than five minutes. To disable the queue, stop the watcher and turn off the setting on both sides. This leaves the table intact.
+The dashboard's **Email requests** section shows current counts by request type, oldest pending age and last worker check-in (UTC). Counts describe the latest unexpired request per participant and type, not lifetime totals. The CLI reports current-pass results separately from `pending` and `awaiting_retry`.
+
+Failed sends are not retried by the watcher. Check Outbox and Sent Items before retrying, especially after an interruption. After the recovery cooldown (default five minutes), run `python cli.py process-email-requests --outlook-send --retry-failed`. This includes pending requests and abandoned claims older than five minutes. To disable the queue, stop the watcher and turn off the setting on both sides. This leaves both tables intact.
 
 Use **one web worker and one running instance**. Client limits are process-local (default ten requests per five minutes across both actions). Apps Script PIN links are also process-local and expire on restart. Outlook PIN links survive restarts while the same queue and draw remain active. The default participant cooldown is five minutes per action.
 

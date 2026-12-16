@@ -37,6 +37,8 @@ from app.constants import (
     EmailCampaignKind,
     EmailDeliveryMode,
     ParticipantStatus,
+    RecoveryKind,
+    RecoveryState,
     RegistrationAction,
     ResetScope,
 )
@@ -46,6 +48,7 @@ from app.repositories.exceptions import (
     ManifestOverwriteError,
     ManifestStorageError,
 )
+from app.repositories.recovery_queue import QueueUnavailableError, RecoveryQueue
 from app.routes.templating import create_jinja_templates
 from app.security.crypto import CryptoDecryptionError
 from app.security.mfa import AdminAuthenticator
@@ -182,6 +185,7 @@ def build_admin_router(
     templates = create_jinja_templates()
     nav_urls = _build_admin_nav_urls(settings.admin_secret_path)
     cached_pairings: dict[str, dict[str, str]] = {}
+    queue = RecoveryQueue(settings) if settings.outlook_recovery_enabled else None
 
     async def _resolve_pairings(manifest: DrawManifest) -> dict[str, str]:
         existing = cached_pairings.get(manifest.manifest_hash)
@@ -254,12 +258,25 @@ def build_admin_router(
             if not effective_error:
                 effective_error = _STORAGE_UNAVAILABLE_MSG
 
+        summary = None
+        if queue is not None and manifest is not None and template_name == "admin_dashboard.html":
+            try:
+                summary = await queue.summary(manifest)
+            except QueueUnavailableError:
+                logger.exception("Unable to read recovery queue summary")
+                if effective_status == HTTPStatus.OK:
+                    effective_status = HTTPStatus.SERVICE_UNAVAILABLE
+
         return templates.TemplateResponse(
             request=request,
             name=template_name,
             status_code=effective_status,
             context={
                 "settings": settings.for_draw(manifest),
+                "queue_enabled": queue is not None,
+                "queue_summary": summary,
+                "RecoveryKind": RecoveryKind,
+                "RecoveryState": RecoveryState,
                 "manifest": manifest,
                 "pending_entries": [
                     entry for entry in manifest.entries if entry.status == ParticipantStatus.PENDING
