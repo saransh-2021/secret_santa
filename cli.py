@@ -18,6 +18,8 @@ from app.constants import (
     INVITE_DIR,
     PARTICIPANT_TEMPLATE_PATH,
     PBKDF2_ITERATIONS,
+    RECOVERY_BATCH_SIZE,
+    RECOVERY_POLL_SECONDS,
     REMINDER_DIR,
     TOTP_ISSUER_NAME,
     UNREVEALED_DIR,
@@ -27,7 +29,9 @@ from app.constants import (
     OutlookMode,
 )
 from app.repositories.base import BaseManifestRepository
+from app.repositories.exceptions import ManifestStorageError
 from app.repositories.factory import build_manifest_repository
+from app.repositories.recovery_queue import QueueUnavailableError
 from app.services.campaigns import (
     CampaignBatch,
     build_campaign_batch,
@@ -40,10 +44,12 @@ from app.services.excel_io import (
 )
 from app.services.mailer import (
     OutlookAppFactory,
+    PreparedEmail,
     dispatch_messages_via_outlook,
     write_prepared_eml_files,
 )
 from app.services.matcher import generate_verified_draw
+from app.services.outlook_recovery import OutlookRecoveryWorker
 from app.settings import AppSettings, get_settings
 
 
@@ -357,6 +363,34 @@ async def run_send_dispatch_reminders(
     )
 
 
+async def _run_email_requests(settings: AppSettings, *, watch: bool, retry_failed: bool) -> int:
+    if not settings.outlook_recovery_enabled:
+        print("Outlook recovery is disabled. Configure it on the portal and sender first.")
+        return 1
+
+    async def send(message: PreparedEmail) -> int:
+        return await dispatch_messages_via_outlook([message], mode=OutlookMode.SEND)
+
+    worker = OutlookRecoveryWorker(settings, send)
+    async with _managed_repository(settings, None) as repository:
+        while True:
+            try:
+                counts = await worker.process(repository, retry_failed=retry_failed)
+            except (ManifestStorageError, QueueUnavailableError, RuntimeError):
+                print("Cannot process email requests. Check the active draw and queue storage.")
+                if not watch:
+                    return 1
+            else:
+                print(f"Outlook requests: sent={counts.sent}, failed={counts.failed}.")
+                if counts.failed:
+                    print("Check Outlook before manually using --retry-failed.")
+                if counts.sent + counts.failed == RECOVERY_BATCH_SIZE:
+                    print("Batch limit reached. Run another pass to check for more requests.")
+                if not watch:
+                    return int(bool(counts.failed))
+            await asyncio.sleep(RECOVERY_POLL_SECONDS)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Zero-Knowledge Secret Santa Organizer CLI (local .eml drafting by default)."
@@ -493,6 +527,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Write .eml files only without invoking Desktop Outlook",
     )
 
+    for command, help_text in (
+        (OrganizerCommand.PROCESS_EMAIL_REQUESTS, "Send one batch of queued participant emails"),
+        (OrganizerCommand.WATCH_EMAIL_REQUESTS, "Poll for queued participant emails until stopped"),
+    ):
+        requests = sub.add_parser(command, help=help_text)
+        requests.add_argument("--outlook-send", required=True, action="store_true")
+        if command == OrganizerCommand.PROCESS_EMAIL_REQUESTS:
+            requests.add_argument(
+                "--retry-failed", action="store_true", help="Include failed and abandoned sends"
+            )
+
     mfa_cmd = sub.add_parser(
         OrganizerCommand.SETUP_MFA, help="Generate a fresh TOTP MFA secret and URI"
     )
@@ -534,6 +579,21 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     settings = get_settings()
+    if args.command in (
+        OrganizerCommand.PROCESS_EMAIL_REQUESTS,
+        OrganizerCommand.WATCH_EMAIL_REQUESTS,
+    ):
+        try:
+            return asyncio.run(
+                _run_email_requests(
+                    settings,
+                    watch=args.command == OrganizerCommand.WATCH_EMAIL_REQUESTS,
+                    retry_failed=getattr(args, "retry_failed", False),
+                )
+            )
+        except KeyboardInterrupt:
+            return 130
+
     cli_outlook_mode: OutlookMode | None = None
     if getattr(args, "outlook_drafts", False):
         cli_outlook_mode = OutlookMode.DRAFTS

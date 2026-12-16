@@ -133,7 +133,17 @@ class AppSettings(BaseSettings):
 
     # Local CLI Desktop Outlook settings (never used on Render)
     outlook_mode: OutlookMode = Field(default=OutlookMode.NONE)
+    outlook_recovery_enabled: bool = False
     test_safe_recipient_override: str = Field(default="")
+
+    @model_validator(mode="after")
+    def validate_outlook_queue(self) -> AppSettings:
+        """The portal and local sender need the same persistent database."""
+        if self.outlook_recovery_enabled:
+            url = self.database_url.get_secret_value().strip()
+            if not url or ":memory:" in url or url.endswith("://"):
+                raise ValueError("Outlook recovery requires a persistent DATABASE_URL.")
+        return self
 
     @field_validator("dispatch_date", "reveal_date", mode="before")
     @classmethod

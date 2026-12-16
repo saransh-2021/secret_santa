@@ -25,6 +25,7 @@ from app.constants import (
     ROUTE_INDEX,
     ROUTE_PING,
     ROUTE_REGISTER,
+    ROUTE_RESEND_DISPATCH,
     ROUTE_REVEAL,
     DispatchAnswer,
 )
@@ -99,6 +100,7 @@ def build_public_router(
                 "settings": settings.for_draw(manifest),
                 "participants": _participant_options(manifest),
                 "forgot_pin_url": ROUTE_FORGOT_PIN,
+                "resend_dispatch_url": ROUTE_RESEND_DISPATCH,
                 "draw_ready": manifest is not None,
                 "registered_count": registered_count,
                 "registration_open": registration_open,

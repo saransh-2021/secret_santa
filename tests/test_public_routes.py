@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import secrets
 import time
@@ -15,6 +16,7 @@ import pytest
 from itsdangerous import TimestampSigner, URLSafeTimedSerializer
 from pydantic import SecretStr
 
+import cli
 from app.constants import (
     ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
     HEADER_CACHE_CONTROL,
@@ -22,10 +24,15 @@ from app.constants import (
     HEADER_REFERRER_POLICY,
     HEADER_X_CONTENT_TYPE_OPTIONS,
     HEADER_X_FRAME_OPTIONS,
+    RECOVERY_POLL_SECONDS,
     ROUTE_DISPATCH_EMAIL,
+    ROUTE_FORGOT_PIN,
+    ROUTE_RESEND_DISPATCH,
     AppEnv,
     DispatchAnswer,
+    OrganizerCommand,
     ParticipantStatus,
+    RecoveryKind,
 )
 from app.main import create_app
 from app.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
@@ -33,6 +40,7 @@ from app.repositories.gist_store import (
     GitHubGistRepository,
     ManifestStorageError,
 )
+from app.repositories.recovery_queue import RecoveryQueue
 from app.security.dispatch_email import create_dispatch_email_link
 from app.security.mfa import create_dispatch_token, parse_dispatch_token, verify_dispatch_token
 from app.services import mailer
@@ -164,6 +172,173 @@ def _mock_relay(settings: AppSettings, monkeypatch: pytest.MonkeyPatch) -> Async
     return relay
 
 
+async def test_portal_dispatch_resend_requires_individual_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    relay = _mock_relay(settings, monkeypatch)
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    first, second, _ = bundle.manifest.entries
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        home = await client.get("/")
+        assert "Resend Dispatch Email" in home.text
+        route = ROUTE_RESEND_DISPATCH
+        assert f'href="{route}"' in home.text
+        assert 'name="email"' in (await client.get(route)).text
+        data = {"email": first.giver_email.upper()}
+        before = await client.post(route, data=data)
+        assert before.status_code == HTTPStatus.ACCEPTED
+        relay.assert_not_awaited()
+        await repo.mark_dispatch_requested(
+            draw_id=bundle.manifest.draw_id,
+            giver_ids=(first.giver_id,),
+            arrival_date_label="Dec 21st",
+        )
+        original = await repo.fetch_manifest()
+        for address in (second.giver_email, "unknown@example.com", data["email"], data["email"]):
+            result = await client.post(route, data={"email": address})
+            assert result.status_code == before.status_code
+            assert result.text == before.text
+        relay.assert_awaited_once()
+        assert relay.await_args is not None
+        (message,) = relay.await_args.args[0]
+        assert message.to == first.giver_email
+        assert "Dec 21st" in message.plain_body
+        assert message.html_body.count(f"{ROUTE_DISPATCH_EMAIL}#") == 2
+        assert await repo.fetch_manifest() == original
+
+
+def _enable_outlook(
+    settings: AppSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> AsyncMock:
+    settings.google_script_webhook_url = ""
+    settings.portal_base_url = "https://example.com"
+    settings.test_safe_recipient_override = ""
+    settings.database_url = SecretStr(f"sqlite:///{(tmp_path / 'mail.db').as_posix()}")
+    settings.outlook_recovery_enabled = True
+    outlook = AsyncMock(return_value=1)
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "dispatch_messages_via_outlook", outlook)
+    return outlook
+
+
+async def test_outlook_requests_survive_restart_and_redeem_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    relay = _mock_relay(settings, monkeypatch)
+    outlook = _enable_outlook(settings, tmp_path, monkeypatch)
+    entry = bundle.manifest.entries[0]
+    await repo.mark_dispatch_requested(
+        draw_id=bundle.manifest.draw_id, giver_ids=(entry.giver_id,), arrival_date_label="Dec 21st"
+    )
+    await repo.flush()
+    original = await repo.fetch_manifest()
+    monkeypatch.setattr(cli, "build_manifest_repository", lambda config: repo)
+
+    def portal() -> httpx.AsyncClient:
+        app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+    for _ in range(2):
+        async with portal() as client:
+            for route in (ROUTE_FORGOT_PIN, ROUTE_RESEND_DISPATCH):
+                result = await client.post(route, data={"email": entry.giver_email})
+                assert result.status_code == HTTPStatus.ACCEPTED
+                assert "queued" in result.text
+                unknown = await client.post(route, data={"email": "unknown@example.com"})
+                assert unknown.text == result.text
+    relay.assert_not_awaited()
+    outlook.assert_not_awaited()
+    command = [OrganizerCommand.PROCESS_EMAIL_REQUESTS, "--outlook-send"]
+    assert await asyncio.to_thread(cli.main, command) == 0
+    assert await asyncio.to_thread(cli.main, command) == 0
+    assert outlook.await_count == 2
+    messages = [call.args[0][0] for call in outlook.await_args_list]
+    assert all(message.to == entry.giver_email for message in messages)
+    dispatch = next(msg for msg in messages if ROUTE_DISPATCH_EMAIL in msg.html_body)
+    assert "Dec 21st" in dispatch.plain_body
+    recovery = next(msg for msg in messages if msg != dispatch)
+    link = urlsplit(next(word for word in recovery.plain_body.split() if word.startswith("https:")))
+    assert link.fragment
+    pin = bundle.pins_by_giver_id[entry.giver_id]
+    assert pin not in recovery.plain_body + recovery.html_body
+    async with portal() as client:
+        responses = await asyncio.gather(
+            *(client.post(link.path, data={"token": link.fragment}) for _ in range(2))
+        )
+        assert sorted(result.status_code for result in responses) == [
+            HTTPStatus.OK,
+            HTTPStatus.FORBIDDEN,
+        ]
+        assert sum(pin in result.text for result in responses) == 1
+    assert await repo.fetch_manifest() == original
+
+
+@pytest.mark.parametrize("com_failure", [False, True])
+async def test_outlook_watch_failure_needs_explicit_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, com_failure: bool
+) -> None:
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    outlook = _enable_outlook(settings, tmp_path, monkeypatch)
+    monkeypatch.setattr(cli, "build_manifest_repository", lambda config: repo)
+    queue = RecoveryQueue(settings)
+    manifest = bundle.manifest
+    first = manifest.entries[0]
+    assert await queue.enqueue(manifest, first.giver_id, RecoveryKind.PIN)
+    outlook.return_value = 0
+    if com_failure:
+        outlook.side_effect = pytest.importorskip("pywintypes").com_error(
+            -1, "Outlook unavailable", None, None
+        )
+    command = [OrganizerCommand.PROCESS_EMAIL_REQUESTS, "--outlook-send"]
+    with pytest.raises(SystemExit):
+        cli.main([OrganizerCommand.WATCH_EMAIL_REQUESTS])
+    with patch.object(cli, "asyncio", wraps=asyncio) as event_loop:
+        event_loop.sleep = AsyncMock(side_effect=KeyboardInterrupt)
+        assert (
+            await asyncio.to_thread(
+                cli.main, [OrganizerCommand.WATCH_EMAIL_REQUESTS, "--outlook-send"]
+            )
+            == 130
+        )
+        event_loop.sleep.assert_awaited_once_with(RECOVERY_POLL_SECONDS)
+    outlook.assert_awaited_once()
+    assert outlook.await_args is not None
+    email = outlook.await_args.args[0][0]
+    link = urlsplit(next(word for word in email.plain_body.split() if word.startswith("https:")))
+    assert await queue.consume(manifest, link.fragment) is None
+    now = time.time() + settings.recovery_email_cooldown_seconds + 1
+    monkeypatch.setattr(time, "time", lambda: now)
+    assert await asyncio.to_thread(cli.main, command) == 0
+    outlook.assert_awaited_once()
+    outlook.side_effect = None
+    outlook.return_value = 1
+    assert await asyncio.to_thread(cli.main, [*command, "--retry-failed"]) == 0
+    assert outlook.await_count == 2
+    assert await queue.consume(manifest, link.fragment) is None
+    assert await queue.pending(manifest, retry_failed=True) == []
+
+
+async def test_outlook_queue_outage_does_not_confirm_eligibility(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    outlook = _enable_outlook(settings, tmp_path / "missing-directory", monkeypatch)
+    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        for address in (bundle.manifest.entries[0].giver_email, "unknown@example.com"):
+            result = await client.post(ROUTE_FORGOT_PIN, data={"email": address})
+            assert result.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+            assert "contact your organizer" in result.text
+            assert "queued" not in result.text
+    outlook.assert_not_awaited()
+
+
 @pytest.mark.parametrize("delivered", [True, False])
 async def test_expired_link_requests_fresh_choices_only_on_explicit_action(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delivered: bool
@@ -184,6 +359,14 @@ async def test_expired_link_requests_fresh_choices_only_on_explicit_action(
         now += settings.dispatch_email_max_age_seconds + 1
         invalid = await client.post(ROUTE_DISPATCH_EMAIL, data={**data, "dispatch_token": "bad"})
         assert invalid.status_code == HTTPStatus.FORBIDDEN
+        blocked = await client.post(ROUTE_DISPATCH_EMAIL, data=data)
+        assert blocked.status_code == HTTPStatus.FORBIDDEN
+        await repo.mark_dispatch_requested(
+            draw_id=bundle.manifest.draw_id,
+            giver_ids=("p_001",),
+            arrival_date_label=settings.reveal_date_label,
+        )
+        original = await repo.fetch_manifest()
         preview = await client.post(ROUTE_DISPATCH_EMAIL, data={"dispatch_token": token})
         assert "Send Me a New Link" in preview.text
         assert 'name="confirm"' not in preview.text
@@ -203,7 +386,7 @@ async def test_expired_link_requests_fresh_choices_only_on_explicit_action(
         assert email.html_body.count(f"{ROUTE_DISPATCH_EMAIL}#") == 2
         assert token not in email.plain_body
         assert bundle.pins_by_giver_id["p_001"] not in email.html_body + email.plain_body
-    assert await repo.fetch_manifest() == bundle.manifest
+    assert await repo.fetch_manifest() == original
 
 
 async def test_expired_dispatch_preview_checks_signature_once(
@@ -224,7 +407,7 @@ async def test_expired_dispatch_preview_checks_signature_once(
         ) as loads:
             result = await client.post(ROUTE_DISPATCH_EMAIL, data={"dispatch_token": token})
     assert result.status_code == HTTPStatus.FORBIDDEN
-    assert "Send Me a New Link" in result.text
+    assert "Send Me a New Link" not in result.text
     assert 'name="confirm"' not in result.text
     relay.assert_not_awaited()
     assert loads.call_count == 1

@@ -17,8 +17,10 @@ from app.constants import (
     PIN_RECOVERY_TOKEN_BYTES,
     ROUTE_DISPATCH_EMAIL,
     ROUTE_FORGOT_PIN,
+    RecoveryKind,
 )
 from app.models.domain import DrawManifest, EncryptedEntry
+from app.repositories.recovery_queue import RecoveryQueue
 from app.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
 from app.services import mailer
 from app.settings import AppSettings
@@ -37,11 +39,47 @@ class _PendingPin:
     expires_at: float
 
 
+def eligible_for_recovery(entry: EncryptedEntry, kind: RecoveryKind) -> bool:
+    """Do not open dispatch or create a PIN through a resend request."""
+    if kind == RecoveryKind.DISPATCH:
+        return entry.dispatch_request is not None
+    return entry.pin_encrypted_blob is not None
+
+
+def prepare_recovery_message(
+    settings: AppSettings,
+    manifest: DrawManifest,
+    entry: EncryptedEntry,
+    kind: RecoveryKind,
+    *,
+    token: str = "",
+) -> mailer.PreparedEmail:
+    """Use identical event details and registered recipients for both senders."""
+    event = settings.for_draw(manifest)
+    if kind == RecoveryKind.PIN:
+        if not token:
+            raise ValueError("Missing recovery token.")
+        return mailer.prepare_pin_recovery_email(entry=entry, token=token, settings=event)
+    receipt = entry.dispatch_request
+    return mailer.prepare_dispatch_email(
+        entry=entry,
+        draw_id=manifest.draw_id,
+        initial=True,
+        settings=event,
+        arrival_date_label=receipt.arrival_date_label if receipt else None,
+    )
+
+
 class RecoveryMailer:
     """Bound public mail requests independently of organizer campaigns."""
 
     def __init__(self, settings: AppSettings) -> None:
         self.settings = settings
+        self.queue = (
+            RecoveryQueue(settings)
+            if settings.outlook_recovery_enabled and not self.relay_enabled
+            else None
+        )
         self._pending: dict[bytes, _PendingPin] = {}
         self._clients = SlidingWindowRateLimiter(
             max_attempts=settings.recovery_ip_max_requests,
@@ -53,7 +91,12 @@ class RecoveryMailer:
 
     @property
     def enabled(self) -> bool:
-        """Only offer self-service delivery when the hosted relay is configured."""
+        """Keep manual contact available when no delivery method is configured."""
+        return self.queue is not None or self.relay_enabled
+
+    @property
+    def relay_enabled(self) -> bool:
+        """Prefer immediate delivery when the hosted relay is configured."""
         return bool(
             self.settings.google_script_webhook_url.strip()
             and self.settings.google_script_secret.get_secret_value().strip()
@@ -93,17 +136,19 @@ class RecoveryMailer:
         """Send fresh choices to the original participant, returning False during cooldown."""
         if not self._reserve(self._recipients, f"{ROUTE_DISPATCH_EMAIL}:{entry.giver_id}"):
             return False
-        receipt = entry.dispatch_request
+        if self.queue is not None:
+            return await self.queue.enqueue(manifest, entry.giver_id, RecoveryKind.DISPATCH)
         await self._deliver(
-            lambda: mailer.prepare_dispatch_email(
-                entry=entry,
-                draw_id=manifest.draw_id,
-                initial=True,
-                settings=self.settings.for_draw(manifest),
-                arrival_date_label=receipt.arrival_date_label if receipt else None,
-            )
+            lambda: prepare_recovery_message(self.settings, manifest, entry, RecoveryKind.DISPATCH)
         )
         return True
+
+    async def request_dispatch(self, manifest: DrawManifest, entry: EncryptedEntry) -> None:
+        """Keep background resend failures private, as with PIN requests."""
+        try:
+            await self.resend_dispatch(manifest, entry)
+        except RecoveryDeliveryError:
+            logger.exception("Dispatch recovery failed for giver_id=%s", entry.giver_id)
 
     async def request_pin(self, manifest: DrawManifest, entry: EncryptedEntry) -> None:
         """Store only the token digest and remove it if delivery fails or is cancelled."""
@@ -125,8 +170,8 @@ class RecoveryMailer:
         delivered = False
         try:
             await self._deliver(
-                lambda: mailer.prepare_pin_recovery_email(
-                    entry=entry, token=token, settings=self.settings.for_draw(manifest)
+                lambda: prepare_recovery_message(
+                    self.settings, manifest, entry, RecoveryKind.PIN, token=token
                 )
             )
             delivered = True
@@ -135,6 +180,15 @@ class RecoveryMailer:
         finally:
             if not delivered:
                 self._pending.pop(digest, None)
+
+    async def consume_pin(self, token: str, manifest: DrawManifest) -> EncryptedEntry | None:
+        """Resolve a one-time reference in the active delivery method's store."""
+        if self.queue is None:
+            return self.redeem_pin(token, manifest)
+        if not token or len(token) > MAX_SIGNED_TOKEN_LENGTH:
+            return None
+        giver_id = await self.queue.consume(manifest, token)
+        return next((entry for entry in manifest.entries if entry.giver_id == giver_id), None)
 
     def redeem_pin(self, token: str, manifest: DrawManifest) -> EncryptedEntry | None:
         """Consume a single active-draw reference before any asynchronous PIN lookup."""

@@ -140,17 +140,35 @@ python cli.py send-dispatch-request --draft-only --output-dir drafts/check-in-pr
 
 Check the actual delivery path with a designated test inbox before a live campaign. The browser needs JavaScript, and any mail link rewriting must preserve the part after `#`. Do not forward personalized links or paste them into logs.
 
-Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS` (default seven days). When the Google Apps Script relay is configured, an expired link for the current draw offers **Send Me a New Link**. This sends fresh choices to the registered address without saving a response. With no relay or an incomplete link, use the portal or ask the organizer for a new draft. Email requests are limited per client and participant. Changing a confirmed **Yes** to **No** requires the portal PIN.
+Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS` (default seven days). After a recorded send to that participant, use **Resend Dispatch Email** on the portal or **Send Me a New Link** on an expired link. Neither action records an answer. Drafts, ZIP exports and manual sends outside the app do not enable resends. Changing a confirmed **Yes** to **No** requires the portal PIN.
 
 ---
 
-### 1.7 Participant PIN recovery
+### 1.7 Participant email recovery
 
-**Forgot PIN?** sends a separate one-use recovery link to the registered address through the configured Google Apps Script relay. The email never contains the PIN. In TEST, set `TEST_SAFE_RECIPIENT_OVERRIDE` to a designated test inbox before trying real delivery. Use a synthetic draw and HTTPS for hosted testing.
+**Forgot PIN?** sends a one-use link to the registered address, never the PIN itself. Open the link in a browser with JavaScript and select **Show My PIN**. The default 15-minute lifetime starts when the sender prepares the email, not when the participant requests it. Recovery does not count as a reveal, change dispatch status or regenerate the draw. Older draws without an encrypted PIN require organizer help.
 
-Open the link in a browser with JavaScript and select **Show My PIN**. The link expires after 15 minutes and is consumed on redemption. This recovers the existing PIN; it does not regenerate the draw, change dispatch status or count as a reveal. The request page does not confirm membership. With no relay, no encrypted PIN in an older draw, or no email after a few minutes, contact the organizer.
+Both recovery actions prefer a configured Google Apps Script relay. A relay failure does not silently switch providers. Without a relay or an enabled queue the portal directs participants to the organizer.
 
-Use **one web worker and one running instance** for self-service recovery. Pending recovery links and request limits are process-local, even when draw storage uses Redis. Restarts invalidate pending PIN links. Each recovery action has a five-minute cooldown per participant; a client can make ten recovery requests in five minutes across both actions. A shared one-use store would be required before enabling multiple instances.
+**Outlook-only setup**
+
+1. On the portal and local CLI, set `OUTLOOK_RECOVERY_ENABLED=true` and `DATABASE_URL` to the same persistent SQL database. Use PostgreSQL for separate hosts, or a persistent SQLite file for both processes on the same machine. The draw backend does not need to change. The queue creates `participant_email_requests` on first use. The database account needs permission to create that table or access to a pre-created table.
+2. Keep the same active draw, environment, encryption and signing settings, `PORTAL_BASE_URL` and link lifetimes on both sides. Leave the relay unconfigured on the portal. In TEST use a synthetic draw and set `TEST_SAFE_RECIPIENT_OVERRIDE` on the sender to a designated test inbox.
+3. Open signed-in Classic Outlook on Windows. From the app directory run **one** of these commands. Neither command creates `.eml` drafts or starts Outlook on the hosted server. `OUTLOOK_MODE` does not authorize queue sends.
+
+```powershell
+# One batch of up to 50 requests
+python cli.py process-email-requests --outlook-send
+
+# Check immediately and every 60 seconds until Ctrl+C
+python cli.py watch-email-requests --outlook-send
+```
+
+Requests wait while the worker is offline. Pending requests expire after seven days. Duplicate requests are combined by environment, draw, participant and action. The queue stores identifiers and PIN link digests, not email addresses, raw links or PINs. A successful count means Outlook accepted the message, not that it reached the inbox.
+
+Failed sends are not retried by the watcher. Check Outbox and Sent Items before retrying, especially after an interruption. After the recovery cooldown (default five minutes), run `python cli.py process-email-requests --outlook-send --retry-failed`. This includes pending requests and abandoned claims older than five minutes. To disable the queue, stop the watcher and turn off the setting on both sides. This leaves the table intact.
+
+Use **one web worker and one running instance**. Client limits are process-local (default ten requests per five minutes across both actions). Apps Script PIN links are also process-local and expire on restart. Outlook PIN links survive restarts while the same queue and draw remain active. The default participant cooldown is five minutes per action.
 
 ## Part 2: Deploying the Web Portal on Render
 

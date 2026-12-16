@@ -9,12 +9,19 @@ from fastapi import APIRouter, Form, Request, Response
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
-from app.constants import ROUTE_DISPATCH_EMAIL, ROUTE_INDEX, DispatchAnswer, ParticipantText
+from app.constants import (
+    ROUTE_DISPATCH_EMAIL,
+    ROUTE_INDEX,
+    DispatchAnswer,
+    ParticipantText,
+    RecoveryKind,
+)
 from app.models.domain import DrawManifest, EncryptedEntry
 from app.repositories.base import BaseManifestRepository
 from app.repositories.exceptions import ManifestStorageError
+from app.repositories.recovery_queue import QueueUnavailableError
 from app.security.dispatch_email import ExpiredDispatchLink, read_dispatch_link
-from app.services.recovery import RecoveryDeliveryError, RecoveryMailer
+from app.services.recovery import RecoveryDeliveryError, RecoveryMailer, eligible_for_recovery
 
 logger = logging.getLogger(__name__)
 
@@ -57,12 +64,16 @@ def build_dispatch_email_router(
         try:
             if not await recovery.resend_dispatch(manifest, entry):
                 return page(request, HTTPStatus.TOO_MANY_REQUESTS, limited)
-        except RecoveryDeliveryError:
+        except (RecoveryDeliveryError, QueueUnavailableError):
             logger.exception("Dispatch link delivery failed for giver_id=%s", entry.giver_id)
             return page(
                 request,
                 HTTPStatus.SERVICE_UNAVAILABLE,
                 "Email unavailable. Use the portal or contact your organizer.",
+            )
+        if recovery.queue is not None:
+            return page(
+                request, HTTPStatus.ACCEPTED, "Your request is queued for the next Outlook send."
             )
         return page(request, message="Check your inbox for fresh dispatch links.")
 
@@ -119,18 +130,21 @@ def build_dispatch_email_router(
             )
             if entry is None:
                 return page(request, HTTPStatus.FORBIDDEN, invalid)
+            eligible = eligible_for_recovery(entry, RecoveryKind.DISPATCH)
             if resend:
                 if confirm or not isinstance(link, ExpiredDispatchLink):
                     return page(
                         request, HTTPStatus.BAD_REQUEST, "Only expired links can be renewed."
                     )
+                if not eligible:
+                    return page(request, HTTPStatus.FORBIDDEN, "Please contact your organizer.")
                 return await renew(request, manifest, entry)
             if isinstance(link, ExpiredDispatchLink):
                 return page(
                     request,
                     HTTPStatus.FORBIDDEN,
                     "This link has expired. You can still use your PIN in the portal.",
-                    expired_token=dispatch_token if recovery.enabled else None,
+                    expired_token=dispatch_token if recovery.enabled and eligible else None,
                 )
             dispatched = link.answer == DispatchAnswer.YES
             if confirm:

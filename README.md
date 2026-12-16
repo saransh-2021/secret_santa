@@ -449,6 +449,10 @@ Because free cloud hosts block outbound SMTP ports, the project includes [google
 3. Click **Deploy** $\rightarrow$ **New deployment** $\rightarrow$ **Web app** (*Execute as: Me*, *Who has access: Anyone*).
 4. Paste the Web App URL into `GOOGLE_SCRIPT_WEBHOOK_URL` and the secret into `GOOGLE_SCRIPT_SECRET` in your `.env`.
 
+### 4. Participant recovery with local Outlook
+
+Without Apps Script, the portal can queue **Forgot PIN?** and **Resend Dispatch Email** requests for Classic Outlook on Windows. Set `OUTLOOK_RECOVERY_ENABLED=true` and use the same persistent `DATABASE_URL` on the portal and sender. The draw can still use Gist, SQL or MongoDB. See [Outlook setup and retries](DEPLOY.md#17-participant-email-recovery).
+
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
 ---
@@ -464,6 +468,10 @@ Because free cloud hosts block outbound SMTP ports, the project includes [google
 | `POST` | `/register` | Validates, sanitizes, and encrypts participant signup into Gist / SQL / MongoDB / Redis |
 | `POST` | `/reveal` | Authenticates Base62 PIN, verifies `match_commitment_hash`, records reveal, and renders the gift box, match card & Yes/No dispatch prompt |
 | `POST` | `/dispatch-status` | Records authenticated `Yes` / `No` gift dispatch confirmation (`TimestampSigner` anti-IDOR claim) |
+| `GET`, `POST` | `/dispatch-confirm` | Preview a signed email choice. Only explicit confirmation updates the active draw. |
+| `GET`, `POST` | `/resend-dispatch` | Request fresh links after a recorded dispatch email to that participant. |
+| `GET`, `POST` | `/forgot-pin` | Request a single-use PIN link through Apps Script or the Outlook queue. |
+| `GET`, `POST` | `/recover-pin` | Show the existing PIN only after explicit confirmation of a valid one-time link. |
 | `GET` | `/health` | Returns `{"status": "ok", "environment": "live"}` for cloud health probes |
 | `GET` | `/ping` | Lightweight `pong` keep-alive endpoint polled every 10 minutes to prevent free-tier spin-down |
 
@@ -479,9 +487,6 @@ Because free cloud hosts block outbound SMTP ports, the project includes [google
 | `POST` | `<ADMIN_SECRET_PATH>/init-draw-from-registrations` | Closes registration and generates a verified single-loop draw from the encrypted `/register` roster |
 | `GET` | `<ADMIN_SECRET_PATH>/download-registrations.xlsx` | Exports all collected `/register` signups as a formula-safe `.xlsx` workbook |
 | `POST` | `<ADMIN_SECRET_PATH>/email-action` | Builds `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, or `unrevealed_fallback` emails and dispatches via Google Apps Script or returns `.zip` |
-| `GET`, `POST` | `/dispatch-confirm` | Preview a signed email choice. Only explicit confirmation updates the active draw. |
-| `GET`, `POST` | `/forgot-pin` | Request a single-use PIN recovery email through the configured relay. |
-| `GET`, `POST` | `/recover-pin` | Show the existing PIN only after explicit confirmation of a valid 15-minute link. Requires one web process; see the deployment guide. |
 | `POST` | `<ADMIN_SECRET_PATH>/reset-status` | Resets `FALLBACK_SENT` or individual participant status back to `PENDING` (`reveal_count = 0`) |
 | `GET` | `<ADMIN_SECRET_PATH>/pairings` | Renders the interactive Reveal Day click-to-reveal pairings board (requires `REVEAL_DAY_PAIRINGS_ENABLED=true`) |
 | `GET` | `<ADMIN_SECRET_PATH>/download-unrevealed.xlsx` | Exports formula-safe `.xlsx` of currently `PENDING` participants |

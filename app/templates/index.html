@@ -78,7 +78,10 @@
         Unwrap My Secret Santa Match &#127873;
       </button>
     </form>
-    <p style="text-align:center;"><a style="color:var(--forest);" href="{{ forgot_pin_url }}">{{ ParticipantText.FORGOT_PIN }}</a></p>
+    <p style="display:flex;flex-wrap:wrap;justify-content:center;gap:12px 24px;">
+      <a style="color:var(--forest);" href="{{ forgot_pin_url }}">{{ ParticipantText.FORGOT_PIN }}</a>
+      <a style="color:var(--forest);" href="{{ resend_dispatch_url }}">{{ ParticipantText.RESEND_DISPATCH }}</a>
+    </p>
     {% endif %}
 
     <div class="guidelines-grid">

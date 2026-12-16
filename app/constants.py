@@ -30,6 +30,22 @@ class OutlookMode(StrEnum):
     SEND = "send"
 
 
+class RecoveryKind(StrEnum):
+    """Participant requests supported by both delivery methods."""
+
+    PIN = "pin"
+    DISPATCH = "dispatch"
+
+
+class RecoveryState(StrEnum):
+    """Durable Outlook request lifecycle."""
+
+    PENDING = "pending"
+    SENDING = "sending"
+    SENT = "sent"
+    FAILED = "failed"
+
+
 class StorageBackend(StrEnum):
     """Primary storage engine for the encrypted DrawManifest."""
 
@@ -56,6 +72,8 @@ class OrganizerCommand(StrEnum):
     SEND_UNREVEALED = "send-unrevealed"
     SETUP_MFA = "setup-mfa"
     GENERATE_TEMPLATE = "generate-template"
+    PROCESS_EMAIL_REQUESTS = "process-email-requests"
+    WATCH_EMAIL_REQUESTS = "watch-email-requests"
 
 
 DRAFTS_DIR = Path("drafts")
@@ -106,6 +124,7 @@ class ParticipantText(StrEnum):
     REMINDER = "Secret Santa Reminder"
     PORTAL = "Open Secret Santa Portal"
     FORGOT_PIN = "Forgot PIN?"
+    RESEND_DISPATCH = "Resend Dispatch Email"
     RECOVER_PIN = "Recover your private PIN"
 
 
@@ -330,6 +349,7 @@ ROUTE_REVEAL = "/reveal"
 ROUTE_DISPATCH_STATUS = "/dispatch-status"
 ROUTE_DISPATCH_EMAIL = "/dispatch-confirm"
 ROUTE_FORGOT_PIN = "/forgot-pin"
+ROUTE_RESEND_DISPATCH = "/resend-dispatch"
 ROUTE_RECOVER_PIN = "/recover-pin"
 ROUTE_HEALTH = "/health"
 ROUTE_PING = "/ping"
@@ -361,6 +381,7 @@ FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
         ROUTE_DISPATCH_STATUS,
         ROUTE_DISPATCH_EMAIL,
         ROUTE_FORGOT_PIN,
+        ROUTE_RESEND_DISPATCH,
         ROUTE_RECOVER_PIN,
         ROUTE_HEALTH,
         ROUTE_PING,
@@ -382,6 +403,11 @@ DISPATCH_EMAIL_SIGNER_SALT = "secret-santa-dispatch-email-v1"
 SECONDS_PER_DAY = int(timedelta(days=1).total_seconds())
 DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS = 7 * SECONDS_PER_DAY
 DEFAULT_RECOVERY_EMAIL_COOLDOWN_SECONDS = 300
+RECOVERY_QUEUE_TABLE = "participant_email_requests"
+RECOVERY_QUEUE_TTL_SECONDS = int(timedelta(days=7).total_seconds())
+RECOVERY_CLAIM_SECONDS = 300
+RECOVERY_POLL_SECONDS = 60
+RECOVERY_BATCH_SIZE = 50
 DEFAULT_RECOVERY_IP_MAX_REQUESTS = 10
 DEFAULT_PIN_RECOVERY_MINUTES = 15
 MAX_PIN_RECOVERY_MINUTES = 60

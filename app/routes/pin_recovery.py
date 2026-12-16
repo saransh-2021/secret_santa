@@ -1,4 +1,4 @@
-"""Mailbox verification for one-time recovery of the original participant PIN."""
+"""Participant email requests and one-time recovery of the original PIN."""
 
 import logging
 from http import HTTPStatus
@@ -11,13 +11,16 @@ from app.constants import (
     ROUTE_FORGOT_PIN,
     ROUTE_INDEX,
     ROUTE_RECOVER_PIN,
+    ROUTE_RESEND_DISPATCH,
+    RecoveryKind,
 )
 from app.repositories.base import BaseManifestRepository
 from app.repositories.exceptions import ManifestStorageError
+from app.repositories.recovery_queue import QueueUnavailableError
 from app.security.crypto import CryptoDecryptionError
 from app.security.sanitize import validate_and_normalize_email
 from app.services.campaigns import resolve_manifest_pins
-from app.services.recovery import RecoveryMailer
+from app.services.recovery import RecoveryMailer, eligible_for_recovery
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +34,7 @@ def build_pin_recovery_router(
 ) -> APIRouter:
     """Mount the PIN request, landing page and single-use redemption endpoints."""
     router = APIRouter()
-    unavailable = "PIN recovery is unavailable. Please contact your organizer."
+    unavailable = "Email recovery is unavailable. Please contact your organizer."
 
     def page(
         request: Request,
@@ -47,6 +50,7 @@ def build_pin_recovery_router(
             status_code=status,
             context={
                 "settings": recovery.settings,
+                "dispatch": request.url.path.endswith(ROUTE_RESEND_DISPATCH),
                 "portal": ROUTE_INDEX,
                 "message": message,
                 "pin": pin,
@@ -56,13 +60,15 @@ def build_pin_recovery_router(
         )
 
     @router.get(ROUTE_FORGOT_PIN)
-    async def forgot_pin(request: Request) -> Response:
+    @router.get(ROUTE_RESEND_DISPATCH)
+    async def request_form(request: Request) -> Response:
         if not recovery.enabled:
             return page(request, HTTPStatus.SERVICE_UNAVAILABLE, unavailable)
         return page(request, HTTPStatus.OK)
 
     @router.post(ROUTE_FORGOT_PIN)
-    async def request_pin(
+    @router.post(ROUTE_RESEND_DISPATCH)
+    async def request_email(
         request: Request, tasks: BackgroundTasks, email: str = Form(default="")
     ) -> Response:
         if not recovery.enabled:
@@ -76,14 +82,40 @@ def build_pin_recovery_router(
         except ValueError:
             return page(request, HTTPStatus.BAD_REQUEST, "Enter a valid email address.")
         try:
-            manifest = await repository.fetch_manifest()
+            manifest = await repository.refresh_if_clean()
         except ManifestStorageError:
-            logger.exception("Storage unavailable during PIN request")
+            logger.exception("Storage unavailable during recovery request")
             return page(request, HTTPStatus.SERVICE_UNAVAILABLE, unavailable)
+        dispatch = request.url.path.endswith(ROUTE_RESEND_DISPATCH)
+        kind = RecoveryKind.DISPATCH if dispatch else RecoveryKind.PIN
         if manifest is not None:
             matches = [entry for entry in manifest.entries if entry.giver_email.lower() == address]
-            if len(matches) == 1 and matches[0].pin_encrypted_blob is not None:
-                tasks.add_task(recovery.request_pin, manifest, matches[0])
+            entry = matches[0] if len(matches) == 1 else None
+            if entry is not None and not eligible_for_recovery(entry, kind):
+                entry = None
+            if recovery.queue is not None:
+                try:
+                    await recovery.queue.enqueue(manifest, entry.giver_id if entry else None, kind)
+                except QueueUnavailableError:
+                    logger.exception("Unable to queue participant email")
+                    return page(request, HTTPStatus.SERVICE_UNAVAILABLE, unavailable)
+            elif entry is not None:
+                send = recovery.request_dispatch if dispatch else recovery.request_pin
+                tasks.add_task(send, manifest, entry)
+        if recovery.queue is not None:
+            return page(
+                request,
+                HTTPStatus.ACCEPTED,
+                "Eligible requests are queued for the next Outlook send by your organizer. "
+                "If no email arrives, contact your organizer.",
+            )
+        if dispatch:
+            return page(
+                request,
+                HTTPStatus.ACCEPTED,
+                "If your organizer has already sent you a dispatch email, check your inbox "
+                "for fresh links. If they don't arrive, contact your organizer.",
+            )
         return page(
             request,
             HTTPStatus.ACCEPTED,
@@ -99,7 +131,7 @@ def build_pin_recovery_router(
     async def show_pin(request: Request, token: str = Form(default="")) -> Response:
         try:
             manifest = await repository.fetch_manifest()
-            entry = recovery.redeem_pin(token, manifest) if manifest else None
+            entry = await recovery.consume_pin(token, manifest) if manifest else None
             if manifest is None or entry is None:
                 return page(request, HTTPStatus.FORBIDDEN, "This link is invalid, used or expired.")
             pins = await resolve_manifest_pins(
@@ -108,7 +140,7 @@ def build_pin_recovery_router(
                 pbkdf2_iterations=pbkdf2_iterations,
                 master_key=recovery.settings.master_encryption_key.get_secret_value(),
             )
-        except (ManifestStorageError, CryptoDecryptionError):
+        except (ManifestStorageError, CryptoDecryptionError, QueueUnavailableError):
             logger.exception("PIN recovery unavailable")
             return page(request, HTTPStatus.SERVICE_UNAVAILABLE, unavailable)
         pin = pins.get(entry.giver_id)
