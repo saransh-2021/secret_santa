@@ -13,6 +13,11 @@ const privateRoot = decodeURIComponent(
 )
 let timer
 let generation = 0
+let sessionKey = 0
+let currentLogin = false
+let activeSession = -1
+let activeApi
+let activeSignIn
 const navigate = (path, replace = false) => {
   if (replace) history.replaceState(null, '', path)
   else history.pushState(null, '', path)
@@ -21,32 +26,43 @@ const navigate = (path, replace = false) => {
 function render(login = false) {
   const page = currentPage()
   const version = ++generation
-  function signIn() {
-    if (version !== generation) return
-    window.clearTimeout(timer)
-    history.replaceState(null, '', privateRoot)
-    render(true)
+  if (login !== currentLogin) {
+    currentLogin = login
+    sessionKey++
   }
-  const api = createClient(privateRoot, (seconds) => {
-    if (version !== generation || !privateRoot) return
-    window.clearTimeout(timer)
-    timer = window.setTimeout(signIn, seconds * 1000)
-  })
+  if (activeSession !== sessionKey) {
+    const boundSession = sessionKey
+    activeSession = boundSession
+    activeSignIn = () => {
+      if (boundSession !== sessionKey) return
+      window.clearTimeout(timer)
+      history.replaceState(null, '', privateRoot)
+      currentLogin = true
+      sessionKey++
+      render(true)
+    }
+    activeApi = createClient(privateRoot, (seconds) => {
+      if (boundSession !== sessionKey || !privateRoot) return
+      window.clearTimeout(timer)
+      timer = window.setTimeout(activeSignIn, seconds * 1000)
+    })
+  }
   root.render(
-    <ApiProvider value={api}>
+    <ApiProvider value={activeApi}>
       {privateRoot ? (
         <Organizer
-          key={version}
+          key={sessionKey}
+          revision={version}
           root={privateRoot}
           login={login}
           path={page.path.slice(privateRoot.length)}
           navigate={(path, replace) => {
             if (version === generation) navigate(path, replace)
           }}
-          signIn={signIn}
+          signIn={activeSignIn}
         />
       ) : (
-        <App key={version} {...page} navigate={navigate} />
+        <App revision={version} {...page} navigate={navigate} />
       )}
     </ApiProvider>,
   )

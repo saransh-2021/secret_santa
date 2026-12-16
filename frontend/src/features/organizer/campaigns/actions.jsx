@@ -36,9 +36,8 @@ export function Actions({ data, submit, download }) {
   const draw = data.draw_id
   const draft = mode === delivery.zip
   return (
-    <div className="space-y-8">
-      <h2>Campaigns</h2>
-      <div className="grid gap-8 lg:grid-cols-2">
+    <div className="space-y-6">
+      <section className="organizer-card grid items-start gap-6 lg:grid-cols-[1.1fr_1fr]">
         <form
           className="content-start"
           onSubmit={(event) => {
@@ -48,33 +47,42 @@ export function Actions({ data, submit, download }) {
             else submit(actions.email, form)
           }}
         >
-          <label>
-            Campaign
-            <select
-              name="email_kind"
-              value={kind}
-              onChange={(event) => setKind(event.target.value)}
-            >
-              {Object.entries(campaigns).map(([key, title]) => (
-                <option key={key} value={key}>
-                  {title}
+          <div className="space-y-1">
+            <h2>Campaigns</h2>
+            <p className="text-sm text-(--organizer-muted)">
+              Prepare Outlook <code>.eml</code> archives or send directly when Apps Script is
+              configured.
+            </p>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label>
+              Campaign
+              <select
+                name="email_kind"
+                value={kind}
+                onChange={(event) => setKind(event.target.value)}
+              >
+                {Object.entries(campaigns).map(([key, title]) => (
+                  <option key={key} value={key}>
+                    {title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Delivery
+              <select
+                name="delivery_mode"
+                value={mode}
+                onChange={(event) => setMode(event.target.value)}
+              >
+                <option value={delivery.zip}>Download drafts (.zip)</option>
+                <option value={delivery.send} disabled={!data.relay}>
+                  Send via Apps Script
                 </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Delivery
-            <select
-              name="delivery_mode"
-              value={mode}
-              onChange={(event) => setMode(event.target.value)}
-            >
-              <option value={delivery.zip}>Download drafts (.zip)</option>
-              <option value={delivery.send} disabled={!data.relay}>
-                Send via Apps Script
-              </option>
-            </select>
-          </label>
+              </select>
+            </label>
+          </div>
           {kind.startsWith('dispatch_') && (
             <label>
               Target arrival (optional)
@@ -82,7 +90,7 @@ export function Actions({ data, submit, download }) {
             </label>
           )}
           {kind === 'reminders' && (
-            <label className="flex items-center gap-2">
+            <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" name="include_revealed" />
               Include revealed participants
             </label>
@@ -101,29 +109,42 @@ export function Actions({ data, submit, download }) {
             )}
           </button>
         </form>
-        <section>
+        <div className="space-y-3 border-t border-rule pt-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6">
           <h3>Latest results</h3>
-          <ul className="divide-y divide-rule">
+          <ul className="divide-y divide-rule rounded-lg border border-rule bg-cream/45 px-3.5">
             {Object.entries(campaigns).map(([key, title]) => {
               const record = data.deliveries[key]
               return (
-                <li key={key} className="py-3">
-                  <strong>{title}</strong>
-                  {!record ? (
-                    <p className="text-sm">No recorded result</p>
-                  ) : (
-                    <>
+                <li key={key} className="py-2.5 text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[#3b261f]">{title}</span>
+                    {!record ? (
+                      <span className="text-xs text-(--organizer-muted)">Not sent yet</span>
+                    ) : (
+                      <span
+                        className={
+                          record.failed.length
+                            ? 'status-pill status-pill-rose'
+                            : 'status-pill status-pill-good'
+                        }
+                      >
+                        {record.sent.length} sent
+                        {record.failed.length > 0 ? ` · ${record.failed.length} failed` : ''}
+                      </span>
+                    )}
+                  </div>
+                  {record && (
+                    <div className="mt-1 space-y-1.5 text-xs text-(--organizer-muted)">
                       <p>
-                        {record.sent.length} acknowledged · {record.failed.length} failed
-                      </p>
-                      <small>
                         {record.recorded_at} {record.arrival_date_label}
-                      </small>
+                      </p>
                       {record.failed.length > 0 && (
-                        <>
-                          <p>Failed: {record.failed.join(', ')}</p>
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                          <span className="font-medium text-wine">
+                            Failed: {record.failed.join(', ')}
+                          </span>
                           <button
-                            className="secondary mt-2"
+                            className="secondary min-h-8 px-2.5 py-1 text-xs"
                             disabled={!data.relay}
                             onClick={() => {
                               const form = new FormData()
@@ -137,28 +158,33 @@ export function Actions({ data, submit, download }) {
                             <RefreshCw />
                             Retry failed · {title}
                           </button>
-                        </>
+                        </div>
                       )}
-                    </>
+                    </div>
                   )}
                 </li>
               )
             })}
           </ul>
-        </section>
-      </div>
-      <div className="grid gap-8 border-t border-rule pt-7 lg:grid-cols-2">
+        </div>
+      </section>
+      <div className="grid items-start gap-6 lg:grid-cols-2">
         <form
-          className="content-start"
+          className="organizer-card content-start"
           onSubmit={(event) => {
             event.preventDefault()
             submit(actions.manual, new FormData(event.currentTarget))
           }}
         >
-          <h3>Manual direct reveal</h3>
+          <div className="space-y-0.5">
+            <h3>Manual direct reveal</h3>
+            <p className="text-xs text-(--organizer-muted)">
+              Mark a pending participant after sharing their match outside the app.
+            </p>
+          </div>
           <input type="hidden" name="draw_id" value={draw} />
           <ParticipantSelect entries={pending} />
-          <label className="flex items-center gap-2">
+          <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" name="confirmed" value="yes" required />I sent this participant
             their match outside the app.
           </label>
@@ -167,13 +193,18 @@ export function Actions({ data, submit, download }) {
           </button>
         </form>
         <form
-          className="content-start"
+          className="organizer-card content-start"
           onSubmit={(event) => {
             event.preventDefault()
             submit(actions.reset, new FormData(event.currentTarget))
           }}
         >
-          <h3>Reset reveal status</h3>
+          <div className="space-y-0.5">
+            <h3>Reset reveal status</h3>
+            <p className="text-xs text-(--organizer-muted)">
+              Reset reveal badges without changing pairings or PINs.
+            </p>
+          </div>
           <label>
             Reset scope
             <select

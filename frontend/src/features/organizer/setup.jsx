@@ -4,20 +4,35 @@ import { routes } from '../../app/router'
 import { actions, exportsByKind } from './routes'
 export function Setup({ data, download, submit, busy }) {
   const [copied, setCopied] = useState('')
+  const [query, setQuery] = useState('')
   const link = new URL(routes.register, location.origin).href
+  const filtered = data.registrations
+    .map((name, index) => ({ name, number: index + 1 }))
+    .filter((item) => item.name.toLowerCase().includes(query.trim().toLowerCase()))
   const force = data.draw_id && (
-    <label className="flex items-center gap-2">
+    <label className="flex items-center gap-2 text-sm">
       <input type="checkbox" name="force_reinitialize" value="true" />
-      Replace the active draw
+      Replace active draw ({data.draw_id})
     </label>
   )
   return (
-    <div className="grid gap-8 lg:grid-cols-2">
-      <section className="space-y-5">
-        <h2>Participant setup</h2>
-        <div className="row">
+    <div className="grid items-start gap-6 lg:grid-cols-2">
+      <section className="organizer-card space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2>Participant setup</h2>
+          <span
+            className={
+              data.registration_open
+                ? 'status-pill status-pill-good'
+                : 'status-pill status-pill-warm'
+            }
+          >
+            {data.registration_open ? 'Open' : 'Closed'}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
           <button
-            className="secondary"
+            className="secondary min-h-9 px-3 py-1.5 text-xs"
             onClick={async () => {
               try {
                 await navigator.clipboard.writeText(link)
@@ -31,7 +46,7 @@ export function Setup({ data, download, submit, busy }) {
             Copy registration link
           </button>
           <a
-            className="inline-flex items-center gap-2 underline"
+            className="inline-flex items-center gap-1 text-xs underline underline-offset-4"
             target="_blank"
             rel="noopener noreferrer"
             href={routes.register}
@@ -40,32 +55,52 @@ export function Setup({ data, download, submit, busy }) {
           </a>
         </div>
         {copied && <p role="status">{copied}</p>}
-        <h3>
-          {data.registrations.length} registered · {data.registration_open ? 'Open' : 'Closed'}
-        </h3>
-        <div className="row">
-          <button
-            disabled={busy}
-            onClick={() => {
-              const form = new FormData()
-              form.set('action', data.registration_open ? 'close' : 'open')
-              submit(actions.toggle, form)
-            }}
-          >
-            {data.registration_open ? 'Close' : 'Open'} registration
-          </button>
-          <button className="secondary" onClick={() => download(exportsByKind.registrations)}>
-            <Download />
-            Export signups
-          </button>
+        <div className="space-y-3 rounded-lg border border-rule bg-cream/45 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-base">{data.registrations.length} registered</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                className="secondary min-h-9 px-3 py-1.5 text-xs"
+                disabled={busy}
+                onClick={() => {
+                  const form = new FormData()
+                  form.set('action', data.registration_open ? 'close' : 'open')
+                  submit(actions.toggle, form)
+                }}
+              >
+                {data.registration_open ? 'Close' : 'Open'} registration
+              </button>
+              <button
+                className="secondary min-h-9 px-3 py-1.5 text-xs"
+                onClick={() => download(exportsByKind.registrations)}
+              >
+                <Download />
+                Export signups
+              </button>
+            </div>
+          </div>
+          {data.registrations.length > 8 && (
+            <input
+              type="search"
+              aria-label="Filter registered participants"
+              placeholder={`Search ${data.registrations.length} signups...`}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          )}
+          {data.registrations.length > 0 && (
+            <ol className="max-h-56 divide-y divide-rule overflow-y-auto rounded-md border border-rule bg-white px-3 text-sm">
+              {filtered.map((item) => (
+                <li className="flex items-center gap-2.5 py-2" key={item.number}>
+                  <span className="w-6 shrink-0 text-xs text-(--organizer-muted)">
+                    {item.number}.
+                  </span>
+                  <span className="font-medium">{item.name}</span>
+                </li>
+              ))}
+            </ol>
+          )}
         </div>
-        <ol className="max-h-60 divide-y divide-rule overflow-y-auto">
-          {data.registrations.map((name, index) => (
-            <li className="py-2" key={index}>
-              {name}
-            </li>
-          ))}
-        </ol>
         <form
           onSubmit={(event) => {
             event.preventDefault()
@@ -76,12 +111,20 @@ export function Setup({ data, download, submit, busy }) {
           <button disabled={busy}>Initialize from registrations</button>
         </form>
       </section>
-      <section className="space-y-5 border-rule lg:border-l lg:pl-8">
-        <h2>Import participants</h2>
-        <button className="secondary" onClick={() => download(exportsByKind.template)}>
-          <Download />
-          Sample workbook
-        </button>
+      <section className="organizer-card space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2>Import participants</h2>
+          <button
+            className="secondary min-h-9 px-3 py-1.5 text-xs"
+            onClick={() => download(exportsByKind.template)}
+          >
+            <Download />
+            Sample workbook
+          </button>
+        </div>
+        <p className="text-sm text-(--organizer-muted)">
+          Upload an <code>.xlsx</code> or <code>.csv</code> roster to generate encrypted pairings.
+        </p>
         <form
           onSubmit={(event) => {
             event.preventDefault()
@@ -92,10 +135,15 @@ export function Setup({ data, download, submit, busy }) {
             Participant file
             <input type="file" name="excel_file" accept=".xlsx,.csv" required />
           </label>
-          <label>
-            Sheet name (optional)
-            <input name="sheet_name" />
-          </label>
+          <details className="text-sm text-(--organizer-muted)">
+            <summary className="cursor-pointer font-semibold text-[#5c463b]">
+              Worksheet options (optional)
+            </summary>
+            <label className="mt-2.5">
+              Sheet name (optional)
+              <input name="sheet_name" placeholder="Defaults to active sheet" />
+            </label>
+          </details>
           {force}
           <button disabled={busy}>
             <Upload />

@@ -39,6 +39,7 @@ export function Participant({ page, navigate }) {
   return (
     <>
       <form
+        aria-busy={busy || undefined}
         autoComplete="off"
         onSubmit={(event) => {
           event.preventDefault()

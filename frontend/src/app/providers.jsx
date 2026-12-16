@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useRef, useState } from 'react'
 import { ApiError } from '../shared/api/client'
 export const ApiProvider = createContext(null)
 export function useApi() {
@@ -10,6 +10,7 @@ export function useTask() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState()
   const active = useRef(false)
+  const clearError = useCallback(() => setError(undefined), [])
   async function run(operation) {
     if (active.current) return
     active.current = true
@@ -25,5 +26,5 @@ export function useTask() {
       setBusy(false)
     }
   }
-  return { busy, error, run }
+  return { busy, error, clearError, run }
 }

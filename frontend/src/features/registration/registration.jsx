@@ -10,6 +10,7 @@ export function Registration({ page }) {
     return <p>Registration is closed. {page.registered_count} registered.</p>
   return (
     <form
+      aria-busy={busy || undefined}
       autoComplete="off"
       onSubmit={(event) => {
         event.preventDefault()

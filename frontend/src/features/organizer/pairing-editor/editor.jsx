@@ -34,29 +34,40 @@ export function Editor({ data, signIn, complete }) {
     })
   }
   return (
-    <fieldset disabled={busy} className="min-w-0 space-y-6">
+    <fieldset
+      disabled={busy}
+      aria-busy={busy || undefined}
+      className="min-w-0 space-y-6"
+    >
       {error && <p role="alert">{error.message}</p>}
       {preview ? (
-        <>
-          <h2>Review three-way swap</h2>
-          <table className="table-fixed">
-            <thead>
-              <tr>
-                <th>Giver</th>
-                <th>Current recipient</th>
-                <th>New recipient</th>
-              </tr>
-            </thead>
-            <tbody>
-              {preview.changes.map(([row, next]) => (
-                <tr key={row.giver_id}>
-                  <td>{row.giver}</td>
-                  <td>{row.recipient}</td>
-                  <td>{next}</td>
+        <section className="organizer-card space-y-5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2>Review three-way swap</h2>
+            <span className="text-xs text-(--organizer-muted)">
+              One valid loop · PINs unchanged · No email sent
+            </span>
+          </div>
+          <div className="organizer-table-wrap">
+            <table className="reveal-table table-fixed">
+              <thead>
+                <tr>
+                  <th>Giver</th>
+                  <th>Current recipient</th>
+                  <th>New recipient</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {preview.changes.map(([row, next]) => (
+                  <tr key={row.giver_id}>
+                    <td className="font-semibold">{row.giver}</td>
+                    <td>{row.recipient}</td>
+                    <td className="font-semibold text-pine">{next}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
           <div className="row">
             <button onClick={() => request('confirmation')}>Confirm swap</button>
             <button
@@ -70,122 +81,176 @@ export function Editor({ data, signIn, complete }) {
               Cancel
             </button>
           </div>
-        </>
+        </section>
       ) : (
         <>
-          <h2>Private pairing editor</h2>
-          <form
-            className="max-w-xl"
-            onSubmit={(event) => {
-              event.preventDefault()
-              request()
-            }}
-          >
-            <label>
-              Eligible giver
-              <input
-                type="search"
-                autoComplete="off"
-                list="eligible"
-                value={giver}
-                onChange={(event) => {
-                  setGiver(event.target.value)
-                  setShortlist([])
-                }}
-                required
-              />
-            </label>
-            <datalist id="eligible">
-              {eligible.map((row) => (
-                <option key={row.giver_id} value={row.giver_id}>
-                  {row.giver}
-                </option>
-              ))}
-            </datalist>
-            <div className="row">
-              {[false, true].map((value) => (
-                <label key={String(value)} className="flex items-center gap-2">
-                  <input
-                    type="radio"
-                    name="preference"
-                    checked={restricted === value}
-                    onChange={() => setRestricted(value)}
-                  />
-                  {value ? 'Shortlist' : 'Anyone eligible'}
-                </label>
-              ))}
+          <section className="organizer-card space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <h2>Private pairing editor</h2>
+                <p className="text-sm text-(--organizer-muted)">
+                  Rotate three pending assignments in one loop while keeping participant PINs
+                  intact.
+                </p>
+              </div>
+              <span className="status-pill status-pill-good">
+                {eligible.length} of {data.rows.length} eligible
+              </span>
             </div>
-            {restricted && (
-              <>
+            <form
+              className="gap-4"
+              onSubmit={(event) => {
+                event.preventDefault()
+                request()
+              }}
+            >
+              <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_auto_auto] lg:items-end">
                 <label>
-                  Search recipients
+                  Eligible giver
                   <input
                     type="search"
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
+                    autoComplete="off"
+                    list="eligible"
+                    placeholder="Select or type an eligible participant..."
+                    value={giver}
+                    onChange={(event) => {
+                      setGiver(event.target.value)
+                      setShortlist([])
+                    }}
+                    required
                   />
                 </label>
-                <div className="max-h-56 space-y-2 overflow-auto">
-                  {data.rows
-                    .filter(
-                      (row) =>
-                        row.giver_id !== chosen?.giver_id &&
-                        `${row.giver} ${row.giver_id}`.toLowerCase().includes(search.toLowerCase()),
-                    )
-                    .map((row) => (
-                      <label key={row.giver_id} className="flex items-center gap-2">
+                <div className="grid gap-1.5">
+                  <span className="text-left text-[0.92rem] font-[650] text-[#432c25]">
+                    Recipient pool
+                  </span>
+                  <div className="segmented-toggle">
+                    {[false, true].map((value) => (
+                      <label key={String(value)} className="segmented-option">
                         <input
-                          type="checkbox"
-                          checked={shortlist.includes(row.giver_id)}
-                          onChange={(event) =>
-                            setShortlist(
-                              event.target.checked
-                                ? [...shortlist, row.giver_id]
-                                : shortlist.filter((id) => id !== row.giver_id),
-                            )
-                          }
+                          type="radio"
+                          name="preference"
+                          className="absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0"
+                          checked={restricted === value}
+                          onChange={() => setRestricted(value)}
                         />
-                        {row.giver} · {row.giver_id}
+                        {value ? 'Shortlist' : 'Anyone eligible'}
                       </label>
                     ))}
+                  </div>
                 </div>
-              </>
-            )}
-            <button disabled={!chosen || (restricted && !shortlist.length)}>
-              Generate preview
-            </button>
-          </form>
-          <h3>Current pairings</h3>
-          <label className="max-w-md">
-            Find a giver or recipient
-            <input
-              type="search"
-              value={filter}
-              onChange={(event) => setFilter(event.target.value)}
-            />
-          </label>
-          <table className="table-fixed">
-            <thead>
-              <tr>
-                <th>Giver</th>
-                <th>Recipient</th>
-                <th>Eligibility</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.rows
-                .filter((row) =>
-                  `${row.giver} ${row.recipient}`.toLowerCase().includes(filter.toLowerCase()),
-                )
-                .map((row) => (
-                  <tr key={row.giver_id}>
-                    <td>{row.giver}</td>
-                    <td>{row.recipient}</td>
-                    <td>{row.eligible ? 'Eligible' : 'Locked'}</td>
-                  </tr>
+                <button
+                  className="lg:px-6"
+                  disabled={!chosen || (restricted && !shortlist.length)}
+                >
+                  Generate preview
+                </button>
+              </div>
+              <datalist id="eligible">
+                {eligible.map((row) => (
+                  <option key={row.giver_id} value={row.giver_id}>
+                    {row.giver}
+                  </option>
                 ))}
-            </tbody>
-          </table>
+              </datalist>
+              {restricted && (
+                <div className="space-y-3 rounded-lg border border-rule bg-cream/55 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#5c463b]">
+                      Allowed recipients ({shortlist.length} selected)
+                    </span>
+                    <input
+                      type="search"
+                      aria-label="Search recipients"
+                      placeholder="Search recipients..."
+                      className="sm:max-w-xs"
+                      value={search}
+                      onChange={(event) => setSearch(event.target.value)}
+                    />
+                  </div>
+                  <div className="grid max-h-52 gap-2 overflow-auto sm:grid-cols-2 lg:grid-cols-3">
+                    {data.rows
+                      .filter(
+                        (row) =>
+                          row.giver_id !== chosen?.giver_id &&
+                          `${row.giver} ${row.giver_id}`
+                            .toLowerCase()
+                            .includes(search.toLowerCase()),
+                      )
+                      .map((row) => (
+                        <label
+                          key={row.giver_id}
+                          className="flex items-center gap-2 rounded-md border border-rule bg-white px-2.5 py-2 text-sm font-normal"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={shortlist.includes(row.giver_id)}
+                            onChange={(event) =>
+                              setShortlist(
+                                event.target.checked
+                                  ? [...shortlist, row.giver_id]
+                                  : shortlist.filter((id) => id !== row.giver_id),
+                              )
+                            }
+                          />
+                          <span className="truncate font-medium">{row.giver}</span>
+                          <code className="ml-auto text-xs text-(--organizer-muted)">
+                            {row.giver_id}
+                          </code>
+                        </label>
+                      ))}
+                  </div>
+                </div>
+              )}
+            </form>
+          </section>
+          <section className="organizer-card space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h3>Current pairings</h3>
+              <input
+                type="search"
+                aria-label="Find a giver or recipient"
+                placeholder="Find a giver or recipient..."
+                className="sm:max-w-xs"
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+              />
+            </div>
+            <div className="organizer-table-wrap">
+              <table className="reveal-table table-fixed">
+                <thead>
+                  <tr>
+                    <th>Giver</th>
+                    <th>Recipient</th>
+                    <th>Eligibility</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.rows
+                    .filter((row) =>
+                      `${row.giver} ${row.recipient}`.toLowerCase().includes(filter.toLowerCase()),
+                    )
+                    .map((row) => (
+                      <tr key={row.giver_id}>
+                        <td className="font-semibold">{row.giver}</td>
+                        <td>{row.recipient}</td>
+                        <td>
+                          <span
+                            className={
+                              row.eligible
+                                ? 'status-pill status-pill-good'
+                                : 'status-pill status-pill-warm'
+                            }
+                          >
+                            {row.eligible ? 'Eligible' : 'Locked'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
         </>
       )}
     </fieldset>

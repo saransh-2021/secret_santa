@@ -5,14 +5,21 @@ import { Registration } from '../features/registration/registration'
 import { Recovery } from '../features/recovery/recovery'
 import { useApi } from './providers'
 import { routes } from './router'
-export function App({ path, token, navigate }) {
+import { Snowfall } from './snowfall'
+export function App({ path, token, revision, navigate }) {
   const api = useApi()
-  const [data, setData] = useState()
+  const [portal, setPortal] = useState()
+  const [links, setLinks] = useState({})
   const [error, setError] = useState()
+  const isPortal = path === routes.home || path === routes.register
+  const linkKey = `${path}:${token}`
+  const link = links[linkKey]
+  const missingToken = (path === routes.dispatch || path === routes.recover) && !token
   useEffect(() => {
     let current = true
+    setError(undefined)
     async function load() {
-      if (path === routes.home || path === routes.register) return { portal: await api.read(path) }
+      if (isPortal) return { portal: await api.read(path) }
       if (path === routes.dispatch && token)
         return {
           link: await api.submit(path, new URLSearchParams({ dispatch_token: token })),
@@ -21,19 +28,33 @@ export function App({ path, token, navigate }) {
     }
     load().then(
       (result) => {
-        if (current) setData(result)
+        if (!current) return
+        if (result.portal) setPortal(result.portal)
+        else setLinks((previous) => ({ ...previous, [linkKey]: result.link }))
       },
       (reason) => {
-        if (current) setError(reason)
+        if (!current) return
+        if (isPortal) setPortal(undefined)
+        else
+          setLinks((previous) => {
+            const next = { ...previous }
+            delete next[linkKey]
+            return next
+          })
+        setError(reason)
       },
     )
     return () => {
       current = false
     }
-  }, [api, path, token])
-  const event = data?.portal?.event ?? data?.link?.event
+  }, [api, isPortal, linkKey, path, revision, token])
+  const event = portal?.event ?? link?.event
+  const showRecovery =
+    !isPortal && (Boolean(link) || Boolean(error?.renewable) || (missingToken && Boolean(event)))
+  const pending = isPortal ? !portal && !error : !showRecovery && !error
   return (
     <main className="public min-h-dvh px-4 pt-8 pb-20 text-center sm:pt-14">
+      <Snowfall />
       <header className="mx-auto max-w-3xl text-cream">
         <div className="ribbon flex items-center justify-center gap-5 text-3xl text-[#ffe1a0]">
           <Present aria-hidden="true" />
@@ -58,20 +79,31 @@ export function App({ path, token, navigate }) {
           </ul>
         )}
       </header>
-      <div className="sheet mx-auto max-w-[30rem] rounded-lg border-t-[6px] border-gold bg-paper px-4 py-6 sm:p-8">
+      <div className="sheet mx-auto max-w-[30rem] bg-paper px-5 py-6 sm:p-8">
         {error && <p role="alert">{error.message}</p>}
-        {!data && !error && <p role="status">Loading...</p>}
-        {data?.portal &&
+        {pending && (
+          <p role="status" className="loading-state">
+            Loading...
+          </p>
+        )}
+        {isPortal &&
+          portal &&
           (path === routes.home ? (
-            <Participant page={data.portal} navigate={navigate} />
+            <Participant key={revision} page={portal} navigate={navigate} />
           ) : (
-            <Registration page={data.portal} />
+            <Registration key={revision} page={portal} />
           ))}
-        {(data?.link || error?.renewable) && (
-          <Recovery path={path} token={token} page={data?.link} renewable={error?.renewable} />
+        {showRecovery && (
+          <Recovery
+            key={`${path}:${revision}`}
+            path={path}
+            token={token}
+            page={link}
+            renewable={error?.renewable}
+          />
         )}
         {path !== routes.home && (
-          <button className="link" onClick={() => navigate(routes.home)}>
+          <button className="link justify-self-center" onClick={() => navigate(routes.home)}>
             <ArrowLeft />
             Back to portal
           </button>

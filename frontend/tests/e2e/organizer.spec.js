@@ -143,9 +143,9 @@ test('download expiry clears the view and login never repeats it', async ({ page
 test('board reveals individually, editor previews, cancels and confirms once', async ({ page }) => {
   const calls = await setup(page)
   await page.goto(root + '/pairings')
-  await expect(page.getByText('Match 0')).not.toBeVisible()
-  await page.getByRole('button', { name: 'Reveal Member 0' }).click()
-  await expect(page.getByText('Match 0')).toBeVisible()
+  await expect(page.getByText('Member 0')).not.toBeVisible()
+  await page.getByRole('button', { name: 'Reveal Match 0' }).click()
+  await expect(page.getByText('Member 0')).toBeVisible()
   await page.goto(root + '/pairing-editor')
   await page.getByLabel('Eligible giver').fill('Member 0')
   await page.getByRole('button', { name: 'Generate preview' }).click()
@@ -233,4 +233,38 @@ test('stale pairing confirmation requires another preview', async ({ page }) => 
   await page.getByRole('button', { name: 'Confirm swap' }).click()
   await expect(page.getByRole('alert')).toHaveText(/Preview again/)
   await expect(page.getByRole('button', { name: 'Confirm swap' })).toHaveCount(0)
+})
+test('switching tabs is instant without remounting, loading flashes or width shifts', async ({
+  page,
+}) => {
+  let overviewReads = 0
+  await setup(page)
+  await page.route(
+    (url) => url.pathname === api || url.pathname === api + '/setup' || url.pathname === api + '/actions',
+    (route) => {
+      if (route.request().method() === 'GET') overviewReads++
+      return route.fallback()
+    },
+  )
+  await page.goto(root)
+  await expect(page.getByRole('heading', { name: 'Draw overview' })).toBeVisible()
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).scrollbarGutter)).toBe(
+    'stable',
+  )
+  const panel = page.locator('.organizer-shell')
+  const before = await panel.boundingBox()
+  await page.locator('main').evaluate((node) => {
+    node.dataset.mountedShell = '1'
+  })
+  await page.getByRole('button', { name: 'Setup' }).click()
+  await expect(page.getByRole('heading', { name: 'Participant setup' })).toBeVisible()
+  await expect(page.getByText('Loading...', { exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Actions' }).click()
+  await expect(page.getByRole('heading', { name: 'Campaigns' })).toBeVisible()
+  await expect(page.getByText('Loading...', { exact: true })).toHaveCount(0)
+  expect(await page.locator('main').evaluate((node) => node.dataset.mountedShell)).toBe('1')
+  expect(overviewReads).toBe(1)
+  const after = await panel.boundingBox()
+  expect(after.x).toBe(before.x)
+  expect(after.width).toBe(before.width)
 })

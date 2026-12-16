@@ -72,21 +72,17 @@ def dashboard(
     setup: bool,
     actions: bool,
 ) -> Dashboard:
-    submissions: dict[str, str] = {}
-    if setup:
+    submissions = {
+        suffix: session.issue(settings.admin_secret_path + suffix)
         for suffix in (
             ADMIN_SUBROUTE_INIT_DRAW,
             ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
             ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
-        ):
-            submissions[suffix] = session.issue(settings.admin_secret_path + suffix)
-    if actions:
-        for suffix in (
             ADMIN_SUBROUTE_EMAIL_ACTION,
             ADMIN_SUBROUTE_RESET_STATUS,
             ADMIN_SUBROUTE_CONFIRM_FALLBACK,
-        ):
-            submissions[suffix] = session.issue(settings.admin_secret_path + suffix)
+        )
+    }
     event_settings = settings.for_draw(manifest)
     entries = [StatusRow.model_validate(entry) for entry in manifest.entries] if manifest else []
     if setup or actions:

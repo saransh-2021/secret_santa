@@ -19,6 +19,39 @@ test.beforeEach(async ({ page }) => {
     (route) => route.fulfill({ json: portal }),
   )
 })
+test('background snow falls without blocking controls and respects reduced motion', async ({
+  page,
+}) => {
+  await page.goto('/')
+  const snow = page.locator('.snow-layer')
+  await expect(snow).toHaveAttribute('aria-hidden', 'true')
+  await expect(snow).toHaveCSS('pointer-events', 'none')
+  const bands = await snow.evaluate((layer) => {
+    const height = layer.getBoundingClientRect().height
+    const counts = [0, 0, 0]
+    for (const flake of layer.children) {
+      const animation = flake.getAnimations()[0]
+      animation.pause()
+      animation.currentTime = 0
+      const center = flake.getBoundingClientRect().top + flake.getBoundingClientRect().height / 2
+      const band = Math.floor((center / height) * counts.length)
+      if (band >= 0 && band < counts.length) counts[band]++
+      animation.play()
+    }
+    return counts
+  })
+  expect(Math.min(...bands)).toBeGreaterThanOrEqual(3)
+  const flake = snow.locator('.snowflake').first()
+  await expect(flake).toHaveCSS('animation-play-state', 'running')
+  const transform = await flake.evaluate((node) => getComputedStyle(node).transform)
+  await expect
+    .poll(() => flake.evaluate((node) => getComputedStyle(node).transform))
+    .not.toBe(transform)
+  await expect(page.getByRole('combobox')).toBeVisible()
+  await page.getByRole('combobox').selectOption('giver')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(snow).toBeHidden()
+})
 for (const visible of [false, true]) {
   test(`reveal with recorded dispatch request: ${visible}`, async ({ page }) => {
     await page.route('**/api/reveal', (route) =>
