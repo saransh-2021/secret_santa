@@ -35,9 +35,9 @@ This guide has two parts:
    ```
 5. Create `.env` from `.env.example` and fill in:
    - `APP_ENV=test` (for rehearsal) or `APP_ENV=live` (for the real draw).
-   - `STORAGE_BACKEND=gist` (or `sql` / `mongodb`).
-   - `GITHUB_TOKEN=<fine-grained PAT with Gists: Read and write>`.
-   - `GITHUB_GIST_ID_TEST=<test gist id>` and `GITHUB_GIST_ID_LIVE=<live gist id>` (only the ID hash from the end of the Gist URL, each initialized with any dummy file on GitHub).
+   - `DATABASE_PLUGIN=postgres` or `DATABASE_PLUGIN=mongodb` (no default; one primary database per deployment).
+   - `DATABASE_URL=<database URL>`: for `postgres` a `postgres://` or `postgresql://` URL with host and database name (for example Neon, Supabase or Render Postgres; `?sslmode=require` is allowed); for `mongodb` a `mongodb://` or `mongodb+srv://` URL with a host (the database name comes from the URL path and defaults to `secret_santa`). The CLI and app need a reachable PostgreSQL or MongoDB server, such as a local install or a free hosted tier like Neon or MongoDB Atlas. They refuse to start if either value is missing or invalid.
+   - Optional: `REDIS_URL` for the Redis stage buffer.
    - `MASTER_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, and `ADMIN_PIN_HASH` from Step 4 (**save `MASTER_ENCRYPTION_KEY` — Render needs the exact same value** to decrypt the outer envelope; leave `ADMIN_PIN=` blank when using `ADMIN_PIN_HASH`).
    - `ADMIN_SECRET_PATH` and `PORTAL_BASE_URL`.
    - Optional during `APP_ENV=test`: set `TEST_SAFE_RECIPIENT_OVERRIDE=johndoe@example.com` so every test email is routed only to your own inbox.
@@ -60,7 +60,7 @@ Ensure your workbook has a sheet with exact headers:
 Every `init-draw` run:
 1. Validates the Excel sheet and normalizes phone/email fields.
 2. Pairs everyone into a single closed loop and runs the **Pre-Flight Zero-Knowledge Self-Test** in memory.
-3. Encrypts the entire `DrawManifest` outer envelope with `MASTER_ENCRYPTION_KEY` and uploads it to your active database (`GitHub Gist`, `PostgreSQL`, or `MongoDB`).
+3. Encrypts the entire `DrawManifest` outer envelope with `MASTER_ENCRYPTION_KEY` and saves it to your active database (`PostgreSQL` or `MongoDB`).
 4. Writes double-clickable `.eml` files (`X-Unsent: 1`) into a new run folder under `drafts\invites\<draw-id>\`.
 
 Choose **any** of the 3 email delivery workflows below (works with MFA-enabled corporate Desktop Classic Outlook, or you can initialize and send everything online from the hosted organizer console):
@@ -182,7 +182,7 @@ Both recovery actions prefer a configured Google Apps Script relay. A relay fail
 
 **Outlook-only setup**
 
-1. On the portal and local CLI, set `OUTLOOK_RECOVERY_ENABLED=true` and `DATABASE_URL` to the same persistent SQL database. Use PostgreSQL for separate hosts, or a persistent SQLite file for both processes on the same machine. The draw backend does not need to change. The queue creates `participant_email_requests` and `participant_email_worker` on first use. Grant permission to create the tables or provision them in advance. The second table keeps one worker timestamp per draw and environment, including idle polls. It does not change existing request rows.
+1. On the portal and local CLI, set `OUTLOOK_RECOVERY_ENABLED=true` and the same `DATABASE_PLUGIN` and `DATABASE_URL`. The queue lives in the same database as the draw; there is no separate queue database. `participant_email_requests` and `participant_email_worker` and their indexes are created on startup if missing. Grant permission to create them or provision them in advance. The second table or collection keeps one worker timestamp per draw and environment, including idle polls. It does not change existing request rows.
 2. Keep the same active draw, environment, encryption and signing settings, `PORTAL_BASE_URL` and link lifetimes on both sides. Leave the relay unconfigured on the portal. In TEST use a synthetic draw and set `TEST_SAFE_RECIPIENT_OVERRIDE` on the sender to a designated test inbox.
 3. Open signed-in Classic Outlook on Windows. From the app directory run **one** of these commands. Neither command creates `.eml` drafts or starts Outlook on the hosted server. `OUTLOOK_MODE` does not authorize queue sends.
 
@@ -234,7 +234,7 @@ python cli.py pairings --reroll p_001 --recipients p_005 p_009 p_012 --confirm P
 
 Keep the giver and shortlist the same when using a preview code. `--again` prefers a different recipient, then a different helper if only one recipient is possible. `--confirm` uses the exact preview without making a fresh random choice. Do not combine the two actions.
 
-For CLI changes, stop the portal gracefully so pending reveals are flushed. Stop other writers and preview again before confirming. `--exclusive` is your acknowledgement, not a distributed lock. For browser changes use one web worker and no other writers. Gist does not provide an atomic compare-and-swap: the editor checks the current encrypted content before writing, but independent writers must not run concurrently.
+For CLI changes, stop the portal gracefully so pending reveals are flushed. Stop other writers and preview again before confirming. `--exclusive` is your acknowledgement, not a distributed lock. For browser changes use one web worker and no other writers. Draw writes are conditional: a rotation only succeeds if the stored draw is exactly the one that was read, and a status commit only succeeds if the stored draw id and manifest hash still match. If another writer changed the draw, the write is refused and you preview again.
 
 Only pending givers with no recorded reveal, fallback disclosure or confirmed dispatch can move. Draws must have encrypted PIN records. A status reset cannot make a previously disclosed assignment eligible again going forward. The application cannot reconstruct disclosures erased by older resets or detect unrecorded manual email sends. Record any external fallback sends before editing. Discard outdated direct-reveal drafts, exports and printed lists for affected participants.
 
@@ -265,7 +265,12 @@ Remove-Item Env:PORTAL_SMOKE_URL
 
 Set `PORTAL_SMOKE_ORGANIZER_PATH` as well to check organizer deep links and session-required downloads. Use only a synthetic test path, not the live one. Clear both variables after the run. The public smoke checks still run when no organizer path is set.
 
-For Compose, optionally set `PORT` in the test `.env`, then run `docker compose config --quiet` and `docker compose up --build`. To test the private buffer, set `REDIS_URL=redis://redis:6379/0` in that file and run `docker compose --profile redis up --build`. Leave `REDIS_URL` unset to run without Redis. The Compose Redis service has no published port and is reachable only on the private buffer network.
+For Compose, optionally set `PORT` in the test `.env`, then run `docker compose config --quiet`. The `web` service needs a database. Start one with its profile and point `DATABASE_URL` at it:
+
+- **PostgreSQL** (`postgres:17.6-bookworm`, database `secret_santa`, user `santa`): set `POSTGRES_PASSWORD` in `.env`, then `DATABASE_PLUGIN=postgres` and `DATABASE_URL=postgresql://santa:<POSTGRES_PASSWORD>@postgres:5432/secret_santa`. Run `docker compose --profile postgres up --build`.
+- **MongoDB** (`mongo:8.0.13-noble`, root user `santa`): set `MONGO_PASSWORD` in `.env`, then `DATABASE_PLUGIN=mongodb` and `DATABASE_URL=mongodb://santa:<MONGO_PASSWORD>@mongodb:27017/secret_santa?authSource=admin`. Run `docker compose --profile mongodb up --build`.
+
+To test the stage buffer, also set `REDIS_URL=redis://redis:6379/0` and add `--profile redis` to the command. Leave `REDIS_URL` unset to run without Redis. The `postgres`, `mongodb` and `redis` services have no published ports and are reachable only on the private internal `data` network, under the hosts `postgres`, `mongodb` and `redis`.
 
 Keep the `redis-data` volume across stops and restarts. Stop the web service gracefully first so it can flush the buffer. After stopping Redis, back up its volume and the primary store separately. Restore into an isolated copy using the matching draw configuration before restarting the app. Do not remove the Redis volume while writes are pending. Its append-only file syncs once per second; a forced stop can also interrupt writes that have not reached the primary store. Live deployments need their own persistent primary store and, if enabled, a private, authenticated Redis service.
 
@@ -289,14 +294,14 @@ Use the reviewed Version 3 commit on the upgrade branch for the Render test serv
 
 ### 2.3 Configure Render Environment Variables
 
-In Render -> **Service -> Environment**, set these variables:
+In Render -> **Service -> Environment**, set these variables. The checked-in `render.yaml` sets `DATABASE_PLUGIN=postgres` and asks for `DATABASE_URL` as a secret (`sync: false`) together with `MASTER_ENCRYPTION_KEY`, `ADMIN_PIN_HASH`, `ADMIN_MFA_SECRET` and `ADMIN_SESSION_SECRET`. To use MongoDB Atlas instead, set `DATABASE_PLUGIN=mongodb` and an Atlas `DATABASE_URL` in Render -> **Environment**.
 
 | Key | Value on Render |
 | :--- | :--- |
-| `APP_ENV` | `live` *(or `test` while rehearsing against `GITHUB_GIST_ID_TEST`)* |
-| `GITHUB_TOKEN` | Your fine-grained GitHub token (`Gists: Read and write`) |
-| `GITHUB_GIST_ID_LIVE` | Your live Secret GitHub Gist ID |
-| `GITHUB_GIST_ID_TEST` | *(Optional)* Your test Secret GitHub Gist ID |
+| `APP_ENV` | `live` *(or `test` while rehearsing against a separate test database)* |
+| `DATABASE_PLUGIN` | `postgres` or `mongodb` (no default) |
+| `DATABASE_URL` | Secret URL for that plugin: `postgres://` / `postgresql://` with host and database name (Neon, Supabase, Render Postgres; `?sslmode=require` allowed), or `mongodb://` / `mongodb+srv://` with a host (MongoDB Atlas) |
+| `REDIS_URL` | *(Optional)* Private, authenticated Redis URL for the stage buffer |
 | `STORAGE_FLUSH_INTERVAL_SECONDS` | `180` |
 | `MASTER_ENCRYPTION_KEY` | **Exact same** `>= 32`-char `MASTER_ENCRYPTION_KEY` used when running `cli.py init-draw` locally |
 | `ADMIN_SECRET_PATH` | Your secret path starting with `/` (e.g., `/reveal_yourself/admin/superuser`) |
@@ -329,6 +334,8 @@ In Render -> **Service -> Environment**, set these variables:
 Set both event dates before creating a draw. Dispatch may be on reveal day, but not later. The portal and mail render English ordinals automatically. With dates omitted, the default season uses December 15 and 22 of the current UTC year. The older `EVENT_TITLE`, `BUDGET_LABEL`, `DISPATCH_DATE_LABEL` and `REVEAL_DATE_LABEL` are still accepted as display text. Use the typed keys instead of mixing the two formats for a new event.
 
 An active draw keeps its saved title, budget and deadline labels. Changing the defaults does not change an existing draw or its pairings. No data migration or draw reset is required.
+
+Signups stored as `"{env}:reg"` rows by the previous SQL/MongoDB layout are not read. Finish or export an in-progress event before switching, then initialize the draw in the new database.
 
 For mail, `PORTAL_BASE_URL` takes precedence over `RENDER_EXTERNAL_URL`. Local TEST runs can fall back to loopback. LIVE mail with participant links requires an HTTPS public URL. `APP_URL` is for keep-alive only.
 

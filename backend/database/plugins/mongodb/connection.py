@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 
 from pymongo import AsyncMongoClient
 
-from backend.constants import DEFAULT_MONGODB_DATABASE, HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT
+from backend.constants import DEFAULT_DATABASE_NAME, HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT
 from backend.database.exceptions import DatabaseConfigurationError
 
 _SCHEMES = frozenset({"mongodb", "mongodb+srv"})
@@ -28,7 +28,7 @@ def database_name(raw_url: str) -> str:
     name = unquote(parts.path.lstrip("/"))
     if any(char in name for char in '/\\. "$'):
         raise DatabaseConfigurationError("DATABASE_URL names an invalid MongoDB database.")
-    return name or DEFAULT_MONGODB_DATABASE
+    return name or DEFAULT_DATABASE_NAME
 
 
 def validate_mongodb_url(raw_url: str) -> None:

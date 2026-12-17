@@ -11,9 +11,9 @@ services:
         value: "live"
       - key: REVEAL_DAY_PAIRINGS_ENABLED
         value: "false"
-      - key: GITHUB_TOKEN
-        sync: false
-      - key: GITHUB_GIST_ID_LIVE
+      - key: DATABASE_PLUGIN
+        value: "postgres"
+      - key: DATABASE_URL
         sync: false
       - key: MASTER_ENCRYPTION_KEY
         sync: false
@@ -24,5 +24,7 @@ services:
       - key: ADMIN_SESSION_SECRET
         sync: false
       # Optional (can be set anytime later in Render -> Environment):
+      # - DATABASE_PLUGIN=mongodb with an Atlas DATABASE_URL instead of PostgreSQL
+      # - REDIS_URL (stage-and-commit buffer)
       # - ADMIN_SECRET_PATH (defaults to built-in stealth path if omitted)
       # - APP_URL (self-ping auto-uses Render's RENDER_EXTERNAL_URL if omitted)

@@ -11,22 +11,47 @@ services:
       PORT: "${PORT:-8080}"
     ports:
       - "127.0.0.1:${PORT:-8080}:${PORT:-8080}"
-    networks: [default, buffer]
+    networks: [default, data]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     stop_grace_period: 60s
 
+  # Optional local services; start one database with --profile postgres or --profile mongodb.
   redis:
     image: redis:8.2.0-bookworm
     profiles: [redis]
     command: [redis-server, --appendonly, "yes", --appendfsync, everysec, --maxmemory, 64mb]
-    networks: [buffer]
+    networks: [data]
     volumes:
       - redis-data:/data
 
+  postgres:
+    image: postgres:17.6-bookworm
+    profiles: [postgres]
+    environment:
+      POSTGRES_DB: secret_santa
+      POSTGRES_USER: santa
+      # Postgres refuses to start with an empty password; set POSTGRES_PASSWORD in .env.
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-}"
+    networks: [data]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  mongodb:
+    image: mongo:8.0.13-noble
+    profiles: [mongodb]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: santa
+      MONGO_INITDB_ROOT_PASSWORD: "${MONGO_PASSWORD:-}"
+    networks: [data]
+    volumes:
+      - mongodb-data:/data/db
+
 networks:
-  buffer:
+  data:
     internal: true
 
 volumes:
   redis-data:
+  postgres-data:
+  mongodb-data:

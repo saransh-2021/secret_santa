@@ -47,7 +47,7 @@ def test_missing_plugin_fails_closed() -> None:
 
 def test_unknown_plugin_value_is_rejected() -> None:
     with pytest.raises(ValueError, match="database_plugin"):
-        AppSettings(database_plugin="gist")
+        AppSettings(database_plugin="sqlite")
 
 
 def test_unavailable_plugin_module_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:

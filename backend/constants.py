@@ -53,14 +53,6 @@ class RecoveryState(StrEnum):
     FAILED = "failed"
 
 
-class StorageBackend(StrEnum):
-    """Primary storage engine for the encrypted DrawManifest."""
-
-    GIST = "gist"
-    SQL = "sql"
-    MONGODB = "mongodb"
-
-
 class DatabasePluginName(StrEnum):
     """The single primary database plugin a deployment runs on."""
 
@@ -287,7 +279,6 @@ MIN_SECRET_LENGTH = 32
 MIN_ADMIN_PIN_LENGTH = 6
 MIN_MFA_SECRET_BASE32_LENGTH = 26
 SHA256_HEX_LENGTH = 64
-ZERO_SHA256_HEX = "0" * SHA256_HEX_LENGTH
 COMMITMENT_DISPLAY_PREFIX_LENGTH = 12
 
 # Bounded input limits
@@ -310,26 +301,19 @@ DEFAULT_RATE_LIMIT_MAX_KEYS = 4096
 MAX_PAIRINGS_CACHE_ENTRIES = 4
 MAX_DOWNLOAD_SLUG_LENGTH = 48
 
-# GitHub Gist storage & HTTP client settings
-GITHUB_API_BASE_URL = "https://api.github.com"
-GITHUB_API_ACCEPT_HEADER = "application/vnd.github+json"
-GITHUB_API_VERSION = "2022-11-28"
-GIST_MANIFEST_FILENAME = "secret_santa_manifest.json"
-GIST_REGISTRATIONS_FILENAME = "secret_santa_registrations.json"
+# Encrypted envelope settings
 MANIFEST_ENVELOPE_VERSION = 1
 MANIFEST_ENVELOPE_AAD = b"secret-santa-manifest-envelope-v1"
 REGISTRATIONS_ENVELOPE_AAD = b"secret-santa-registrations-envelope-v1"
 PIN_VAULT_AAD_SUFFIX = ":pin"
 
-# Multi-database & Redis transaction buffer defaults
-DEFAULT_MONGODB_DATABASE = "secret_santa"
-DEFAULT_STORAGE_TABLE_OR_COLLECTION = "secret_santa_manifests"
+# Database plugin storage names and Redis stage-buffer keys
+DEFAULT_DATABASE_NAME = "secret_santa"
+MANIFESTS_TABLE = "secret_santa_manifests"
 REGISTRATIONS_TABLE = "participant_registrations"
 ENVIRONMENT_KEY_LENGTH = 16
 DRAW_ID_MAX_LENGTH = 64
 TIMESTAMP_MAX_LENGTH = 64
-REGISTRATIONS_STORAGE_SUFFIX = ":reg"
-REGISTRATIONS_SENTINEL_DRAW_ID = "participant-registrations"
 REDIS_KEY_PREFIX = "secret_santa"
 MIN_WEBHOOK_SECRET_LENGTH = 16
 FORBIDDEN_WEBHOOK_HOSTNAMES: frozenset[str] = frozenset(

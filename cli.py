@@ -570,7 +570,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--unrevealed-file",
         type=Path,
         default=None,
-        help="Optional downloaded unrevealed .xlsx file (if omitted, queries Gist directly)",
+        help="Optional downloaded unrevealed .xlsx file (if omitted, reads the active database)",
     )
     reminder_cmd.add_argument(
         "--invites-dir",

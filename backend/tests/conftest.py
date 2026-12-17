@@ -29,4 +29,6 @@ def _isolate_working_directory_from_dotenv(
     monkeypatch.delenv("RENDER", raising=False)
     monkeypatch.delenv("RENDER_EXTERNAL_URL", raising=False)
     monkeypatch.delenv("APP_URL", raising=False)
+    for name in ("DATABASE_PLUGIN", "DATABASE_URL", "REDIS_URL"):
+        monkeypatch.delenv(name, raising=False)
     get_settings.cache_clear()

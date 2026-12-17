@@ -6,9 +6,9 @@ from sqlalchemy import BigInteger, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from backend.constants import (
-    DEFAULT_STORAGE_TABLE_OR_COLLECTION,
     DRAW_ID_MAX_LENGTH,
     ENVIRONMENT_KEY_LENGTH,
+    MANIFESTS_TABLE,
     RECOVERY_QUEUE_TABLE,
     RECOVERY_WORKER_TABLE,
     REGISTRATIONS_TABLE,
@@ -24,7 +24,7 @@ class Base(DeclarativeBase):
 class ManifestRecord(Base):
     """One encrypted active draw per environment."""
 
-    __tablename__ = DEFAULT_STORAGE_TABLE_OR_COLLECTION
+    __tablename__ = MANIFESTS_TABLE
 
     environment: Mapped[str] = mapped_column(String(ENVIRONMENT_KEY_LENGTH), primary_key=True)
     draw_id: Mapped[str] = mapped_column(String(DRAW_ID_MAX_LENGTH))

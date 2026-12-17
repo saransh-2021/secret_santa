@@ -17,9 +17,9 @@ from backend.constants import (
     COL_NAME,
     COL_PHONE,
     COL_PLEASE_AVOID,
+    DEFAULT_DATABASE_NAME,
     DEFAULT_EVENT_BUDGET,
     DEFAULT_EVENT_CURRENCY,
-    DEFAULT_MONGODB_DATABASE,
     EXPECTED_INPUT_HEADERS,
     HTTP_CONNECT_TIMEOUT,
     HTTP_READ_TIMEOUT,
@@ -32,7 +32,6 @@ from backend.constants import (
     DatabasePluginName,
     OutlookMode,
     ParticipantStatus,
-    StorageBackend,
 )
 from backend.settings import AppSettings
 
@@ -161,9 +160,8 @@ def test_constants_single_source_of_truth() -> None:
     assert ADMIN_SESSION_MAX_AGE_SECONDS == 3600
     assert STORAGE_BATCH_FLUSH_INTERVAL_SECONDS == 180.0
     assert [m.value for m in OutlookMode] == ["none", "drafts", "send"]
-    assert [b.value for b in StorageBackend] == ["gist", "sql", "mongodb"]
     assert [p.value for p in DatabasePluginName] == ["postgres", "mongodb"]
-    assert DEFAULT_MONGODB_DATABASE == "secret_santa"
+    assert DEFAULT_DATABASE_NAME == "secret_santa"
 
 
 def test_default_settings_use_safe_test_environment(
@@ -171,19 +169,15 @@ def test_default_settings_use_safe_test_environment(
 ) -> None:
     """Verify default environment is TEST with Outlook automation set to none by default."""
     monkeypatch.chdir(tmp_path)
-    settings = AppSettings(
-        github_gist_id_test="gist_test_123",
-    )
+    settings = AppSettings()
     assert settings.app_env == AppEnv.TEST
     assert settings.is_test is True
     assert settings.is_live is False
-    assert settings.active_gist_id == "gist_test_123"
-    assert settings.storage_backend == StorageBackend.GIST
     assert settings.database_plugin is None
     assert settings.database_url.get_secret_value() == ""
-    assert settings.mongodb_uri.get_secret_value() == ""
-    assert settings.mongodb_database == DEFAULT_MONGODB_DATABASE
     assert settings.redis_url.get_secret_value() == ""
+    for removed in ("storage_backend", "github_token", "mongodb_uri", "mongodb_database"):
+        assert removed not in AppSettings.model_fields
     assert settings.google_script_webhook_url == ""
     assert settings.google_script_secret.get_secret_value() == ""
     assert settings.outlook_mode == OutlookMode.NONE
@@ -198,10 +192,8 @@ def test_blank_env_strings_for_optional_seed_parse_as_none(
     """Blank DETERMINISTIC_SEED= in .env parses cleanly as None."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("DETERMINISTIC_SEED", "")
-    monkeypatch.setenv("GITHUB_GIST_ID_TEST", "test_gist_abc")
     settings = AppSettings()
     assert settings.deterministic_seed is None
-    assert settings.active_gist_id == "test_gist_abc"
 
 
 def test_admin_secret_path_rejects_reserved_or_weak_paths(
@@ -233,15 +225,14 @@ def test_live_mode_fails_closed_when_required_secrets_missing(
 
     live_settings = AppSettings(
         app_env=AppEnv.LIVE,
-        github_token=SecretStr("ghp_valid_token_placeholder_value_123456"),
-        github_gist_id_live="live_gist_id_987654321",
+        database_plugin=DatabasePluginName.POSTGRES,
+        database_url=SecretStr("postgresql://user:pass@db.example.com/santa"),
         admin_pin=SecretStr("StrongAdminPin#99"),
         admin_mfa_secret=SecretStr("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"),
         admin_session_secret=SecretStr("s" * 40),
         master_encryption_key=SecretStr("m" * 40),
     )
     assert live_settings.is_live is True
-    assert live_settings.active_gist_id == "live_gist_id_987654321"
     assert live_settings.admin_secret_path == "/reveal_yourself/admin/superuser"
     assert live_settings.app_url == ""
 
@@ -249,8 +240,8 @@ def test_live_mode_fails_closed_when_required_secrets_missing(
     with pytest.raises(ValidationError):
         AppSettings(
             app_env=AppEnv.LIVE,
-            github_token=SecretStr("ghp_valid_token_placeholder_value_123456"),
-            github_gist_id_live="live_gist_id_987654321",
+            database_plugin=DatabasePluginName.POSTGRES,
+            database_url=SecretStr("postgresql://user:pass@db.example.com/santa"),
             admin_secret_path="/vault_portal/admin/superuser",
             admin_pin=SecretStr("StrongAdminPin#99"),
             admin_mfa_secret=SecretStr("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"),
@@ -263,14 +254,14 @@ def test_live_mode_fails_closed_when_required_secrets_missing(
 def test_secrets_never_leak_in_repr_or_str(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Ensure repr() and str() mask all sensitive secrets and tokens."""
     monkeypatch.chdir(tmp_path)
-    raw_token = "ghp_super_secret_token_xyz"
+    raw_token = "postgresql://santa:db_password_super_secret@db.example.com/santa"
     raw_master = "master_key_super_secret_value_0123456789"
     raw_pin = "AdminPinSecret888"
     raw_mfa = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
     raw_session = "session_signing_secret_value_0123456789"
 
     settings = AppSettings(
-        github_token=SecretStr(raw_token),
+        database_url=SecretStr(raw_token),
         master_encryption_key=SecretStr(raw_master),
         admin_pin=SecretStr(raw_pin),
         admin_mfa_secret=SecretStr(raw_mfa),
@@ -282,10 +273,10 @@ def test_secrets_never_leak_in_repr_or_str(tmp_path: Path, monkeypatch: pytest.M
         assert secret not in rendered
 
 
-def test_live_mode_storage_backends_and_webhook_validation(
+def test_live_mode_requires_database_plugin_and_validates_webhook(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify LIVE mode validates SQL, MongoDB, and optional Google Apps Script webhook settings."""
+    """LIVE mode needs DATABASE_PLUGIN and DATABASE_URL, and validates the optional webhook."""
     monkeypatch.chdir(tmp_path)
     common_live = {
         "app_env": AppEnv.LIVE,
@@ -294,36 +285,25 @@ def test_live_mode_storage_backends_and_webhook_validation(
         "admin_session_secret": SecretStr("s" * 40),
         "master_encryption_key": SecretStr("m" * 40),
     }
+    postgres_url = SecretStr("postgresql://user:pass@ep-xyz.neon.tech/neondb")
 
-    # SQL backend in LIVE requires DATABASE_URL (and does NOT require GITHUB_TOKEN)
+    with pytest.raises(ValidationError, match="DATABASE_PLUGIN"):
+        AppSettings(database_url=postgres_url, **common_live)  # type: ignore[arg-type]
     with pytest.raises(ValidationError, match="DATABASE_URL"):
-        AppSettings(storage_backend=StorageBackend.SQL, **common_live)  # type: ignore[arg-type]
+        AppSettings(database_plugin=DatabasePluginName.POSTGRES, **common_live)  # type: ignore[arg-type]
 
-    sql_live = AppSettings(
-        storage_backend=StorageBackend.SQL,
-        database_url=SecretStr("postgresql+asyncpg://user:pass@ep-xyz.neon.tech/neondb"),
-        **common_live,  # type: ignore[arg-type]
-    )
-    assert sql_live.storage_backend == StorageBackend.SQL
-
-    # MongoDB backend in LIVE requires MONGODB_URI
-    with pytest.raises(ValidationError, match="MONGODB_URI"):
-        AppSettings(storage_backend=StorageBackend.MONGODB, **common_live)  # type: ignore[arg-type]
-
-    mongo_live = AppSettings(
-        storage_backend=StorageBackend.MONGODB,
-        mongodb_uri=SecretStr("mongodb+srv://user:pass@cluster0.mongodb.net/"),
-        mongodb_database="secret_santa_prod",
-        **common_live,  # type: ignore[arg-type]
-    )
-    assert mongo_live.storage_backend == StorageBackend.MONGODB
-    assert mongo_live.mongodb_database == "secret_santa_prod"
+    for plugin, url in (
+        (DatabasePluginName.POSTGRES, postgres_url),
+        (DatabasePluginName.MONGODB, SecretStr("mongodb+srv://user:pass@cluster0.mongodb.net/")),
+    ):
+        live = AppSettings(database_plugin=plugin, database_url=url, **common_live)  # type: ignore[arg-type]
+        assert live.database_plugin == plugin
 
     # Webhook URL in LIVE must use https:// and have a non-empty GOOGLE_SCRIPT_SECRET
     with pytest.raises(ValidationError, match="https://"):
         AppSettings(
-            storage_backend=StorageBackend.SQL,
-            database_url=SecretStr("postgresql+asyncpg://user:pass@ep-xyz.neon.tech/neondb"),
+            database_plugin=DatabasePluginName.POSTGRES,
+            database_url=postgres_url,
             google_script_webhook_url="http://insecure.example.com/webhook",
             google_script_secret=SecretStr("w" * 32),
             **common_live,  # type: ignore[arg-type]
@@ -331,8 +311,8 @@ def test_live_mode_storage_backends_and_webhook_validation(
 
     with pytest.raises(ValidationError, match="GOOGLE_SCRIPT_SECRET"):
         AppSettings(
-            storage_backend=StorageBackend.SQL,
-            database_url=SecretStr("postgresql+asyncpg://user:pass@ep-xyz.neon.tech/neondb"),
+            database_plugin=DatabasePluginName.POSTGRES,
+            database_url=postgres_url,
             google_script_webhook_url="https://script.google.com/macros/s/abc/exec",
             google_script_secret=SecretStr("short"),
             **common_live,  # type: ignore[arg-type]

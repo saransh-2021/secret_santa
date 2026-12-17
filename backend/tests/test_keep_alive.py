@@ -109,7 +109,7 @@ async def test_self_ping_service_disabled_when_app_url_unset(
 ) -> None:
     """When neither APP_URL nor RENDER_EXTERNAL_URL is set, no background task is spawned."""
     monkeypatch.delenv("RENDER_EXTERNAL_URL", raising=False)
-    settings = AppSettings(app_env=AppEnv.TEST, github_gist_id_test="gist_1", app_url="")
+    settings = AppSettings(app_env=AppEnv.TEST, app_url="")
     service = SelfPingKeepAliveService.from_settings(settings)
     assert service.ping_url is None
 
@@ -127,7 +127,6 @@ async def test_self_ping_periodic_loop_render_fallback_and_fault_tolerance(
     monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://santa-render-auto.onrender.com")
     settings = AppSettings(
         app_env=AppEnv.TEST,
-        github_gist_id_test="gist_auto",
         app_url="",
         self_ping_interval_seconds=0.03,
     )

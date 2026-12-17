@@ -8,10 +8,10 @@ import pytest
 from pydantic import SecretStr
 
 from backend.constants import (
-    DEFAULT_MONGODB_DATABASE,
-    DEFAULT_STORAGE_TABLE_OR_COLLECTION,
+    DEFAULT_DATABASE_NAME,
     HTTP_CONNECT_TIMEOUT,
     HTTP_READ_TIMEOUT,
+    MANIFESTS_TABLE,
     RECOVERY_QUEUE_TABLE,
     REGISTRATIONS_TABLE,
     AppEnv,
@@ -44,7 +44,7 @@ MILLISECONDS = 1000
     ],
 )
 def test_accepts_mongodb_urls_and_resolves_database(url: str, expected: str | None) -> None:
-    assert connection.database_name(url) == (expected or DEFAULT_MONGODB_DATABASE)
+    assert connection.database_name(url) == (expected or DEFAULT_DATABASE_NAME)
 
 
 @pytest.mark.parametrize(
@@ -103,7 +103,7 @@ async def test_only_ciphertext_is_stored() -> None:
     await store.write_committed_registrations([participant], registration_open=False)
     stored = str(
         [
-            database[DEFAULT_STORAGE_TABLE_OR_COLLECTION].documents,
+            database[MANIFESTS_TABLE].documents,
             database[REGISTRATIONS_TABLE].documents,
         ]
     )

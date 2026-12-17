@@ -37,7 +37,7 @@ graph TD
     end
 
     A0 -->|"Click Register CTA"| A1
-    A1 -->|"Encrypted Roster (Gist/SQL/Mongo)"| A2
+    A1 -->|"Encrypted Roster (PostgreSQL or MongoDB)"| A2
     A2 --> A3
     A3 -->|"Close Registration"| A4
     A3 -->|"Initialize Verified Draw"| D
@@ -66,7 +66,7 @@ graph TD
 
 ### Step 1: Root Portal in Vault Standby & Registration Open (`GET /` Before Draw)
 
-When a participant opens the root portal (`GET /`) before the organizer has initialized the draw in `GitHub Gist`, `PostgreSQL`, or `MongoDB`, the portal renders in **Vault Standby** mode. Instead of a dead-end message, it displays a live `🟢 Registration Open • N Signed Up` badge and a prominent **📝 Register for Secret Santa Now →** call-to-action button that routes teammates directly to `/register`.
+When a participant opens the root portal (`GET /`) before the organizer has initialized the draw in the active database (`PostgreSQL` or `MongoDB`), the portal renders in **Vault Standby** mode. Instead of a dead-end message, it displays a live `🟢 Registration Open • N Signed Up` badge and a prominent **📝 Register for Secret Santa Now →** call-to-action button that routes teammates directly to `/register`.
 
 <div align="center">
   <img src="./Images/1.%20Vault%20Standby%20and%20Registration%20Open.png" alt="Vault Standby and Registration Open" width="850" style="border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.4);" />
@@ -77,7 +77,7 @@ When a participant opens the root portal (`GET /`) before the organizer has init
 
 ### Step 2: Self-Service Participant Registration Form (`GET & POST /register`)
 
-Clicking the registration CTA (or visiting `<PORTAL_BASE_URL>/register` directly) opens the self-service signup form. Each participant fills in their display name, email, delivery address, optional phone number, and optional gift hints (`Interests` and `Please Avoid`). Every submission is sanitized against formula injection and encrypted at rest using `AES-256-GCM` inside the active database (`GitHub Gist`, `PostgreSQL`, or `MongoDB`, buffered by `Redis`).
+Clicking the registration CTA (or visiting `<PORTAL_BASE_URL>/register` directly) opens the self-service signup form. Each participant fills in their display name, email, delivery address, optional phone number, and optional gift hints (`Interests` and `Please Avoid`). Every submission is sanitized against formula injection and encrypted at rest using `AES-256-GCM` inside the active database (`PostgreSQL` or `MongoDB`, staged in `Redis` when enabled).
 
 <div align="center">
   <img src="./Images/2.%20Participant%20Registration%20Form.png" alt="Self-Service Participant Registration Form" width="850" style="border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.4);" />
@@ -176,7 +176,7 @@ Upon submitting a valid PIN, the server derives the 256-bit key via `PBKDF2-HMAC
 
 #### Under the Hood:
 1. **Constant-Time Commitment Check**: `hmac.compare_digest` verifies `SHA256(draw_id + ":" + giver_id + ":" + canonical_recipient_json + ":" + salt)` to guarantee 100% immutable pairings across repeat visits.
-2. **Sub-Millisecond Write-Behind Buffer**: The participant's status transitions to `REVEALED` in `<1 ms` inside the Redis / in-memory transaction buffer and flushes to the primary database (`GitHub Gist`, `PostgreSQL`, or `MongoDB`) in batched intervals.
+2. **Sub-Millisecond Write-Behind Buffer**: The participant's status transitions to `REVEALED` in `<1 ms` inside the Redis / in-memory transaction buffer and is committed to the active database (`PostgreSQL` or `MongoDB`) in batched, conditional writes.
 
 ---
 
@@ -264,7 +264,7 @@ Finally, on the celebration day (`REVEAL_DAY_PAIRINGS_ENABLED=true`), the organi
 | Step | Screen / Artifact | Route / Template | Primary Objective | Security & Backend Primitives |
 |---|---|---|---|---|
 | **1** | **Vault Standby & Registration CTA** | `GET /` (`index.html`, pre-draw) | Guide early visitors directly to `/register` | Checks `draw_ready` & `registration_open` state |
-| **2** | **Participant Registration Form** | `GET & POST /register` (`register.html`) | Collect self-service team signups online | Formula sanitization, `AES-256-GCM` encrypted roster in Gist/SQL/Mongo/Redis |
+| **2** | **Participant Registration Form** | `GET & POST /register` (`register.html`) | Collect self-service team signups online | Formula sanitization, `AES-256-GCM` encrypted roster in PostgreSQL or MongoDB (staged in Redis when enabled) |
 | **3** | **Stealth Admin Login** | `GET <ADMIN_SECRET_PATH>` (`admin_login.html`) | Authenticate organizer at hidden route | Constant-time PIN hash + `pyotp` TOTP with anti-replay |
 | **4** | **Participant Setup & Lock** | `GET <ADMIN_SECRET_PATH>/setup` (`admin_setup.html`) | Close/reopen registration & initialize draw | Single-cycle Hamiltonian matcher + 6-point pre-flight ZK self-test |
 | **5** | **Registration Closed State** | `GET /register` (`register.html`, locked) | Block late signups (`HTTP 403`) once roster is locked | Encrypted `registration_open=False` state persisted across DB & Redis |
@@ -280,4 +280,4 @@ Finally, on the celebration day (`REVEAL_DAY_PAIRINGS_ENABLED=true`), the organi
 
 ---
 
-*Return to [README.md](README.md) for system architecture, multi-database configuration (`Gist` / `PostgreSQL` / `MongoDB` + `Redis`), and deployment instructions.*
+*Return to [README.md](README.md) for system architecture, database plugin configuration (`PostgreSQL` or `MongoDB` + optional `Redis`), and deployment instructions.*

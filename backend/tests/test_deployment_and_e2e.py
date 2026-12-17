@@ -58,9 +58,9 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
     assert not {"buildCommand", "startCommand", "dockerCommand"}.intersection(web)
 
     env_vars = {item["key"]: item for item in web["envVars"]}
+    assert env_vars["DATABASE_PLUGIN"]["value"] == DatabasePluginName.POSTGRES.value
     for secret_key in (
-        "GITHUB_TOKEN",
-        "GITHUB_GIST_ID_LIVE",
+        "DATABASE_URL",
         "MASTER_ENCRYPTION_KEY",
         "ADMIN_PIN_HASH",
         "ADMIN_MFA_SECRET",
@@ -68,6 +68,7 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
     ):
         assert secret_key in env_vars
         assert env_vars[secret_key].get("sync") is False
+    assert not [key for key in env_vars if key.startswith("GITHUB_")]
     # ADMIN_SECRET_PATH and APP_URL stay optional so initial Blueprint deploy never blocks on them
     assert "APP_URL" not in env_vars
     assert "ADMIN_SECRET_PATH" not in env_vars
@@ -76,17 +77,13 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
     env_example_text = env_example_path.read_text(encoding="utf-8")
     for documented_var in (
         "APP_ENV=test",
-        "STORAGE_BACKEND=gist",
+        "DATABASE_PLUGIN=",
         "DATABASE_URL=",
-        "MONGODB_URI=",
         "REDIS_URL=",
         "GOOGLE_SCRIPT_WEBHOOK_URL=",
         "GOOGLE_SCRIPT_SECRET=",
         "OUTLOOK_MODE=none",
         "REVEAL_DAY_PAIRINGS_ENABLED=false",
-        "GITHUB_TOKEN=",
-        "GITHUB_GIST_ID_TEST=",
-        "GITHUB_GIST_ID_LIVE=",
         "MASTER_ENCRYPTION_KEY=",
         "ADMIN_SECRET_PATH=",
         "ADMIN_PIN=",
@@ -94,7 +91,8 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
         "ADMIN_SESSION_SECRET=",
     ):
         assert documented_var in env_example_text
-    assert "LOCAL_GIST_PATH" not in env_example_text
+    for removed in ("GITHUB_", "STORAGE_BACKEND", "MONGODB_URI", "MONGODB_DATABASE"):
+        assert removed not in env_example_text
     assert "SMTP_" not in env_example_text
 
     readme_path = PROJECT_ROOT / "README.md"
@@ -106,20 +104,26 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
     assert "## Part 2: Deploying the Web Portal on Render" in deploy_text
 
 
-def test_compose_uses_shared_image_and_private_optional_redis() -> None:
+def test_compose_uses_shared_image_and_private_optional_data_services() -> None:
     compose = yaml.safe_load((PROJECT_ROOT / "compose.yaml").read_text(encoding="utf-8"))
-    web, redis = (compose["services"][name] for name in ("web", "redis"))
+    web = compose["services"]["web"]
 
     assert web["build"] == {"context": ".", "dockerfile": "Dockerfile"}
     assert "command" not in web
     assert "depends_on" not in web
     assert web["stop_grace_period"] == "60s"
-    assert redis["profiles"] == ["redis"]
-    assert "ports" not in redis
-    assert set(redis["networks"]) < set(web["networks"])
-    assert all(compose["networks"][network]["internal"] for network in redis["networks"])
-    assert "redis-data:/data" in redis["volumes"]
-    assert "redis-data" in compose["volumes"]
+    for name, mount in (
+        ("redis", "/data"),
+        ("postgres", "/var/lib/postgresql/data"),
+        ("mongodb", "/data/db"),
+    ):
+        service = compose["services"][name]
+        assert service["profiles"] == [name]
+        assert "ports" not in service
+        assert set(service["networks"]) < set(web["networks"])
+        assert all(compose["networks"][network]["internal"] for network in service["networks"])
+        assert f"{name}-data:{mount}" in service["volumes"]
+        assert f"{name}-data" in compose["volumes"]
 
 
 def test_container_spa_routes_are_read_only_and_exact() -> None:

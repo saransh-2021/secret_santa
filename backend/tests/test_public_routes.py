@@ -854,13 +854,13 @@ async def test_reveal_wrong_pins_never_lock_out_other_participants(
         assert user_resp.json()["recipient"]["name"]
 
 
-async def test_graceful_reveal_when_gist_status_write_fails_transiently(tmp_path: Path) -> None:
-    """Valid PIN + verified commitment still returns match JSON if Gist PATCH fails transiently."""
+async def test_graceful_reveal_when_status_write_fails_transiently(tmp_path: Path) -> None:
+    """Valid PIN + verified commitment still returns match JSON if the status write fails."""
     settings, _, bundle, driver = await _setup_draw(tmp_path)
 
     class WriteFailingRepo(InMemoryStagedRepository):
         async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
-            msg = "Simulated transient GitHub 503 outage during status write"
+            msg = "Simulated transient storage outage during status write"
             raise ManifestStorageError(msg)
 
     failing_repo = WriteFailingRepo(driver.store)
@@ -965,7 +965,7 @@ async def test_reveal_api_optional_hints_and_nosniff_json_safety(tmp_path: Path)
 
 
 async def test_index_immediately_opens_after_external_cli_init_draw() -> None:
-    """If GET /api/ is opened while Gist is empty, running init-draw opens it on next refresh."""
+    """If GET /api/ is opened while storage is empty, running init-draw opens it on next refresh."""
     driver = InMemoryDriver()
     settings = AppSettings(
         app_env=AppEnv.TEST,

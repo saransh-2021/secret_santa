@@ -8,7 +8,7 @@ from beanie import Document
 from pymongo import ASCENDING, IndexModel
 
 from backend.constants import (
-    DEFAULT_STORAGE_TABLE_OR_COLLECTION,
+    MANIFESTS_TABLE,
     RECOVERY_QUEUE_TABLE,
     RECOVERY_WORKER_TABLE,
     REGISTRATIONS_TABLE,
@@ -25,7 +25,7 @@ class ManifestDocument(Document):
     updated_at: str
 
     class Settings:
-        name = DEFAULT_STORAGE_TABLE_OR_COLLECTION
+        name = MANIFESTS_TABLE
 
 
 class RegistrationDocument(Document):

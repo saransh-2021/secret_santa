@@ -425,7 +425,7 @@ async def test_zero_pii_written_to_logs_across_end_to_end_flows(
         async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
             if self.fail_next_reveal_write:
                 self.fail_next_reveal_write = False
-                msg = "Simulated transient Gist timeout"
+                msg = "Simulated transient storage timeout"
                 raise ManifestStorageError(msg)
             return await super().record_reveal(giver_id, revealed_at_iso)
 

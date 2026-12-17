@@ -22,13 +22,11 @@ from backend.constants import (
     DEFAULT_EVENT_BUDGET,
     DEFAULT_EVENT_CURRENCY,
     DEFAULT_EVENT_NAME,
-    DEFAULT_MONGODB_DATABASE,
     DEFAULT_PIN_RECOVERY_MINUTES,
     DEFAULT_RECOVERY_EMAIL_COOLDOWN_SECONDS,
     DEFAULT_RECOVERY_IP_MAX_REQUESTS,
     DEFAULT_REVEAL_MONTH_DAY,
     FORBIDDEN_ADMIN_PATHS,
-    GITHUB_API_BASE_URL,
     MAX_PIN_RECOVERY_MINUTES,
     MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS,
     MAX_RECOVERY_REQUESTS_PER_CLIENT,
@@ -44,7 +42,6 @@ from backend.constants import (
     AppEnv,
     DatabasePluginName,
     OutlookMode,
-    StorageBackend,
 )
 from backend.event import arrival_label, budget_label, event_date_label
 from backend.models.domain import DrawManifest
@@ -64,23 +61,14 @@ class AppSettings(BaseSettings):
 
     app_env: AppEnv = Field(default=AppEnv.TEST)
 
-    # Pluggable primary storage backend & optional Redis transaction buffer
-    storage_backend: StorageBackend = Field(default=StorageBackend.GIST)
+    # The one primary database plugin (no default: deploys fail closed) + optional Redis buffer
     database_plugin: DatabasePluginName | None = Field(default=None)
     database_url: SecretStr = Field(default=SecretStr(""))
-    mongodb_uri: SecretStr = Field(default=SecretStr(""))
-    mongodb_database: str = Field(default=DEFAULT_MONGODB_DATABASE)
     redis_url: SecretStr = Field(default=SecretStr(""))
     storage_flush_interval_seconds: float = Field(
         default=STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
         gt=0.0,
     )
-
-    # GitHub Gist configuration (TEST uses GITHUB_GIST_ID_TEST; LIVE uses GITHUB_GIST_ID_LIVE)
-    github_api_base_url: str = Field(default=GITHUB_API_BASE_URL)
-    github_token: SecretStr = Field(default=SecretStr(""))
-    github_gist_id_test: str = Field(default="")
-    github_gist_id_live: str = Field(default="")
 
     # Cryptographic master key for organizer unrevealed fallback & PIN vault decryption
     master_encryption_key: SecretStr = Field(
@@ -148,11 +136,14 @@ class AppSettings(BaseSettings):
     @model_validator(mode="after")
     def validate_outlook_queue(self) -> AppSettings:
         """The portal and local sender need the same persistent database."""
-        if self.outlook_recovery_enabled:
-            url = self.database_url.get_secret_value().strip()
-            if not url or ":memory:" in url or url.endswith("://"):
-                raise ValueError("Outlook recovery requires a persistent DATABASE_URL.")
+        if self.outlook_recovery_enabled and not self._has_database():
+            raise ValueError("Outlook recovery requires DATABASE_PLUGIN and DATABASE_URL.")
         return self
+
+    def _has_database(self) -> bool:
+        return self.database_plugin is not None and bool(
+            self.database_url.get_secret_value().strip()
+        )
 
     @field_validator("dispatch_date", "reveal_date", mode="before")
     @classmethod
@@ -269,25 +260,13 @@ class AppSettings(BaseSettings):
         return validate_https_webhook_url(cleaned)
 
     def _validate_live_storage_and_webhook(self) -> None:
-        """Validate primary storage backend and optional HTTPS webhook in LIVE mode."""
-        if self.storage_backend == StorageBackend.GIST:
-            if not self.github_token.get_secret_value().strip():
-                msg = "GITHUB_TOKEN is required in LIVE mode when STORAGE_BACKEND=gist."
-                raise ValueError(msg)
-            if not self.github_gist_id_live.strip():
-                msg = "GITHUB_GIST_ID_LIVE is required in LIVE mode when STORAGE_BACKEND=gist."
-                raise ValueError(msg)
-        elif self.storage_backend == StorageBackend.SQL:
-            if not self.database_url.get_secret_value().strip():
-                msg = "DATABASE_URL is required in LIVE mode when STORAGE_BACKEND=sql."
-                raise ValueError(msg)
-        elif self.storage_backend == StorageBackend.MONGODB:
-            if not self.mongodb_uri.get_secret_value().strip():
-                msg = "MONGODB_URI is required in LIVE mode when STORAGE_BACKEND=mongodb."
-                raise ValueError(msg)
-            if not self.mongodb_database.strip():
-                msg = "MONGODB_DATABASE is required in LIVE mode when STORAGE_BACKEND=mongodb."
-                raise ValueError(msg)
+        """Require a database plugin and validate the optional HTTPS webhook in LIVE mode."""
+        # Full URL checks need the plugin package; registry.validate_plugin_settings does them.
+        if self.database_plugin is None:
+            choices = ", ".join(plugin.value for plugin in DatabasePluginName)
+            raise ValueError(f"DATABASE_PLUGIN must be one of: {choices} in LIVE mode.")
+        if not self.database_url.get_secret_value().strip():
+            raise ValueError("DATABASE_URL is required in LIVE mode.")
 
         if self.google_script_webhook_url and (
             len(self.google_script_secret.get_secret_value().strip()) < MIN_WEBHOOK_SECRET_LENGTH
@@ -361,11 +340,6 @@ class AppSettings(BaseSettings):
     def is_test(self) -> bool:
         """Return True when operating in TEST sandbox mode."""
         return self.app_env == AppEnv.TEST
-
-    @property
-    def active_gist_id(self) -> str:
-        """Return the active GitHub Gist ID for the configured environment."""
-        return self.github_gist_id_live if self.is_live else self.github_gist_id_test
 
     @property
     def effective_self_ping_base_url(self) -> str:
