@@ -80,6 +80,17 @@ Use:    postgresql://postgres.abcdefghijklmnop:PASSWORD@aws-0-eu-central-1.poole
 
 `ssl=verify-ca` and `ssl=verify-full` are not supported, because they need a certificate file on the server's disk. If the URL breaks any rule above, the app, CLI and container refuse to start and name the option to fix. The URL itself is never printed.
 
+**Tables and indexes:** on first start the app creates any missing tables together with their indexes. It never changes a table that already exists. If your `participant_email_requests` table was created before its indexes were added, run this once in the database's SQL console (safe to repeat):
+
+```sql
+CREATE INDEX IF NOT EXISTS ix_participant_email_requests_scope_state_ready_at
+    ON participant_email_requests (scope, state, ready_at);
+CREATE INDEX IF NOT EXISTS ix_participant_email_requests_claim
+    ON participant_email_requests (claim);
+CREATE INDEX IF NOT EXISTS ix_participant_email_requests_scope_kind_pin_digest
+    ON participant_email_requests (scope, kind, pin_digest);
+```
+
 ---
 
 ### 1.2 Generate a Sample Input Sheet (Optional)

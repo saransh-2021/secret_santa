@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import BigInteger, String, Text
+from sqlalchemy import BigInteger, Index, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from backend.constants import (
@@ -47,6 +47,11 @@ class RecoveryRequestRecord(Base):
     """A queued participant email request; stores no mailbox, PIN or link."""
 
     __tablename__ = RECOVERY_QUEUE_TABLE
+    __table_args__ = (
+        Index(f"ix_{RECOVERY_QUEUE_TABLE}_scope_state_ready_at", "scope", "state", "ready_at"),
+        Index(f"ix_{RECOVERY_QUEUE_TABLE}_claim", "claim"),
+        Index(f"ix_{RECOVERY_QUEUE_TABLE}_scope_kind_pin_digest", "scope", "kind", "pin_digest"),
+    )
 
     scope: Mapped[str] = mapped_column(String(SHA256_HEX_LENGTH), primary_key=True)
     giver_id: Mapped[str] = mapped_column(String, primary_key=True)
