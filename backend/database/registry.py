@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Final
 
-from backend.constants import DatabasePluginName
+from backend.constants import DATABASE_PLUGIN_CHOICES, DatabasePluginName
 from backend.database.buffer.in_memory import InMemoryStagedRepository
 from backend.database.exceptions import DatabaseConfigurationError
 from backend.database.interface import (
@@ -74,8 +74,7 @@ def validate_plugin_settings(settings: AppSettings) -> DatabasePluginSpec:
     """Return the selected plugin's spec, or raise if the deployment is not configured."""
     name = settings.database_plugin
     if name is None:
-        choices = ", ".join(plugin.value for plugin in DatabasePluginName)
-        msg = f"DATABASE_PLUGIN must be set to one of: {choices}."
+        msg = f"DATABASE_PLUGIN must be set to one of: {DATABASE_PLUGIN_CHOICES}."
         raise DatabaseConfigurationError(msg)
     spec = _load_plugin_spec(name)
     url = settings.database_url.get_secret_value().strip()

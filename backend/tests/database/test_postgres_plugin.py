@@ -11,8 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from backend.constants import (
-    SQL_COMMAND_TIMEOUT_SECONDS,
-    SQL_CONNECT_TIMEOUT_SECONDS,
+    DATABASE_COMMAND_TIMEOUT_SECONDS,
+    DATABASE_CONNECT_TIMEOUT_SECONDS,
     AppEnv,
     DatabasePluginName,
 )
@@ -106,8 +106,8 @@ def test_engine_sets_connect_and_command_timeouts() -> None:
         connection.create_postgres_engine("postgresql://santa:pw@db.example.com/santa")
     kwargs = create.call_args.kwargs
     assert kwargs["connect_args"] == {
-        "timeout": SQL_CONNECT_TIMEOUT_SECONDS,
-        "command_timeout": SQL_COMMAND_TIMEOUT_SECONDS,
+        "timeout": DATABASE_CONNECT_TIMEOUT_SECONDS,
+        "command_timeout": DATABASE_COMMAND_TIMEOUT_SECONDS,
     }
     assert kwargs["hide_parameters"] is True
     assert kwargs["pool_pre_ping"] is True

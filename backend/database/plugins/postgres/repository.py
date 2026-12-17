@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import time
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import asdict
+from functools import partial
 from uuid import uuid4
 
 from sqlalchemy.exc import DataError, IntegrityError, ProgrammingError, SQLAlchemyError
@@ -18,119 +18,94 @@ from backend.constants import (
     RECOVERY_QUEUE_TTL_SECONDS,
     AppEnv,
     RecoveryKind,
-    RecoveryState,
+)
+from backend.database.envelope_store import (
+    EnvelopeManifestStore,
+    ManifestValues,
+    RegistrationValues,
 )
 from backend.database.envelopes import EnvelopeCodec
 from backend.database.exceptions import (
-    ManifestOverwriteError,
+    CLAIM_LOST_MESSAGE,
     ManifestStorageError,
     QueueUnavailableError,
+    translate_queue_errors,
+    translate_storage_errors,
 )
 from backend.database.interface import (
-    CommittedManifestStore,
     DatabaseDriver,
     EmailRequest,
     QueueSummary,
     RecoveryQueueRepository,
+    pin_digest,
 )
 from backend.database.plugins.postgres import operations
 from backend.database.plugins.postgres.models import Base
-from backend.models.domain import DrawManifest, ParticipantInput
+from backend.models.domain import DrawManifest
 
 _TRANSIENT_ERRORS = (SQLAlchemyError, OSError, TimeoutError)
-_PERMANENT_SQL_ERRORS = (DataError, ProgrammingError)
+_storage_errors = partial(
+    translate_storage_errors,
+    "PostgreSQL",
+    transient=_TRANSIENT_ERRORS,
+    permanent=(DataError, ProgrammingError),
+    duplicate=(IntegrityError,),
+)
+_queue_errors = partial(translate_queue_errors, _TRANSIENT_ERRORS)
 
 
-def _now_iso() -> str:
-    return datetime.now(UTC).isoformat()
+@asynccontextmanager
+async def _transaction(
+    engine: AsyncEngine, errors: Callable[[], AbstractAsyncContextManager[None]]
+) -> AsyncIterator[AsyncConnection]:
+    """One short transaction whose driver errors, including at commit, are translated."""
+    async with errors(), engine.begin() as conn:
+        yield conn
 
 
-class PostgresCommittedStore(CommittedManifestStore):
+class PostgresCommittedStore(EnvelopeManifestStore):
     """Stores only AES-256-GCM envelopes; writes are conditional where the buffer asks."""
 
     def __init__(self, engine: AsyncEngine, environment: AppEnv, codec: EnvelopeCodec) -> None:
+        super().__init__(environment, codec)
         self._engine = engine
-        self._environment = environment.value
-        self._codec = codec
-        self._last_read_envelope: str | None = None
 
-    @asynccontextmanager
-    async def _transaction(self) -> AsyncIterator[AsyncConnection]:
-        try:
-            async with self._engine.begin() as conn:
-                yield conn
-        except IntegrityError:
-            raise ManifestOverwriteError("Active DrawManifest already exists.") from None
-        except _TRANSIENT_ERRORS as exc:
-            retryable = not isinstance(exc, _PERMANENT_SQL_ERRORS)
-            msg = f"PostgreSQL storage failed ({type(exc).__name__})."
-            raise ManifestStorageError(msg, retryable=retryable) from None
+    async def _read_manifest_envelope(self) -> str | None:
+        async with _transaction(self._engine, _storage_errors) as conn:
+            return await operations.read_manifest_envelope(conn, self._environment)
 
-    async def read_committed_manifest(self) -> DrawManifest | None:
-        async with self._transaction() as conn:
-            envelope = await operations.read_manifest_envelope(conn, self._environment)
-        self._last_read_envelope = envelope
-        return await self._codec.open_manifest(envelope) if envelope else None
+    async def _insert_manifest(self, values: ManifestValues) -> None:
+        async with _transaction(self._engine, _storage_errors) as conn:
+            await operations.insert_manifest(conn, asdict(values))
 
-    async def write_committed_manifest(
+    async def _upsert_manifest(self, values: ManifestValues) -> None:
+        async with _transaction(self._engine, _storage_errors) as conn:
+            await operations.upsert_manifest(conn, asdict(values))
+
+    async def _compare_and_set_manifest(
         self,
-        manifest: DrawManifest,
+        values: ManifestValues,
         *,
-        expected_draw_id: str | None = None,
-        expected_manifest_hash: str | None = None,
-        allow_overwrite: bool = True,
-    ) -> None:
-        envelope = await self._codec.seal_manifest(manifest)
-        values = {
-            "environment": self._environment,
-            "draw_id": manifest.draw_id,
-            "manifest_hash": manifest.manifest_hash,
-            "encrypted_envelope": envelope,
-            "updated_at": _now_iso(),
-        }
-        async with self._transaction() as conn:
-            if expected_draw_id is not None and expected_manifest_hash is not None:
-                # A new hash means new pairings: require the exact row that was read.
-                hash_changes = expected_manifest_hash != manifest.manifest_hash
-                written = await operations.compare_and_set_manifest(
-                    conn,
-                    values,
-                    expected_draw_id=expected_draw_id,
-                    expected_manifest_hash=expected_manifest_hash,
-                    expected_envelope=self._last_read_envelope if hash_changes else None,
-                )
-                if not written:
-                    raise ManifestOverwriteError(
-                        "Active DrawManifest changed concurrently; refusing stale write."
-                    )
-            elif not allow_overwrite:
-                await operations.insert_manifest(conn, values)
-            else:
-                await operations.upsert_manifest(conn, values)
-        self._last_read_envelope = envelope
-
-    async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
-        async with self._transaction() as conn:
-            envelope = await operations.read_registrations_envelope(conn, self._environment)
-        if not envelope:
-            return [], None
-        return await self._codec.open_registrations(envelope)
-
-    async def write_committed_registrations(
-        self, participants: Sequence[ParticipantInput], *, registration_open: bool
-    ) -> None:
-        envelope = await self._codec.seal_registrations(
-            participants, registration_open=registration_open
-        )
-        async with self._transaction() as conn:
-            await operations.upsert_registrations(
+        expected_draw_id: str,
+        expected_manifest_hash: str,
+        expected_envelope: str | None,
+    ) -> bool:
+        async with _transaction(self._engine, _storage_errors) as conn:
+            return await operations.compare_and_set_manifest(
                 conn,
-                {
-                    "environment": self._environment,
-                    "encrypted_envelope": envelope,
-                    "updated_at": _now_iso(),
-                },
+                asdict(values),
+                expected_draw_id=expected_draw_id,
+                expected_manifest_hash=expected_manifest_hash,
+                expected_envelope=expected_envelope,
             )
+
+    async def _read_registrations_envelope(self) -> str | None:
+        async with _transaction(self._engine, _storage_errors) as conn:
+            return await operations.read_registrations_envelope(conn, self._environment)
+
+    async def _upsert_registrations(self, values: RegistrationValues) -> None:
+        async with _transaction(self._engine, _storage_errors) as conn:
+            await operations.upsert_registrations(conn, asdict(values))
 
 
 class PostgresRecoveryQueue(RecoveryQueueRepository):
@@ -140,14 +115,8 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
         super().__init__(environment=environment, cooldown_seconds=cooldown_seconds)
         self._engine = engine
 
-    @asynccontextmanager
-    async def _transaction(self) -> AsyncIterator[AsyncConnection]:
-        try:
-            async with self._engine.begin() as conn:
-                yield conn
-        except _TRANSIENT_ERRORS as exc:
-            msg = f"Email queue unavailable ({type(exc).__name__})."
-            raise QueueUnavailableError(msg) from None
+    def _transaction(self) -> AbstractAsyncContextManager[AsyncConnection]:
+        return _transaction(self._engine, _queue_errors)
 
     async def check_in(self, manifest: DrawManifest) -> None:
         async with self._transaction() as conn:
@@ -197,26 +166,18 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
         return claim if claimed else None
 
     async def finish(self, claim: str, *, sent: bool, token: str = "", pin_until: int = 0) -> None:
-        now = int(time.time())
-        values: dict[str, object] = {
-            "state": (RecoveryState.SENT if sent else RecoveryState.FAILED).value,
-            "claim": None,
-            "ready_at": now + self.cooldown_seconds,
-            "expires_at": now + RECOVERY_QUEUE_TTL_SECONDS,
-        }
-        if sent and token:
-            values["pin_digest"] = hashlib.sha256(token.encode()).hexdigest()
-            values["pin_until"] = pin_until
+        values = self.finish_values(
+            sent=sent, token=token, pin_until=pin_until, now=int(time.time())
+        )
         async with self._transaction() as conn:
             finished = await operations.finish_request(conn, claim, values)
         if not finished:
-            raise QueueUnavailableError("Email request ownership changed.")
+            raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
 
     async def consume(self, manifest: DrawManifest, token: str) -> str | None:
-        digest = hashlib.sha256(token.encode()).hexdigest()
         async with self._transaction() as conn:
             return await operations.consume_pin_digest(
-                conn, self.scope(manifest), digest, int(time.time())
+                conn, self.scope(manifest), pin_digest(token), int(time.time())
             )
 
 

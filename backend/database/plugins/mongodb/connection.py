@@ -7,7 +7,11 @@ from urllib.parse import unquote, urlsplit
 
 from pymongo import AsyncMongoClient
 
-from backend.constants import DEFAULT_DATABASE_NAME, HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT
+from backend.constants import (
+    DATABASE_COMMAND_TIMEOUT_SECONDS,
+    DATABASE_CONNECT_TIMEOUT_SECONDS,
+    DEFAULT_DATABASE_NAME,
+)
 from backend.database.exceptions import DatabaseConfigurationError
 
 _SCHEMES = frozenset({"mongodb", "mongodb+srv"})
@@ -38,11 +42,11 @@ def validate_mongodb_url(raw_url: str) -> None:
 
 def create_mongodb_client(raw_url: str) -> AsyncMongoClient[dict[str, Any]]:
     """Create the one lazy client this plugin uses; it connects on first operation."""
-    timeout_ms = int(HTTP_CONNECT_TIMEOUT * _MILLISECONDS)
+    timeout_ms = int(DATABASE_CONNECT_TIMEOUT_SECONDS * _MILLISECONDS)
     return AsyncMongoClient(
         raw_url.strip(),
         connectTimeoutMS=timeout_ms,
         serverSelectionTimeoutMS=timeout_ms,
-        socketTimeoutMS=int(HTTP_READ_TIMEOUT * _MILLISECONDS),
+        socketTimeoutMS=int(DATABASE_COMMAND_TIMEOUT_SECONDS * _MILLISECONDS),
         tz_aware=True,
     )

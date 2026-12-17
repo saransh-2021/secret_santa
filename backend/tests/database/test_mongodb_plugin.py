@@ -8,9 +8,9 @@ import pytest
 from pydantic import SecretStr
 
 from backend.constants import (
+    DATABASE_COMMAND_TIMEOUT_SECONDS,
+    DATABASE_CONNECT_TIMEOUT_SECONDS,
     DEFAULT_DATABASE_NAME,
-    HTTP_CONNECT_TIMEOUT,
-    HTTP_READ_TIMEOUT,
     MANIFESTS_TABLE,
     RECOVERY_QUEUE_TABLE,
     REGISTRATIONS_TABLE,
@@ -68,9 +68,9 @@ def test_client_sets_connect_selection_and_socket_timeouts() -> None:
     with patch.object(connection, "AsyncMongoClient") as client:
         connection.create_mongodb_client("mongodb://db.example.com/santa")
     kwargs = client.call_args.kwargs
-    assert kwargs["connectTimeoutMS"] == HTTP_CONNECT_TIMEOUT * MILLISECONDS
-    assert kwargs["serverSelectionTimeoutMS"] == HTTP_CONNECT_TIMEOUT * MILLISECONDS
-    assert kwargs["socketTimeoutMS"] == HTTP_READ_TIMEOUT * MILLISECONDS
+    assert kwargs["connectTimeoutMS"] == DATABASE_CONNECT_TIMEOUT_SECONDS * MILLISECONDS
+    assert kwargs["serverSelectionTimeoutMS"] == DATABASE_CONNECT_TIMEOUT_SECONDS * MILLISECONDS
+    assert kwargs["socketTimeoutMS"] == DATABASE_COMMAND_TIMEOUT_SECONDS * MILLISECONDS
 
 
 def test_registry_builds_mongodb_plugin_without_connecting() -> None:

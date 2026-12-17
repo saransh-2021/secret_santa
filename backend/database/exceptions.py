@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+ErrorTypes = tuple[type[BaseException], ...]
+
 
 class DatabaseConfigurationError(RuntimeError):
     """The deployment has no usable database plugin configured; startup must stop."""
@@ -45,3 +50,30 @@ class RegistrationClosedError(ManifestStorageError):
 
 class QueueUnavailableError(RuntimeError):
     """Queue storage could not confirm the requested operation."""
+
+
+CLAIM_LOST_MESSAGE = "Email request ownership changed."
+
+
+@asynccontextmanager
+async def translate_storage_errors(
+    database: str, *, transient: ErrorTypes, permanent: ErrorTypes, duplicate: ErrorTypes
+) -> AsyncIterator[None]:
+    """Turn driver errors into storage errors without leaking driver messages."""
+    try:
+        yield
+    except duplicate:
+        raise ManifestOverwriteError("Active DrawManifest already exists.") from None
+    except transient as exc:
+        retryable = not isinstance(exc, permanent)
+        msg = f"{database} storage failed ({type(exc).__name__})."
+        raise ManifestStorageError(msg, retryable=retryable) from None
+
+
+@asynccontextmanager
+async def translate_queue_errors(transient: ErrorTypes) -> AsyncIterator[None]:
+    """Turn driver errors into queue errors without leaking driver messages."""
+    try:
+        yield
+    except transient as exc:
+        raise QueueUnavailableError(f"Email queue unavailable ({type(exc).__name__}).") from None

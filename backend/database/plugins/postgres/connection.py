@@ -8,7 +8,7 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from backend.constants import SQL_COMMAND_TIMEOUT_SECONDS, SQL_CONNECT_TIMEOUT_SECONDS
+from backend.constants import DATABASE_COMMAND_TIMEOUT_SECONDS, DATABASE_CONNECT_TIMEOUT_SECONDS
 from backend.database.exceptions import DatabaseConfigurationError
 
 ASYNC_DRIVER = "postgresql+asyncpg"
@@ -60,7 +60,7 @@ def create_postgres_engine(raw_url: str) -> AsyncEngine:
         pool_pre_ping=True,
         hide_parameters=True,
         connect_args={
-            "timeout": SQL_CONNECT_TIMEOUT_SECONDS,
-            "command_timeout": SQL_COMMAND_TIMEOUT_SECONDS,
+            "timeout": DATABASE_CONNECT_TIMEOUT_SECONDS,
+            "command_timeout": DATABASE_COMMAND_TIMEOUT_SECONDS,
         },
     )

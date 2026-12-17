@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from redis.exceptions import RedisError
 
 from backend.constants import REDIS_KEY_PREFIX, AppEnv, ParticipantStatus
 from backend.database import ManifestRepository
@@ -86,6 +87,22 @@ async def test_redis_holds_only_ciphertext() -> None:
     stored = " ".join([*redis.kv.values(), *(" ".join(v) for v in redis.lists.values())])
     for secret in ("Participant 1", "user1@example.com", "John Doe", "johndoe@example.com"):
         assert secret not in stored
+
+
+async def test_unknown_staged_count_commits_but_trims_nothing() -> None:
+    store = InMemoryCommittedStore()
+    redis = InMemoryAsyncRedisClient()
+    repo = make_staged_repository(store, redis_client=redis)
+    await repo.initialize_manifest(sample_manifest())
+    await _stage_three(repo)
+
+    async def broken_llen(key: str) -> int:
+        raise RedisError("unavailable")
+
+    redis.llen = broken_llen  # type: ignore[method-assign]
+    assert await repo.flush()
+    _assert_three_committed(store)
+    assert len(redis.lists[TX_QUEUE_KEY]) == 3
 
 
 async def test_close_releases_redis_client() -> None:

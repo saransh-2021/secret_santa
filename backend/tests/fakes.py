@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import time
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
@@ -38,6 +37,8 @@ from backend.database import (
 )
 from backend.database.buffer.in_memory import InMemoryStagedRepository
 from backend.database.buffer.redis_stage import RedisStagedRepository
+from backend.database.exceptions import CLAIM_LOST_MESSAGE
+from backend.database.interface import pin_digest
 from backend.models.domain import (
     DrawManifest,
     EncryptedBlob,
@@ -193,7 +194,7 @@ class FakeAsyncMongoDatabase:
 
 
 class InMemoryAsyncRedisClient:
-    """In-memory async Redis double supporting get, set, delete, rpush, lrange, ltrim, aclose."""
+    """In-memory async Redis double: get, set, delete, rpush, llen, lrange, ltrim, aclose."""
 
     def __init__(self) -> None:
         self.kv: dict[str, str] = {}
@@ -222,6 +223,9 @@ class InMemoryAsyncRedisClient:
         bucket = self.lists.setdefault(key, [])
         bucket.extend(values)
         return len(bucket)
+
+    async def llen(self, key: str) -> int:
+        return len(self.lists.get(key, []))
 
     async def lrange(self, key: str, start: int, end: int) -> list[str]:
         bucket = self.lists.get(key, [])
@@ -458,15 +462,15 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
                 row.ready_at = now + self.cooldown_seconds
                 row.expires_at = now + RECOVERY_QUEUE_TTL_SECONDS
                 if sent and token:
-                    row.pin_digest = hashlib.sha256(token.encode()).hexdigest()
+                    row.pin_digest = pin_digest(token)
                     row.pin_until = pin_until
                 return
-        raise QueueUnavailableError("Email request ownership changed.")
+        raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
 
     async def consume(self, manifest: DrawManifest, token: str) -> str | None:
         self._require_available()
         now = int(time.time())
-        digest = hashlib.sha256(token.encode()).hexdigest()
+        digest = pin_digest(token)
         scope = self.scope(manifest)
         for (row_scope, giver_id, kind), row in self.requests.items():
             if (

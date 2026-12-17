@@ -11,7 +11,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from backend.constants import (
-    HTTP_CONNECT_TIMEOUT,
+    DATABASE_CONNECT_TIMEOUT_SECONDS,
     PBKDF2_ITERATIONS,
     REDIS_KEY_PREFIX,
     STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
@@ -47,8 +47,8 @@ class AsyncRedisClient(Protocol):
     async def rpush(self, key: str, *values: str) -> object:
         """Append one or more string values to list at key."""
 
-    async def lrange(self, key: str, start: int, end: int, /) -> list[str]:
-        """Return slice of list elements from start to end."""
+    async def llen(self, key: str, /) -> int:
+        """Return the length of the list at key."""
 
     async def ltrim(self, key: str, start: int, end: int, /) -> object:
         """Trim list to specified range."""
@@ -97,8 +97,8 @@ class RedisStagedRepository(InMemoryStagedRepository):
             client: Any = Redis.from_url(
                 cleaned_url,
                 decode_responses=True,
-                socket_connect_timeout=HTTP_CONNECT_TIMEOUT,
-                socket_timeout=HTTP_CONNECT_TIMEOUT,
+                socket_connect_timeout=DATABASE_CONNECT_TIMEOUT_SECONDS,
+                socket_timeout=DATABASE_CONNECT_TIMEOUT_SECONDS,
             )
             self._redis = client
 
@@ -111,12 +111,13 @@ class RedisStagedRepository(InMemoryStagedRepository):
             raise ManifestImmutabilityError("Redis staged DrawManifest failed integrity check.")
         return manifest
 
-    async def _staged_count(self) -> int:
+    async def _staged_count(self) -> int | None:
+        """Return how many changes are staged in Redis, or None if Redis cannot say."""
         try:
-            return len(await self._redis.lrange(self._tx_queue_key, 0, -1))
+            return await self._redis.llen(self._tx_queue_key)
         except RedisError:
             logger.warning("Unable to read the Redis staged-change queue.", exc_info=True)
-            return 0
+            return None
 
     async def _read_manifest(self) -> DrawManifest | None:
         try:
@@ -188,6 +189,7 @@ class RedisStagedRepository(InMemoryStagedRepository):
 
     async def _load_into_cache_unlocked(self) -> DrawManifest | None:
         manifest = await super()._load_into_cache_unlocked()
+        # An unknown count keeps the committed copy just loaded; Redis staging is best-effort.
         if manifest is not None and await self._staged_count():
             self._dirty = True
         return manifest
@@ -211,6 +213,7 @@ class RedisStagedRepository(InMemoryStagedRepository):
     async def _flush_unlocked(self) -> bool:
         staged = await self._staged_count()
         committed = await super()._flush_unlocked()
+        # With an unknown count nothing is trimmed, so no unflushed change is ever dropped.
         if committed and staged:
             try:
                 await self._redis.ltrim(self._tx_queue_key, staged, -1)
@@ -222,7 +225,7 @@ class RedisStagedRepository(InMemoryStagedRepository):
         self, original: DrawManifest, updated: DrawManifest, selected: Sequence[str]
     ) -> None:
         try:
-            if await self._redis.lrange(self._tx_queue_key, 0, 0):
+            if await self._redis.llen(self._tx_queue_key):
                 raise ManifestOverwriteError("Pending participant changes. Preview again.")
             await self._redis.delete(self._manifest_key)
         except RedisError as exc:

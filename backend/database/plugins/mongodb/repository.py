@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import hashlib
 import time
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from dataclasses import asdict
+from functools import partial
 from typing import Any
 from uuid import uuid4
 
@@ -22,18 +20,25 @@ from backend.constants import (
     RecoveryKind,
     RecoveryState,
 )
+from backend.database.envelope_store import (
+    EnvelopeManifestStore,
+    ManifestValues,
+    RegistrationValues,
+)
 from backend.database.envelopes import EnvelopeCodec
 from backend.database.exceptions import (
-    ManifestOverwriteError,
+    CLAIM_LOST_MESSAGE,
     ManifestStorageError,
     QueueUnavailableError,
+    translate_queue_errors,
+    translate_storage_errors,
 )
 from backend.database.interface import (
-    CommittedManifestStore,
     DatabaseDriver,
     EmailRequest,
     QueueSummary,
     RecoveryQueueRepository,
+    pin_digest,
 )
 from backend.database.plugins.mongodb import operations
 from backend.database.plugins.mongodb.models import (
@@ -43,102 +48,66 @@ from backend.database.plugins.mongodb.models import (
     RegistrationDocument,
     request_id,
 )
-from backend.models.domain import DrawManifest, ParticipantInput
+from backend.models.domain import DrawManifest
 
 _TRANSIENT_ERRORS = (PyMongoError, OSError, TimeoutError)
-_PERMANENT_ERRORS = (ConfigurationError, OperationFailure)
+_storage_errors = partial(
+    translate_storage_errors,
+    "MongoDB",
+    transient=_TRANSIENT_ERRORS,
+    permanent=(ConfigurationError, OperationFailure),
+    duplicate=(DuplicateKeyError,),
+)
+_queue_errors = partial(translate_queue_errors, _TRANSIENT_ERRORS)
 
 
-def _now_iso() -> str:
-    return datetime.now(UTC).isoformat()
+def _manifest_document(values: ManifestValues) -> ManifestDocument:
+    fields = asdict(values)
+    return ManifestDocument(id=fields.pop("environment"), **fields)
 
 
-@asynccontextmanager
-async def _storage_errors() -> AsyncIterator[None]:
-    try:
-        yield
-    except DuplicateKeyError:
-        raise ManifestOverwriteError("Active DrawManifest already exists.") from None
-    except _TRANSIENT_ERRORS as exc:
-        retryable = not isinstance(exc, _PERMANENT_ERRORS)
-        msg = f"MongoDB storage failed ({type(exc).__name__})."
-        raise ManifestStorageError(msg, retryable=retryable) from None
-
-
-@asynccontextmanager
-async def _queue_errors() -> AsyncIterator[None]:
-    try:
-        yield
-    except _TRANSIENT_ERRORS as exc:
-        raise QueueUnavailableError(f"Email queue unavailable ({type(exc).__name__}).") from None
-
-
-class MongoCommittedStore(CommittedManifestStore):
+class MongoCommittedStore(EnvelopeManifestStore):
     """Stores only AES-256-GCM envelopes; writes are conditional where the buffer asks."""
 
-    def __init__(self, environment: AppEnv, codec: EnvelopeCodec) -> None:
-        self._environment = environment.value
-        self._codec = codec
-        self._last_read_envelope: str | None = None
-
-    async def read_committed_manifest(self) -> DrawManifest | None:
+    async def _read_manifest_envelope(self) -> str | None:
         async with _storage_errors():
             document = await operations.read_manifest(self._environment)
-        envelope = document.encrypted_envelope if document else None
-        self._last_read_envelope = envelope
-        return await self._codec.open_manifest(envelope) if envelope else None
+        return document.encrypted_envelope if document else None
 
-    async def write_committed_manifest(
-        self,
-        manifest: DrawManifest,
-        *,
-        expected_draw_id: str | None = None,
-        expected_manifest_hash: str | None = None,
-        allow_overwrite: bool = True,
-    ) -> None:
-        document = ManifestDocument(
-            id=self._environment,
-            draw_id=manifest.draw_id,
-            manifest_hash=manifest.manifest_hash,
-            encrypted_envelope=await self._codec.seal_manifest(manifest),
-            updated_at=_now_iso(),
-        )
+    async def _insert_manifest(self, values: ManifestValues) -> None:
         async with _storage_errors():
-            if expected_draw_id is not None and expected_manifest_hash is not None:
-                # A new hash means new pairings: require the exact document that was read.
-                hash_changes = expected_manifest_hash != manifest.manifest_hash
-                written = await operations.compare_and_set_manifest(
-                    document,
-                    expected_draw_id=expected_draw_id,
-                    expected_manifest_hash=expected_manifest_hash,
-                    expected_envelope=self._last_read_envelope if hash_changes else None,
-                )
-                if not written:
-                    raise ManifestOverwriteError(
-                        "Active DrawManifest changed concurrently; refusing stale write."
-                    )
-            elif not allow_overwrite:
-                await operations.insert_manifest(document)
-            else:
-                await operations.upsert_manifest(document)
-        self._last_read_envelope = document.encrypted_envelope
+            await operations.insert_manifest(_manifest_document(values))
 
-    async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
+    async def _upsert_manifest(self, values: ManifestValues) -> None:
+        async with _storage_errors():
+            await operations.upsert_manifest(_manifest_document(values))
+
+    async def _compare_and_set_manifest(
+        self,
+        values: ManifestValues,
+        *,
+        expected_draw_id: str,
+        expected_manifest_hash: str,
+        expected_envelope: str | None,
+    ) -> bool:
+        async with _storage_errors():
+            return await operations.compare_and_set_manifest(
+                _manifest_document(values),
+                expected_draw_id=expected_draw_id,
+                expected_manifest_hash=expected_manifest_hash,
+                expected_envelope=expected_envelope,
+            )
+
+    async def _read_registrations_envelope(self) -> str | None:
         async with _storage_errors():
             document = await operations.read_registrations(self._environment)
-        if document is None:
-            return [], None
-        return await self._codec.open_registrations(document.encrypted_envelope)
+        return document.encrypted_envelope if document else None
 
-    async def write_committed_registrations(
-        self, participants: Sequence[ParticipantInput], *, registration_open: bool
-    ) -> None:
+    async def _upsert_registrations(self, values: RegistrationValues) -> None:
         document = RegistrationDocument(
-            id=self._environment,
-            encrypted_envelope=await self._codec.seal_registrations(
-                participants, registration_open=registration_open
-            ),
-            updated_at=_now_iso(),
+            id=values.environment,
+            encrypted_envelope=values.encrypted_envelope,
+            updated_at=values.updated_at,
         )
         async with _storage_errors():
             await operations.upsert_registrations(document)
@@ -221,26 +190,18 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
         return claim if claimed else None
 
     async def finish(self, claim: str, *, sent: bool, token: str = "", pin_until: int = 0) -> None:
-        now = int(time.time())
-        values: dict[str, Any] = {
-            "state": (RecoveryState.SENT if sent else RecoveryState.FAILED).value,
-            "claim": None,
-            "ready_at": now + self.cooldown_seconds,
-            "expires_at": now + RECOVERY_QUEUE_TTL_SECONDS,
-        }
-        if sent and token:
-            values["pin_digest"] = hashlib.sha256(token.encode()).hexdigest()
-            values["pin_until"] = pin_until
+        values = self.finish_values(
+            sent=sent, token=token, pin_until=pin_until, now=int(time.time())
+        )
         async with _queue_errors():
             finished = await operations.finish_request(claim, values)
         if not finished:
-            raise QueueUnavailableError("Email request ownership changed.")
+            raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
 
     async def consume(self, manifest: DrawManifest, token: str) -> str | None:
-        digest = hashlib.sha256(token.encode()).hexdigest()
         async with _queue_errors():
             return await operations.consume_pin_digest(
-                self.scope(manifest), digest, int(time.time())
+                self.scope(manifest), pin_digest(token), int(time.time())
             )
 
 

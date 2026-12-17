@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from backend.constants import (
+    RECOVERY_QUEUE_TTL_SECONDS,
     AppEnv,
     DatabasePluginName,
     EmailCampaignKind,
@@ -64,6 +65,11 @@ class EmailRequest:
     scope: str
     giver_id: str
     kind: RecoveryKind
+
+
+def pin_digest(token: str) -> str:
+    """Digest stored in place of a one-time link token."""
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 class CommittedManifestStore(abc.ABC):
@@ -225,6 +231,21 @@ class RecoveryQueueRepository(abc.ABC):
         """Separate active draws and environments even in a shared database."""
         key = f"{self.environment}:{manifest.draw_id}:{manifest.recovery_scope}"
         return hashlib.sha256(key.encode()).hexdigest()
+
+    def finish_values(
+        self, *, sent: bool, token: str, pin_until: int, now: int
+    ) -> dict[str, object]:
+        """Field values that release a claim; only a sent link's digest is kept."""
+        values: dict[str, object] = {
+            "state": (RecoveryState.SENT if sent else RecoveryState.FAILED).value,
+            "claim": None,
+            "ready_at": now + self.cooldown_seconds,
+            "expires_at": now + RECOVERY_QUEUE_TTL_SECONDS,
+        }
+        if sent and token:
+            values["pin_digest"] = pin_digest(token)
+            values["pin_until"] = pin_until
+        return values
 
     @abc.abstractmethod
     async def check_in(self, manifest: DrawManifest) -> None:

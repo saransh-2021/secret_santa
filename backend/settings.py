@@ -15,6 +15,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from backend.constants import (
     ADMIN_SESSION_MAX_AGE_SECONDS,
     API_PREFIX,
+    DATABASE_PLUGIN_CHOICES,
     DEFAULT_ADMIN_SECRET_PATH,
     DEFAULT_ADMIN_SESSION_IDLE_SECONDS,
     DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS,
@@ -263,8 +264,8 @@ class AppSettings(BaseSettings):
         """Require a database plugin and validate the optional HTTPS webhook in LIVE mode."""
         # Full URL checks need the plugin package; registry.validate_plugin_settings does them.
         if self.database_plugin is None:
-            choices = ", ".join(plugin.value for plugin in DatabasePluginName)
-            raise ValueError(f"DATABASE_PLUGIN must be one of: {choices} in LIVE mode.")
+            msg = f"DATABASE_PLUGIN must be one of: {DATABASE_PLUGIN_CHOICES} in LIVE mode."
+            raise ValueError(msg)
         if not self.database_url.get_secret_value().strip():
             raise ValueError("DATABASE_URL is required in LIVE mode.")
 
