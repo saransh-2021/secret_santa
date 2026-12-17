@@ -6,8 +6,8 @@ import hmac
 from collections.abc import Sequence
 
 from backend.constants import ParticipantStatus
+from backend.database.exceptions import ManifestImmutabilityError, ManifestStorageError
 from backend.models.domain import DrawManifest, EncryptedEntry
-from backend.repositories.exceptions import ManifestImmutabilityError, ManifestStorageError
 
 
 def validate_update_preserves_immutability(

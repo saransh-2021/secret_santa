@@ -9,11 +9,8 @@ from http import HTTPStatus
 import httpx
 
 from backend.constants import (
-    GIST_BATCH_FLUSH_INTERVAL_SECONDS,
     GIST_MANIFEST_FILENAME,
-    GIST_MAX_RETRIES,
     GIST_REGISTRATIONS_FILENAME,
-    GIST_RETRY_BASE_DELAY_SECONDS,
     GITHUB_API_ACCEPT_HEADER,
     GITHUB_API_BASE_URL,
     GITHUB_API_VERSION,
@@ -22,7 +19,11 @@ from backend.constants import (
     HTTP_READ_TIMEOUT,
     HTTP_WRITE_TIMEOUT,
     PBKDF2_ITERATIONS,
+    STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
+    STORAGE_MAX_RETRIES,
+    STORAGE_RETRY_BASE_DELAY_SECONDS,
 )
+from backend.database.mutations import validate_update_preserves_immutability
 from backend.models.domain import DrawManifest, ParticipantInput
 from backend.repositories.base import BaseManifestRepository
 from backend.repositories.exceptions import (
@@ -34,7 +35,6 @@ from backend.repositories.exceptions import (
     is_retryable_http_status,
 )
 from backend.repositories.factory import build_manifest_repository
-from backend.repositories.mutations import validate_update_preserves_immutability
 from backend.security.crypto import (
     CryptoDecryptionError,
     decrypt_manifest_envelope,
@@ -72,9 +72,9 @@ class GitHubGistRepository(BaseManifestRepository):
         api_base_url: str = GITHUB_API_BASE_URL,
         filename: str = GIST_MANIFEST_FILENAME,
         transport: httpx.AsyncBaseTransport | None = None,
-        max_retries: int = GIST_MAX_RETRIES,
-        retry_base_delay: float = GIST_RETRY_BASE_DELAY_SECONDS,
-        flush_interval_seconds: float = GIST_BATCH_FLUSH_INTERVAL_SECONDS,
+        max_retries: int = STORAGE_MAX_RETRIES,
+        retry_base_delay: float = STORAGE_RETRY_BASE_DELAY_SECONDS,
+        flush_interval_seconds: float = STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
         pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     ) -> None:
         super().__init__(

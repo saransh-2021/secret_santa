@@ -11,11 +11,18 @@ from datetime import UTC, datetime
 
 from backend.constants import (
     DISPATCH_KINDS,
-    GIST_BATCH_FLUSH_INTERVAL_SECONDS,
-    GIST_MAX_RETRIES,
-    GIST_RETRY_BASE_DELAY_SECONDS,
     PAIRING_SWAP_SIZE,
+    STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
+    STORAGE_MAX_RETRIES,
+    STORAGE_RETRY_BASE_DELAY_SECONDS,
     EmailCampaignKind,
+)
+from backend.database.mutations import (
+    apply_dispatch_status_mutation,
+    apply_fallback_sent_mutation,
+    apply_reset_status_mutation,
+    apply_reveal_mutation,
+    validate_update_preserves_immutability,
 )
 from backend.models.domain import (
     CampaignDelivery,
@@ -31,13 +38,6 @@ from backend.repositories.exceptions import (
     ManifestStorageError,
     RegistrationClosedError,
 )
-from backend.repositories.mutations import (
-    apply_dispatch_status_mutation,
-    apply_fallback_sent_mutation,
-    apply_reset_status_mutation,
-    apply_reveal_mutation,
-    validate_update_preserves_immutability,
-)
 from backend.services.excel_io import validate_and_append_registration
 
 logger = logging.getLogger(__name__)
@@ -49,9 +49,9 @@ class BaseManifestRepository(abc.ABC):
     def __init__(
         self,
         *,
-        max_retries: int = GIST_MAX_RETRIES,
-        retry_base_delay: float = GIST_RETRY_BASE_DELAY_SECONDS,
-        flush_interval_seconds: float = GIST_BATCH_FLUSH_INTERVAL_SECONDS,
+        max_retries: int = STORAGE_MAX_RETRIES,
+        retry_base_delay: float = STORAGE_RETRY_BASE_DELAY_SECONDS,
+        flush_interval_seconds: float = STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     ) -> None:
         self._lock = asyncio.Lock()
         self._max_retries = max_retries

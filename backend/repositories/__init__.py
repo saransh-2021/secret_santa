@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from backend.database.mutations import validate_update_preserves_immutability
 from backend.repositories.base import BaseManifestRepository
 from backend.repositories.exceptions import (
     ManifestImmutabilityError,
@@ -12,7 +13,6 @@ from backend.repositories.exceptions import (
     is_retryable_http_status,
 )
 from backend.repositories.factory import build_manifest_repository
-from backend.repositories.mutations import validate_update_preserves_immutability
 
 __all__ = [
     "BaseManifestRepository",

@@ -5,7 +5,6 @@ import hashlib
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -38,6 +37,8 @@ from backend.constants import (
     RecoveryKind,
     RecoveryState,
 )
+from backend.database.exceptions import QueueUnavailableError
+from backend.database.interface import EmailRequest, QueueSummary
 from backend.models.domain import DrawManifest
 from backend.repositories.sql_store import build_sql_connect_args, normalize_sql_database_url
 from backend.settings import AppSettings
@@ -63,31 +64,7 @@ _worker = Table(
     Column("checked_at", BigInteger, nullable=False),
 )
 
-
-@dataclass(frozen=True)
-class QueueSummary:
-    """Current request states, not cumulative delivery totals."""
-
-    counts: dict[RecoveryKind, dict[RecoveryState, int]]
-    oldest_pending: timedelta | None
-    checked_at: str | None
-
-    def total(self, state: RecoveryState) -> int:
-        """Return the backlog across both request types."""
-        return sum(row[state] for row in self.counts.values())
-
-
-class QueueUnavailableError(RuntimeError):
-    """Queue storage could not confirm the requested operation."""
-
-
-@dataclass(frozen=True)
-class EmailRequest:
-    """A pending job identified without storing a mailbox, PIN or link."""
-
-    scope: str
-    giver_id: str
-    kind: RecoveryKind
+__all__ = ["EmailRequest", "QueueSummary", "QueueUnavailableError", "RecoveryQueue"]
 
 
 class RecoveryQueue:

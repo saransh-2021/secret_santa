@@ -96,7 +96,7 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
   - `mongodb`: Stores the encrypted manifest in **MongoDB Atlas** via `pymongo` (`AsyncMongoClient`).
 - **Write-Behind Buffer (in memory by default, Redis with `REDIS_URL`)**:
   - Reveals and dispatch answers are recorded in the buffer and flushed in batches. With Redis, reveal, dispatch-status, fallback-sent and reset-status operations are queued with `RPUSH secret_santa:{env}:tx_queue` next to an encrypted cached manifest.
-  - A background worker flushes every `GIST_FLUSH_INTERVAL_SECONDS` (default `180`) to the primary SQL/NoSQL/Gist store, and flushes once more on graceful shutdown. A forced stop can still lose unflushed writes.
+  - A background worker flushes every `STORAGE_FLUSH_INTERVAL_SECONDS` (default `180`) to the primary SQL/NoSQL/Gist store, and flushes once more on graceful shutdown. A forced stop can still lose unflushed writes.
 
 <a id="feature-online-admin"></a>
 ### 👑 4. Unified Online Admin Portal & Interactive Reveal Day Board
@@ -449,7 +449,7 @@ In TEST, email links default to `http://127.0.0.1:8000`, which has no pages. Set
 
 Set `REDIS_URL=redis://localhost:6379/0` (or Upstash / Render Redis URL) in `.env`:
 - Each participant reveal is added to the Redis queue (`secret_santa:{env}:tx_queue`) and the encrypted cached manifest. The app runs exactly one Uvicorn worker.
-- The background worker drains the queue every `GIST_FLUSH_INTERVAL_SECONDS` (default `180`) and commits a single consolidated update to your SQL, MongoDB, or Gist backend.
+- The background worker drains the queue every `STORAGE_FLUSH_INTERVAL_SECONDS` (default `180`) and commits a single consolidated update to your SQL, MongoDB, or Gist backend.
 
 ### 3. Setting Up the Free Google Apps Script Email Relay (`2 Minutes`)
 

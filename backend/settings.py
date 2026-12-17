@@ -28,7 +28,6 @@ from backend.constants import (
     DEFAULT_RECOVERY_IP_MAX_REQUESTS,
     DEFAULT_REVEAL_MONTH_DAY,
     FORBIDDEN_ADMIN_PATHS,
-    GIST_BATCH_FLUSH_INTERVAL_SECONDS,
     GITHUB_API_BASE_URL,
     MAX_PIN_RECOVERY_MINUTES,
     MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS,
@@ -40,8 +39,10 @@ from backend.constants import (
     RENDER_EXTERNAL_URL_ENV,
     SELF_PING_INTERVAL_SECONDS,
     SHA256_HEX_LENGTH,
+    STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     TEST_PORTAL_BASE_URL,
     AppEnv,
+    DatabasePluginName,
     OutlookMode,
     StorageBackend,
 )
@@ -65,20 +66,21 @@ class AppSettings(BaseSettings):
 
     # Pluggable primary storage backend & optional Redis transaction buffer
     storage_backend: StorageBackend = Field(default=StorageBackend.GIST)
+    database_plugin: DatabasePluginName | None = Field(default=None)
     database_url: SecretStr = Field(default=SecretStr(""))
     mongodb_uri: SecretStr = Field(default=SecretStr(""))
     mongodb_database: str = Field(default=DEFAULT_MONGODB_DATABASE)
     redis_url: SecretStr = Field(default=SecretStr(""))
+    storage_flush_interval_seconds: float = Field(
+        default=STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
+        gt=0.0,
+    )
 
     # GitHub Gist configuration (TEST uses GITHUB_GIST_ID_TEST; LIVE uses GITHUB_GIST_ID_LIVE)
     github_api_base_url: str = Field(default=GITHUB_API_BASE_URL)
     github_token: SecretStr = Field(default=SecretStr(""))
     github_gist_id_test: str = Field(default="")
     github_gist_id_live: str = Field(default="")
-    gist_flush_interval_seconds: float = Field(
-        default=GIST_BATCH_FLUSH_INTERVAL_SECONDS,
-        gt=0.0,
-    )
 
     # Cryptographic master key for organizer unrevealed fallback & PIN vault decryption
     master_encryption_key: SecretStr = Field(

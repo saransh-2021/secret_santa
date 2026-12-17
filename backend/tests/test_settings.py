@@ -21,14 +21,15 @@ from backend.constants import (
     DEFAULT_EVENT_CURRENCY,
     DEFAULT_MONGODB_DATABASE,
     EXPECTED_INPUT_HEADERS,
-    GIST_BATCH_FLUSH_INTERVAL_SECONDS,
     HTTP_CONNECT_TIMEOUT,
     HTTP_READ_TIMEOUT,
     HTTP_WRITE_TIMEOUT,
     KDF_SALT_BYTES,
     PBKDF2_ITERATIONS,
+    STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     UNIFORM_PAYLOAD_BYTES,
     AppEnv,
+    DatabasePluginName,
     OutlookMode,
     ParticipantStatus,
     StorageBackend,
@@ -158,9 +159,10 @@ def test_constants_single_source_of_truth() -> None:
     assert HTTP_READ_TIMEOUT == 10.0
     assert HTTP_WRITE_TIMEOUT == 10.0
     assert ADMIN_SESSION_MAX_AGE_SECONDS == 3600
-    assert GIST_BATCH_FLUSH_INTERVAL_SECONDS == 180.0
+    assert STORAGE_BATCH_FLUSH_INTERVAL_SECONDS == 180.0
     assert [m.value for m in OutlookMode] == ["none", "drafts", "send"]
     assert [b.value for b in StorageBackend] == ["gist", "sql", "mongodb"]
+    assert [p.value for p in DatabasePluginName] == ["postgres", "mongodb"]
     assert DEFAULT_MONGODB_DATABASE == "secret_santa"
 
 
@@ -177,6 +179,7 @@ def test_default_settings_use_safe_test_environment(
     assert settings.is_live is False
     assert settings.active_gist_id == "gist_test_123"
     assert settings.storage_backend == StorageBackend.GIST
+    assert settings.database_plugin is None
     assert settings.database_url.get_secret_value() == ""
     assert settings.mongodb_uri.get_secret_value() == ""
     assert settings.mongodb_database == DEFAULT_MONGODB_DATABASE
@@ -185,7 +188,7 @@ def test_default_settings_use_safe_test_environment(
     assert settings.google_script_secret.get_secret_value() == ""
     assert settings.outlook_mode == OutlookMode.NONE
     assert settings.reveal_day_pairings_enabled is False
-    assert settings.gist_flush_interval_seconds == 180.0
+    assert settings.storage_flush_interval_seconds == 180.0
     assert settings.admin_secret_path == "/reveal_yourself/admin/superuser"
 
 

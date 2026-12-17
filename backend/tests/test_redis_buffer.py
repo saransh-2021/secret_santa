@@ -10,6 +10,7 @@ from pydantic import SecretStr
 from redis.exceptions import RedisError
 
 from backend.constants import AppEnv, ParticipantStatus, StorageBackend
+from backend.database.mutations import apply_dispatch_status_mutation
 from backend.models.domain import (
     DrawManifest,
     EncryptedBlob,
@@ -19,65 +20,10 @@ from backend.models.domain import (
 )
 from backend.repositories.exceptions import ManifestStorageError
 from backend.repositories.gist_store import GitHubGistRepository, build_manifest_repository
-from backend.repositories.mutations import apply_dispatch_status_mutation
 from backend.repositories.redis_buffer import RedisBufferedRepository
 from backend.settings import AppSettings
 from backend.tests.conftest import MockGistBackend
-
-
-class InMemoryAsyncRedisClient:
-    """In-memory async Redis double supporting get, set, delete, rpush, lrange, ltrim, aclose."""
-
-    def __init__(self) -> None:
-        self.kv: dict[str, str] = {}
-        self.lists: dict[str, list[str]] = {}
-        self.closed = False
-
-    async def get(self, key: str) -> str | None:
-        return self.kv.get(key)
-
-    async def set(self, key: str, value: str) -> bool:
-        self.kv[key] = value
-        return True
-
-    async def delete(self, *keys: str) -> int:
-        deleted = 0
-        for k in keys:
-            if k in self.kv:
-                del self.kv[k]
-                deleted += 1
-            if k in self.lists:
-                del self.lists[k]
-                deleted += 1
-        return deleted
-
-    async def rpush(self, key: str, *values: str) -> int:
-        bucket = self.lists.setdefault(key, [])
-        bucket.extend(values)
-        return len(bucket)
-
-    async def lrange(self, key: str, start: int, end: int) -> list[str]:
-        bucket = self.lists.get(key, [])
-        if not bucket:
-            return []
-        if end == -1:
-            return list(bucket[start:])
-        return list(bucket[start : end + 1])
-
-    async def ltrim(self, key: str, start: int, end: int) -> bool:
-        bucket = self.lists.get(key, [])
-        if not bucket:
-            return True
-        if start > len(bucket) or (end != -1 and start > end):
-            self.lists[key] = []
-        elif end == -1:
-            self.lists[key] = bucket[start:]
-        else:
-            self.lists[key] = bucket[start : end + 1]
-        return True
-
-    async def aclose(self) -> None:
-        self.closed = True
+from backend.tests.fakes import InMemoryAsyncRedisClient
 
 
 def _sample_manifest(draw_id: str = "draw-redis-001", count: int = 5) -> DrawManifest:

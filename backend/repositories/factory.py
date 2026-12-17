@@ -26,7 +26,7 @@ def build_manifest_repository(
             database_url=settings.database_url.get_secret_value(),
             environment=settings.app_env,
             master_encryption_key=master_key,
-            flush_interval_seconds=settings.gist_flush_interval_seconds,
+            flush_interval_seconds=settings.storage_flush_interval_seconds,
         )
     elif settings.storage_backend == StorageBackend.MONGODB:
         from backend.repositories.mongo_store import MongoManifestRepository
@@ -36,7 +36,7 @@ def build_manifest_repository(
             database_name=settings.mongodb_database,
             environment=settings.app_env,
             master_encryption_key=master_key,
-            flush_interval_seconds=settings.gist_flush_interval_seconds,
+            flush_interval_seconds=settings.storage_flush_interval_seconds,
         )
     else:
         from backend.repositories.gist_store import GitHubGistRepository
@@ -52,7 +52,7 @@ def build_manifest_repository(
             master_encryption_key=master_key,
             api_base_url=settings.github_api_base_url,
             transport=transport,
-            flush_interval_seconds=settings.gist_flush_interval_seconds,
+            flush_interval_seconds=settings.storage_flush_interval_seconds,
         )
 
     redis_url = settings.redis_url.get_secret_value().strip()
@@ -64,7 +64,7 @@ def build_manifest_repository(
             redis_url=redis_url,
             environment=settings.app_env,
             master_encryption_key=master_key,
-            flush_interval_seconds=settings.gist_flush_interval_seconds,
+            flush_interval_seconds=settings.storage_flush_interval_seconds,
         )
 
     return primary

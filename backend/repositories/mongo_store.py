@@ -13,13 +13,13 @@ from pymongo.errors import ConfigurationError, DuplicateKeyError, InvalidURI, Py
 from backend.constants import (
     DEFAULT_MONGODB_DATABASE,
     DEFAULT_STORAGE_TABLE_OR_COLLECTION,
-    GIST_BATCH_FLUSH_INTERVAL_SECONDS,
-    GIST_MAX_RETRIES,
-    GIST_RETRY_BASE_DELAY_SECONDS,
     HTTP_CONNECT_TIMEOUT,
     HTTP_READ_TIMEOUT,
     PBKDF2_ITERATIONS,
     REGISTRATIONS_STORAGE_SUFFIX,
+    STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
+    STORAGE_MAX_RETRIES,
+    STORAGE_RETRY_BASE_DELAY_SECONDS,
     AppEnv,
 )
 from backend.models.domain import DrawManifest, ParticipantInput
@@ -71,9 +71,9 @@ class MongoManifestRepository(BaseManifestRepository):
         database_name: str = DEFAULT_MONGODB_DATABASE,
         collection_name: str = DEFAULT_STORAGE_TABLE_OR_COLLECTION,
         collection: AsyncMongoCollectionProtocol | None = None,
-        max_retries: int = GIST_MAX_RETRIES,
-        retry_base_delay: float = GIST_RETRY_BASE_DELAY_SECONDS,
-        flush_interval_seconds: float = GIST_BATCH_FLUSH_INTERVAL_SECONDS,
+        max_retries: int = STORAGE_MAX_RETRIES,
+        retry_base_delay: float = STORAGE_RETRY_BASE_DELAY_SECONDS,
+        flush_interval_seconds: float = STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
         pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     ) -> None:
         super().__init__(

@@ -1,0 +1,293 @@
+"""Contracts between the application and whichever database plugin is active."""
+
+from __future__ import annotations
+
+import abc
+import hashlib
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import TYPE_CHECKING
+
+from backend.constants import (
+    AppEnv,
+    DatabasePluginName,
+    EmailCampaignKind,
+    RecoveryKind,
+    RecoveryState,
+)
+from backend.models.domain import (
+    CampaignDelivery,
+    DrawManifest,
+    EncryptedEntry,
+    ParticipantInput,
+)
+
+if TYPE_CHECKING:
+    from backend.settings import AppSettings
+
+
+@dataclass(frozen=True)
+class QueueSummary:
+    """Current request states, not cumulative delivery totals."""
+
+    counts: dict[RecoveryKind, dict[RecoveryState, int]]
+    oldest_pending: timedelta | None
+    checked_at: str | None
+
+    def total(self, state: RecoveryState) -> int:
+        """Return the backlog across both request types."""
+        return sum(row[state] for row in self.counts.values())
+
+
+@dataclass(frozen=True)
+class EmailRequest:
+    """A pending job identified without storing a mailbox, PIN or link."""
+
+    scope: str
+    giver_id: str
+    kind: RecoveryKind
+
+
+class CommittedManifestStore(abc.ABC):
+    """Durable storage a plugin provides; the stage buffer is its only caller."""
+
+    @abc.abstractmethod
+    async def read_committed_manifest(self) -> DrawManifest | None:
+        """Return the committed draw for this environment, or None if there is none."""
+
+    @abc.abstractmethod
+    async def write_committed_manifest(
+        self,
+        manifest: DrawManifest,
+        *,
+        expected_draw_id: str | None = None,
+        expected_manifest_hash: str | None = None,
+        allow_overwrite: bool = True,
+    ) -> None:
+        """Write the draw; with expected values set, write only if they still match (CAS)."""
+
+    @abc.abstractmethod
+    async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
+        """Return signups and the open flag; None means the flag was never stored."""
+
+    @abc.abstractmethod
+    async def write_committed_registrations(
+        self, participants: Sequence[ParticipantInput], *, registration_open: bool
+    ) -> None:
+        """Replace the stored signups and open flag."""
+
+
+class ManifestRepository(abc.ABC):
+    """Draw and signup operations the application uses, with staged writes."""
+
+    @property
+    @abc.abstractmethod
+    def is_dirty(self) -> bool:
+        """Return True while staged changes wait to be committed."""
+
+    @abc.abstractmethod
+    async def fetch_registrations(self) -> list[ParticipantInput]:
+        """Return collected participant signups."""
+
+    @abc.abstractmethod
+    async def is_registration_open(self) -> bool:
+        """Return True while self-service signup is open."""
+
+    @abc.abstractmethod
+    async def set_registration_open(self, is_open: bool) -> bool:
+        """Open or close self-service signup and persist the choice."""
+
+    @abc.abstractmethod
+    async def add_registration(
+        self,
+        *,
+        name: str,
+        email: str,
+        address: str,
+        phone: str = "",
+        interests: str = "",
+        please_avoid: str = "",
+    ) -> list[ParticipantInput]:
+        """Validate and persist one signup while signup is open."""
+
+    @abc.abstractmethod
+    async def flush(self) -> bool:
+        """Commit staged changes in one write; return True if anything was written."""
+
+    @abc.abstractmethod
+    async def refresh_if_clean(self) -> DrawManifest | None:
+        """Reload committed state unless staged changes are pending."""
+
+    @abc.abstractmethod
+    async def fetch_manifest(self) -> DrawManifest | None:
+        """Return the active draw, including staged changes."""
+
+    @abc.abstractmethod
+    async def initialize_manifest(
+        self, manifest: DrawManifest, *, force_reinitialize: bool = False
+    ) -> DrawManifest:
+        """Persist a new draw immediately, refusing accidental overwrites."""
+
+    @abc.abstractmethod
+    async def replace_pairings(
+        self, original: DrawManifest, updated: DrawManifest, selected: Sequence[str]
+    ) -> None:
+        """Publish one verified three-way rotation if the draw has not changed."""
+
+    @abc.abstractmethod
+    async def record_current_reveal(
+        self, opened: EncryptedEntry, revealed_at_iso: str
+    ) -> EncryptedEntry:
+        """Record a reveal and commit it, refusing if the match changed meanwhile."""
+
+    @abc.abstractmethod
+    async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
+        """Stage a participant reveal."""
+
+    @abc.abstractmethod
+    async def mark_dispatch_requested(
+        self, *, draw_id: str, giver_ids: Sequence[str], arrival_date_label: str
+    ) -> None:
+        """Persist acknowledged dispatch check-ins."""
+
+    @abc.abstractmethod
+    async def record_campaign(
+        self,
+        draw_id: str,
+        kind: EmailCampaignKind,
+        delivery: CampaignDelivery,
+        *,
+        previous: CampaignDelivery | None = None,
+        manual: bool = False,
+    ) -> None:
+        """Persist campaign recipients and the retry set in one draw write."""
+
+    @abc.abstractmethod
+    async def record_dispatch_status(
+        self,
+        giver_id: str,
+        *,
+        dispatched: bool,
+        updated_at_iso: str,
+        email_draw_id: str | None = None,
+    ) -> EncryptedEntry:
+        """Stage a participant's gift dispatch answer."""
+
+    @abc.abstractmethod
+    async def mark_fallback_sent(self, giver_ids: Sequence[str], sent_at_iso: str) -> DrawManifest:
+        """Mark unrevealed participants as FALLBACK_SENT and commit immediately."""
+
+    @abc.abstractmethod
+    async def reset_status(
+        self, *, giver_ids: Sequence[str] | None = None, only_fallback_sent: bool = False
+    ) -> DrawManifest:
+        """Reset participants back to PENDING and commit immediately."""
+
+    @abc.abstractmethod
+    async def start_background_sync(self) -> None:
+        """Start the periodic commit worker."""
+
+    @abc.abstractmethod
+    async def stop_background_sync(self) -> None:
+        """Stop the worker, commit staged changes and release buffer resources."""
+
+    @abc.abstractmethod
+    async def close(self) -> None:
+        """Release buffer resources."""
+
+
+class RecoveryQueueRepository(abc.ABC):
+    """Participant email request queue; never stores a mailbox, PIN or link."""
+
+    def __init__(self, *, environment: AppEnv, cooldown_seconds: int) -> None:
+        self.environment = environment
+        self.cooldown_seconds = cooldown_seconds
+
+    def scope(self, manifest: DrawManifest) -> str:
+        """Separate active draws and environments even in a shared database."""
+        key = f"{self.environment}:{manifest.draw_id}:{manifest.recovery_scope}"
+        return hashlib.sha256(key.encode()).hexdigest()
+
+    @abc.abstractmethod
+    async def check_in(self, manifest: DrawManifest) -> None:
+        """Record a worker poll independently of request lifetimes."""
+
+    @abc.abstractmethod
+    async def summary(self, manifest: DrawManifest) -> QueueSummary:
+        """Report current request states; expired claims count as failed."""
+
+    @abc.abstractmethod
+    async def enqueue(
+        self, manifest: DrawManifest, giver_id: str | None, kind: RecoveryKind
+    ) -> bool:
+        """Persist a unique, eligible request; return True if one was queued."""
+
+    @abc.abstractmethod
+    async def pending(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
+        """List ready requests; only manual retries include failed or abandoned sends."""
+
+    @abc.abstractmethod
+    async def claim(self, job: EmailRequest, *, retry_failed: bool) -> str | None:
+        """Atomically reserve a still-eligible job; return the claim token or None."""
+
+    @abc.abstractmethod
+    async def finish(self, claim: str, *, sent: bool, token: str = "", pin_until: int = 0) -> None:
+        """Release a claim, storing only the digest of a sent one-time link."""
+
+    @abc.abstractmethod
+    async def consume(self, manifest: DrawManifest, token: str) -> str | None:
+        """Use an unexpired one-time link once; return its giver_id or None."""
+
+
+class DatabaseDriver(abc.ABC):
+    """What a plugin package provides: committed storage, a queue and one connection."""
+
+    @property
+    @abc.abstractmethod
+    def committed_store(self) -> CommittedManifestStore:
+        """Return the durable draw and signup store."""
+
+    @property
+    @abc.abstractmethod
+    def recovery_queue(self) -> RecoveryQueueRepository:
+        """Return the participant email queue."""
+
+    @abc.abstractmethod
+    async def open(self) -> None:
+        """Open the connection and prepare the schema."""
+
+    @abc.abstractmethod
+    async def close(self) -> None:
+        """Release the connection."""
+
+
+class DatabasePlugin(abc.ABC):
+    """The single active persistence plugin the application talks to."""
+
+    @property
+    @abc.abstractmethod
+    def manifests(self) -> ManifestRepository:
+        """Return the staged draw and signup repository."""
+
+    @property
+    @abc.abstractmethod
+    def recovery_queue(self) -> RecoveryQueueRepository:
+        """Return the participant email queue."""
+
+    @abc.abstractmethod
+    async def connect(self) -> None:
+        """Open the database and start the commit worker."""
+
+    @abc.abstractmethod
+    async def disconnect(self) -> None:
+        """Commit staged changes, then release every connection."""
+
+
+@dataclass(frozen=True)
+class DatabasePluginSpec:
+    """Exported as PLUGIN_SPEC by each plugin package."""
+
+    name: DatabasePluginName
+    validate_url: Callable[[str], None]
+    build_driver: Callable[[AppSettings], DatabaseDriver]

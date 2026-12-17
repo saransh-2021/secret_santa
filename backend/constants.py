@@ -61,6 +61,13 @@ class StorageBackend(StrEnum):
     MONGODB = "mongodb"
 
 
+class DatabasePluginName(StrEnum):
+    """The single primary database plugin a deployment runs on."""
+
+    POSTGRES = "postgres"
+    MONGODB = "mongodb"
+
+
 class EmailCampaignKind(StrEnum):
     """Supported organizer email campaign types."""
 
@@ -168,7 +175,7 @@ class ResetScope(StrEnum):
 
 
 class BufferTxOp(StrEnum):
-    """Write-behind Redis transaction queue operation kinds."""
+    """Kinds of change recorded in the Redis staged-change queue."""
 
     REVEAL = "reveal"
     DISPATCH_STATUS = "dispatch_status"
@@ -341,9 +348,9 @@ HTTP_POOL_TIMEOUT = 5.0
 SQL_CONNECT_TIMEOUT_SECONDS = HTTP_CONNECT_TIMEOUT
 SQL_COMMAND_TIMEOUT_SECONDS = HTTP_READ_TIMEOUT
 
-GIST_MAX_RETRIES = 3
-GIST_RETRY_BASE_DELAY_SECONDS = 0.15
-GIST_BATCH_FLUSH_INTERVAL_SECONDS = 180.0
+STORAGE_MAX_RETRIES = 3
+STORAGE_RETRY_BASE_DELAY_SECONDS = 0.15
+STORAGE_BATCH_FLUSH_INTERVAL_SECONDS = 180.0
 SELF_PING_INTERVAL_SECONDS = 600.0
 RENDER_PLATFORM_ENV = "RENDER"
 RENDER_EXTERNAL_URL_ENV = "RENDER_EXTERNAL_URL"

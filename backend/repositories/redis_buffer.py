@@ -12,14 +12,21 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from backend.constants import (
-    GIST_BATCH_FLUSH_INTERVAL_SECONDS,
-    GIST_MAX_RETRIES,
-    GIST_RETRY_BASE_DELAY_SECONDS,
     HTTP_CONNECT_TIMEOUT,
     PBKDF2_ITERATIONS,
     REDIS_KEY_PREFIX,
+    STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
+    STORAGE_MAX_RETRIES,
+    STORAGE_RETRY_BASE_DELAY_SECONDS,
     AppEnv,
     BufferTxOp,
+)
+from backend.database.mutations import (
+    apply_dispatch_status_mutation,
+    apply_fallback_sent_mutation,
+    apply_reset_status_mutation,
+    apply_reveal_mutation,
+    validate_update_preserves_immutability,
 )
 from backend.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
 from backend.repositories.base import BaseManifestRepository
@@ -28,13 +35,6 @@ from backend.repositories.exceptions import (
     ManifestNotFoundError,
     ManifestOverwriteError,
     ManifestStorageError,
-)
-from backend.repositories.mutations import (
-    apply_dispatch_status_mutation,
-    apply_fallback_sent_mutation,
-    apply_reset_status_mutation,
-    apply_reveal_mutation,
-    validate_update_preserves_immutability,
 )
 from backend.security.crypto import (
     CryptoDecryptionError,
@@ -83,9 +83,9 @@ class RedisBufferedRepository(BaseManifestRepository):
         environment: AppEnv,
         master_encryption_key: str,
         redis_client: AsyncRedisClientProtocol | None = None,
-        max_retries: int = GIST_MAX_RETRIES,
-        retry_base_delay: float = GIST_RETRY_BASE_DELAY_SECONDS,
-        flush_interval_seconds: float = GIST_BATCH_FLUSH_INTERVAL_SECONDS,
+        max_retries: int = STORAGE_MAX_RETRIES,
+        retry_base_delay: float = STORAGE_RETRY_BASE_DELAY_SECONDS,
+        flush_interval_seconds: float = STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
         pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     ) -> None:
         super().__init__(

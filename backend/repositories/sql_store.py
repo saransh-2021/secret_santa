@@ -12,15 +12,15 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from backend.constants import (
     DEFAULT_STORAGE_TABLE_OR_COLLECTION,
-    GIST_BATCH_FLUSH_INTERVAL_SECONDS,
-    GIST_MAX_RETRIES,
-    GIST_RETRY_BASE_DELAY_SECONDS,
     PBKDF2_ITERATIONS,
     REGISTRATIONS_SENTINEL_DRAW_ID,
     REGISTRATIONS_STORAGE_SUFFIX,
     SHA256_HEX_LENGTH,
     SQL_COMMAND_TIMEOUT_SECONDS,
     SQL_CONNECT_TIMEOUT_SECONDS,
+    STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
+    STORAGE_MAX_RETRIES,
+    STORAGE_RETRY_BASE_DELAY_SECONDS,
     ZERO_SHA256_HEX,
     AppEnv,
 )
@@ -95,9 +95,9 @@ class SqlManifestRepository(BaseManifestRepository):
         environment: AppEnv,
         master_encryption_key: str,
         engine: AsyncEngine | None = None,
-        max_retries: int = GIST_MAX_RETRIES,
-        retry_base_delay: float = GIST_RETRY_BASE_DELAY_SECONDS,
-        flush_interval_seconds: float = GIST_BATCH_FLUSH_INTERVAL_SECONDS,
+        max_retries: int = STORAGE_MAX_RETRIES,
+        retry_base_delay: float = STORAGE_RETRY_BASE_DELAY_SECONDS,
+        flush_interval_seconds: float = STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
         pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     ) -> None:
         super().__init__(

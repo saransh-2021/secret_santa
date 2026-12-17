@@ -297,7 +297,7 @@ In Render -> **Service -> Environment**, set these variables:
 | `GITHUB_TOKEN` | Your fine-grained GitHub token (`Gists: Read and write`) |
 | `GITHUB_GIST_ID_LIVE` | Your live Secret GitHub Gist ID |
 | `GITHUB_GIST_ID_TEST` | *(Optional)* Your test Secret GitHub Gist ID |
-| `GIST_FLUSH_INTERVAL_SECONDS` | `180` |
+| `STORAGE_FLUSH_INTERVAL_SECONDS` | `180` |
 | `MASTER_ENCRYPTION_KEY` | **Exact same** `>= 32`-char `MASTER_ENCRYPTION_KEY` used when running `cli.py init-draw` locally |
 | `ADMIN_SECRET_PATH` | Your secret path starting with `/` (e.g., `/reveal_yourself/admin/superuser`) |
 | `ADMIN_PIN` *(or `ADMIN_PIN_HASH`)* | Your Admin PIN (`>= 6` chars) or its 64-char SHA-256 hex hash |

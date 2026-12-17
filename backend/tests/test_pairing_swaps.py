@@ -25,9 +25,9 @@ from backend.services.matcher import DrawGenerationBundle, generate_verified_dra
 from backend.services.pairing_swaps import SwapError, plan_reroll, prepare_swap
 from backend.settings import AppSettings
 from backend.tests.conftest import MockGistBackend
+from backend.tests.fakes import InMemoryAsyncRedisClient
 from backend.tests.test_matcher_and_proof import _make_participants
 from backend.tests.test_mongo_store import InMemoryAsyncMongoCollection
-from backend.tests.test_redis_buffer import InMemoryAsyncRedisClient
 
 ITERATIONS = 1_000
 
