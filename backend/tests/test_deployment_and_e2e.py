@@ -22,8 +22,7 @@ from backend.security.mfa import AdminAuthenticator
 from backend.services.matcher import verify_pairing_invariants
 from backend.settings import AppSettings, get_settings
 from backend.tests import APP_DIR, PROJECT_ROOT, web_sources
-from backend.tests.conftest import MockGistBackend
-from backend.tests.fakes import MEMORY_DATABASE_URL, database_with
+from backend.tests.fakes import MEMORY_DATABASE_URL, InMemoryDatabasePlugin, InMemoryDriver
 from cli import run_init_draw, run_send_unrevealed
 
 
@@ -256,14 +255,13 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
     wb.save(excel_file)
     wb.close()
 
-    gist_sim = MockGistBackend(gist_id="gist_e2e_12")
+    driver = InMemoryDriver()
     mfa_secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
     admin_pin = "Organizer#Secret2026"
     secret_path = "/vault_secret/admin/portal"
 
     settings = AppSettings(
         app_env=AppEnv.TEST,
-        github_gist_id_test=gist_sim.gist_id,
         master_encryption_key=SecretStr("m" * 48),
         admin_secret_path=secret_path,
         admin_pin=SecretStr(admin_pin),
@@ -277,7 +275,7 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
         output_dir=invite_dir,
         settings=settings,
         pbkdf2_iterations=1_000,
-        repository=gist_sim.make_repo(master_key="m" * 48),
+        repository=driver.fresh_repository(),
     )
     assert init_res.participant_count == 12
     assert init_res.drafted_count == 12
@@ -294,7 +292,7 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
         assert match is not None
         pins_by_email[to_addr] = match.group(1)
 
-    repo = gist_sim.make_repo(master_key="m" * 48)
+    repo = driver.fresh_repository()
     manifest_init = await repo.fetch_manifest()
     assert manifest_init is not None
 
@@ -302,7 +300,7 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
     auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
     app = create_app(
         settings=settings,
-        database=database_with(repo),
+        database=InMemoryDatabasePlugin(driver=driver, manifests=repo),
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )
@@ -353,7 +351,7 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
         output_dir=fallback_dir,
         settings=settings,
         pbkdf2_iterations=1_000,
-        repository=gist_sim.make_repo(master_key="m" * 48),
+        repository=driver.fresh_repository(),
     )
     assert fb_res.drafted_count == 5
     assert fb_res.outlook_count == 0
@@ -380,7 +378,7 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
     assert single_cycle is True
     assert cycle_len == 12
 
-    final_manifest = await gist_sim.make_repo(master_key="m" * 48).fetch_manifest()
+    final_manifest = await driver.fresh_repository().fetch_manifest()
     assert final_manifest is not None
     assert final_manifest.verify_integrity() is True
     assert final_manifest.entries[0].reveal_count == 10
@@ -438,12 +436,8 @@ async def test_live_uvicorn_server_socket_health_smoke() -> None:
 
     import uvicorn
 
-    sim = MockGistBackend(gist_id="gist_uvicorn_smoke")
-    settings = AppSettings(
-        app_env=AppEnv.TEST,
-        github_gist_id_test=sim.gist_id,
-    )
-    app = create_app(settings=settings, database=database_with(sim.make_repo()))
+    settings = AppSettings(app_env=AppEnv.TEST)
+    app = create_app(settings=settings, database=InMemoryDatabasePlugin())
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))

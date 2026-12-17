@@ -14,13 +14,27 @@ from backend.constants import (
     AppEnv,
 )
 from backend.main import create_app
+from backend.models.domain import DrawManifest, ParticipantInput
 from backend.services.keep_alive import (
     SelfPingKeepAliveService,
     resolve_validated_ping_url,
 )
 from backend.settings import AppSettings
-from backend.tests.conftest import MockGistBackend
-from backend.tests.fakes import database_with
+from backend.tests.fakes import InMemoryCommittedStore, InMemoryDatabasePlugin, InMemoryDriver
+
+
+class _ReadCountingStore(InMemoryCommittedStore):
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads = 0
+
+    async def read_committed_manifest(self) -> DrawManifest | None:
+        self.reads += 1
+        return await super().read_committed_manifest()
+
+    async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
+        self.reads += 1
+        return await super().read_committed_registrations()
 
 
 def test_ping_constants_and_url_validation_anti_ssrf() -> None:
@@ -71,9 +85,11 @@ async def test_public_ping_endpoint_returns_pong_and_forbids_admin_collision() -
     with pytest.raises(ValidationError):
         AppSettings(admin_secret_path="/ping")
 
-    sim = MockGistBackend()
-    settings = AppSettings(app_env=AppEnv.TEST, github_gist_id_test=sim.gist_id)
-    app = create_app(settings=settings, database=database_with(sim.make_repo()))
+    store = _ReadCountingStore()
+    settings = AppSettings(app_env=AppEnv.TEST)
+    app = create_app(
+        settings=settings, database=InMemoryDatabasePlugin(driver=InMemoryDriver(store=store))
+    )
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -83,9 +99,9 @@ async def test_public_ping_endpoint_returns_pong_and_forbids_admin_collision() -
         assert resp.status_code == 200
         assert resp.text == "pong"
         assert resp.headers["x-content-type-options"] == "nosniff"
-        # GET /ping must never touch GitHub Gist
-        assert sim.get_calls == 0
-        assert sim.patch_calls == 0
+        # GET /ping must never touch storage
+        assert store.reads == 0
+        assert store.manifest_writes + store.registration_writes == 0
 
 
 async def test_self_ping_service_disabled_when_app_url_unset(
@@ -133,10 +149,9 @@ async def test_self_ping_periodic_loop_render_fallback_and_fault_tolerance(
     )
     assert service.ping_url == "https://santa-render-auto.onrender.com/ping"
 
-    sim = MockGistBackend()
     app = create_app(
         settings=settings,
-        database=database_with(sim.make_repo()),
+        database=InMemoryDatabasePlugin(),
         keep_alive_service=service,
     )
 

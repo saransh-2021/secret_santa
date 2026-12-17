@@ -488,14 +488,19 @@ class InMemoryDriver(DatabaseDriver):
         self,
         *,
         environment: AppEnv = AppEnv.TEST,
+        store: InMemoryCommittedStore | None = None,
         queue: RecoveryQueueRepository | None = None,
     ) -> None:
-        self.store = InMemoryCommittedStore()
+        self.store = store or InMemoryCommittedStore()
         self.queue = queue or InMemoryRecoveryQueue(
             environment=environment, cooldown_seconds=TEST_COOLDOWN_SECONDS
         )
         self.open_calls = 0
         self.close_calls = 0
+
+    def fresh_repository(self) -> InMemoryStagedRepository:
+        """A new staged repository over the shared store, as a separate process would see."""
+        return InMemoryStagedRepository(self.store)
 
     @property
     def committed_store(self) -> InMemoryCommittedStore:
@@ -533,31 +538,29 @@ def make_staged_repository(
 
 
 class InMemoryDatabasePlugin(StagedDatabase):
-    """Fully in-memory DatabasePlugin for route, service and contract tests."""
+    """Fully in-memory DatabasePlugin for route, service and contract tests.
+
+    Several plugins built on one driver behave like separate processes sharing a database.
+    """
 
     def __init__(
         self,
         *,
         driver: InMemoryDriver | None = None,
+        manifests: ManifestRepository | None = None,
         redis_client: InMemoryAsyncRedisClient | None = None,
         flush_interval_seconds: float = 180.0,
     ) -> None:
         self.driver = driver or InMemoryDriver()
         super().__init__(
             self.driver,
-            make_staged_repository(
+            manifests
+            or make_staged_repository(
                 self.driver.store,
                 redis_client=redis_client,
                 flush_interval_seconds=flush_interval_seconds,
             ),
         )
-
-
-def database_with(
-    manifests: ManifestRepository, queue: RecoveryQueueRepository | None = None
-) -> StagedDatabase:
-    """Serve an existing repository (and optional queue) through the DatabasePlugin API."""
-    return StagedDatabase(InMemoryDriver(queue=queue), manifests)
 
 
 def _validate_memory_url(url: str) -> None:

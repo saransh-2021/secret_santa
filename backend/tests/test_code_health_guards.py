@@ -18,10 +18,10 @@ from backend.constants import (
     MAX_EXCEL_FILE_BYTES,
     AppEnv,
 )
+from backend.database import ManifestStorageError
+from backend.database.buffer.in_memory import InMemoryStagedRepository
 from backend.main import create_app
 from backend.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
-from backend.repositories.base import BaseManifestRepository
-from backend.repositories.exceptions import ManifestStorageError
 from backend.security.mfa import AdminAuthenticator
 from backend.security.rate_limit import extract_client_ip
 from backend.security.sanitize import validate_https_webhook_url
@@ -33,8 +33,7 @@ from backend.services.mailer import (
 from backend.services.matcher import generate_verified_draw
 from backend.settings import AppSettings
 from backend.tests import APP_DIR, PROJECT_ROOT, web_sources
-from backend.tests.conftest import MockGistBackend
-from backend.tests.fakes import database_with
+from backend.tests.fakes import InMemoryCommittedStore, InMemoryDatabasePlugin, InMemoryDriver
 
 CLI_FILE = PROJECT_ROOT / "cli.py"
 GUARD_SECRET_PATH = "/reveal_yourself/admin/superuser"
@@ -132,7 +131,6 @@ _ALLOWED_DRIVERS = {
     _DATABASE_DIR / "plugins" / "mongodb": frozenset({"beanie", "pymongo", "lazy_model"}),
     _DATABASE_DIR / "buffer" / "redis_stage.py": frozenset({"redis"}),
 }
-_LEGACY_STORE_DIR = APP_DIR / "repositories"
 
 
 def _imported_modules(tree: ast.AST) -> list[tuple[int, str]]:
@@ -149,8 +147,6 @@ def test_ast_guard_database_drivers_stay_inside_their_plugin() -> None:
     """Only a plugin folder may import its driver; the app imports only backend.database."""
     violations: list[str] = []
     for py_file in (*web_sources(), CLI_FILE):
-        if py_file.is_relative_to(_LEGACY_STORE_DIR):
-            continue
         rel = py_file.relative_to(PROJECT_ROOT).as_posix()
         allowed = next(
             (drivers for home, drivers in _ALLOWED_DRIVERS.items() if py_file.is_relative_to(home)),
@@ -161,24 +157,22 @@ def test_ast_guard_database_drivers_stay_inside_their_plugin() -> None:
         for lineno, module in _imported_modules(tree):
             root = module.split(".")[0]
             internal = module.startswith(("backend.database.plugins", "backend.database.buffer"))
-            if (
-                (root in _DRIVER_PACKAGES and root not in allowed)
-                or (internal and not inside_database)
-                or module.startswith("backend.repositories")
+            if (root in _DRIVER_PACKAGES and root not in allowed) or (
+                internal and not inside_database
             ):
                 violations.append(f"{rel}:{lineno} imports {module}")
     assert violations == []
 
 
-class _OutageRepository(BaseManifestRepository):
-    """Repository double simulating a storage outage carrying sensitive internal error text."""
+class _OutageStore(InMemoryCommittedStore):
+    """Committed store double simulating an outage carrying sensitive internal error text."""
 
     INTERNAL_LEAK_TOKEN = "postgres://db_admin:SuperSecretDbPass99@internal-pg.corp.local:5432"
 
-    async def _read_raw_manifest(self) -> DrawManifest | None:
+    async def read_committed_manifest(self) -> DrawManifest | None:
         raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
 
-    async def _write_raw_manifest(
+    async def write_committed_manifest(
         self,
         manifest: DrawManifest,
         *,
@@ -189,11 +183,13 @@ class _OutageRepository(BaseManifestRepository):
         _ = (manifest, expected_draw_id, expected_manifest_hash, allow_overwrite)
         raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
 
-    async def _read_raw_registrations(self) -> list[ParticipantInput]:
+    async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
         raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
 
-    async def _write_raw_registrations(self, participants: object) -> None:
-        _ = participants
+    async def write_committed_registrations(
+        self, participants: Sequence[ParticipantInput], *, registration_open: bool
+    ) -> None:
+        _ = (participants, registration_open)
         raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
 
 
@@ -201,7 +197,6 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
     """Storage outages return 503 (never fake 200 OK empty state) and never leak str(exc)."""
     settings = AppSettings(
         app_env=AppEnv.TEST,
-        github_gist_id_test="gist_outage",
         admin_secret_path=GUARD_SECRET_PATH,
         admin_pin=SecretStr(GUARD_ADMIN_PIN),
         admin_mfa_secret=SecretStr(GUARD_MFA_SECRET),
@@ -211,10 +206,10 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
     )
     fixed_ts = 1_765_500_000.0
     auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
-    outage_repo = _OutageRepository(max_retries=1)
+    outage_repo = InMemoryStagedRepository(_OutageStore(), max_retries=1)
     app = create_app(
         settings=settings,
-        database=database_with(outage_repo),
+        database=InMemoryDatabasePlugin(manifests=outage_repo),
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )
@@ -317,10 +312,8 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
 
 async def test_spoof_safe_client_ip_and_webhook_ssrf_guards() -> None:
     """Verify X-Forwarded-For spoofing is ignored by default and SSRF webhook URLs fail closed."""
-    sim = MockGistBackend()
     settings = AppSettings(
         app_env=AppEnv.TEST,
-        github_gist_id_test=sim.gist_id,
         admin_secret_path=GUARD_SECRET_PATH,
         admin_pin=SecretStr(GUARD_ADMIN_PIN),
         admin_mfa_secret=SecretStr(GUARD_MFA_SECRET),
@@ -328,7 +321,7 @@ async def test_spoof_safe_client_ip_and_webhook_ssrf_guards() -> None:
         master_encryption_key=SecretStr("m" * 48),
         trust_proxy_headers=False,
     )
-    app = create_app(settings=settings, database=database_with(sim.make_repo(master_key="m" * 48)))
+    app = create_app(settings=settings, database=InMemoryDatabasePlugin())
 
     # 1) Rotating X-Forwarded-For on every request CANNOT bypass admin login rate limiting!
     async with httpx.AsyncClient(
@@ -412,11 +405,9 @@ async def test_zero_pii_written_to_logs_across_end_to_end_flows(
 ) -> None:
     """Ensure participant names, emails, addresses, phone numbers, and PINs never enter logs."""
     caplog.set_level(logging.DEBUG)
-    sim = MockGistBackend()
     master_key = "m" * 48
     settings = AppSettings(
         app_env=AppEnv.TEST,
-        github_gist_id_test=sim.gist_id,
         admin_secret_path=GUARD_SECRET_PATH,
         admin_pin=SecretStr(GUARD_ADMIN_PIN),
         admin_mfa_secret=SecretStr(GUARD_MFA_SECRET),
@@ -426,37 +417,10 @@ async def test_zero_pii_written_to_logs_across_end_to_end_flows(
         deterministic_seed=404,
     )
 
-    class TransientWriteErrorRepo(BaseManifestRepository):
-        """Wrap MockGistBackend repo and inject one transient reveal-write failure."""
+    class TransientWriteErrorRepo(InMemoryStagedRepository):
+        """Inject one transient reveal-write failure."""
 
-        def __init__(self, inner: BaseManifestRepository) -> None:
-            super().__init__(max_retries=1)
-            self._inner = inner
-            self.fail_next_reveal_write = False
-
-        async def _read_raw_manifest(self) -> DrawManifest | None:
-            return await self._inner._read_raw_manifest()
-
-        async def _write_raw_manifest(
-            self,
-            manifest: DrawManifest,
-            *,
-            expected_draw_id: str | None = None,
-            expected_manifest_hash: str | None = None,
-            allow_overwrite: bool = True,
-        ) -> None:
-            await self._inner._write_raw_manifest(
-                manifest,
-                expected_draw_id=expected_draw_id,
-                expected_manifest_hash=expected_manifest_hash,
-                allow_overwrite=allow_overwrite,
-            )
-
-        async def _read_raw_registrations(self) -> list[ParticipantInput]:
-            return await self._inner._read_raw_registrations()
-
-        async def _write_raw_registrations(self, participants: Sequence[ParticipantInput]) -> None:
-            await self._inner._write_raw_registrations(participants)
+        fail_next_reveal_write = False
 
         async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
             if self.fail_next_reveal_write:
@@ -465,12 +429,12 @@ async def test_zero_pii_written_to_logs_across_end_to_end_flows(
                 raise ManifestStorageError(msg)
             return await super().record_reveal(giver_id, revealed_at_iso)
 
-    repo = TransientWriteErrorRepo(sim.make_repo(master_key=master_key, pbkdf2_iterations=1_000))
+    repo = TransientWriteErrorRepo(InMemoryDriver().store, max_retries=1)
     fixed_ts = 1_765_510_000.0
     auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
     app = create_app(
         settings=settings,
-        database=database_with(repo),
+        database=InMemoryDatabasePlugin(manifests=repo),
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )

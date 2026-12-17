@@ -3,7 +3,6 @@
 import asyncio
 import re
 from http import HTTPStatus
-from pathlib import Path
 from unittest.mock import Mock
 
 import httpx
@@ -11,23 +10,16 @@ import pytest
 
 import cli
 from backend.constants import ADMIN_SESSION_COOKIE_NAME, ParticipantStatus
+from backend.database import ManifestOverwriteError
 from backend.main import create_app
 from backend.models.domain import DrawManifest
-from backend.repositories.base import BaseManifestRepository
-from backend.repositories.exceptions import ManifestOverwriteError
-from backend.repositories.mongo_store import MongoManifestRepository
-from backend.repositories.recovery_queue import RecoveryQueue
-from backend.repositories.redis_buffer import RedisBufferedRepository
-from backend.repositories.sql_store import SqlManifestRepository
 from backend.security.crypto import build_entry_aad, decrypt_recipient_payload
 from backend.security.mfa import AdminAuthenticator
 from backend.services.matcher import DrawGenerationBundle, generate_verified_draw
 from backend.services.pairing_swaps import SwapError, plan_reroll, prepare_swap
 from backend.settings import AppSettings
-from backend.tests.conftest import MockGistBackend
-from backend.tests.fakes import InMemoryAsyncRedisClient, database_with
+from backend.tests.fakes import InMemoryAsyncRedisClient, InMemoryDatabasePlugin, InMemoryDriver
 from backend.tests.test_matcher_and_proof import _make_participants
-from backend.tests.test_mongo_store import InMemoryAsyncMongoCollection
 
 ITERATIONS = 1_000
 
@@ -169,40 +161,15 @@ async def test_swap_rejects_invalid_or_opened_givers(
         await plan_reroll(manifest, order[0], settings, pbkdf2_iterations=ITERATIONS)
 
 
-@pytest.mark.parametrize("store", ["gist", "sql", "mongodb", "redis"])
+@pytest.mark.parametrize("store", ["in_memory", "redis"])
 async def test_swap_write_is_conditional_and_future_reveals_persist(
-    draw: tuple[AppSettings, DrawGenerationBundle], tmp_path: Path, store: str
+    draw: tuple[AppSettings, DrawGenerationBundle], store: str
 ) -> None:
     settings, bundle = draw
-    master = settings.master_encryption_key.get_secret_value()
-    repo: BaseManifestRepository
-    if store == "sql":
-        repo = SqlManifestRepository(
-            database_url=f"sqlite:///{(tmp_path / 'swap.db').as_posix()}",
-            environment=settings.app_env,
-            master_encryption_key=master,
-            pbkdf2_iterations=ITERATIONS,
-        )
-    elif store == "mongodb":
-        repo = MongoManifestRepository(
-            mongodb_uri="mongodb://test",
-            database_name="test",
-            environment=settings.app_env,
-            master_encryption_key=master,
-            pbkdf2_iterations=ITERATIONS,
-            collection=InMemoryAsyncMongoCollection(),
-        )
-    else:
-        repo = MockGistBackend().make_repo(master_key=master)
-        if store == "redis":
-            repo = RedisBufferedRepository(
-                primary=repo,
-                redis_url="redis://test",
-                environment=settings.app_env,
-                master_encryption_key=master,
-                redis_client=InMemoryAsyncRedisClient(),
-                pbkdf2_iterations=ITERATIONS,
-            )
+    plugin = InMemoryDatabasePlugin(
+        redis_client=InMemoryAsyncRedisClient() if store == "redis" else None
+    )
+    repo = plugin.manifests
     try:
         original = await repo.initialize_manifest(bundle.manifest)
         order = _cycle(bundle, original)
@@ -230,17 +197,14 @@ async def test_swap_write_is_conditional_and_future_reveals_persist(
         reset = await repo.reset_status(giver_ids=[order[0]])
         assert not reset.entries[0].swap_eligible
     finally:
-        await repo.close()
+        await plugin.disconnect()
 
 
 async def test_swap_preserves_queued_recovery_scope(
-    draw: tuple[AppSettings, DrawGenerationBundle], tmp_path: Path
+    draw: tuple[AppSettings, DrawGenerationBundle],
 ) -> None:
-    from pydantic import SecretStr
-
     settings, bundle = draw
-    settings.database_url = SecretStr(f"sqlite:///{(tmp_path / 'queue.db').as_posix()}")
-    queue = RecoveryQueue(settings)
+    queue = InMemoryDriver(environment=settings.app_env).queue
     original = bundle.manifest
     plan = await plan_reroll(
         original, original.entries[0].giver_id, settings, pbkdf2_iterations=ITERATIONS
@@ -254,7 +218,7 @@ async def test_editor_requires_flag_and_admin_and_applies_preview_once(
     draw: tuple[AppSettings, DrawGenerationBundle],
 ) -> None:
     settings, bundle = draw
-    repo = MockGistBackend().make_repo(master_key=settings.master_encryption_key.get_secret_value())
+    repo = InMemoryDriver().fresh_repository()
     original = await repo.initialize_manifest(bundle.manifest)
     api_root = settings.admin_secret_path + "/api"
     route = api_root + "/pairing-editor"
@@ -266,7 +230,7 @@ async def test_editor_requires_flag_and_admin_and_applies_preview_once(
     def client_for(config: AppSettings) -> httpx.AsyncClient:
         app = create_app(
             settings=config,
-            database=database_with(repo),
+            database=InMemoryDatabasePlugin(manifests=repo),
             admin_authenticator=auth,
             pbkdf2_iterations=ITERATIONS,
         )
@@ -338,10 +302,12 @@ async def test_cli_lists_previews_and_confirms_recipient_rerolls(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     settings, bundle = draw
-    repo = MockGistBackend().make_repo(master_key=settings.master_encryption_key.get_secret_value())
+    repo = InMemoryDriver().fresh_repository()
     original = await repo.initialize_manifest(bundle.manifest)
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(cli, "build_database", lambda config: database_with(repo))
+    monkeypatch.setattr(
+        cli, "build_database", lambda config: InMemoryDatabasePlugin(manifests=repo)
+    )
     monkeypatch.setattr(cli, "PBKDF2_ITERATIONS", ITERATIONS)
     settings.pairing_swaps_enabled = False
     assert await asyncio.to_thread(cli.main, ["pairings"]) == 1

@@ -32,9 +32,8 @@ from backend.constants import (
     OutlookMode,
     ParticipantStatus,
 )
-from backend.database import StagedDatabase
+from backend.database.buffer.in_memory import InMemoryStagedRepository
 from backend.models.domain import DrawManifest, RecipientPayload
-from backend.repositories.gist_store import GitHubGistRepository
 from backend.security.dispatch_email import verify_dispatch_email_token
 from backend.services import mailer
 from backend.services.campaigns import build_campaign_batch
@@ -51,8 +50,7 @@ from backend.services.mailer import (
 from backend.services.recovery import RecoveryMailer
 from backend.settings import AppSettings
 from backend.tests import PROJECT_ROOT
-from backend.tests.conftest import MockGistBackend
-from backend.tests.fakes import database_with
+from backend.tests.fakes import InMemoryDatabasePlugin, InMemoryDriver
 from cli import (
     run_init_draw,
     run_send_dispatch_reminders,
@@ -96,12 +94,10 @@ def _write_team_excel(path: Path) -> Path:
 
 async def _dispatch_draw(
     tmp_path: Path,
-) -> tuple[AppSettings, GitHubGistRepository, DrawManifest]:
-    gist = MockGistBackend()
-    repo = gist.make_repo(master_key="m" * 40)
+) -> tuple[AppSettings, InMemoryStagedRepository, DrawManifest]:
+    repo = InMemoryDriver().fresh_repository()
     settings = AppSettings(
         app_env=AppEnv.TEST,
-        github_gist_id_test=gist.gist_id,
         master_encryption_key=SecretStr("m" * 40),
         deterministic_seed=2026,
         test_safe_recipient_override="preview@example.com",
@@ -217,7 +213,9 @@ async def test_initial_dispatch_cli_drafts_for_everyone(
     settings, repo, manifest = await _dispatch_draw(tmp_path)
     settings.outlook_mode = OutlookMode.SEND
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(cli, "build_database", lambda config: database_with(repo))
+    monkeypatch.setattr(
+        cli, "build_database", lambda config: InMemoryDatabasePlugin(manifests=repo)
+    )
     outlook = AsyncMock(return_value=0)
     monkeypatch.setattr(cli, "dispatch_messages_via_outlook", outlook)
     target = tmp_path / "requests"
@@ -281,7 +279,9 @@ async def test_partial_outlook_campaign_retries_only_failures(
     ]
     send = AsyncMock(return_value=1)
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(cli, "build_database", lambda config: database_with(repo))
+    monkeypatch.setattr(
+        cli, "build_database", lambda config: InMemoryDatabasePlugin(manifests=repo)
+    )
     monkeypatch.setattr(cli, "dispatch_messages_via_outlook", send)
     args = [
         "retry-campaign",
@@ -494,12 +494,11 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
     fallback_dir = tmp_path / "drafts_unrevealed"
 
     master_key = "m" * 40
-    gist_sim = MockGistBackend()
-    cli_repo = gist_sim.make_repo(master_key=master_key)
+    driver = InMemoryDriver()
+    cli_repo = driver.fresh_repository()
 
     settings = AppSettings(
         app_env=AppEnv.TEST,
-        github_gist_id_test=gist_sim.gist_id,
         master_encryption_key=SecretStr(master_key),
         deterministic_seed=2026,
     )
@@ -542,11 +541,11 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
             settings=settings,
             force_reinitialize=False,
             pbkdf2_iterations=1_000,
-            repository=gist_sim.make_repo(master_key=master_key),
+            repository=driver.fresh_repository(),
         )
 
     # Simulate p_001 revealing on the web portal and flushing
-    web_repo = gist_sim.make_repo(master_key=master_key)
+    web_repo = driver.fresh_repository()
     await web_repo.record_reveal("p_001", "2026-12-12T10:00:00+00:00")
     await web_repo.flush()
 
@@ -566,7 +565,7 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
         output_dir=fallback_dir,
         settings=settings,
         pbkdf2_iterations=1_000,
-        repository=gist_sim.make_repo(master_key=master_key),
+        repository=driver.fresh_repository(),
     )
 
     # Only p_003 and p_004 remain unrevealed, so exactly 2 direct reveal .eml drafts are written
@@ -574,7 +573,7 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
     fallback_emls = sorted(fallback_dir.rglob("*.eml"))
     assert len(fallback_emls) == 2
 
-    fresh_repo = gist_sim.make_repo(master_key=master_key)
+    fresh_repo = driver.fresh_repository()
     final_manifest = await fresh_repo.fetch_manifest()
     assert final_manifest is not None
     status_by_id = {e.giver_id: e.status for e in final_manifest.entries}
@@ -600,7 +599,7 @@ async def test_eml_double_click_plus_desktop_outlook_drafts_and_send_modes(
     """Verify .eml double-click files + Desktop Outlook COM both in 'drafts' and 'send' modes."""
     excel_path = _write_team_excel(tmp_path / "team_outlook.xlsx")
     invite_dir = tmp_path / "outlook_invites"
-    gist_sim = MockGistBackend()
+    driver = InMemoryDriver()
 
     class FakeOutlookMailItem:
         def __init__(self) -> None:
@@ -628,7 +627,6 @@ async def test_eml_double_click_plus_desktop_outlook_drafts_and_send_modes(
 
     settings = AppSettings(
         app_env=AppEnv.TEST,
-        github_gist_id_test=gist_sim.gist_id,
         master_encryption_key=SecretStr("m" * 40),
         deterministic_seed=303,
         test_safe_recipient_override="my-outlook-test@example.com",
@@ -641,7 +639,7 @@ async def test_eml_double_click_plus_desktop_outlook_drafts_and_send_modes(
         settings=settings,
         outlook_mode=OutlookMode.DRAFTS,
         pbkdf2_iterations=1_000,
-        repository=gist_sim.make_repo(master_key="m" * 40),
+        repository=driver.fresh_repository(),
         outlook_app_factory=FakeOutlookApp,
     )
     assert res_drafts.drafted_count == 4
@@ -663,7 +661,7 @@ async def test_eml_double_click_plus_desktop_outlook_drafts_and_send_modes(
         force_reinitialize=True,
         outlook_mode=OutlookMode.SEND,
         pbkdf2_iterations=1_000,
-        repository=gist_sim.make_repo(master_key="m" * 40),
+        repository=driver.fresh_repository(),
         outlook_app_factory=FakeOutlookApp,
     )
     assert res_send.drafted_count == 4
@@ -729,10 +727,9 @@ async def test_cli_send_reminders_targets_pending_and_keeps_status_pending(
     reminder_dir = tmp_path / "reminders"
 
     master_key = "m" * 40
-    gist_sim = MockGistBackend()
+    driver = InMemoryDriver()
     settings = AppSettings(
         app_env=AppEnv.TEST,
-        github_gist_id_test=gist_sim.gist_id,
         master_encryption_key=SecretStr(master_key),
         deterministic_seed=2026,
     )
@@ -742,11 +739,11 @@ async def test_cli_send_reminders_targets_pending_and_keeps_status_pending(
         output_dir=invite_dir,
         settings=settings,
         pbkdf2_iterations=1_000,
-        repository=gist_sim.make_repo(master_key=master_key),
+        repository=driver.fresh_repository(),
     )
 
     # Simulate p_001 revealing on the web portal
-    web_repo = gist_sim.make_repo(master_key=master_key)
+    web_repo = driver.fresh_repository()
     await web_repo.record_reveal("p_001", "2026-12-13T09:00:00+00:00")
     await web_repo.flush()
 
@@ -756,7 +753,7 @@ async def test_cli_send_reminders_targets_pending_and_keeps_status_pending(
         invites_dir=invite_dir,
         settings=settings,
         pbkdf2_iterations=1_000,
-        repository=gist_sim.make_repo(master_key=master_key),
+        repository=driver.fresh_repository(),
     )
 
     # 3 participants are still PENDING, 1 is REVEALED (skipped)
@@ -771,8 +768,8 @@ async def test_cli_send_reminders_targets_pending_and_keeps_status_pending(
         assert "Secret Santa Reminder" in html
         assert "Your Private PIN" in html
 
-    # Crucially, status in Gist remains PENDING (not FALLBACK_SENT)
-    check_manifest = await gist_sim.make_repo(master_key=master_key).fetch_manifest()
+    # Crucially, stored status remains PENDING (not FALLBACK_SENT)
+    check_manifest = await driver.fresh_repository().fetch_manifest()
     assert check_manifest is not None
     status_by_id = {e.giver_id: e.status for e in check_manifest.entries}
     assert status_by_id["p_001"] == ParticipantStatus.REVEALED
@@ -889,10 +886,9 @@ async def test_cli_send_dispatch_reminders_skips_yes_and_reminds_no_or_unanswere
     disp_rem_dir = tmp_path / "dispatch_reminders"
 
     master_key = "m" * 40
-    gist_sim = MockGistBackend()
+    driver = InMemoryDriver()
     settings = AppSettings(
         app_env=AppEnv.TEST,
-        github_gist_id_test=gist_sim.gist_id,
         master_encryption_key=SecretStr(master_key),
         deterministic_seed=2026,
     )
@@ -902,10 +898,10 @@ async def test_cli_send_dispatch_reminders_skips_yes_and_reminds_no_or_unanswere
         output_dir=invite_dir,
         settings=settings,
         pbkdf2_iterations=1_000,
-        repository=gist_sim.make_repo(master_key=master_key, pbkdf2_iterations=1_000),
+        repository=driver.fresh_repository(),
     )
 
-    web_repo = gist_sim.make_repo(master_key=master_key, pbkdf2_iterations=1_000)
+    web_repo = driver.fresh_repository()
     await web_repo.record_reveal("p_001", "2026-12-14T09:00:00+00:00")
     await web_repo.record_dispatch_status(
         "p_001",
@@ -925,7 +921,7 @@ async def test_cli_send_dispatch_reminders_skips_yes_and_reminds_no_or_unanswere
         invites_dir=None,  # Verify automatic fallback to encrypted PIN vault!
         arrival_date_label="19th Dec",
         settings=settings,
-        repository=gist_sim.make_repo(master_key=master_key, pbkdf2_iterations=1_000),
+        repository=driver.fresh_repository(),
         pbkdf2_iterations=1_000,
     )
     assert res.skipped_dispatched_count == 1
@@ -962,7 +958,6 @@ async def test_prepared_email_shared_campaign_commitment_guard_and_cli_repo_clea
     import cli as cli_module
     from backend.constants import EmailCampaignKind
     from backend.models.domain import compute_manifest_hash
-    from backend.repositories.gist_store import GitHubGistRepository
     from backend.services.campaigns import build_campaign_batch
     from backend.services.excel_io import read_participants_excel
     from backend.services.mailer import PreparedEmail, prepare_invite_pin_email
@@ -970,10 +965,8 @@ async def test_prepared_email_shared_campaign_commitment_guard_and_cli_repo_clea
 
     excel_path = _write_team_excel(tmp_path / "team_shared.xlsx")
     master_key = "m" * 40
-    gist_sim = MockGistBackend()
     settings = AppSettings(
         app_env=AppEnv.TEST,
-        github_gist_id_test=gist_sim.gist_id,
         master_encryption_key=SecretStr(master_key),
         deterministic_seed=2026,
     )
@@ -1016,27 +1009,11 @@ async def test_prepared_email_shared_campaign_commitment_guard_and_cli_repo_clea
             pbkdf2_iterations=1_000,
         )
 
-    # Verify CLI closes its owned repository in finally even when fetch_manifest finds None
-    close_calls = 0
-
-    class TrackingRepo(GitHubGistRepository):
-        async def close(self) -> None:
-            nonlocal close_calls
-            close_calls += 1
-            await super().close()
-
-    def fake_factory(app_settings: AppSettings) -> StagedDatabase:
-        return database_with(
-            TrackingRepo(
-                gist_id=app_settings.active_gist_id,
-                github_token="ghp_mock",
-                master_encryption_key=master_key,
-                transport=httpx.MockTransport(gist_sim.handler),
-                pbkdf2_iterations=1_000,
-            )
-        )
-
-    monkeypatch.setattr(cli_module, "build_database", fake_factory)
+    # Verify CLI closes its owned database in finally even when fetch_manifest finds None
+    driver = InMemoryDriver()
+    monkeypatch.setattr(
+        cli_module, "build_database", lambda app_settings: InMemoryDatabasePlugin(driver=driver)
+    )
 
     with pytest.raises(RuntimeError, match="No active DrawManifest"):
         await run_send_reminders(
@@ -1045,4 +1022,4 @@ async def test_prepared_email_shared_campaign_commitment_guard_and_cli_repo_clea
             repository=None,
             pbkdf2_iterations=1_000,
         )
-    assert close_calls == 1
+    assert driver.close_calls == 1

@@ -12,12 +12,12 @@ from pydantic import ValidationError
 from backend.constants import DispatchAnswer
 from backend.main import create_app
 from backend.settings import AppSettings
-from backend.tests.fakes import database_with
 from backend.tests.test_admin_routes import (
     TEST_ADMIN_PIN,
     TEST_MFA_SECRET,
     TEST_SECRET_PATH,
     _build_admin_env,
+    _database,
 )
 from backend.tests.test_public_routes import _email_token
 
@@ -35,7 +35,7 @@ def test_reserved_api(path: str) -> None:
 @pytest.fixture
 async def browser(tmp_path: Path) -> AsyncIterator[tuple[httpx.AsyncClient, str]]:
     settings, repo, bundle = await _build_admin_env(tmp_path)
-    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=HEADERS
     ) as client:
@@ -94,7 +94,7 @@ async def test_origin_and_session(browser: tuple[httpx.AsyncClient, str]) -> Non
 async def test_link_preview(tmp_path: Path) -> None:
     settings, repo, bundle = await _build_admin_env(tmp_path)
     token = _email_token(settings, bundle.manifest, DispatchAnswer.YES)
-    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
     route = "/api/dispatch-confirm"
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=HEADERS
@@ -115,7 +115,7 @@ async def test_private_views(tmp_path: Path) -> None:
     settings, repo, bundle = await _build_admin_env(tmp_path)
     settings.pairing_swaps_enabled = True
     settings.reveal_day_pairings_enabled = True
-    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=HEADERS
     ) as client:
