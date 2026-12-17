@@ -324,6 +324,10 @@ PIN_VAULT_AAD_SUFFIX = ":pin"
 # Multi-database & Redis transaction buffer defaults
 DEFAULT_MONGODB_DATABASE = "secret_santa"
 DEFAULT_STORAGE_TABLE_OR_COLLECTION = "secret_santa_manifests"
+REGISTRATIONS_TABLE = "participant_registrations"
+ENVIRONMENT_KEY_LENGTH = 16
+DRAW_ID_MAX_LENGTH = 64
+TIMESTAMP_MAX_LENGTH = 64
 REGISTRATIONS_STORAGE_SUFFIX = ":reg"
 REGISTRATIONS_SENTINEL_DRAW_ID = "participant-registrations"
 REDIS_KEY_PREFIX = "secret_santa"

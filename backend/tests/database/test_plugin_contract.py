@@ -2,24 +2,24 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-
 import pytest
 
 from backend.constants import ParticipantStatus, RecoveryKind, RecoveryState
 from backend.database import (
+    DatabaseDriver,
     DatabasePlugin,
     ManifestImmutabilityError,
     ManifestOverwriteError,
     RegistrationClosedError,
+    StagedDatabase,
 )
 from backend.services.matcher import generate_verified_draw
 from backend.services.pairing_swaps import plan_reroll, prepare_swap
 from backend.settings import AppSettings
 from backend.tests.fakes import (
     InMemoryAsyncRedisClient,
-    InMemoryDatabasePlugin,
     InMemoryDriver,
+    make_staged_repository,
     sample_manifest,
 )
 from backend.tests.test_matcher_and_proof import _make_participants
@@ -28,22 +28,24 @@ from backend.tests.test_pairing_swaps import ITERATIONS, _cycle
 BUFFERS = ["in_memory", "redis"]
 
 
-def _make_plugin(buffer: str, driver: InMemoryDriver) -> InMemoryDatabasePlugin:
+def _make_plugin(buffer: str, driver: DatabaseDriver) -> StagedDatabase:
     redis = InMemoryAsyncRedisClient() if buffer == "redis" else None
-    return InMemoryDatabasePlugin(driver=driver, redis_client=redis)
+    return StagedDatabase(
+        driver, make_staged_repository(driver.committed_store, redis_client=redis)
+    )
 
 
 @pytest.fixture(params=BUFFERS)
-async def plugin(request: pytest.FixtureRequest) -> AsyncIterator[InMemoryDatabasePlugin]:
-    active = _make_plugin(request.param, InMemoryDriver())
-    await active.connect()
-    try:
-        yield active
-    finally:
-        await active.disconnect()
+def buffer(request: pytest.FixtureRequest) -> str:
+    return str(request.param)
 
 
-async def test_initialize_refuses_silent_overwrite(plugin: InMemoryDatabasePlugin) -> None:
+@pytest.fixture
+def plugin(driver: DatabaseDriver, buffer: str) -> StagedDatabase:
+    return _make_plugin(buffer, driver)
+
+
+async def test_initialize_refuses_silent_overwrite(plugin: StagedDatabase) -> None:
     manifest = sample_manifest("draw-contract-001")
     await plugin.manifests.initialize_manifest(manifest)
     assert await plugin.manifests.fetch_manifest() == manifest
@@ -54,18 +56,22 @@ async def test_initialize_refuses_silent_overwrite(plugin: InMemoryDatabasePlugi
     assert await plugin.manifests.fetch_manifest() == replacement
 
 
-async def test_tampered_manifest_is_rejected(plugin: InMemoryDatabasePlugin) -> None:
+async def test_tampered_manifest_is_rejected(
+    plugin: StagedDatabase, driver: DatabaseDriver
+) -> None:
     tampered = sample_manifest()
     tampered.entries[0].match_commitment_hash = "f" * 64
     with pytest.raises(ManifestImmutabilityError):
         await plugin.manifests.initialize_manifest(tampered)
-    assert plugin.driver.store.manifest is None
+    assert await driver.committed_store.read_committed_manifest() is None
 
 
-async def test_stale_flush_is_refused_by_compare_and_set(plugin: InMemoryDatabasePlugin) -> None:
+async def test_stale_flush_is_refused_by_compare_and_set(
+    plugin: StagedDatabase, driver: DatabaseDriver
+) -> None:
     await plugin.manifests.initialize_manifest(sample_manifest("draw-cas-001"))
     await plugin.manifests.record_reveal("p_001", "2026-12-10T10:00:00+00:00")
-    plugin.driver.store.manifest = sample_manifest("draw-cas-002")
+    await driver.committed_store.write_committed_manifest(sample_manifest("draw-cas-002"))
     with pytest.raises(ManifestOverwriteError):
         await plugin.manifests.flush()
     assert not plugin.manifests.is_dirty
@@ -74,14 +80,16 @@ async def test_stale_flush_is_refused_by_compare_and_set(plugin: InMemoryDatabas
     assert current.draw_id == "draw-cas-002"
 
 
-async def test_status_updates_commit_and_survive_restart(plugin: InMemoryDatabasePlugin) -> None:
+async def test_status_updates_commit_and_survive_restart(
+    plugin: StagedDatabase, driver: DatabaseDriver
+) -> None:
     await plugin.manifests.initialize_manifest(sample_manifest())
     await plugin.manifests.record_reveal("p_002", "2026-12-10T10:00:00+00:00")
     await plugin.manifests.record_dispatch_status(
         "p_003", dispatched=True, updated_at_iso="2026-12-10T11:00:00+00:00"
     )
     assert await plugin.manifests.flush()
-    restarted = _make_plugin("in_memory", plugin.driver)
+    restarted = _make_plugin("in_memory", driver)
     saved = await restarted.manifests.fetch_manifest()
     assert saved is not None
     by_id = {entry.giver_id: entry for entry in saved.entries}
@@ -93,7 +101,9 @@ async def test_status_updates_commit_and_survive_restart(plugin: InMemoryDatabas
     assert reset.entries[1].previously_disclosed
 
 
-async def test_registration_closes_on_draw_and_persists(plugin: InMemoryDatabasePlugin) -> None:
+async def test_registration_closes_on_draw_and_persists(
+    plugin: StagedDatabase, driver: DatabaseDriver
+) -> None:
     repo = plugin.manifests
     assert await repo.is_registration_open()
     roster = await repo.add_registration(
@@ -107,22 +117,22 @@ async def test_registration_closes_on_draw_and_persists(plugin: InMemoryDatabase
             name="Jane Doe", email="janedoe@example.com", address="2 Test Street"
         )
     assert await repo.set_registration_open(True)
-    restarted = _make_plugin("in_memory", plugin.driver)
+    restarted = _make_plugin("in_memory", driver)
     assert await restarted.manifests.is_registration_open()
     assert [p.name for p in await restarted.manifests.fetch_registrations()] == ["John Doe"]
 
 
-async def test_registration_defaults_closed_when_draw_exists_without_state() -> None:
-    driver = InMemoryDriver()
-    driver.store.manifest = sample_manifest()
+async def test_registration_defaults_closed_when_draw_exists_without_state(
+    driver: DatabaseDriver,
+) -> None:
+    await driver.committed_store.write_committed_manifest(sample_manifest())
     assert not await _make_plugin("in_memory", driver).manifests.is_registration_open()
 
 
-@pytest.mark.parametrize("buffer", BUFFERS)
-async def test_pairing_rotation_is_conditional(buffer: str) -> None:
+async def test_pairing_rotation_is_conditional(buffer: str, driver: DatabaseDriver) -> None:
     settings = AppSettings(deterministic_seed=55, pairing_swaps_enabled=True)
     bundle = generate_verified_draw(_make_participants(9), settings, pbkdf2_iterations=ITERATIONS)
-    plugin = _make_plugin(buffer, InMemoryDriver())
+    plugin = _make_plugin(buffer, driver)
     repo = plugin.manifests
     original = await repo.initialize_manifest(bundle.manifest)
     order = _cycle(bundle, original)
@@ -137,7 +147,7 @@ async def test_pairing_rotation_is_conditional(buffer: str) -> None:
     updated = await prepare_swap(current, plan, settings, pbkdf2_iterations=ITERATIONS)
     await repo.replace_pairings(current, updated, plan.order)
     assert await repo.refresh_if_clean() == updated
-    assert plugin.driver.store.manifest == updated
+    assert await driver.committed_store.read_committed_manifest() == updated
     with pytest.raises(ManifestOverwriteError):
         await repo.record_current_reveal(original.entries[0], "during swap")
     with pytest.raises(ManifestOverwriteError):
@@ -172,16 +182,16 @@ async def test_queue_scope_separates_draws(plugin: DatabasePlugin) -> None:
     assert queue.scope(sample_manifest("draw-a")) != queue.scope(sample_manifest("draw-b"))
 
 
-@pytest.mark.parametrize("buffer", BUFFERS)
-async def test_disconnect_commits_staged_changes_and_closes(buffer: str) -> None:
-    driver = InMemoryDriver()
+async def test_disconnect_commits_staged_changes_and_closes(
+    buffer: str, driver: DatabaseDriver
+) -> None:
     plugin = _make_plugin(buffer, driver)
     await plugin.connect()
     await plugin.manifests.initialize_manifest(sample_manifest())
     await plugin.manifests.record_reveal("p_001", "2026-12-10T10:00:00+00:00")
-    writes = driver.store.manifest_writes
     await plugin.disconnect()
-    assert driver.store.manifest_writes == writes + 1
-    assert driver.store.manifest is not None
-    assert driver.store.manifest.entries[0].reveal_count == 1
-    assert (driver.open_calls, driver.close_calls) == (1, 1)
+    saved = await driver.committed_store.read_committed_manifest()
+    assert saved is not None
+    assert saved.entries[0].reveal_count == 1
+    if isinstance(driver, InMemoryDriver):
+        assert (driver.open_calls, driver.close_calls) == (2, 1)

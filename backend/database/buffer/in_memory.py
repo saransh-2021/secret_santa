@@ -357,11 +357,13 @@ class InMemoryStagedRepository(ManifestRepository):
         async with self._lock:
             if self._dirty and not await self._flush_unlocked():
                 raise ManifestStorageError("Unable to flush pending changes.", retryable=False)
-            current = await self._load_into_cache_unlocked()
+            # Read committed state so the plugin's conditional write checks what was compared.
+            current = await self._store.read_committed_manifest()
             if current != original:
                 raise ManifestOverwriteError("The draw changed. Preview again.")
             await self._publish_rotation(original, updated, selected)
             self._cached_manifest = updated.model_copy(deep=True)
+            self._cache_loaded = True
 
     # Status changes
 

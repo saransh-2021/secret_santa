@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from collections.abc import Sequence
@@ -21,6 +20,7 @@ from backend.constants import (
     AppEnv,
 )
 from backend.database.buffer.in_memory import InMemoryStagedRepository
+from backend.database.envelopes import EnvelopeCodec
 from backend.database.exceptions import (
     ManifestImmutabilityError,
     ManifestOverwriteError,
@@ -28,13 +28,6 @@ from backend.database.exceptions import (
 )
 from backend.database.interface import CommittedManifestStore
 from backend.models.domain import DrawManifest, ParticipantInput
-from backend.security.crypto import (
-    CryptoDecryptionError,
-    decrypt_manifest_envelope,
-    decrypt_registrations_state_envelope,
-    encrypt_manifest_envelope,
-    encrypt_registrations_envelope,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -93,10 +86,7 @@ class RedisStagedRepository(InMemoryStagedRepository):
         cleaned_url = redis_url.strip()
         if not cleaned_url:
             raise ValueError("REDIS_URL must not be empty for the Redis stage buffer.")
-        if not master_encryption_key:
-            raise ValueError("MASTER_ENCRYPTION_KEY must not be empty for Redis encryption.")
-        self._master_encryption_key = master_encryption_key
-        self._pbkdf2_iterations = pbkdf2_iterations
+        self._codec = EnvelopeCodec(master_encryption_key, iterations=pbkdf2_iterations)
         prefix = f"{REDIS_KEY_PREFIX}:{environment.value}"
         self._manifest_key = f"{prefix}:manifest"
         self._tx_queue_key = f"{prefix}:tx_queue"
@@ -112,28 +102,11 @@ class RedisStagedRepository(InMemoryStagedRepository):
             )
             self._redis = client
 
-    async def _encrypt_snapshot(self, manifest: DrawManifest) -> str:
-        return await asyncio.to_thread(
-            encrypt_manifest_envelope,
-            manifest,
-            self._master_encryption_key,
-            iterations=self._pbkdf2_iterations,
-        )
-
     async def _read_snapshot(self) -> DrawManifest | None:
         raw_envelope = await self._redis.get(self._manifest_key)
         if not raw_envelope:
             return None
-        try:
-            manifest = await asyncio.to_thread(
-                decrypt_manifest_envelope,
-                str(raw_envelope),
-                self._master_encryption_key,
-                iterations=self._pbkdf2_iterations,
-            )
-        except CryptoDecryptionError as exc:
-            msg = "Redis staged manifest failed authenticated decryption."
-            raise ManifestImmutabilityError(msg) from exc
+        manifest = await self._codec.open_manifest(str(raw_envelope))
         if not manifest.verify_integrity():
             raise ManifestImmutabilityError("Redis staged DrawManifest failed integrity check.")
         return manifest
@@ -155,7 +128,9 @@ class RedisStagedRepository(InMemoryStagedRepository):
         committed = await super()._read_manifest()
         if committed is not None:
             try:
-                await self._redis.set(self._manifest_key, await self._encrypt_snapshot(committed))
+                await self._redis.set(
+                    self._manifest_key, await self._codec.seal_manifest(committed)
+                )
             except RedisError:
                 logger.warning("Unable to populate the Redis staged manifest.", exc_info=True)
         return committed
@@ -175,7 +150,7 @@ class RedisStagedRepository(InMemoryStagedRepository):
             allow_overwrite=allow_overwrite,
         )
         try:
-            await self._redis.set(self._manifest_key, await self._encrypt_snapshot(manifest))
+            await self._redis.set(self._manifest_key, await self._codec.seal_manifest(manifest))
         except RedisError:
             logger.warning("Unable to refresh the Redis manifest after commit.", exc_info=True)
 
@@ -183,14 +158,8 @@ class RedisStagedRepository(InMemoryStagedRepository):
         try:
             raw = await self._redis.get(self._registrations_key)
             if raw:
-                participants, is_open = await asyncio.to_thread(
-                    decrypt_registrations_state_envelope,
-                    str(raw),
-                    self._master_encryption_key,
-                    iterations=self._pbkdf2_iterations,
-                )
-                return participants, is_open
-        except (RedisError, CryptoDecryptionError):
+                return await self._codec.open_registrations(str(raw))
+        except (RedisError, ManifestImmutabilityError):
             logger.warning(
                 "Unable to read registrations from Redis; using the committed store.",
                 exc_info=True,
@@ -210,12 +179,8 @@ class RedisStagedRepository(InMemoryStagedRepository):
         self, participants: Sequence[ParticipantInput], *, registration_open: bool
     ) -> None:
         try:
-            envelope = await asyncio.to_thread(
-                encrypt_registrations_envelope,
-                participants,
-                self._master_encryption_key,
-                registration_open=registration_open,
-                iterations=self._pbkdf2_iterations,
+            envelope = await self._codec.seal_registrations(
+                participants, registration_open=registration_open
             )
             await self._redis.set(self._registrations_key, envelope)
         except RedisError:
@@ -230,7 +195,7 @@ class RedisStagedRepository(InMemoryStagedRepository):
     async def _stage_unlocked(self, updated: DrawManifest, change: dict[str, Any]) -> None:
         await super()._stage_unlocked(updated, change)
         try:
-            await self._redis.set(self._manifest_key, await self._encrypt_snapshot(updated))
+            await self._redis.set(self._manifest_key, await self._codec.seal_manifest(updated))
             await self._redis.rpush(
                 self._tx_queue_key, json.dumps(change, separators=(",", ":"), sort_keys=True)
             )
