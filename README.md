@@ -539,7 +539,7 @@ mypy --strict backend cli.py
 pytest -v
 ```
 
-Install the dev extras first (`uv pip install -e ".[dev]"` or `pip install -e ".[dev]"`). Pytest discovers `backend/tests/` by default and runs fully offline: the PostgreSQL plugin runs over SQLite through the dev-only `aiosqlite` driver, and the MongoDB plugin runs over an in-process fake. Optionally set `TEST_POSTGRES_URL` and/or `TEST_MONGODB_URL` to also run the same contract tests against real servers. **Warning**: those runs drop this app's tables or collections in that database first, so only point them at a throwaway database.
+Install the dev extras first (`uv pip install -e ".[dev]"` or `pip install -e ".[dev]"`). Pytest discovers `backend/tests/` by default and runs fully offline: the PostgreSQL plugin runs over SQLite through the dev-only `aiosqlite` driver, and the MongoDB plugin runs over an in-process fake. Optionally set `TEST_POSTGRES_URL` and/or `TEST_MONGODB_URL` to also run the same contract tests against real servers. Each test then works in its own throwaway PostgreSQL schema or MongoDB database named `secret_santa_pytest_<unix time>_<12 hex>`, which is dropped when the test ends; the app's real tables and collections are never touched, and the test refuses to run if that name ever equals the configured database. Sandboxes left behind by a killed run are removed by the next live run after one hour. The database user needs permission to create schemas (PostgreSQL) or databases (MongoDB).
 
 Run the frontend checks separately:
 

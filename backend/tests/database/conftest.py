@@ -1,23 +1,36 @@
-"""Drivers every contract test runs against; live servers join when TEST_*_URL is set."""
+"""Drivers every contract test runs against; live servers join when TEST_*_URL is set.
+
+Live runs never touch the app's real tables: each test gets its own PostgreSQL schema or
+MongoDB database named secret_santa_pytest_<unix time>_<12 hex>, dropped when the test ends.
+A fresh name per test never meets a drop still running on the server, so nothing is dropped
+before the test.
+"""
 
 from __future__ import annotations
 
 import os
+import re
+import secrets
+import time
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from pymongo import AsyncMongoClient
 from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.errors import OperationFailure
+from sqlalchemy import column, select, table
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.schema import CreateSchema, DropSchema
 
 from backend.constants import AppEnv
 from backend.database import DatabaseDriver
 from backend.database.plugins.mongodb.connection import create_mongodb_client, database_name
-from backend.database.plugins.mongodb.models import DOCUMENT_MODELS
 from backend.database.plugins.mongodb.repository import MongoDriver
 from backend.database.plugins.postgres.connection import create_postgres_engine
-from backend.database.plugins.postgres.models import Base
 from backend.database.plugins.postgres.repository import PostgresDriver
 from backend.tests.fakes import (
     TEST_COOLDOWN_SECONDS,
@@ -40,6 +53,38 @@ if os.environ.get(TEST_POSTGRES_URL_ENV):
 if os.environ.get(TEST_MONGODB_URL_ENV):
     DRIVER_KINDS.append(MONGODB_LIVE)
 
+SANDBOX_PREFIX = "secret_santa_pytest_"
+SANDBOX_MAX_AGE_SECONDS = 3600
+_SANDBOX_TOKEN_BYTES = 6
+_SANDBOX_PATTERN = re.compile(rf"^{SANDBOX_PREFIX}(\d+)_[0-9a-f]{{{_SANDBOX_TOKEN_BYTES * 2}}}$")
+POSTGRES_DEFAULT_SCHEMA = "public"
+# MongoDB "database is being dropped" (215) and "namespace not found" (26): already going away.
+_MONGO_DROP_IN_PROGRESS_OR_GONE = frozenset({215, 26})
+
+
+def new_sandbox_name(*, real_names: set[str], now: float | None = None) -> str:
+    """Unique, recognisable name for one test's schema or database; never a real one."""
+    stamp = int(time.time() if now is None else now)
+    name = f"{SANDBOX_PREFIX}{stamp}_{secrets.token_hex(_SANDBOX_TOKEN_BYTES)}"
+    if name in real_names or not _SANDBOX_PATTERN.fullmatch(name):
+        raise RuntimeError("Refusing to use a non-throwaway schema or database for tests.")
+    return name
+
+
+def is_stale_sandbox(name: str, now: float) -> bool:
+    """True only for sandboxes this suite created that a killed run left behind."""
+    match = _SANDBOX_PATTERN.fullmatch(name)
+    return match is not None and int(match[1]) < now - SANDBOX_MAX_AGE_SECONDS
+
+
+async def drop_mongo_database_quietly(client: AsyncMongoClient[dict[str, Any]], name: str) -> None:
+    """Drop once; a drop already running or a database already gone is not an error."""
+    try:
+        await client.drop_database(name)
+    except OperationFailure as exc:
+        if exc.code not in _MONGO_DROP_IN_PROGRESS_OR_GONE:
+            raise
+
 
 def postgres_driver(engine: AsyncEngine) -> PostgresDriver:
     """PostgresDriver with fast test key derivation."""
@@ -57,11 +102,31 @@ def sqlite_engine(tmp_path: Path) -> AsyncEngine:
     return create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'plugin.db').as_posix()}")
 
 
-async def _live_postgres_engine() -> AsyncEngine:
-    engine = create_postgres_engine(os.environ[TEST_POSTGRES_URL_ENV])
+async def _drop_stale_postgres_schemas(engine: AsyncEngine) -> None:
+    schemata = table("schemata", column("schema_name"), schema="information_schema")
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-    return engine
+        names = await conn.scalars(select(schemata.c.schema_name))
+        for name in [name for name in names if is_stale_sandbox(name, time.time())]:
+            await conn.execute(DropSchema(name, cascade=True, if_exists=True))
+
+
+@asynccontextmanager
+async def _live_postgres_driver() -> AsyncIterator[PostgresDriver]:
+    url = os.environ[TEST_POSTGRES_URL_ENV]
+    admin = create_postgres_engine(url)
+    schema = new_sandbox_name(real_names={POSTGRES_DEFAULT_SCHEMA, make_url(url).database or ""})
+    try:
+        await _drop_stale_postgres_schemas(admin)
+        async with admin.begin() as conn:
+            await conn.execute(CreateSchema(schema))
+        sandboxed = create_postgres_engine(url).execution_options(
+            schema_translate_map={None: schema}
+        )
+        yield postgres_driver(sandboxed)
+    finally:
+        async with admin.begin() as conn:
+            await conn.execute(DropSchema(schema, cascade=True, if_exists=True))
+        await admin.dispose()
 
 
 def mongo_driver(
@@ -80,40 +145,54 @@ def mongo_driver(
     )
 
 
-async def _live_mongo_driver() -> MongoDriver:
+async def _drop_stale_mongo_databases(client: AsyncMongoClient[dict[str, Any]]) -> None:
+    for name in await client.list_database_names():
+        if is_stale_sandbox(name, time.time()):
+            await drop_mongo_database_quietly(client, name)
+
+
+@asynccontextmanager
+async def _live_mongo_driver() -> AsyncIterator[MongoDriver]:
     url = os.environ[TEST_MONGODB_URL_ENV]
     client = create_mongodb_client(url)
-    database = client[database_name(url)]
-    for model in DOCUMENT_MODELS:
-        await database.drop_collection(model.get_collection_name())
-    return MongoDriver(
-        database,
-        client=client,
-        environment=AppEnv.TEST,
-        master_encryption_key=TEST_MASTER_KEY,
-        cooldown_seconds=TEST_COOLDOWN_SECONDS,
-        pbkdf2_iterations=TEST_PBKDF2_ITERATIONS,
-    )
+    sandbox = new_sandbox_name(real_names={database_name(url)})
+    try:
+        await _drop_stale_mongo_databases(client)
+        yield MongoDriver(
+            client[sandbox],
+            client=None,
+            environment=AppEnv.TEST,
+            master_encryption_key=TEST_MASTER_KEY,
+            cooldown_seconds=TEST_COOLDOWN_SECONDS,
+            pbkdf2_iterations=TEST_PBKDF2_ITERATIONS,
+        )
+    finally:
+        await drop_mongo_database_quietly(client, sandbox)
+        await client.close()
 
 
-async def build_test_driver(kind: str, tmp_path: Path) -> DatabaseDriver:
-    """Build one unopened driver of the given kind."""
-    if kind == POSTGRES_OFFLINE:
-        return postgres_driver(sqlite_engine(tmp_path))
+@asynccontextmanager
+async def sandboxed_driver(kind: str, tmp_path: Path) -> AsyncIterator[DatabaseDriver]:
+    """Yield one unopened driver of the given kind and remove any live sandbox afterwards."""
     if kind == POSTGRES_LIVE:
-        return postgres_driver(await _live_postgres_engine())
-    if kind == MONGODB_OFFLINE:
-        return mongo_driver(FakeAsyncMongoDatabase())
-    if kind == MONGODB_LIVE:
-        return await _live_mongo_driver()
-    return InMemoryDriver()
+        async with _live_postgres_driver() as live_postgres:
+            yield live_postgres
+    elif kind == MONGODB_LIVE:
+        async with _live_mongo_driver() as live_mongo:
+            yield live_mongo
+    elif kind == POSTGRES_OFFLINE:
+        yield postgres_driver(sqlite_engine(tmp_path))
+    elif kind == MONGODB_OFFLINE:
+        yield mongo_driver(FakeAsyncMongoDatabase())
+    else:
+        yield InMemoryDriver()
 
 
 @pytest.fixture(params=DRIVER_KINDS)
 async def driver(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator[DatabaseDriver]:
-    built = await build_test_driver(request.param, tmp_path)
-    await built.open()
-    try:
-        yield built
-    finally:
-        await built.close()
+    async with sandboxed_driver(request.param, tmp_path) as built:
+        await built.open()
+        try:
+            yield built
+        finally:
+            await built.close()
