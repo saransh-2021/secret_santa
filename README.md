@@ -391,7 +391,7 @@ Fill in your `.env`. Running the app or CLI directly on your machine needs a rea
 ```ini
 APP_ENV=test
 DATABASE_PLUGIN=postgres
-DATABASE_URL=postgresql://user:pass@ep-xyz.neon.tech/neondb?sslmode=require
+DATABASE_URL=postgresql://user:pass@db.example.com:5432/appdb?ssl=require
 
 MASTER_ENCRYPTION_KEY=your_generated_key_at_least_32_chars
 ADMIN_SECRET_PATH=/reveal_yourself/admin/superuser
@@ -443,7 +443,7 @@ In TEST, email links default to `http://127.0.0.1:8000`, which has no pages. Set
 
 | Plugin | `.env` Configuration | Ideal Use Case |
 |---|---|---|
-| **PostgreSQL** | `DATABASE_PLUGIN=postgres`<br/>`DATABASE_URL=postgresql://user:pass@ep-xyz.neon.tech/neondb?sslmode=require` | **Neon**, **Supabase**, Render Postgres, or a local PostgreSQL server. The URL must start with `postgres://` or `postgresql://` and include a host and database name; `?sslmode=require` is allowed |
+| **PostgreSQL** | `DATABASE_PLUGIN=postgres`<br/>`DATABASE_URL=postgresql://user:pass@db.example.com:5432/appdb?ssl=require` | **Neon**, **Supabase**, Render Postgres, or a local PostgreSQL server. The URL must start with `postgres://` or `postgresql://` and include a host and database name. `ssl` is the only allowed option: change `sslmode=` to `ssl=` and remove `channel_binding`. Use a direct connection or session pooler, not a transaction pooler. See [Preparing a PostgreSQL `DATABASE_URL`](DEPLOY.md#111-preparing-a-postgresql-database_url) |
 | **MongoDB** | `DATABASE_PLUGIN=mongodb`<br/>`DATABASE_URL=mongodb+srv://user:pass@cluster0.example.mongodb.net/secret_santa` | **MongoDB Atlas** or a local MongoDB server. The URL must start with `mongodb://` or `mongodb+srv://` and include a host; the database name comes from the URL path and defaults to `secret_santa` |
 
 - `DATABASE_PLUGIN` has no default, and each deployment uses exactly one primary database. The web app, the organizer CLI and the container entrypoint refuse to start if `DATABASE_PLUGIN` is missing or unknown, or if `DATABASE_URL` is empty or not valid for that plugin. `APP_ENV=live` settings also require both. Error messages never print the URL.

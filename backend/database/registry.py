@@ -83,8 +83,9 @@ def validate_plugin_settings(settings: AppSettings) -> DatabasePluginSpec:
         raise DatabaseConfigurationError("DATABASE_URL must be set for the selected plugin.")
     try:
         spec.validate_url(url)
-    except DatabaseConfigurationError:
-        msg = f"DATABASE_URL is not a valid {name.value} connection URL."
+    except DatabaseConfigurationError as exc:
+        # Plugin messages name the problem and the fix but never echo the URL itself.
+        msg = f"DATABASE_URL is not a valid {name.value} connection URL: {exc}"
         raise DatabaseConfigurationError(msg) from None
     return spec
 

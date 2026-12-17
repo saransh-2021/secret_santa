@@ -36,11 +36,49 @@ This guide has two parts:
 5. Create `.env` from `.env.example` and fill in:
    - `APP_ENV=test` (for rehearsal) or `APP_ENV=live` (for the real draw).
    - `DATABASE_PLUGIN=postgres` or `DATABASE_PLUGIN=mongodb` (no default; one primary database per deployment).
-   - `DATABASE_URL=<database URL>`: for `postgres` a `postgres://` or `postgresql://` URL with host and database name (for example Neon, Supabase or Render Postgres; `?sslmode=require` is allowed); for `mongodb` a `mongodb://` or `mongodb+srv://` URL with a host (the database name comes from the URL path and defaults to `secret_santa`). The CLI and app need a reachable PostgreSQL or MongoDB server, such as a local install or a free hosted tier like Neon or MongoDB Atlas. They refuse to start if either value is missing or invalid.
+   - `DATABASE_URL=<database URL>`: for `postgres` a `postgres://` or `postgresql://` URL with host and database name, where `ssl` is the only allowed option (see [Preparing a PostgreSQL `DATABASE_URL`](#111-preparing-a-postgresql-database_url)); for `mongodb` a `mongodb://` or `mongodb+srv://` URL with a host (the database name comes from the URL path and defaults to `secret_santa`). The CLI and app need a reachable PostgreSQL or MongoDB server, such as a local install or a free hosted tier like Neon or MongoDB Atlas. They refuse to start if either value is missing or invalid.
    - Optional: `REDIS_URL` for the Redis stage buffer.
    - `MASTER_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, and `ADMIN_PIN_HASH` from Step 4 (**save `MASTER_ENCRYPTION_KEY` — Render needs the exact same value** to decrypt the outer envelope; leave `ADMIN_PIN=` blank when using `ADMIN_PIN_HASH`).
    - `ADMIN_SECRET_PATH` and `PORTAL_BASE_URL`.
    - Optional during `APP_ENV=test`: set `TEST_SAFE_RECIPIENT_OVERRIDE=johndoe@example.com` so every test email is routed only to your own inbox.
+
+### 1.1.1 Preparing a PostgreSQL `DATABASE_URL`
+
+The app uses the URL exactly as you give it. It must look like this:
+
+```text
+postgresql://USER:PASSWORD@HOST:PORT/DBNAME?ssl=require
+```
+
+- `postgres://` works the same as `postgresql://`. The port is optional (default `5432`).
+- `ssl` is the **only** option allowed after `?`. Its value must be `disable`, `allow`, `prefer` or `require`. Use `ssl=require` for any hosted database.
+- Hosting dashboards often give a URL with other options. Change it once before pasting:
+
+| The URL from your provider has | Change it to |
+| --- | --- |
+| `sslmode=require` | `ssl=require` |
+| `channel_binding=require` | remove it |
+| any other `?option=...` | remove it |
+| no `?ssl=` at all (hosted database) | add `?ssl=require` |
+
+- If the password contains special characters such as `@`, `:`, `/` or `#`, URL-encode them (for example `@` becomes `%40`).
+
+Examples (made-up hosts and passwords):
+
+```text
+Given:  postgresql://app_owner:PASSWORD@ep-quiet-river-123456-pooler.us-east-2.db.example.com/appdb?sslmode=require&channel_binding=require
+Use:    postgresql://app_owner:PASSWORD@ep-quiet-river-123456-pooler.us-east-2.db.example.com/appdb?ssl=require
+
+Given:  postgresql://postgres:PASSWORD@db.abcdefghijklmnop.example.com:5432/postgres
+Use:    postgresql://postgres:PASSWORD@db.abcdefghijklmnop.example.com:5432/postgres?ssl=require
+
+Given:  postgresql://postgres.abcdefghijklmnop:PASSWORD@aws-0-eu-central-1.pooler.example.com:5432/postgres
+Use:    postgresql://postgres.abcdefghijklmnop:PASSWORD@aws-0-eu-central-1.pooler.example.com:5432/postgres?ssl=require
+```
+
+**Connection poolers:** use a direct connection or a **session** pooler. Do not use a **transaction** pooler (often port `6543`): it breaks the prepared statements the database driver relies on, so the app fails at its first queries. Session poolers can cap clients (for example 15). One app process opens up to 15 connections, so keep the cap at least that high.
+
+`ssl=verify-ca` and `ssl=verify-full` are not supported, because they need a certificate file on the server's disk. If the URL breaks any rule above, the app, CLI and container refuse to start and name the option to fix. The URL itself is never printed.
 
 ---
 
@@ -300,7 +338,7 @@ In Render -> **Service -> Environment**, set these variables. The checked-in `re
 | :--- | :--- |
 | `APP_ENV` | `live` *(or `test` while rehearsing against a separate test database)* |
 | `DATABASE_PLUGIN` | `postgres` or `mongodb` (no default) |
-| `DATABASE_URL` | Secret URL for that plugin: `postgres://` / `postgresql://` with host and database name (Neon, Supabase, Render Postgres; `?sslmode=require` allowed), or `mongodb://` / `mongodb+srv://` with a host (MongoDB Atlas) |
+| `DATABASE_URL` | Secret URL for that plugin: `postgres://` / `postgresql://` with host and database name and only `?ssl=require` as an option (see [Preparing a PostgreSQL `DATABASE_URL`](#111-preparing-a-postgresql-database_url)), or `mongodb://` / `mongodb+srv://` with a host (MongoDB Atlas) |
 | `REDIS_URL` | *(Optional)* Private, authenticated Redis URL for the stage buffer |
 | `STORAGE_FLUSH_INTERVAL_SECONDS` | `30` |
 | `MASTER_ENCRYPTION_KEY` | **Exact same** `>= 32`-char `MASTER_ENCRYPTION_KEY` used when running `cli.py init-draw` locally |

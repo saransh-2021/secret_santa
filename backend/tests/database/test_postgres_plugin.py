@@ -22,6 +22,7 @@ from backend.database import (
     ManifestOverwriteError,
     StagedDatabase,
     build_database,
+    validate_plugin_settings,
 )
 from backend.database.plugins.postgres import connection
 from backend.database.plugins.postgres.models import ManifestRecord, RegistrationRecord
@@ -42,13 +43,45 @@ SECRET = "SuperSecret99"
     "url",
     [
         f"postgres://santa:{SECRET}@db.example.com:5432/santa",
-        f"postgresql://santa:{SECRET}@db.example.com/santa?sslmode=require",
+        f"postgresql://santa:{SECRET}@db.example.com/santa?ssl=require",
     ],
 )
 def test_accepts_postgres_urls_and_uses_asyncpg(url: str) -> None:
     parsed = connection.parse_postgres_url(url)
     assert parsed.drivername == connection.ASYNC_DRIVER
     assert parsed.database == "santa"
+
+
+@pytest.mark.parametrize("mode", ["disable", "allow", "prefer", "require"])
+def test_ssl_option_is_passed_through_unchanged(mode: str) -> None:
+    parsed = connection.parse_postgres_url(f"postgresql://santa:pw@db.example.com/santa?ssl={mode}")
+    assert dict(parsed.query) == {"ssl": mode}
+
+
+@pytest.mark.parametrize(
+    ("query", "hint"),
+    [
+        (f"?sslmode=require&channel_binding=require&password={SECRET}", 'Use "ssl="'),
+        ("?ssl=require&channel_binding=require", 'Remove "channel_binding"'),
+        ("?ssl=require&connect_timeout=10", "ssl=require"),
+        ("?ssl=verify-full", "disable, allow, prefer, require"),
+        (f"?ssl={SECRET}", "disable, allow, prefer, require"),
+    ],
+)
+def test_unsupported_url_options_fail_closed_with_a_fix(query: str, hint: str) -> None:
+    with pytest.raises(DatabaseConfigurationError, match=hint) as caught:
+        connection.validate_postgres_url(f"postgresql://santa:pw@db.example.com/santa{query}")
+    assert SECRET not in str(caught.value)
+
+
+def test_deploy_check_shows_the_fix_to_the_organiser() -> None:
+    settings = AppSettings(
+        database_plugin=DatabasePluginName.POSTGRES,
+        database_url=SecretStr(f"postgresql://santa:{SECRET}@db.example.com/santa?sslmode=require"),
+    )
+    with pytest.raises(DatabaseConfigurationError, match='Use "ssl="') as caught:
+        validate_plugin_settings(settings)
+    assert SECRET not in str(caught.value)
 
 
 @pytest.mark.parametrize(

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -11,6 +13,25 @@ from backend.database.exceptions import DatabaseConfigurationError
 
 ASYNC_DRIVER = "postgresql+asyncpg"
 _ACCEPTED_DRIVERS = frozenset({"postgres", "postgresql", ASYNC_DRIVER})
+_SSL_OPTION = "ssl"
+# verify-ca/verify-full need a root certificate file on disk, which hosted deploys lack.
+_SSL_MODES = ("disable", "allow", "prefer", "require")
+_OPTION_HINTS = {
+    "sslmode": 'Use "ssl=" instead of "sslmode=" (for example ?ssl=require).',
+    "channel_binding": 'Remove "channel_binding"; it is not supported.',
+}
+
+
+def _check_options(query: Mapping[str, str | tuple[str, ...]]) -> None:
+    """Accept only ?ssl=<mode>; never echo option values, which may be secret."""
+    for option in query:
+        if option != _SSL_OPTION:
+            hint = _OPTION_HINTS.get(option, 'Only "ssl" is allowed, for example ?ssl=require.')
+            msg = f'DATABASE_URL option "{option}" is not supported. {hint}'
+            raise DatabaseConfigurationError(msg)
+    if _SSL_OPTION in query and query[_SSL_OPTION] not in _SSL_MODES:
+        msg = f'DATABASE_URL "ssl" must be one of: {", ".join(_SSL_MODES)}.'
+        raise DatabaseConfigurationError(msg)
 
 
 def parse_postgres_url(raw_url: str) -> URL:
@@ -23,6 +44,7 @@ def parse_postgres_url(raw_url: str) -> URL:
         raise DatabaseConfigurationError(
             "DATABASE_URL must be postgres:// or postgresql:// with a host and database name."
         )
+    _check_options(url.query)
     return url.set(drivername=ASYNC_DRIVER)
 
 
