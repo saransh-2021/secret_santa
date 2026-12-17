@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import os
 import subprocess
 import sys
 
@@ -98,10 +100,11 @@ async def test_build_database_uses_redis_stage_when_configured() -> None:
     assert redis.closed
 
 
-def test_public_surface_imports_no_database_drivers() -> None:
+def _imported_after(code: str, env: dict[str, str] | None = None) -> list[str]:
     probe = (
-        "import sys, backend.database, backend.settings; "
-        f"print(sorted(m for m in sys.modules if m.split('.')[0] in {VENDOR_MODULES!r}))"
+        f"import sys; {code}; "
+        f"print(sorted({{m.split('.')[0] for m in sys.modules}} & {set(VENDOR_MODULES)!r}"
+        " | {m for m in sys.modules if m.startswith('backend.database.plugins.')}))"
     )
     result = subprocess.run(  # noqa: S603
         [sys.executable, "-c", probe],
@@ -110,5 +113,40 @@ def test_public_surface_imports_no_database_drivers() -> None:
         text=True,
         check=True,
         timeout=60,
+        env=env,
     )
-    assert result.stdout.strip() == "[]"
+    return list(ast.literal_eval(result.stdout.strip()))
+
+
+def test_public_surface_imports_no_database_drivers() -> None:
+    assert _imported_after("import backend.database, backend.settings") == []
+
+
+@pytest.mark.parametrize(
+    ("plugin", "url", "forbidden"),
+    [
+        (
+            DatabasePluginName.POSTGRES,
+            "postgresql://santa:pw@db.example.com/santa",
+            {"beanie", "pymongo", "backend.database.plugins.mongodb"},
+        ),
+        (
+            DatabasePluginName.MONGODB,
+            "mongodb://santa:pw@db.example.com/santa",
+            {"sqlalchemy", "asyncpg", "backend.database.plugins.postgres"},
+        ),
+    ],
+)
+def test_selected_plugin_never_imports_the_other(
+    plugin: DatabasePluginName, url: str, forbidden: set[str]
+) -> None:
+    env = {**os.environ, "DATABASE_PLUGIN": plugin.value, "DATABASE_URL": url}
+    env.pop("REDIS_URL", None)
+    loaded = _imported_after(
+        "from backend.database import build_database; from backend.settings import AppSettings; "
+        "build_database(AppSettings(_env_file=None))",
+        env,
+    )
+    assert f"backend.database.plugins.{plugin.value}" in loaded
+    assert not forbidden.intersection(loaded)
+    assert "redis" not in loaded

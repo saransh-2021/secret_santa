@@ -7,7 +7,7 @@ import hashlib
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from sqlalchemy.exc import DataError, IntegrityError, ProgrammingError, SQLAlchemyError
@@ -157,18 +157,12 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
 
     async def summary(self, manifest: DrawManifest) -> QueueSummary:
         now = int(time.time())
-        counts = {kind: dict.fromkeys(RecoveryState, 0) for kind in RecoveryKind}
-        oldest: int | None = None
         async with self._transaction() as conn:
             rows, checked_at = await operations.summary_rows(conn, self.scope(manifest), now)
-        for kind, status, count, first in rows:
-            counts[RecoveryKind(kind)][RecoveryState(status)] = count
-            if status == RecoveryState.PENDING:
-                oldest = first if oldest is None else min(oldest, first)
-        return QueueSummary(
-            counts,
-            timedelta(seconds=max(0, now - oldest)) if oldest is not None else None,
-            datetime.fromtimestamp(checked_at, UTC).isoformat() if checked_at is not None else None,
+        return QueueSummary.from_rows(
+            ((str(k), str(s), int(c), int(f)) for k, s, c, f in rows),
+            now=now,
+            checked_at=checked_at,
         )
 
     async def enqueue(

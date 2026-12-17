@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import abc
 import hashlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from backend.constants import (
@@ -38,6 +38,23 @@ class QueueSummary:
     def total(self, state: RecoveryState) -> int:
         """Return the backlog across both request types."""
         return sum(row[state] for row in self.counts.values())
+
+    @classmethod
+    def from_rows(
+        cls, rows: Iterable[tuple[str, str, int, int]], *, now: int, checked_at: int | None
+    ) -> QueueSummary:
+        """Build from (kind, effective state, count, oldest ready_at) rows."""
+        counts = {kind: dict.fromkeys(RecoveryState, 0) for kind in RecoveryKind}
+        oldest: int | None = None
+        for kind, state, count, first in rows:
+            counts[RecoveryKind(kind)][RecoveryState(state)] += count
+            if state == RecoveryState.PENDING:
+                oldest = first if oldest is None else min(oldest, first)
+        return cls(
+            counts,
+            timedelta(seconds=max(0, now - oldest)) if oldest is not None else None,
+            datetime.fromtimestamp(checked_at, UTC).isoformat() if checked_at is not None else None,
+        )
 
 
 @dataclass(frozen=True)

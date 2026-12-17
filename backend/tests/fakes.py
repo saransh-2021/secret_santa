@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import time
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import uuid4
+
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 from backend.constants import (
     RECOVERY_BATCH_SIZE,
@@ -47,6 +51,144 @@ MEMORY_DATABASE_URL = "memory://secret-santa"
 TEST_MASTER_KEY = "m" * 48
 TEST_PBKDF2_ITERATIONS = 1_000
 TEST_COOLDOWN_SECONDS = 300
+_MONGO_ID = "_id"
+_FAKE_MONGO_VERSION = "7.0.0"
+
+
+def _mongo_matches(document: dict[str, Any], query: dict[str, Any]) -> bool:
+    """Equality plus the $in/$lt/$lte/$gt operators the mongodb plugin uses."""
+    for field, condition in query.items():
+        value = document.get(field)
+        if not isinstance(condition, dict):
+            if value != condition:
+                return False
+            continue
+        for operator, operand in condition.items():
+            if operator == "$in" and value not in operand:
+                return False
+            if value is None and operator in {"$lt", "$lte", "$gt"}:
+                return False
+            if operator == "$lt" and not value < operand:
+                return False
+            if operator == "$lte" and not value <= operand:
+                return False
+            if operator == "$gt" and not value > operand:
+                return False
+    return True
+
+
+@dataclass(frozen=True)
+class _FakeUpdateResult:
+    matched_count: int
+
+
+class FakeAsyncMongoCursor:
+    """find() cursor supporting sort, limit and async iteration."""
+
+    def __init__(self, documents: list[dict[str, Any]]) -> None:
+        self._documents = documents
+
+    def sort(self, keys: list[tuple[str, int]]) -> FakeAsyncMongoCursor:
+        for field, direction in reversed(keys):
+            self._documents.sort(key=lambda doc: doc[field], reverse=direction < 0)
+        return self
+
+    def limit(self, count: int) -> FakeAsyncMongoCursor:
+        self._documents = self._documents[:count]
+        return self
+
+    async def __aiter__(self) -> AsyncIterator[dict[str, Any]]:
+        for document in self._documents:
+            yield copy.deepcopy(document)
+
+
+class FakeAsyncMongoCollection:
+    """Single-process stand-in for an AsyncCollection; each call is atomic."""
+
+    def __init__(self) -> None:
+        self.documents: dict[str, dict[str, Any]] = {}
+        self.created_indexes: list[Any] = []
+
+    async def index_information(self) -> dict[str, Any]:
+        return {"_id_": {"key": [(_MONGO_ID, 1)]}}
+
+    async def create_indexes(self, indexes: list[Any]) -> list[str]:
+        self.created_indexes.extend(indexes)
+        return [index.document["name"] for index in indexes]
+
+    def _matching(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+        return [doc for doc in self.documents.values() if _mongo_matches(doc, query)]
+
+    async def find_one(self, query: dict[str, Any]) -> dict[str, Any] | None:
+        found = self._matching(query)
+        return copy.deepcopy(found[0]) if found else None
+
+    def find(self, query: dict[str, Any]) -> FakeAsyncMongoCursor:
+        return FakeAsyncMongoCursor(self._matching(query))
+
+    async def insert_one(self, document: dict[str, Any]) -> None:
+        if document[_MONGO_ID] in self.documents:
+            raise DuplicateKeyError("E11000 duplicate key", 11000)
+        self.documents[document[_MONGO_ID]] = copy.deepcopy(document)
+
+    async def replace_one(
+        self, query: dict[str, Any], document: dict[str, Any], *, upsert: bool = False
+    ) -> _FakeUpdateResult:
+        found = self._matching(query)
+        if found or upsert:
+            self.documents[document[_MONGO_ID]] = copy.deepcopy(document)
+        return _FakeUpdateResult(len(found[:1]))
+
+    async def update_one(
+        self, query: dict[str, Any], update: dict[str, Any], *, upsert: bool = False
+    ) -> _FakeUpdateResult:
+        found = self._matching(query)
+        if found:
+            found[0].update(copy.deepcopy(update["$set"]))
+        elif upsert:
+            self.documents[query[_MONGO_ID]] = {**query, **copy.deepcopy(update["$set"])}
+        return _FakeUpdateResult(len(found[:1]))
+
+    async def find_one_and_update(
+        self,
+        query: dict[str, Any],
+        update: dict[str, Any],
+        *,
+        return_document: bool = ReturnDocument.BEFORE,
+    ) -> dict[str, Any] | None:
+        found = self._matching(query)
+        if not found:
+            return None
+        before = copy.deepcopy(found[0])
+        found[0].update(copy.deepcopy(update["$set"]))
+        return copy.deepcopy(found[0]) if return_document else before
+
+    async def delete_many(self, query: dict[str, Any]) -> None:
+        for document in self._matching(query):
+            del self.documents[document[_MONGO_ID]]
+
+
+class _FakeMongoClient:
+    def append_metadata(self, metadata: object) -> None:
+        _ = metadata
+
+
+class FakeAsyncMongoDatabase:
+    """Just enough of an AsyncDatabase for init_beanie and the mongodb plugin."""
+
+    def __init__(self) -> None:
+        self.client = _FakeMongoClient()
+        self.collections: dict[str, FakeAsyncMongoCollection] = {}
+
+    def __getitem__(self, name: str) -> FakeAsyncMongoCollection:
+        return self.collections.setdefault(name, FakeAsyncMongoCollection())
+
+    async def command(self, command: dict[str, Any]) -> dict[str, Any]:
+        _ = command
+        return {"version": _FAKE_MONGO_VERSION}
+
+    async def list_collection_names(self, **_: object) -> list[str]:
+        return list(self.collections)
 
 
 class InMemoryAsyncRedisClient:
@@ -255,23 +397,15 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         self._require_available()
         now = int(time.time())
         scope = self.scope(manifest)
-        counts = {kind: dict.fromkeys(RecoveryState, 0) for kind in RecoveryKind}
-        oldest: int | None = None
+        rows: list[tuple[str, str, int, int]] = []
         for (row_scope, _, kind), row in self.requests.items():
             if row_scope != scope or row.expires_at <= now:
                 continue
             state = row.state
             if state == RecoveryState.SENDING and row.ready_at <= now:
                 state = RecoveryState.FAILED
-            counts[kind][state] += 1
-            if state == RecoveryState.PENDING:
-                oldest = row.ready_at if oldest is None else min(oldest, row.ready_at)
-        checked_at = self.checked.get(scope)
-        return QueueSummary(
-            counts,
-            timedelta(seconds=max(0, now - oldest)) if oldest is not None else None,
-            datetime.fromtimestamp(checked_at, UTC).isoformat() if checked_at is not None else None,
-        )
+            rows.append((kind, state, 1, row.ready_at))
+        return QueueSummary.from_rows(rows, now=now, checked_at=self.checked.get(scope))
 
     async def enqueue(
         self, manifest: DrawManifest, giver_id: str | None, kind: RecoveryKind
