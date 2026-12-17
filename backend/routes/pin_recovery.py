@@ -16,9 +16,7 @@ from backend.constants import (
     ROUTE_RESEND_DISPATCH,
     RecoveryKind,
 )
-from backend.repositories.base import BaseManifestRepository
-from backend.repositories.exceptions import ManifestStorageError
-from backend.repositories.recovery_queue import QueueUnavailableError
+from backend.database import ManifestRepository, ManifestStorageError, QueueUnavailableError
 from backend.security.crypto import CryptoDecryptionError
 from backend.security.sanitize import validate_and_normalize_email
 from backend.services.campaigns import resolve_manifest_pins
@@ -29,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 def build_pin_recovery_router(
     *,
-    repository: BaseManifestRepository,
+    repository: ManifestRepository,
     recovery: RecoveryMailer,
     pbkdf2_iterations: int,
 ) -> APIRouter:

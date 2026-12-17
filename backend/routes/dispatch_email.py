@@ -17,10 +17,8 @@ from backend.constants import (
     ParticipantText,
     RecoveryKind,
 )
+from backend.database import ManifestRepository, ManifestStorageError, QueueUnavailableError
 from backend.models.domain import DrawManifest, EncryptedEntry
-from backend.repositories.base import BaseManifestRepository
-from backend.repositories.exceptions import ManifestStorageError
-from backend.repositories.recovery_queue import QueueUnavailableError
 from backend.security.dispatch_email import ExpiredDispatchLink, read_dispatch_link
 from backend.services.recovery import RecoveryDeliveryError, RecoveryMailer, eligible_for_recovery
 
@@ -28,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 
 def build_dispatch_email_router(
-    *, repository: BaseManifestRepository, recovery: RecoveryMailer
+    *, repository: ManifestRepository, recovery: RecoveryMailer
 ) -> APIRouter:
     """Mount JSON endpoints for dispatch email preview, confirmation, and link renewal."""
     router = APIRouter()

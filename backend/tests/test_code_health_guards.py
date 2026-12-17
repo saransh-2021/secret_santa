@@ -34,6 +34,7 @@ from backend.services.matcher import generate_verified_draw
 from backend.settings import AppSettings
 from backend.tests import APP_DIR, PROJECT_ROOT, web_sources
 from backend.tests.conftest import MockGistBackend
+from backend.tests.fakes import database_with
 
 CLI_FILE = PROJECT_ROOT / "cli.py"
 GUARD_SECRET_PATH = "/reveal_yourself/admin/superuser"
@@ -124,6 +125,51 @@ def test_ast_guard_zero_catch_all_except_exception_and_logged_tracebacks() -> No
     assert log_violations == []
 
 
+_DRIVER_PACKAGES = frozenset({"sqlalchemy", "asyncpg", "beanie", "pymongo", "lazy_model", "redis"})
+_DATABASE_DIR = APP_DIR / "database"
+_ALLOWED_DRIVERS = {
+    _DATABASE_DIR / "plugins" / "postgres": frozenset({"sqlalchemy", "asyncpg"}),
+    _DATABASE_DIR / "plugins" / "mongodb": frozenset({"beanie", "pymongo", "lazy_model"}),
+    _DATABASE_DIR / "buffer" / "redis_stage.py": frozenset({"redis"}),
+}
+_LEGACY_STORE_DIR = APP_DIR / "repositories"
+
+
+def _imported_modules(tree: ast.AST) -> list[tuple[int, str]]:
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.extend((node.lineno, alias.name) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            found.append((node.lineno, node.module))
+    return found
+
+
+def test_ast_guard_database_drivers_stay_inside_their_plugin() -> None:
+    """Only a plugin folder may import its driver; the app imports only backend.database."""
+    violations: list[str] = []
+    for py_file in (*web_sources(), CLI_FILE):
+        if py_file.is_relative_to(_LEGACY_STORE_DIR):
+            continue
+        rel = py_file.relative_to(PROJECT_ROOT).as_posix()
+        allowed = next(
+            (drivers for home, drivers in _ALLOWED_DRIVERS.items() if py_file.is_relative_to(home)),
+            frozenset[str](),
+        )
+        inside_database = py_file.is_relative_to(_DATABASE_DIR)
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for lineno, module in _imported_modules(tree):
+            root = module.split(".")[0]
+            internal = module.startswith(("backend.database.plugins", "backend.database.buffer"))
+            if (
+                (root in _DRIVER_PACKAGES and root not in allowed)
+                or (internal and not inside_database)
+                or module.startswith("backend.repositories")
+            ):
+                violations.append(f"{rel}:{lineno} imports {module}")
+    assert violations == []
+
+
 class _OutageRepository(BaseManifestRepository):
     """Repository double simulating a storage outage carrying sensitive internal error text."""
 
@@ -168,7 +214,7 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
     outage_repo = _OutageRepository(max_retries=1)
     app = create_app(
         settings=settings,
-        repository=outage_repo,
+        database=database_with(outage_repo),
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )
@@ -282,7 +328,7 @@ async def test_spoof_safe_client_ip_and_webhook_ssrf_guards() -> None:
         master_encryption_key=SecretStr("m" * 48),
         trust_proxy_headers=False,
     )
-    app = create_app(settings=settings, repository=sim.make_repo(master_key="m" * 48))
+    app = create_app(settings=settings, database=database_with(sim.make_repo(master_key="m" * 48)))
 
     # 1) Rotating X-Forwarded-For on every request CANNOT bypass admin login rate limiting!
     async with httpx.AsyncClient(
@@ -424,7 +470,7 @@ async def test_zero_pii_written_to_logs_across_end_to_end_flows(
     auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
     app = create_app(
         settings=settings,
-        repository=repo,
+        database=database_with(repo),
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )

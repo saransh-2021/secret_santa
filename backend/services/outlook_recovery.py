@@ -9,9 +9,8 @@ from dataclasses import dataclass
 from jinja2 import TemplateError
 
 from backend.constants import PIN_RECOVERY_TOKEN_BYTES, RecoveryKind, RecoveryState
+from backend.database import ManifestRepository, RecoveryQueueRepository
 from backend.models.domain import DrawManifest, EncryptedEntry
-from backend.repositories.base import BaseManifestRepository
-from backend.repositories.recovery_queue import RecoveryQueue
 from backend.services.mailer import PreparedEmail, outlook_errors
 from backend.services.progress import report
 from backend.services.recovery import eligible_for_recovery, prepare_recovery_message
@@ -34,15 +33,16 @@ class OutlookRecoveryWorker:
     def __init__(
         self,
         settings: AppSettings,
+        queue: RecoveryQueueRepository,
         send: Callable[[PreparedEmail], Awaitable[int]],
     ) -> None:
         self._settings = settings
-        self._queue = RecoveryQueue(settings)
+        self._queue = queue
         self._send = send
         self._send_errors: tuple[type[Exception], ...] = (*outlook_errors(), TemplateError)
 
     async def process(
-        self, repository: BaseManifestRepository, *, retry_failed: bool = False
+        self, repository: ManifestRepository, *, retry_failed: bool = False
     ) -> DeliveryCounts:
         """Refresh the active draw on each pass before claiming its requests."""
         report("Checking recovery queue")

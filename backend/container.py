@@ -20,6 +20,7 @@ from backend.constants import (
     ROUTE_PING,
     SECURITY_RESPONSE_HEADERS,
 )
+from backend.database import DatabaseConfigurationError, validate_plugin_settings
 from backend.settings import get_settings
 
 _CONFIG_DIR = Path("/opt/portal")
@@ -88,7 +89,12 @@ def main() -> None:
     """Prepare private runtime files before starting Nginx and Uvicorn."""
     directory, public_port, backend_port = sys.argv[1:]
     runtime_dir = Path(directory)
-    admin_root = get_settings().admin_secret_path
+    settings = get_settings()
+    try:
+        validate_plugin_settings(settings)
+    except DatabaseConfigurationError as exc:
+        raise SystemExit(str(exc)) from None
+    admin_root = settings.admin_secret_path
     try:
         entries = _write_spa_shells(runtime_dir, admin_root)
     except ValueError:

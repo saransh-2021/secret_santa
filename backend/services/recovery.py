@@ -19,8 +19,8 @@ from backend.constants import (
     ROUTE_FORGOT_PIN,
     RecoveryKind,
 )
+from backend.database import RecoveryQueueRepository
 from backend.models.domain import DrawManifest, EncryptedEntry
-from backend.repositories.recovery_queue import RecoveryQueue
 from backend.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
 from backend.services import mailer
 from backend.settings import AppSettings
@@ -73,13 +73,9 @@ def prepare_recovery_message(
 class RecoveryMailer:
     """Bound public mail requests independently of organizer campaigns."""
 
-    def __init__(self, settings: AppSettings) -> None:
+    def __init__(self, settings: AppSettings, queue: RecoveryQueueRepository | None) -> None:
         self.settings = settings
-        self.queue = (
-            RecoveryQueue(settings)
-            if settings.outlook_recovery_enabled and not self.relay_enabled
-            else None
-        )
+        self.queue = queue if settings.outlook_recovery_enabled and not self.relay_enabled else None
         self._pending: dict[bytes, _PendingPin] = {}
         self._clients = SlidingWindowRateLimiter(
             max_attempts=settings.recovery_ip_max_requests,

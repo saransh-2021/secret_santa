@@ -13,8 +13,7 @@ from backend.api import completed, failure
 from backend.api.pairing_editor import Editor
 from backend.api.participant import Event
 from backend.constants import ADMIN_SUBROUTE_PAIRING_EDITOR, RecipientPreference
-from backend.repositories.base import BaseManifestRepository
-from backend.repositories.exceptions import ManifestOverwriteError, ManifestStorageError
+from backend.database import ManifestOverwriteError, ManifestRepository, ManifestStorageError
 from backend.security.crypto import CryptoDecryptionError
 from backend.services.matcher import ZeroKnowledgeProofError
 from backend.services.pairing_swaps import (
@@ -33,7 +32,7 @@ logger = logging.getLogger(__name__)
 def build_pairing_editor(
     *,
     settings: AppSettings,
-    repository: BaseManifestRepository,
+    repository: ManifestRepository,
     authenticated: Callable[[Request], bool],
     editor_url: str,
     pbkdf2_iterations: int,

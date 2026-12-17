@@ -27,9 +27,13 @@ from backend.constants import (
     ROUTE_REVEAL,
     DispatchAnswer,
 )
+from backend.database import (
+    ManifestRepository,
+    ManifestStorageError,
+    RecoveryQueueRepository,
+    RegistrationClosedError,
+)
 from backend.models.domain import DrawManifest, EncryptedEntry
-from backend.repositories.base import BaseManifestRepository
-from backend.repositories.exceptions import ManifestStorageError, RegistrationClosedError
 from backend.routes.dispatch_email import build_dispatch_email_router
 from backend.routes.pin_recovery import build_pin_recovery_router
 from backend.security.crypto import (
@@ -73,12 +77,13 @@ def build_probe_router(*, settings: AppSettings) -> APIRouter:
 def build_public_api_router(
     *,
     settings: AppSettings,
-    repository: BaseManifestRepository,
+    repository: ManifestRepository,
+    recovery_queue: RecoveryQueueRepository,
     pbkdf2_iterations: int,
 ) -> APIRouter:
     """Create participant JSON API router mounted under /api."""
     router = APIRouter()
-    recovery = RecoveryMailer(settings)
+    recovery = RecoveryMailer(settings, recovery_queue)
     router.include_router(build_dispatch_email_router(repository=repository, recovery=recovery))
     router.include_router(
         build_pin_recovery_router(

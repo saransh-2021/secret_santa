@@ -76,6 +76,7 @@ from backend.services.matcher import (
 )
 from backend.settings import AppSettings
 from backend.tests.conftest import MockGistBackend
+from backend.tests.fakes import database_with
 
 TEST_MFA_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
 TEST_ADMIN_PIN = "SantaAdmin#2026"
@@ -185,7 +186,10 @@ async def test_active_draw_keeps_its_event_details_after_settings_change(tmp_pat
     )
     auth = AdminAuthenticator(settings=changed)
     app = create_app(
-        settings=changed, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
+        settings=changed,
+        database=database_with(repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=BASE_URL, headers=API_HEADERS
@@ -239,7 +243,9 @@ async def test_dashboard_reports_outlook_backlog_and_worker(tmp_path: Path) -> N
     assert await queue.enqueue(draw, "p_002", RecoveryKind.DISPATCH)
     assert await queue.enqueue(draw, "p_003", RecoveryKind.DISPATCH)
     auth = AdminAuthenticator(settings=settings)
-    app = create_app(settings=settings, repository=repo, admin_authenticator=auth)
+    app = create_app(
+        settings=settings, database=database_with(repo, queue), admin_authenticator=auth
+    )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=BASE_URL, headers=API_HEADERS
     ) as client:
@@ -295,7 +301,10 @@ async def test_admin_partial_campaign_and_manual_fallback(
     settings.test_safe_recipient_override = ""
     auth = AdminAuthenticator(settings=settings)
     app = create_app(
-        settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
+        settings=settings,
+        database=database_with(repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
     )
     recipients: list[list[str]] = []
 
@@ -378,7 +387,10 @@ async def test_dispatch_aside_opens_only_after_confirmed_admin_delivery(
     settings, repo, bundle = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
     app = create_app(
-        settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
+        settings=settings,
+        database=database_with(repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
     )
     relay = AsyncMock(side_effect=RuntimeError("delivery failed"))
     monkeypatch.setattr("backend.routes.admin.dispatch_messages_via_google_script", relay)
@@ -445,7 +457,10 @@ async def test_dispatch_delivery_storage_failure_reports_sent_without_opening_pa
     settings, repo, bundle = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
     app = create_app(
-        settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
+        settings=settings,
+        database=database_with(repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
     )
     relay = AsyncMock(return_value=len(bundle.manifest.entries))
     monkeypatch.setattr("backend.routes.admin.dispatch_messages_via_google_script", relay)
@@ -480,7 +495,7 @@ async def test_dispatch_dashboard_and_undispatched_export(tmp_path: Path, from_e
     authenticator = AdminAuthenticator(settings=settings)
     app = create_app(
         settings=settings,
-        repository=repo,
+        database=database_with(repo),
         admin_authenticator=authenticator,
         pbkdf2_iterations=1_000,
     )
@@ -565,7 +580,7 @@ async def test_dispatch_dashboard_and_undispatched_export(tmp_path: Path, from_e
 async def test_stealth_admin_returns_404_on_all_unconfigured_paths(tmp_path: Path) -> None:
     """Requests to /admin, /login, or partial secret paths must return 404 Not Found."""
     settings, repo, _ = await _build_admin_env(tmp_path)
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -592,7 +607,7 @@ async def test_admin_pin_and_totp_mfa_auth_cookie_and_anti_replay(tmp_path: Path
     authenticator = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
     app = create_app(
         settings=settings,
-        repository=repo,
+        database=database_with(repo),
         admin_authenticator=authenticator,
         pbkdf2_iterations=1_000,
     )
@@ -668,7 +683,10 @@ async def test_failed_admin_actions_keep_the_originating_page(
     settings, repo, bundle = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
     app = create_app(
-        settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
+        settings=settings,
+        database=database_with(repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
     )
     relay = AsyncMock(side_effect=RuntimeError("delivery unavailable"))
     monkeypatch.setattr("backend.routes.admin.dispatch_messages_via_google_script", relay)
@@ -740,7 +758,10 @@ async def test_campaign_redirect_and_repeated_submission(
     settings, repo, bundle = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
     app = create_app(
-        settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
+        settings=settings,
+        database=database_with(repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
     )
     relay = AsyncMock(return_value=len(bundle.manifest.entries))
     monkeypatch.setattr("backend.routes.admin.dispatch_messages_via_google_script", relay)
@@ -793,7 +814,7 @@ async def test_campaign_redirect_and_repeated_submission(
 async def test_reset_requires_explicit_scope_and_valid_target(tmp_path: Path) -> None:
     settings, repo, _ = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
-    app = create_app(settings=settings, repository=repo, admin_authenticator=auth)
+    app = create_app(settings=settings, database=database_with(repo), admin_authenticator=auth)
     before = await repo.mark_fallback_sent(["p_002", "p_003"], "2026-12-13T11:00:00+00:00")
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=BASE_URL, headers=API_HEADERS
@@ -821,7 +842,7 @@ async def test_public_registration_does_not_extend_admin_idle_timeout(tmp_path: 
     settings.admin_session_idle_seconds = 60
     now = 1_765_460_000.0
     auth = AdminAuthenticator(settings=settings, clock=lambda: now)
-    app = create_app(settings=settings, repository=repo, admin_authenticator=auth)
+    app = create_app(settings=settings, database=database_with(repo), admin_authenticator=auth)
     setup = f"{ADMIN_API}{ADMIN_SUBROUTE_SETUP_PAGE}"
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=BASE_URL, headers=API_HEADERS
@@ -858,7 +879,7 @@ async def test_expired_admin_browser_actions_return_to_login_without_repeating(
     settings.pairing_swaps_enabled = True
     now = 1_765_460_000.0
     auth = AdminAuthenticator(settings=settings, clock=lambda: now)
-    app = create_app(settings=settings, repository=repo, admin_authenticator=auth)
+    app = create_app(settings=settings, database=database_with(repo), admin_authenticator=auth)
     relay = AsyncMock()
     monkeypatch.setattr("backend.routes.admin.dispatch_messages_via_google_script", relay)
     before = await repo.fetch_manifest()
@@ -926,7 +947,7 @@ async def test_admin_session_persists_on_reload_but_invalidates_on_server_restar
     auth_boot_1 = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
     app1 = create_app(
         settings=settings,
-        repository=repo,
+        database=database_with(repo),
         admin_authenticator=auth_boot_1,
         pbkdf2_iterations=1_000,
     )
@@ -954,7 +975,7 @@ async def test_admin_session_persists_on_reload_but_invalidates_on_server_restar
 
     app2 = create_app(
         settings=settings,
-        repository=repo,
+        database=database_with(repo),
         pbkdf2_iterations=1_000,
     )
     async with httpx.AsyncClient(
@@ -980,7 +1001,10 @@ async def test_admin_login_rate_limiting_blocks_brute_force(tmp_path: Path) -> N
     fixed_ts = 1_765_470_000.0
     auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
     app = create_app(
-        settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
+        settings=settings,
+        database=database_with(repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
     )
 
     async with httpx.AsyncClient(
@@ -1019,7 +1043,7 @@ async def test_admin_dashboard_zk_proof_zero_spoilers_and_xlsx_download(tmp_path
     authenticator = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
     app = create_app(
         settings=settings,
-        repository=repo,
+        database=database_with(repo),
         admin_authenticator=authenticator,
         pbkdf2_iterations=1_000,
     )
@@ -1135,7 +1159,7 @@ async def test_lifespan_shutdown_and_admin_routes_flush_batched_reveals(tmp_path
     authenticator = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
     app = create_app(
         settings=settings,
-        repository=gist_repo,
+        database=database_with(gist_repo),
         admin_authenticator=authenticator,
         pbkdf2_iterations=1_000,
     )
@@ -1203,7 +1227,7 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
     auth_off = AdminAuthenticator(settings=settings_off, clock=lambda: fixed_ts)
     app_off = create_app(
         settings=settings_off,
-        repository=repo,
+        database=database_with(repo),
         admin_authenticator=auth_off,
         pbkdf2_iterations=1_000,
     )
@@ -1236,7 +1260,7 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
     auth_on = AdminAuthenticator(settings=settings_on, clock=lambda: next_ts)
     app_on = create_app(
         settings=settings_on,
-        repository=repo,
+        database=database_with(repo),
         admin_authenticator=auth_on,
         pbkdf2_iterations=1_000,
     )
@@ -1312,7 +1336,7 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
     authenticator = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
     app = create_app(
         settings=settings,
-        repository=repo,
+        database=database_with(repo),
         admin_authenticator=authenticator,
         pbkdf2_iterations=1_000,
     )
@@ -1685,7 +1709,7 @@ async def test_reset_all_returns_every_participant_to_pending(tmp_path: Path) ->
     await repo.record_reveal("p_001", "2026-12-13T10:00:00+00:00")
     await repo.mark_fallback_sent(["p_003"], "2026-12-13T11:00:00+00:00")
     auth = AdminAuthenticator(settings=settings)
-    app = create_app(settings=settings, repository=repo, admin_authenticator=auth)
+    app = create_app(settings=settings, database=database_with(repo), admin_authenticator=auth)
     async with _admin_client(app) as client:
         client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
         data = {
@@ -1712,7 +1736,10 @@ async def test_workbook_upload_rejects_missing_oversized_and_invalid_files(
     settings, repo, bundle = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
     app = create_app(
-        settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
+        settings=settings,
+        database=database_with(repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
     )
     single = b",".join(header.encode() for header in EXPECTED_INPUT_HEADERS) + (
         b"\njohndoe,Chess,101 Oak St,9876543210,johndoe@example.com,\n"
@@ -1753,7 +1780,10 @@ async def test_campaign_rejects_unknown_kind_and_unconfigured_webhook(tmp_path: 
     settings.google_script_webhook_url = ""
     auth = AdminAuthenticator(settings=settings)
     app = create_app(
-        settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
+        settings=settings,
+        database=database_with(repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
     )
     url = f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}"
     async with _admin_client(app) as client:
@@ -1784,7 +1814,10 @@ async def test_admin_reads_fail_closed_without_leaking_storage_details(
     repo = MockGistBackend().make_repo(master_key="m" * 48)
     auth = AdminAuthenticator(settings=settings)
     app = create_app(
-        settings=settings, repository=repo, admin_authenticator=auth, pbkdf2_iterations=1_000
+        settings=settings,
+        database=database_with(repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
     )
     manifest_downloads = [
         f"{TEST_SECRET_PATH}{subroute}"

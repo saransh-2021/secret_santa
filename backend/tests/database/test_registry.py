@@ -27,11 +27,6 @@ SECRET_URL = "postgresql://admin:SuperSecret99@db.internal/santa"
 VENDOR_MODULES = ("sqlalchemy", "asyncpg", "beanie", "pymongo", "redis")
 
 
-@pytest.fixture
-def fake_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setitem(registry.PLUGIN_MODULES, DatabasePluginName.POSTGRES, "backend.tests.fakes")
-
-
 def _settings(
     *,
     plugin: DatabasePluginName = DatabasePluginName.POSTGRES,

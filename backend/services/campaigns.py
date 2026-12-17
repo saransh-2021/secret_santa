@@ -15,6 +15,7 @@ from backend.constants import (
     EmailCampaignKind,
     ParticipantStatus,
 )
+from backend.database import ManifestRepository
 from backend.models.domain import (
     CampaignDelivery,
     DrawManifest,
@@ -22,7 +23,6 @@ from backend.models.domain import (
     RecipientPayload,
     UnrevealedExportRow,
 )
-from backend.repositories.base import BaseManifestRepository
 from backend.security.crypto import (
     build_entry_aad,
     decrypt_participant_pin,
@@ -63,7 +63,7 @@ class CampaignBatch:
 
     async def record_delivery(
         self,
-        repository: BaseManifestRepository,
+        repository: ManifestRepository,
         draw_id: str,
         sent_count: int,
         failed: frozenset[int] = frozenset(),

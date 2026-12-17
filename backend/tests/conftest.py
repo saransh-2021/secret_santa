@@ -8,9 +8,16 @@ from pathlib import Path
 import httpx
 import pytest
 
-from backend.constants import GIST_MANIFEST_FILENAME
+from backend.constants import GIST_MANIFEST_FILENAME, DatabasePluginName
+from backend.database import registry
 from backend.repositories.gist_store import GitHubGistRepository
 from backend.settings import get_settings
+
+
+@pytest.fixture
+def fake_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve DATABASE_PLUGIN=postgres from the in-memory test plugin."""
+    monkeypatch.setitem(registry.PLUGIN_MODULES, DatabasePluginName.POSTGRES, "backend.tests.fakes")
 
 
 class MockGistBackend:

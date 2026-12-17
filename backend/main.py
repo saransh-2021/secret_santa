@@ -17,8 +17,7 @@ from backend.constants import (
     PBKDF2_ITERATIONS,
     SECURITY_RESPONSE_HEADERS,
 )
-from backend.repositories.base import BaseManifestRepository
-from backend.repositories.factory import build_manifest_repository
+from backend.database import DatabasePlugin, build_database
 from backend.routes.admin import build_admin_routers
 from backend.routes.public import build_probe_router, build_public_api_router
 from backend.security.mfa import AdminAuthenticator
@@ -30,7 +29,7 @@ from backend.settings import AppSettings, get_settings
 def create_app(
     *,
     settings: AppSettings | None = None,
-    repository: BaseManifestRepository | None = None,
+    database: DatabasePlugin | None = None,
     admin_rate_limiter: SlidingWindowRateLimiter | None = None,
     admin_authenticator: AdminAuthenticator | None = None,
     keep_alive_service: SelfPingKeepAliveService | None = None,
@@ -38,7 +37,7 @@ def create_app(
 ) -> FastAPI:
     """Create and configure the FastAPI JSON API and download application."""
     active_settings = settings or get_settings()
-    active_repo = repository or build_manifest_repository(active_settings)
+    active_database = database or build_database(active_settings)
     active_admin_limiter = admin_rate_limiter or SlidingWindowRateLimiter(
         max_attempts=ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
         window_seconds=ADMIN_RATE_LIMIT_WINDOW_SECONDS,
@@ -50,7 +49,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        await active_repo.start_background_sync()
+        await active_database.connect()
         try:
             await active_keep_alive.start()
             try:
@@ -58,7 +57,7 @@ def create_app(
             finally:
                 await active_keep_alive.stop()
         finally:
-            await active_repo.stop_background_sync()
+            await active_database.disconnect()
 
     app = FastAPI(
         title=active_settings.event_title,
@@ -89,12 +88,14 @@ def create_app(
     probes = build_probe_router(settings=active_settings)
     public_api = build_public_api_router(
         settings=active_settings,
-        repository=active_repo,
+        repository=active_database.manifests,
+        recovery_queue=active_database.recovery_queue,
         pbkdf2_iterations=pbkdf2_iterations,
     )
     admin_downloads, admin_api = build_admin_routers(
         settings=active_settings,
-        repository=active_repo,
+        repository=active_database.manifests,
+        recovery_queue=active_database.recovery_queue,
         authenticator=active_authenticator,
         rate_limiter=active_admin_limiter,
         pbkdf2_iterations=pbkdf2_iterations,

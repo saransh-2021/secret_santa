@@ -20,6 +20,7 @@ from backend.services.keep_alive import (
 )
 from backend.settings import AppSettings
 from backend.tests.conftest import MockGistBackend
+from backend.tests.fakes import database_with
 
 
 def test_ping_constants_and_url_validation_anti_ssrf() -> None:
@@ -72,7 +73,7 @@ async def test_public_ping_endpoint_returns_pong_and_forbids_admin_collision() -
 
     sim = MockGistBackend()
     settings = AppSettings(app_env=AppEnv.TEST, github_gist_id_test=sim.gist_id)
-    app = create_app(settings=settings, repository=sim.make_repo())
+    app = create_app(settings=settings, database=database_with(sim.make_repo()))
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -135,7 +136,7 @@ async def test_self_ping_periodic_loop_render_fallback_and_fault_tolerance(
     sim = MockGistBackend()
     app = create_app(
         settings=settings,
-        repository=sim.make_repo(),
+        database=database_with(sim.make_repo()),
         keep_alive_service=service,
     )
 

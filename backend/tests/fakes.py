@@ -350,9 +350,14 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
 class InMemoryDriver(DatabaseDriver):
     """Driver double holding committed state in process memory."""
 
-    def __init__(self, *, environment: AppEnv = AppEnv.TEST) -> None:
+    def __init__(
+        self,
+        *,
+        environment: AppEnv = AppEnv.TEST,
+        queue: RecoveryQueueRepository | None = None,
+    ) -> None:
         self.store = InMemoryCommittedStore()
-        self.queue = InMemoryRecoveryQueue(
+        self.queue = queue or InMemoryRecoveryQueue(
             environment=environment, cooldown_seconds=TEST_COOLDOWN_SECONDS
         )
         self.open_calls = 0
@@ -363,7 +368,7 @@ class InMemoryDriver(DatabaseDriver):
         return self.store
 
     @property
-    def recovery_queue(self) -> InMemoryRecoveryQueue:
+    def recovery_queue(self) -> RecoveryQueueRepository:
         return self.queue
 
     async def open(self) -> None:
@@ -412,6 +417,13 @@ class InMemoryDatabasePlugin(StagedDatabase):
                 flush_interval_seconds=flush_interval_seconds,
             ),
         )
+
+
+def database_with(
+    manifests: ManifestRepository, queue: RecoveryQueueRepository | None = None
+) -> StagedDatabase:
+    """Serve an existing repository (and optional queue) through the DatabasePlugin API."""
+    return StagedDatabase(InMemoryDriver(queue=queue), manifests)
 
 
 def _validate_memory_url(url: str) -> None:

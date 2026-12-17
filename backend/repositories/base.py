@@ -17,6 +17,7 @@ from backend.constants import (
     STORAGE_RETRY_BASE_DELAY_SECONDS,
     EmailCampaignKind,
 )
+from backend.database.interface import ManifestRepository
 from backend.database.mutations import (
     apply_dispatch_status_mutation,
     apply_fallback_sent_mutation,
@@ -43,7 +44,7 @@ from backend.services.excel_io import validate_and_append_registration
 logger = logging.getLogger(__name__)
 
 
-class BaseManifestRepository(abc.ABC):
+class BaseManifestRepository(ManifestRepository):
     """Async write-behind repository with in-memory cache, batch flush, and retry policy."""
 
     def __init__(

@@ -25,7 +25,7 @@ from backend.services.matcher import DrawGenerationBundle, generate_verified_dra
 from backend.services.pairing_swaps import SwapError, plan_reroll, prepare_swap
 from backend.settings import AppSettings
 from backend.tests.conftest import MockGistBackend
-from backend.tests.fakes import InMemoryAsyncRedisClient
+from backend.tests.fakes import InMemoryAsyncRedisClient, database_with
 from backend.tests.test_matcher_and_proof import _make_participants
 from backend.tests.test_mongo_store import InMemoryAsyncMongoCollection
 
@@ -265,7 +265,10 @@ async def test_editor_requires_flag_and_admin_and_applies_preview_once(
 
     def client_for(config: AppSettings) -> httpx.AsyncClient:
         app = create_app(
-            settings=config, repository=repo, admin_authenticator=auth, pbkdf2_iterations=ITERATIONS
+            settings=config,
+            database=database_with(repo),
+            admin_authenticator=auth,
+            pbkdf2_iterations=ITERATIONS,
         )
         return httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers
@@ -338,7 +341,7 @@ async def test_cli_lists_previews_and_confirms_recipient_rerolls(
     repo = MockGistBackend().make_repo(master_key=settings.master_encryption_key.get_secret_value())
     original = await repo.initialize_manifest(bundle.manifest)
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(cli, "build_manifest_repository", lambda config: repo)
+    monkeypatch.setattr(cli, "build_database", lambda config: database_with(repo))
     monkeypatch.setattr(cli, "PBKDF2_ITERATIONS", ITERATIONS)
     settings.pairing_swaps_enabled = False
     assert await asyncio.to_thread(cli.main, ["pairings"]) == 1

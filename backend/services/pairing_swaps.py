@@ -13,14 +13,13 @@ from backend.constants import (
     PAIRING_SWAP_SIZE,
     PBKDF2_ITERATIONS,
 )
+from backend.database import ManifestOverwriteError, ManifestRepository
 from backend.models.domain import (
     DrawManifest,
     ParticipantInput,
     RecipientPayload,
     compute_manifest_hash,
 )
-from backend.repositories.base import BaseManifestRepository
-from backend.repositories.exceptions import ManifestOverwriteError
 from backend.security.crypto import (
     build_entry_aad,
     compute_match_commitment_hash,
@@ -279,7 +278,7 @@ async def prepare_swap(
 
 
 async def confirm_swap(
-    repository: BaseManifestRepository,
+    repository: ManifestRepository,
     manifest: DrawManifest,
     plan: SwapPlan,
     confirmation: str,

@@ -16,13 +16,14 @@ import yaml
 from pydantic import SecretStr
 
 from backend import container
-from backend.constants import EXPECTED_INPUT_HEADERS, AppEnv, ParticipantStatus
+from backend.constants import EXPECTED_INPUT_HEADERS, AppEnv, DatabasePluginName, ParticipantStatus
 from backend.main import create_app, get_asgi_app
 from backend.security.mfa import AdminAuthenticator
 from backend.services.matcher import verify_pairing_invariants
 from backend.settings import AppSettings, get_settings
 from backend.tests import APP_DIR, PROJECT_ROOT, web_sources
 from backend.tests.conftest import MockGistBackend
+from backend.tests.fakes import MEMORY_DATABASE_URL, database_with
 from cli import run_init_draw, run_send_unrevealed
 
 
@@ -146,21 +147,42 @@ def test_container_spa_routes_are_read_only_and_exact() -> None:
         container.spa_route_entries({"public": ["/"], "organizer": [""]}, "/unsafe;path")
 
 
-def test_container_generates_react_only_routes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _write_container_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     template = (PROJECT_ROOT / "docker" / "nginx.conf.template").read_text(encoding="utf-8")
     (tmp_path / "nginx.conf.template").write_text(template, encoding="utf-8")
     (tmp_path / "routes.json").write_text('{"public":["/"],"organizer":[""]}', encoding="utf-8")
     (tmp_path / "index.html").write_text("<head></head><body></body>", encoding="utf-8")
     monkeypatch.setattr(container, "_CONFIG_DIR", tmp_path)
     monkeypatch.setattr(container, "_STATIC_DIR", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["container", str(tmp_path), "8090", "8001"])
+
+
+def test_container_refuses_to_start_without_database_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_container_inputs(tmp_path, monkeypatch)
+    monkeypatch.setattr(container, "get_settings", lambda: AppSettings(app_env=AppEnv.TEST))
+
+    with pytest.raises(SystemExit, match="DATABASE_PLUGIN"):
+        container.main()
+    assert not (tmp_path / "nginx.conf").exists()
+
+
+@pytest.mark.usefixtures("fake_postgres")
+def test_container_generates_react_only_routes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_container_inputs(tmp_path, monkeypatch)
     monkeypatch.setattr(
         container,
         "get_settings",
-        lambda: AppSettings(app_env=AppEnv.TEST, admin_secret_path="/private-organizer"),
+        lambda: AppSettings(
+            app_env=AppEnv.TEST,
+            admin_secret_path="/private-organizer",
+            database_plugin=DatabasePluginName.POSTGRES,
+            database_url=SecretStr(MEMORY_DATABASE_URL),
+        ),
     )
-    monkeypatch.setattr(sys, "argv", ["container", str(tmp_path), "8090", "8001"])
     monkeypatch.delenv("PORTAL_UI", raising=False)
 
     container.main()
@@ -187,12 +209,14 @@ def test_container_generates_react_only_routes(
         assert not any(re.match(pattern, path) for pattern in proxy_patterns)
 
 
+@pytest.mark.usefixtures("fake_postgres")
 async def test_uvicorn_factory_entrypoint_health_smoke(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify get_asgi_app() factory starts cleanly and serves /health 200 OK."""
     monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("GITHUB_GIST_ID_TEST", "gist_smoke_test_id")
+    monkeypatch.setenv("DATABASE_PLUGIN", DatabasePluginName.POSTGRES.value)
+    monkeypatch.setenv("DATABASE_URL", MEMORY_DATABASE_URL)
     get_settings.cache_clear()
     try:
         asgi_app = get_asgi_app()
@@ -278,7 +302,7 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
     auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
     app = create_app(
         settings=settings,
-        repository=repo,
+        database=database_with(repo),
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )
@@ -419,7 +443,7 @@ async def test_live_uvicorn_server_socket_health_smoke() -> None:
         app_env=AppEnv.TEST,
         github_gist_id_test=sim.gist_id,
     )
-    app = create_app(settings=settings, repository=sim.make_repo())
+    app = create_app(settings=settings, database=database_with(sim.make_repo()))
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))

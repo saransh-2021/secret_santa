@@ -44,10 +44,14 @@ from backend.constants import (
     RegistrationAction,
     ResetScope,
 )
+from backend.database import (
+    ManifestOverwriteError,
+    ManifestRepository,
+    ManifestStorageError,
+    QueueUnavailableError,
+    RecoveryQueueRepository,
+)
 from backend.models.domain import CampaignDelivery, DrawManifest, ParticipantInput
-from backend.repositories.base import BaseManifestRepository
-from backend.repositories.exceptions import ManifestOverwriteError, ManifestStorageError
-from backend.repositories.recovery_queue import QueueUnavailableError, RecoveryQueue
 from backend.routes.pairing_editor import build_pairing_editor
 from backend.security.crypto import CryptoDecryptionError
 from backend.security.mfa import AdminAuthenticator, AdminSession
@@ -163,7 +167,8 @@ def _build_admin_urls(base_path: str) -> dict[str, str]:
 def build_admin_routers(
     *,
     settings: AppSettings,
-    repository: BaseManifestRepository,
+    repository: ManifestRepository,
+    recovery_queue: RecoveryQueueRepository,
     authenticator: AdminAuthenticator,
     rate_limiter: SlidingWindowRateLimiter,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
@@ -185,7 +190,7 @@ def build_admin_routers(
         nav_urls["reset_status_url"],
     }
     cached_pairings: dict[str, dict[str, str]] = {}
-    queue = RecoveryQueue(settings) if settings.outlook_recovery_enabled else None
+    queue = recovery_queue if settings.outlook_recovery_enabled else None
 
     async def _resolve_pairings(manifest: DrawManifest) -> dict[str, str]:
         existing = cached_pairings.get(manifest.manifest_hash)

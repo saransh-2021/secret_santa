@@ -15,8 +15,8 @@ from backend.constants import (
     RecoveryKind,
     RecoveryState,
 )
+from backend.database import QueueSummary
 from backend.models.domain import CampaignDelivery, DrawManifest, ParticipantInput, ProofReport
-from backend.repositories.recovery_queue import QueueSummary
 from backend.security.mfa import AdminSession
 from backend.settings import AppSettings
 

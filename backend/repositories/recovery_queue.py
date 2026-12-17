@@ -38,7 +38,7 @@ from backend.constants import (
     RecoveryState,
 )
 from backend.database.exceptions import QueueUnavailableError
-from backend.database.interface import EmailRequest, QueueSummary
+from backend.database.interface import EmailRequest, QueueSummary, RecoveryQueueRepository
 from backend.models.domain import DrawManifest
 from backend.repositories.sql_store import build_sql_connect_args, normalize_sql_database_url
 from backend.settings import AppSettings
@@ -67,23 +67,20 @@ _worker = Table(
 __all__ = ["EmailRequest", "QueueSummary", "QueueUnavailableError", "RecoveryQueue"]
 
 
-class RecoveryQueue:
+class RecoveryQueue(RecoveryQueueRepository):
     """Use short transactions; never hold a database lock while calling Outlook."""
 
     def __init__(self, settings: AppSettings) -> None:
+        super().__init__(
+            environment=settings.app_env,
+            cooldown_seconds=settings.recovery_email_cooldown_seconds,
+        )
         url = normalize_sql_database_url(settings.database_url.get_secret_value())
         self._engine = create_async_engine(
             url, connect_args=build_sql_connect_args(url), poolclass=NullPool, hide_parameters=True
         )
-        self._environment = settings.app_env
-        self._cooldown = settings.recovery_email_cooldown_seconds
         self._schema_lock = asyncio.Lock()
         self._initialized = False
-
-    def scope(self, manifest: DrawManifest) -> str:
-        """Separate active draws and environments even in a shared database."""
-        key = f"{self._environment}:{manifest.draw_id}:{manifest.recovery_scope}"
-        return hashlib.sha256(key.encode()).hexdigest()
 
     @asynccontextmanager
     async def _transaction(self) -> AsyncIterator[AsyncConnection]:
@@ -228,7 +225,7 @@ class RecoveryQueue:
             .values(
                 state=RecoveryState.SENT if sent else RecoveryState.FAILED,
                 claim=None,
-                ready_at=now + self._cooldown,
+                ready_at=now + self.cooldown_seconds,
                 expires_at=now + RECOVERY_QUEUE_TTL_SECONDS,
             )
         )

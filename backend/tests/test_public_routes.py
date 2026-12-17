@@ -47,6 +47,7 @@ from backend.services import mailer
 from backend.services.matcher import DrawGenerationBundle, generate_verified_draw
 from backend.settings import AppSettings
 from backend.tests.conftest import MockGistBackend
+from backend.tests.fakes import database_with
 
 API_HEADERS = {"Origin": "http://testserver", "X-Requested-With": "XMLHttpRequest"}
 
@@ -121,7 +122,7 @@ async def test_email_preview_never_records_an_answer(
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     original = bundle.manifest.model_copy(deep=True)
     token = _email_token(settings, original, answer)
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
     route = API_PREFIX + ROUTE_DISPATCH_EMAIL
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -145,7 +146,7 @@ async def test_email_expiry_between_preview_and_confirmation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
     now = 100
     monkeypatch.setattr(time, "time", lambda: now)
     token = _email_token(settings, bundle.manifest, DispatchAnswer.YES)
@@ -181,7 +182,7 @@ async def test_portal_dispatch_resend_requires_individual_delivery(
 ) -> None:
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     relay = _mock_relay(settings, monkeypatch)
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
     first, second, _ = bundle.manifest.entries
     route = API_PREFIX + ROUTE_RESEND_DISPATCH
     async with httpx.AsyncClient(
@@ -241,10 +242,16 @@ async def test_outlook_requests_survive_restart_and_redeem_once(
     )
     await repo.flush()
     original = await repo.fetch_manifest()
-    monkeypatch.setattr(cli, "build_manifest_repository", lambda config: repo)
+    monkeypatch.setattr(
+        cli, "build_database", lambda config: database_with(repo, RecoveryQueue(settings))
+    )
 
     def portal() -> httpx.AsyncClient:
-        app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+        app = create_app(
+            settings=settings,
+            database=database_with(repo, RecoveryQueue(settings)),
+            pbkdf2_iterations=1_000,
+        )
         return httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
             base_url="http://test",
@@ -295,7 +302,9 @@ async def test_outlook_watch_failure_needs_explicit_retry(
 ) -> None:
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     outlook = _enable_outlook(settings, tmp_path, monkeypatch)
-    monkeypatch.setattr(cli, "build_manifest_repository", lambda config: repo)
+    monkeypatch.setattr(
+        cli, "build_database", lambda config: database_with(repo, RecoveryQueue(settings))
+    )
     queue = RecoveryQueue(settings)
     manifest = bundle.manifest
     first = manifest.entries[0]
@@ -341,7 +350,11 @@ async def test_outlook_queue_outage_does_not_confirm_eligibility(
 ) -> None:
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     outlook = _enable_outlook(settings, tmp_path / "missing-directory", monkeypatch)
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(
+        settings=settings,
+        database=database_with(repo, RecoveryQueue(settings)),
+        pbkdf2_iterations=1_000,
+    )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
@@ -362,7 +375,7 @@ async def test_expired_link_requests_fresh_choices_only_on_explicit_action(
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     relay = _mock_relay(settings, monkeypatch)
     relay.return_value = int(delivered)
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
     now = 100
     monkeypatch.setattr(time, "time", lambda: now)
     token = _email_token(settings, bundle.manifest, DispatchAnswer.NO)
@@ -413,7 +426,7 @@ async def test_expired_dispatch_preview_checks_signature_once(
 ) -> None:
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     relay = _mock_relay(settings, monkeypatch)
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
     now = 100
     monkeypatch.setattr(time, "time", lambda: now)
     token = _email_token(settings, bundle.manifest, DispatchAnswer.YES)
@@ -440,7 +453,7 @@ async def test_pin_recovery_uses_registered_inbox_and_requires_one_time_confirma
 ) -> None:
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     relay = _mock_relay(settings, monkeypatch)
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
     entry = bundle.manifest.entries[0]
     pin = bundle.pins_by_giver_id[entry.giver_id]
     async with httpx.AsyncClient(
@@ -499,7 +512,7 @@ async def test_recovery_uses_configured_expiry_and_client_limit(
     monkeypatch.setenv("RECOVERY_IP_MAX_REQUESTS", "1")
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     relay = _mock_relay(settings, monkeypatch)
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
     now = 100.0
     monkeypatch.setattr("backend.services.recovery.monotonic", lambda: now)
     async with httpx.AsyncClient(
@@ -531,7 +544,7 @@ async def test_pin_recovery_invalidation_and_test_recipient(
     if reason == "undelivered":
         relay.return_value = 0
     settings.test_safe_recipient_override = "preview@example.com"
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
     now = 100.0
     monkeypatch.setattr("backend.services.recovery.monotonic", lambda: now)
     async with httpx.AsyncClient(
@@ -563,7 +576,7 @@ async def test_pin_recovery_invalidation_and_test_recipient(
 async def test_pin_recovery_without_relay_has_an_organizer_fallback(tmp_path: Path) -> None:
     settings, repo, _, _ = await _setup_draw(tmp_path)
     settings.google_script_webhook_url = ""
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
@@ -576,7 +589,7 @@ async def test_pin_recovery_without_relay_has_an_organizer_fallback(tmp_path: Pa
 
 async def test_confirm_email_response_preserves_first_yes(tmp_path: Path) -> None:
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
     links = {choice: _email_token(settings, bundle.manifest, choice) for choice in DispatchAnswer}
     route = API_PREFIX + ROUTE_DISPATCH_EMAIL
     async with httpx.AsyncClient(
@@ -628,7 +641,7 @@ async def test_confirm_email_response_does_not_hide_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
 
     async def unavailable(*args: object, **kwargs: object) -> None:
         raise ManifestStorageError("storage details")
@@ -668,7 +681,7 @@ async def test_dispatch_confirmation_is_bound_to_the_authenticated_participant(
         giver_ids=("p_001",),
         arrival_date_label=settings.reveal_date_label,
     )
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
     pin = bundle.pins_by_giver_id["p_001"]
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -725,7 +738,7 @@ async def test_dispatch_confirmation_is_bound_to_the_authenticated_participant(
 async def test_health_and_index_security_headers_and_zero_spoilers(tmp_path: Path) -> None:
     """Verify /health, /api/, disabled docs/SSR routes, and strict HTTP security headers."""
     settings, repo, _, _ = await _setup_draw(tmp_path)
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -758,7 +771,7 @@ async def test_health_and_index_security_headers_and_zero_spoilers(tmp_path: Pat
 async def test_reveal_consistency_across_multiple_visits_and_wrong_pin(tmp_path: Path) -> None:
     """Repeated POST /api/reveal with a valid PIN returns the same match and counts each view."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
     pin_p1 = bundle.pins_by_giver_id["p_001"]
 
     async with httpx.AsyncClient(
@@ -802,7 +815,7 @@ async def test_reveal_wrong_pins_never_lock_out_other_participants(
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     app = create_app(
         settings=settings,
-        repository=repo,
+        database=database_with(repo),
         pbkdf2_iterations=1_000,
     )
 
@@ -855,7 +868,9 @@ async def test_graceful_reveal_when_gist_status_write_fails_transiently(tmp_path
         transport=httpx.MockTransport(sim.handler),
     )
     _ = base_repo
-    app = create_app(settings=settings, repository=failing_repo, pbkdf2_iterations=1_000)
+    app = create_app(
+        settings=settings, database=database_with(failing_repo), pbkdf2_iterations=1_000
+    )
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -890,7 +905,9 @@ async def test_tampered_commitment_hash_fails_closed_on_reveal(tmp_path: Path) -
         transport=httpx.MockTransport(sim.handler),
     )
     _ = repo
-    app = create_app(settings=settings, repository=tampered_repo, pbkdf2_iterations=1_000)
+    app = create_app(
+        settings=settings, database=database_with(tampered_repo), pbkdf2_iterations=1_000
+    )
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -928,7 +945,7 @@ async def test_reveal_api_optional_hints_and_nosniff_json_safety(tmp_path: Path)
         ),
     ]
     settings, repo, bundle, _ = await _setup_draw(tmp_path, participants=xss_participants)
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -972,7 +989,9 @@ async def test_index_immediately_opens_after_external_cli_init_draw() -> None:
         deterministic_seed=12,
     )
     server_repo = sim.make_repo(master_key="m" * 40)
-    app = create_app(settings=settings, repository=server_repo, pbkdf2_iterations=1_000)
+    app = create_app(
+        settings=settings, database=database_with(server_repo), pbkdf2_iterations=1_000
+    )
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -1012,7 +1031,7 @@ async def test_self_service_participant_registration_form() -> None:
         master_encryption_key=SecretStr(master_key),
     )
     repo = sim.make_repo(master_key=master_key, pbkdf2_iterations=1_000)
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -1082,7 +1101,7 @@ async def test_gift_dispatch_yes_no_confirmation_and_anti_idor(tmp_path: Path) -
         giver_ids=("p_001", "p_002"),
         arrival_date_label=settings.reveal_date_label,
     )
-    app = create_app(settings=settings, repository=repo, pbkdf2_iterations=1_000)
+    app = create_app(settings=settings, database=database_with(repo), pbkdf2_iterations=1_000)
     pin_p001 = bundle.pins_by_giver_id["p_001"]
 
     async with httpx.AsyncClient(

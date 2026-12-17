@@ -28,10 +28,15 @@ from backend.constants import (
     OrganizerCommand,
     OutlookMode,
 )
-from backend.repositories.base import BaseManifestRepository
-from backend.repositories.exceptions import ManifestOverwriteError, ManifestStorageError
-from backend.repositories.factory import build_manifest_repository
-from backend.repositories.recovery_queue import QueueUnavailableError
+from backend.database import (
+    DatabaseConfigurationError,
+    DatabasePlugin,
+    ManifestOverwriteError,
+    ManifestRepository,
+    ManifestStorageError,
+    QueueUnavailableError,
+    build_database,
+)
 from backend.security.crypto import CryptoDecryptionError
 from backend.services.campaigns import (
     CampaignBatch,
@@ -112,25 +117,34 @@ def _resolve_outlook_mode(
 
 
 @asynccontextmanager
+async def _managed_database(settings: AppSettings) -> AsyncIterator[DatabasePlugin]:
+    """Connect the configured plugin and always commit and disconnect on exit."""
+    database = build_database(settings)
+    await database.connect()
+    try:
+        yield database
+    finally:
+        await database.disconnect()
+
+
+@asynccontextmanager
 async def _managed_repository(
     settings: AppSettings,
-    repository: BaseManifestRepository | None,
-) -> AsyncIterator[BaseManifestRepository]:
-    """Yield caller-supplied repository or construct and guarantee close() in finally."""
-    owns_repo = repository is None
-    active_repo = repository if repository is not None else build_manifest_repository(settings)
-    try:
-        yield active_repo
-    finally:
-        if owns_repo:
-            await active_repo.close()
+    repository: ManifestRepository | None,
+) -> AsyncIterator[ManifestRepository]:
+    """Yield the caller's repository, or the configured plugin's for the command."""
+    if repository is not None:
+        yield repository
+        return
+    async with _managed_database(settings) as database:
+        yield database.manifests
 
 
 async def _deliver_cli_batch(
     batch: CampaignBatch,
     *,
     draw_id: str,
-    repository: BaseManifestRepository,
+    repository: ManifestRepository,
     output_dir: Path,
     effective_outlook: OutlookMode,
     outlook_app_factory: OutlookAppFactory | None,
@@ -173,7 +187,7 @@ async def run_init_draw(
     outlook_mode: OutlookMode | None = None,
     draft_only: bool = False,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
-    repository: BaseManifestRepository | None = None,
+    repository: ManifestRepository | None = None,
     outlook_app_factory: OutlookAppFactory | None = None,
 ) -> InitDrawResult:
     """Read Excel, run single-loop matcher + ZK self-test, save manifest, and draft/send mails."""
@@ -235,7 +249,7 @@ async def run_send_unrevealed(
     outlook_mode: OutlookMode | None = None,
     draft_only: bool = False,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
-    repository: BaseManifestRepository | None = None,
+    repository: ManifestRepository | None = None,
     outlook_app_factory: OutlookAppFactory | None = None,
 ) -> SendUnrevealedResult:
     """Decrypt still-PENDING rows from unrevealed .xlsx and draft/send direct-reveal mails."""
@@ -288,7 +302,7 @@ async def run_send_reminders(
     arrival_date_label: str | None = None,
     outlook_mode: OutlookMode | None = None,
     draft_only: bool = False,
-    repository: BaseManifestRepository | None = None,
+    repository: ManifestRepository | None = None,
     outlook_app_factory: OutlookAppFactory | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> SendRemindersResult:
@@ -346,7 +360,7 @@ async def run_send_dispatch_reminders(
     arrival_date_label: str | None = None,
     outlook_mode: OutlookMode | None = None,
     draft_only: bool = False,
-    repository: BaseManifestRepository | None = None,
+    repository: ManifestRepository | None = None,
     outlook_app_factory: OutlookAppFactory | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> SendDispatchRemindersResult:
@@ -398,8 +412,9 @@ async def _run_email_requests(settings: AppSettings, *, watch: bool, retry_faile
     async def send(message: PreparedEmail) -> int:
         return await dispatch_messages_via_outlook([message], mode=OutlookMode.SEND)
 
-    worker = OutlookRecoveryWorker(settings, send)
-    async with _managed_repository(settings, None) as repository:
+    async with _managed_database(settings) as database:
+        worker = OutlookRecoveryWorker(settings, database.recovery_queue, send)
+        repository = database.manifests
         while True:
             try:
                 counts = await worker.process(repository, retry_failed=retry_failed)
@@ -721,6 +736,9 @@ def main(argv: list[str] | None = None) -> int:
         report("Loading settings and draw")
         try:
             return _run_command(args, get_settings())
+        except DatabaseConfigurationError as exc:
+            announce(str(exc))
+            return 1
         except PartialDeliveryError as partial:
             announce(f"{partial} Check sent mail before using {OrganizerCommand.RETRY_CAMPAIGN}.")
             return 1

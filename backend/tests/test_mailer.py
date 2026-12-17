@@ -32,6 +32,7 @@ from backend.constants import (
     OutlookMode,
     ParticipantStatus,
 )
+from backend.database import StagedDatabase
 from backend.models.domain import DrawManifest, RecipientPayload
 from backend.repositories.gist_store import GitHubGistRepository
 from backend.security.dispatch_email import verify_dispatch_email_token
@@ -51,6 +52,7 @@ from backend.services.recovery import RecoveryMailer
 from backend.settings import AppSettings
 from backend.tests import PROJECT_ROOT
 from backend.tests.conftest import MockGistBackend
+from backend.tests.fakes import database_with
 from cli import (
     run_init_draw,
     run_send_dispatch_reminders,
@@ -141,7 +143,7 @@ async def test_failed_pin_delivery_logs_context_without_message_contents(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     settings, _, manifest = await _dispatch_draw(tmp_path)
-    recovery = RecoveryMailer(settings)
+    recovery = RecoveryMailer(settings, None)
     entry = manifest.entries[0]
     relay = AsyncMock(side_effect=RuntimeError(f"relay detail: {entry.giver_email}"))
     monkeypatch.setattr(mailer, "dispatch_messages_via_google_script", relay)
@@ -159,7 +161,7 @@ async def test_cancelled_pin_delivery_discards_recovery_link(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings, _, manifest = await _dispatch_draw(tmp_path)
-    recovery = RecoveryMailer(settings)
+    recovery = RecoveryMailer(settings, None)
     relay = AsyncMock(side_effect=asyncio.CancelledError)
     monkeypatch.setattr(mailer, "dispatch_messages_via_google_script", relay)
     with pytest.raises(asyncio.CancelledError):
@@ -189,7 +191,7 @@ async def test_dispatch_and_recovery_render_outside_event_loop(
     result = await run_send_dispatch_reminders(
         output_dir=tmp_path / "dispatch", settings=settings, draft_only=True, repository=repo
     )
-    recovery = RecoveryMailer(settings)
+    recovery = RecoveryMailer(settings, None)
     entry = manifest.entries[0]
     assert await recovery.resend_dispatch(manifest, entry)
     await recovery.request_pin(manifest, entry)
@@ -215,7 +217,7 @@ async def test_initial_dispatch_cli_drafts_for_everyone(
     settings, repo, manifest = await _dispatch_draw(tmp_path)
     settings.outlook_mode = OutlookMode.SEND
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(cli, "build_manifest_repository", lambda config: repo)
+    monkeypatch.setattr(cli, "build_database", lambda config: database_with(repo))
     outlook = AsyncMock(return_value=0)
     monkeypatch.setattr(cli, "dispatch_messages_via_outlook", outlook)
     target = tmp_path / "requests"
@@ -279,7 +281,7 @@ async def test_partial_outlook_campaign_retries_only_failures(
     ]
     send = AsyncMock(return_value=1)
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(cli, "build_manifest_repository", lambda config: repo)
+    monkeypatch.setattr(cli, "build_database", lambda config: database_with(repo))
     monkeypatch.setattr(cli, "dispatch_messages_via_outlook", send)
     args = [
         "retry-campaign",
@@ -338,7 +340,7 @@ async def test_dispatch_outlook_send_records_only_confirmed_targets(
     relay = AsyncMock(return_value=1)
     monkeypatch.setattr(mailer, "dispatch_messages_via_google_script", relay)
     target = next(entry for entry in saved.entries if entry.dispatch_request is not None)
-    assert await RecoveryMailer(settings).resend_dispatch(saved, target)
+    assert await RecoveryMailer(settings, None).resend_dispatch(saved, target)
     assert relay.await_args is not None
     (replacement,) = relay.await_args.args[0]
     assert "Target arrival: Dec 21st" in replacement.plain_body
@@ -1023,16 +1025,18 @@ async def test_prepared_email_shared_campaign_commitment_guard_and_cli_repo_clea
             close_calls += 1
             await super().close()
 
-    def fake_factory(app_settings: AppSettings) -> GitHubGistRepository:
-        return TrackingRepo(
-            gist_id=app_settings.active_gist_id,
-            github_token="ghp_mock",
-            master_encryption_key=master_key,
-            transport=httpx.MockTransport(gist_sim.handler),
-            pbkdf2_iterations=1_000,
+    def fake_factory(app_settings: AppSettings) -> StagedDatabase:
+        return database_with(
+            TrackingRepo(
+                gist_id=app_settings.active_gist_id,
+                github_token="ghp_mock",
+                master_encryption_key=master_key,
+                transport=httpx.MockTransport(gist_sim.handler),
+                pbkdf2_iterations=1_000,
+            )
         )
 
-    monkeypatch.setattr(cli_module, "build_manifest_repository", fake_factory)
+    monkeypatch.setattr(cli_module, "build_database", fake_factory)
 
     with pytest.raises(RuntimeError, match="No active DrawManifest"):
         await run_send_reminders(
