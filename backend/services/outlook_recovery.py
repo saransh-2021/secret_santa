@@ -36,6 +36,7 @@ class OutlookRecoveryWorker:
         queue: RecoveryQueueRepository,
         send: Callable[[PreparedEmail], Awaitable[int]],
     ) -> None:
+        """Store the settings, queue and send function, and the errors that mean a failed send."""
         self._settings = settings
         self._queue = queue
         self._send = send
@@ -75,6 +76,7 @@ class OutlookRecoveryWorker:
         entry: EncryptedEntry | None,
         kind: RecoveryKind,
     ) -> bool:
+        """Send one claimed request and always release the claim, returning True if sent."""
         token = ""
         pin_until = 0
         sent = False

@@ -12,7 +12,7 @@ import os
 import re
 import secrets
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
@@ -103,6 +103,7 @@ def sqlite_engine(tmp_path: Path) -> AsyncEngine:
 
 
 async def _drop_stale_postgres_schemas(engine: AsyncEngine) -> None:
+    """Drop test schemas left behind by an earlier run that was killed."""
     schemata = table("schemata", column("schema_name"), schema="information_schema")
     async with engine.begin() as conn:
         names = await conn.scalars(select(schemata.c.schema_name))
@@ -111,7 +112,8 @@ async def _drop_stale_postgres_schemas(engine: AsyncEngine) -> None:
 
 
 @asynccontextmanager
-async def _live_postgres_driver() -> AsyncIterator[PostgresDriver]:
+async def _live_postgres_driver() -> AsyncGenerator[PostgresDriver, None]:
+    """Yield a driver bound to a throwaway schema on the live server, then drop it."""
     url = os.environ[TEST_POSTGRES_URL_ENV]
     admin = create_postgres_engine(url)
     schema = new_sandbox_name(real_names={POSTGRES_DEFAULT_SCHEMA, make_url(url).database or ""})
@@ -146,13 +148,15 @@ def mongo_driver(
 
 
 async def _drop_stale_mongo_databases(client: AsyncMongoClient[dict[str, Any]]) -> None:
+    """Drop test databases left behind by an earlier run that was killed."""
     for name in await client.list_database_names():
         if is_stale_sandbox(name, time.time()):
             await drop_mongo_database_quietly(client, name)
 
 
 @asynccontextmanager
-async def _live_mongo_driver() -> AsyncIterator[MongoDriver]:
+async def _live_mongo_driver() -> AsyncGenerator[MongoDriver, None]:
+    """Yield a driver bound to a throwaway database on the live server, then drop it."""
     url = os.environ[TEST_MONGODB_URL_ENV]
     client = create_mongodb_client(url)
     sandbox = new_sandbox_name(real_names={database_name(url)})
@@ -172,7 +176,7 @@ async def _live_mongo_driver() -> AsyncIterator[MongoDriver]:
 
 
 @asynccontextmanager
-async def sandboxed_driver(kind: str, tmp_path: Path) -> AsyncIterator[DatabaseDriver]:
+async def sandboxed_driver(kind: str, tmp_path: Path) -> AsyncGenerator[DatabaseDriver, None]:
     """Yield one unopened driver of the given kind and remove any live sandbox afterwards."""
     if kind == POSTGRES_LIVE:
         async with _live_postgres_driver() as live_postgres:
@@ -190,6 +194,7 @@ async def sandboxed_driver(kind: str, tmp_path: Path) -> AsyncIterator[DatabaseD
 
 @pytest.fixture(params=DRIVER_KINDS)
 async def driver(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator[DatabaseDriver]:
+    """Run each test once per driver kind, with the driver opened and closed around it."""
     async with sandboxed_driver(request.param, tmp_path) as built:
         await built.open()
         try:

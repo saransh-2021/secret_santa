@@ -34,6 +34,8 @@ class RecoveryDeliveryError(RuntimeError):
 
 @dataclass(frozen=True)
 class _PendingPin:
+    """A PIN recovery waiting to be used, tied to one draw and one giver until it expires."""
+
     manifest_hash: str
     giver_id: str
     expires_at: float
@@ -74,6 +76,7 @@ class RecoveryMailer:
     """Bound public mail requests independently of organizer campaigns."""
 
     def __init__(self, settings: AppSettings, queue: RecoveryQueueRepository | None) -> None:
+        """Set up the queue, pending PIN store and per-client and per-recipient limiters."""
         self.settings = settings
         self.queue = queue if settings.outlook_recovery_enabled and not self.relay_enabled else None
         self._pending: dict[bytes, _PendingPin] = {}

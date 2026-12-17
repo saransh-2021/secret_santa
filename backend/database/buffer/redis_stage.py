@@ -77,6 +77,7 @@ class RedisStagedRepository(InMemoryStagedRepository):
         flush_interval_seconds: float = STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
         pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     ) -> None:
+        """Set up the encrypted Redis staging area and its client over the committed store."""
         super().__init__(
             store,
             max_retries=max_retries,
@@ -103,6 +104,7 @@ class RedisStagedRepository(InMemoryStagedRepository):
             self._redis = client
 
     async def _read_snapshot(self) -> DrawManifest | None:
+        """Return the verified staged draw from Redis, or None if none is staged."""
         raw_envelope = await self._redis.get(self._manifest_key)
         if not raw_envelope:
             return None
@@ -120,6 +122,7 @@ class RedisStagedRepository(InMemoryStagedRepository):
             return None
 
     async def _read_manifest(self) -> DrawManifest | None:
+        """Prefer the staged Redis draw; else read the committed one and cache it."""
         try:
             staged = await self._read_snapshot()
             if staged is not None:
@@ -144,6 +147,7 @@ class RedisStagedRepository(InMemoryStagedRepository):
         expected_manifest_hash: str | None = None,
         allow_overwrite: bool = True,
     ) -> None:
+        """Commit the draw to the store, then refresh the Redis copy."""
         await super()._write_manifest(
             manifest,
             expected_draw_id=expected_draw_id,
@@ -156,6 +160,7 @@ class RedisStagedRepository(InMemoryStagedRepository):
             logger.warning("Unable to refresh the Redis manifest after commit.", exc_info=True)
 
     async def _read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
+        """Read signups from Redis, falling back to the committed store and caching them."""
         try:
             raw = await self._redis.get(self._registrations_key)
             if raw:
@@ -173,12 +178,14 @@ class RedisStagedRepository(InMemoryStagedRepository):
     async def _write_registrations(
         self, participants: Sequence[ParticipantInput], *, registration_open: bool
     ) -> None:
+        """Commit signups to the store, then refresh the Redis copy."""
         await super()._write_registrations(participants, registration_open=registration_open)
         await self._cache_registrations(participants, registration_open=registration_open)
 
     async def _cache_registrations(
         self, participants: Sequence[ParticipantInput], *, registration_open: bool
     ) -> None:
+        """Store the sealed signups in Redis; a Redis failure is logged and ignored."""
         try:
             envelope = await self._codec.seal_registrations(
                 participants, registration_open=registration_open
@@ -188,6 +195,7 @@ class RedisStagedRepository(InMemoryStagedRepository):
             logger.warning("Unable to update Redis registrations cache.", exc_info=True)
 
     async def _load_into_cache_unlocked(self) -> DrawManifest | None:
+        """Load the draw, then mark it dirty if changes are still staged in Redis."""
         manifest = await super()._load_into_cache_unlocked()
         # An unknown count keeps the committed copy just loaded; Redis staging is best-effort.
         if manifest is not None and await self._staged_count():
@@ -195,6 +203,7 @@ class RedisStagedRepository(InMemoryStagedRepository):
         return manifest
 
     async def _stage_unlocked(self, updated: DrawManifest, change: dict[str, Any]) -> None:
+        """Hold the change in memory and also save the snapshot and change in Redis."""
         await super()._stage_unlocked(updated, change)
         try:
             await self._redis.set(self._manifest_key, await self._codec.seal_manifest(updated))
@@ -205,12 +214,14 @@ class RedisStagedRepository(InMemoryStagedRepository):
             logger.warning("Redis staging failed; keeping the change in memory.", exc_info=True)
 
     async def _clear_stage_unlocked(self) -> None:
+        """Delete the staged snapshot and change queue from Redis."""
         try:
             await self._redis.delete(self._manifest_key, self._tx_queue_key)
         except RedisError:
             logger.warning("Unable to clear the Redis staging area.", exc_info=True)
 
     async def _flush_unlocked(self) -> bool:
+        """Commit the staged draw, then drop the Redis changes it included."""
         staged = await self._staged_count()
         committed = await super()._flush_unlocked()
         # With an unknown count nothing is trimmed, so no unflushed change is ever dropped.
@@ -224,6 +235,7 @@ class RedisStagedRepository(InMemoryStagedRepository):
     async def _publish_rotation(
         self, original: DrawManifest, updated: DrawManifest, selected: Sequence[str]
     ) -> None:
+        """Refuse if changes are staged, drop the cached draw, then write the rotation."""
         try:
             if await self._redis.llen(self._tx_queue_key):
                 raise ManifestOverwriteError("Pending participant changes. Preview again.")

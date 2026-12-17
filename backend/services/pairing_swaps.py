@@ -41,6 +41,8 @@ class SwapError(ValueError):
 
 @dataclass(frozen=True)
 class PairingRow:
+    """One giver's current recipient name and whether the pairing may change."""
+
     giver_id: str
     giver: str
     recipient: str
@@ -49,6 +51,8 @@ class PairingRow:
 
 @dataclass(frozen=True)
 class SwapPlan:
+    """A previewed three-way rotation with its signed confirmation code."""
+
     rows: tuple[PairingRow, ...]
     order: tuple[str, ...]
     confirmation: str
@@ -56,6 +60,7 @@ class SwapPlan:
 
     @property
     def sources(self) -> dict[str, str]:
+        """Map each affected giver to the giver whose recipient they take over."""
         return _rotation(self.order)
 
     @property
@@ -66,10 +71,12 @@ class SwapPlan:
 
 
 def _rotation(order: tuple[str, ...]) -> dict[str, str]:
+    """Map each giver in the order to the next one, wrapping at the end."""
     return dict(zip(order, order[1:] + order[:1], strict=True))
 
 
 def _check_enabled(settings: AppSettings, manifest: DrawManifest) -> None:
+    """Refuse swaps when disabled or when the draw fails integrity or environment checks."""
     if not settings.pairing_swaps_enabled:
         raise SwapError("Pairing changes are disabled.")
     if not manifest.verify_integrity() or manifest.environment != settings.app_env:
@@ -95,6 +102,7 @@ async def pairing_rows(
 def _preview_signer(
     manifest: DrawManifest, settings: AppSettings, giver: str, recipients: tuple[str, ...]
 ) -> URLSafeSerializer:
+    """Build a signer bound to this draw, giver and shortlist so old previews go stale."""
     scope = hashlib.sha256(manifest.model_dump_json().encode())
     for participant in (giver, *recipients):
         scope.update(b"\x00" + participant.encode())
@@ -104,6 +112,7 @@ def _preview_signer(
 
 
 def _reviewed_order(signer: URLSafeSerializer, code: str) -> tuple[str, ...]:
+    """Verify a preview code and return its giver order, or fail as stale."""
     stale = "The draw or selection changed. Preview again."
     if not code or len(code) > MAX_SIGNED_TOKEN_LENGTH:
         raise ManifestOverwriteError(stale)
@@ -121,6 +130,7 @@ def _reviewed_order(signer: URLSafeSerializer, code: str) -> tuple[str, ...]:
 
 
 def _assignments(rows: tuple[PairingRow, ...]) -> dict[str, str]:
+    """Turn rows into a giver id to recipient id map and check it is one full loop."""
     ids = {row.giver: row.giver_id for row in rows}
     if len(ids) != len(rows) or any(row.recipient not in ids for row in rows):
         raise SwapError("Participant identities are inconsistent.")
@@ -131,6 +141,7 @@ def _assignments(rows: tuple[PairingRow, ...]) -> dict[str, str]:
 
 
 def _valid_rotation(original: dict[str, str], order: tuple[str, ...]) -> bool:
+    """Check that applying the rotation still leaves one valid loop."""
     mapping = original.copy()
     for giver, source in _rotation(order).items():
         mapping[giver] = original[source]
@@ -205,6 +216,7 @@ async def plan_reroll(
 def _rebuild(
     manifest: DrawManifest, plan: SwapPlan, pins: dict[str, str], master_key: str, iterations: int
 ) -> DrawManifest:
+    """Copy the manifest with re-encrypted entries, a fresh proof and a new hash."""
     payloads: dict[str, RecipientPayload] = {}
     participants: list[ParticipantInput] = []
     by_name = {entry.giver_name: entry for entry in manifest.entries}

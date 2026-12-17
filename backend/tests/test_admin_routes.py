@@ -85,6 +85,7 @@ XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml
 
 
 def _participants() -> list[ParticipantInput]:
+    """Return three fake participants used across these tests."""
     return [
         ParticipantInput(
             giver_id="p_001",
@@ -124,6 +125,7 @@ def _database(repo: ManifestRepository) -> InMemoryDatabasePlugin:
 async def _build_admin_env(
     _tmp_path: Path,
 ) -> tuple[AppSettings, InMemoryStagedRepository, DrawGenerationBundle]:
+    """Build admin test settings, make a verified draw and store it in a fresh repository."""
     settings = AppSettings(
         app_env=AppEnv.TEST,
         admin_secret_path=TEST_SECRET_PATH,
@@ -140,6 +142,7 @@ async def _build_admin_env(
 
 
 def _xlsx_rows(payload: bytes) -> list[tuple[Any, ...]]:
+    """Read every row of the first sheet of an .xlsx file given as bytes."""
     workbook = openpyxl.load_workbook(BytesIO(payload), read_only=True)
     try:
         worksheet = workbook.active
@@ -150,12 +153,14 @@ def _xlsx_rows(payload: bytes) -> list[tuple[Any, ...]]:
 
 
 def _admin_client(app: Any) -> httpx.AsyncClient:
+    """Return an async test client for the app with the usual origin headers."""
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=BASE_URL, headers=API_HEADERS
     )
 
 
 async def _submission_id(client: httpx.AsyncClient, action: str) -> str:
+    """Fetch the one-time submission id the admin page issues for an action."""
     subroute = action if action.startswith("/") else f"/{action}"
     page = (
         ADMIN_SUBROUTE_SETUP_PAGE
@@ -174,6 +179,7 @@ async def _submission_id(client: httpx.AsyncClient, action: str) -> str:
 
 
 async def test_active_draw_keeps_its_event_details_after_settings_change(tmp_path: Path) -> None:
+    """Pages and emails keep the draw's own event details after the settings change."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     draw = bundle.manifest
     changed = settings.model_copy(
@@ -233,6 +239,7 @@ async def test_active_draw_keeps_its_event_details_after_settings_change(tmp_pat
 
 
 async def test_dashboard_reports_outlook_backlog_and_worker(tmp_path: Path) -> None:
+    """The dashboard shows queued Outlook jobs per kind and when the worker last checked in."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     settings.outlook_recovery_enabled = True
     settings.google_script_webhook_url = ""
@@ -300,6 +307,7 @@ async def test_dashboard_reports_outlook_backlog_and_worker(tmp_path: Path) -> N
 async def test_admin_partial_campaign_and_manual_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A partly failed campaign can retry only the failures and then be marked sent by hand."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     settings.test_safe_recipient_override = ""
     auth = AdminAuthenticator(settings=settings)
@@ -312,6 +320,7 @@ async def test_admin_partial_campaign_and_manual_fallback(
     recipients: list[list[str]] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
+        """Fake relay reply that fails the second message on the first call only."""
         messages = json.loads(request.content)["messages"]
         recipients.append([message["to"] for message in messages])
         failed = [1] if len(recipients) == 1 else []
@@ -321,6 +330,7 @@ async def test_admin_partial_campaign_and_manual_fallback(
         )
 
     async def relay(messages: list[PreparedEmail], **_kwargs: str) -> int:
+        """Send messages through the real relay code against the fake reply."""
         return await dispatch_messages_via_google_script(
             messages,
             webhook_url="https://script.google.com/macros/s/deployment_id/exec",
@@ -387,6 +397,7 @@ async def test_admin_partial_campaign_and_manual_fallback(
 async def test_dispatch_aside_opens_only_after_confirmed_admin_delivery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Givers see the dispatch panel only after the admin's mail send is confirmed."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
     app = create_app(
@@ -403,6 +414,7 @@ async def test_dispatch_aside_opens_only_after_confirmed_admin_delivery(
     ) as client:
 
         async def participant() -> dict[str, Any]:
+            """Reveal as the first giver and return the response data."""
             response = await client.post(
                 f"{API_PREFIX}{ROUTE_REVEAL}",
                 data={"giver_id": "p_001", "pin": pin},
@@ -457,6 +469,7 @@ async def test_dispatch_aside_opens_only_after_confirmed_admin_delivery(
 async def test_dispatch_delivery_storage_failure_reports_sent_without_opening_panel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """If saving fails after mail is sent, the admin is told it was sent and no panel opens."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
     app = create_app(
@@ -492,6 +505,7 @@ async def test_dispatch_delivery_storage_failure_reports_sent_without_opening_pa
 
 @pytest.mark.parametrize("from_email", [False, True])
 async def test_dispatch_dashboard_and_undispatched_export(tmp_path: Path, from_email: bool) -> None:
+    """Dispatch answers show in dashboard counts and the not-dispatched export."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     recorded_iso = "2026-12-15T14:12:57.300658+00:00"
     await repo.record_reveal("p_001", recorded_iso)
@@ -683,6 +697,7 @@ def test_admin_session_manager_rejects_expired_tampered_or_restarted_tokens() ->
 async def test_failed_admin_actions_keep_the_originating_page(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A failed admin action returns an error, burns its id and leaves the page unchanged."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
     app = create_app(
@@ -758,6 +773,7 @@ async def test_failed_admin_actions_keep_the_originating_page(
 async def test_campaign_redirect_and_repeated_submission(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A campaign send redirects to the actions page and rejects a repeated submission."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
     app = create_app(
@@ -815,6 +831,7 @@ async def test_campaign_redirect_and_repeated_submission(
 
 
 async def test_reset_requires_explicit_scope_and_valid_target(tmp_path: Path) -> None:
+    """Reset requests with a bad scope or target are refused and change nothing."""
     settings, repo, _ = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
     app = create_app(settings=settings, database=_database(repo), admin_authenticator=auth)
@@ -840,6 +857,7 @@ async def test_reset_requires_explicit_scope_and_valid_target(tmp_path: Path) ->
 
 
 async def test_public_registration_does_not_extend_admin_idle_timeout(tmp_path: Path) -> None:
+    """Public page traffic does not keep an idle admin session alive."""
     settings, repo, _ = await _build_admin_env(tmp_path)
     assert settings.admin_session_idle_seconds == 15 * 60
     settings.admin_session_idle_seconds = 60
@@ -878,6 +896,7 @@ async def test_public_registration_does_not_extend_admin_idle_timeout(tmp_path: 
 async def test_expired_admin_browser_actions_return_to_login_without_repeating(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """With an expired session every admin action gets 401 and nothing is run or changed."""
     settings, repo, _ = await _build_admin_env(tmp_path)
     settings.pairing_swaps_enabled = True
     now = 1_765_460_000.0
@@ -931,6 +950,7 @@ async def test_expired_admin_browser_actions_return_to_login_without_repeating(
 
 
 def test_admin_activity_does_not_extend_absolute_lifetime() -> None:
+    """An admin session token stops working at its maximum age, however active it is."""
     now = 0.0
     manager = AdminSessionManager(secret_key="k" * 48, clock=lambda: now)
     token = manager.create_session_token()
@@ -1129,6 +1149,7 @@ async def test_lifespan_shutdown_and_admin_routes_flush_batched_reveals(tmp_path
     store.manifest_writes = store.registration_writes = 0
 
     def patch_count() -> int:
+        """Return the total number of manifest and registration writes so far."""
         return store.manifest_writes + store.registration_writes
 
     fixed_ts = 1_765_445_400.0
@@ -1679,6 +1700,7 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
 
 
 async def test_reset_all_returns_every_participant_to_pending(tmp_path: Path) -> None:
+    """Reset all puts every participant back to pending with a zero reveal count."""
     settings, repo, _ = await _build_admin_env(tmp_path)
     await repo.record_reveal("p_001", "2026-12-13T10:00:00+00:00")
     await repo.mark_fallback_sent(["p_003"], "2026-12-13T11:00:00+00:00")
@@ -1707,6 +1729,7 @@ async def test_reset_all_returns_every_participant_to_pending(tmp_path: Path) ->
 async def test_workbook_upload_rejects_missing_oversized_and_invalid_files(
     tmp_path: Path,
 ) -> None:
+    """Uploads that are missing, too big or not valid are refused and the draw is unchanged."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
     app = create_app(
@@ -1750,6 +1773,7 @@ async def test_workbook_upload_rejects_missing_oversized_and_invalid_files(
 
 
 async def test_campaign_rejects_unknown_kind_and_unconfigured_webhook(tmp_path: Path) -> None:
+    """A campaign with an unknown kind or no webhook set up is refused with a 400."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     settings.google_script_webhook_url = ""
     auth = AdminAuthenticator(settings=settings)
@@ -1783,6 +1807,7 @@ async def test_campaign_rejects_unknown_kind_and_unconfigured_webhook(tmp_path: 
 async def test_admin_reads_fail_closed_without_leaking_storage_details(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Admin reads report a missing draw or a storage failure without exposing internals."""
     settings, _, _ = await _build_admin_env(tmp_path)
     settings.reveal_day_pairings_enabled = True
     repo = InMemoryDriver().fresh_repository()

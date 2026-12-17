@@ -27,6 +27,7 @@ Shape = dict[str, tuple[type, bool]]
 
 
 def _postgres_shape(record: type[Any]) -> tuple[Shape, tuple[str, ...], set[tuple[str, ...]]]:
+    """Read the fields, primary key and indexes of a postgres record."""
     table = record.__table__
     fields = {c.name: (c.type.python_type, bool(c.nullable)) for c in table.columns}
     key = tuple(c.name for c in table.primary_key.columns)
@@ -35,6 +36,7 @@ def _postgres_shape(record: type[Any]) -> tuple[Shape, tuple[str, ...], set[tupl
 
 
 def _mongo_shape(document: type[Document]) -> tuple[Shape, set[tuple[str, ...]]]:
+    """Read the fields and indexes of a mongodb document."""
     fields: Shape = {}
     for name, info in document.model_fields.items():
         if name in BEANIE_INTERNAL_FIELDS:
@@ -49,11 +51,13 @@ def _mongo_shape(document: type[Document]) -> tuple[Shape, set[tuple[str, ...]]]
 
 
 def _ids(pair: tuple[type[Any], type[Document]]) -> str:
+    """Name a test case after its table."""
     return str(pair[0].__tablename__)
 
 
 @pytest.mark.parametrize("pair", PAIRS, ids=_ids)
 def test_both_plugins_use_the_same_table_name(pair: tuple[type[Any], type[Document]]) -> None:
+    """The postgres table and the mongodb collection share one name."""
     record, document = pair
     assert record.__tablename__ == document.Settings.name
 
@@ -62,6 +66,7 @@ def test_both_plugins_use_the_same_table_name(pair: tuple[type[Any], type[Docume
 def test_both_plugins_store_the_same_fields_types_and_key(
     pair: tuple[type[Any], type[Document]],
 ) -> None:
+    """Both plugins store the same fields, field types and key."""
     record, document = pair
     sql_fields, sql_key, _ = _postgres_shape(record)
     mongo_fields, _ = _mongo_shape(document)
@@ -74,6 +79,7 @@ def test_both_plugins_store_the_same_fields_types_and_key(
 
 @pytest.mark.parametrize("pair", PAIRS, ids=_ids)
 def test_both_plugins_build_the_same_indexes(pair: tuple[type[Any], type[Document]]) -> None:
+    """Both plugins create the same set of indexes."""
     record, document = pair
     _, _, sql_indexes = _postgres_shape(record)
     _, mongo_indexes = _mongo_shape(document)
@@ -81,5 +87,6 @@ def test_both_plugins_build_the_same_indexes(pair: tuple[type[Any], type[Documen
 
 
 def test_every_model_is_compared() -> None:
+    """No postgres or mongodb model is left out of the comparison."""
     assert {pair[0] for pair in PAIRS} == set(postgres.Base.__subclasses__())
     assert {pair[1] for pair in PAIRS} == set(mongo.DOCUMENT_MODELS)

@@ -224,6 +224,7 @@ class RecoveryQueueRepository(abc.ABC):
     """Participant email request queue; never stores a mailbox, PIN or link."""
 
     def __init__(self, *, environment: AppEnv, cooldown_seconds: int) -> None:
+        """Store the environment name and the wait between sends to one giver."""
         self.environment = environment
         self.cooldown_seconds = cooldown_seconds
 

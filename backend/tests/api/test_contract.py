@@ -28,12 +28,14 @@ HEADERS = {"Origin": ORIGIN, "X-Requested-With": "XMLHttpRequest"}
 
 @pytest.mark.parametrize("path", ["/api", "/api/register"])
 def test_reserved_api(path: str) -> None:
+    """Admin paths that clash with the public API prefix are rejected."""
     with pytest.raises(ValidationError, match="reserved"):
         AppSettings(admin_secret_path=path)
 
 
 @pytest.fixture
 async def browser(tmp_path: Path) -> AsyncIterator[tuple[httpx.AsyncClient, str]]:
+    """Yield a browser-like client and the PIN of the first giver."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
     async with httpx.AsyncClient(
@@ -46,6 +48,7 @@ async def browser(tmp_path: Path) -> AsyncIterator[tuple[httpx.AsyncClient, str]
 
 
 async def test_portal(browser: tuple[httpx.AsyncClient, str]) -> None:
+    """The public portal and reveal replies are private and hide secrets and emails."""
     client, pin = browser
     response = await client.get("/api/")
     assert response.status_code == HTTPStatus.OK
@@ -67,6 +70,7 @@ async def test_portal(browser: tuple[httpx.AsyncClient, str]) -> None:
 
 
 async def test_origin_and_session(browser: tuple[httpx.AsyncClient, str]) -> None:
+    """Admin calls need a trusted origin and a login session, and logout ends it."""
     client, _ = browser
     assert (await client.get("/api/admin")).status_code == HTTPStatus.NOT_FOUND
     assert (await client.get(ADMIN + "/actions")).status_code == HTTPStatus.UNAUTHORIZED
@@ -92,6 +96,7 @@ async def test_origin_and_session(browser: tuple[httpx.AsyncClient, str]) -> Non
 
 
 async def test_link_preview(tmp_path: Path) -> None:
+    """Opening a dispatch link only previews it, and saving needs a confirmation."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     token = _email_token(settings, bundle.manifest, DispatchAnswer.YES)
     app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
@@ -112,6 +117,7 @@ async def test_link_preview(tmp_path: Path) -> None:
 
 
 async def test_private_views(tmp_path: Path) -> None:
+    """Admin pairing views hide emails, and an editor preview changes nothing until confirmed."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     settings.pairing_swaps_enabled = True
     settings.reveal_day_pairings_enabled = True

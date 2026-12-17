@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from http import HTTPStatus
 
@@ -48,7 +48,8 @@ def create_app(
     )
 
     @asynccontextmanager
-    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+        """Connect the database and keep-alive on startup and stop them on shutdown."""
         await active_database.connect()
         try:
             await active_keep_alive.start()
@@ -72,6 +73,7 @@ def create_app(
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
+        """Add the fixed security headers and the remaining admin session time."""
         response = await call_next(request)
         if session := getattr(request.state, "admin_session", None):
             response.headers["X-Session-Seconds"] = str(
@@ -83,6 +85,7 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request: Request, _exc: RequestValidationError) -> Response:
+        """Return a generic form error without echoing the rejected input."""
         return failure(HTTPStatus.UNPROCESSABLE_ENTITY, "Check your form fields.")
 
     probes = build_probe_router(settings=active_settings)

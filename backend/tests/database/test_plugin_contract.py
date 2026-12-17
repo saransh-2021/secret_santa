@@ -29,6 +29,7 @@ BUFFERS = ["in_memory", "redis"]
 
 
 def _make_plugin(buffer: str, driver: DatabaseDriver) -> StagedDatabase:
+    """Build a staged database over the driver with the chosen buffer."""
     redis = InMemoryAsyncRedisClient() if buffer == "redis" else None
     return StagedDatabase(
         driver, make_staged_repository(driver.committed_store, redis_client=redis)
@@ -37,15 +38,18 @@ def _make_plugin(buffer: str, driver: DatabaseDriver) -> StagedDatabase:
 
 @pytest.fixture(params=BUFFERS)
 def buffer(request: pytest.FixtureRequest) -> str:
+    """Name of the staging buffer under test."""
     return str(request.param)
 
 
 @pytest.fixture
 def plugin(driver: DatabaseDriver, buffer: str) -> StagedDatabase:
+    """A staged database for the current driver and buffer."""
     return _make_plugin(buffer, driver)
 
 
 async def test_initialize_refuses_silent_overwrite(plugin: StagedDatabase) -> None:
+    """A second draw replaces the first only when a reinitialize is forced."""
     manifest = sample_manifest("draw-contract-001")
     await plugin.manifests.initialize_manifest(manifest)
     assert await plugin.manifests.fetch_manifest() == manifest
@@ -59,6 +63,7 @@ async def test_initialize_refuses_silent_overwrite(plugin: StagedDatabase) -> No
 async def test_tampered_manifest_is_rejected(
     plugin: StagedDatabase, driver: DatabaseDriver
 ) -> None:
+    """A manifest whose commitment hash was altered is refused and not stored."""
     tampered = sample_manifest()
     tampered.entries[0].match_commitment_hash = "f" * 64
     with pytest.raises(ManifestImmutabilityError):
@@ -69,6 +74,7 @@ async def test_tampered_manifest_is_rejected(
 async def test_stale_flush_is_refused_by_compare_and_set(
     plugin: StagedDatabase, driver: DatabaseDriver
 ) -> None:
+    """A flush is refused when the stored draw changed after it was read."""
     await plugin.manifests.initialize_manifest(sample_manifest("draw-cas-001"))
     await plugin.manifests.record_reveal("p_001", "2026-12-10T10:00:00+00:00")
     await driver.committed_store.write_committed_manifest(sample_manifest("draw-cas-002"))
@@ -83,6 +89,7 @@ async def test_stale_flush_is_refused_by_compare_and_set(
 async def test_status_updates_commit_and_survive_restart(
     plugin: StagedDatabase, driver: DatabaseDriver
 ) -> None:
+    """Reveal and dispatch updates are saved and still there after a restart."""
     await plugin.manifests.initialize_manifest(sample_manifest())
     await plugin.manifests.record_reveal("p_002", "2026-12-10T10:00:00+00:00")
     await plugin.manifests.record_dispatch_status(
@@ -104,6 +111,7 @@ async def test_status_updates_commit_and_survive_restart(
 async def test_registration_closes_on_draw_and_persists(
     plugin: StagedDatabase, driver: DatabaseDriver
 ) -> None:
+    """Registration shuts when the draw is made and the state survives a restart."""
     repo = plugin.manifests
     assert await repo.is_registration_open()
     roster = await repo.add_registration(
@@ -125,11 +133,13 @@ async def test_registration_closes_on_draw_and_persists(
 async def test_registration_defaults_closed_when_draw_exists_without_state(
     driver: DatabaseDriver,
 ) -> None:
+    """A stored draw with no saved registration state counts as closed."""
     await driver.committed_store.write_committed_manifest(sample_manifest())
     assert not await _make_plugin("in_memory", driver).manifests.is_registration_open()
 
 
 async def test_pairing_rotation_is_conditional(buffer: str, driver: DatabaseDriver) -> None:
+    """New pairings are written only if nothing changed since they were planned."""
     settings = AppSettings(deterministic_seed=55, pairing_swaps_enabled=True)
     bundle = generate_verified_draw(_make_participants(9), settings, pbkdf2_iterations=ITERATIONS)
     plugin = _make_plugin(buffer, driver)
@@ -155,6 +165,7 @@ async def test_pairing_rotation_is_conditional(buffer: str, driver: DatabaseDriv
 
 
 async def test_queue_claim_cooldown_and_single_use_consume(plugin: DatabasePlugin) -> None:
+    """A recovery job is claimed once, then its token works only one time."""
     queue = plugin.recovery_queue
     manifest = sample_manifest()
     assert not await queue.enqueue(manifest, None, RecoveryKind.PIN)
@@ -178,6 +189,7 @@ async def test_queue_claim_cooldown_and_single_use_consume(plugin: DatabasePlugi
 
 
 async def test_queue_scope_separates_draws(plugin: DatabasePlugin) -> None:
+    """Two different draws get two different queue scopes."""
     queue = plugin.recovery_queue
     assert queue.scope(sample_manifest("draw-a")) != queue.scope(sample_manifest("draw-b"))
 
@@ -185,6 +197,7 @@ async def test_queue_scope_separates_draws(plugin: DatabasePlugin) -> None:
 async def test_disconnect_commits_staged_changes_and_closes(
     buffer: str, driver: DatabaseDriver
 ) -> None:
+    """Disconnect saves pending changes first, then closes the driver."""
     plugin = _make_plugin(buffer, driver)
     await plugin.connect()
     await plugin.manifests.initialize_manifest(sample_manifest())

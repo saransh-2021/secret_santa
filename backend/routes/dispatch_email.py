@@ -41,6 +41,7 @@ def build_dispatch_email_router(
         expired_token: str | None = None,
         is_dispatched: bool = False,
     ) -> Response:
+        """Build a failure reply for error statuses, otherwise the link page reply."""
         if status >= HTTPStatus.BAD_REQUEST:
             return failure(status, message, renewable=bool(expired_token))
         return Link(
@@ -50,6 +51,7 @@ def build_dispatch_email_router(
         ).response(status)
 
     async def renew(request: Request, manifest: DrawManifest, entry: EncryptedEntry) -> Response:
+        """Email fresh dispatch links, or queue the request for the next Outlook send."""
         if not recovery.enabled:
             return respond(
                 request, HTTPStatus.SERVICE_UNAVAILABLE, "Contact your organizer for a new link."
@@ -71,6 +73,7 @@ def build_dispatch_email_router(
         return respond(request, message="Check your inbox for fresh dispatch links.")
 
     async def save(request: Request, draw_id: str, giver_id: str, dispatched: bool) -> Response:
+        """Record the confirmed dispatch answer and reply with a thank-you note."""
         saved = await repository.record_dispatch_status(
             giver_id,
             email_draw_id=draw_id,
@@ -96,6 +99,7 @@ def build_dispatch_email_router(
 
     @router.get(ROUTE_DISPATCH_EMAIL)
     async def email_landing(request: Request) -> Response:
+        """Show the dispatch link landing page."""
         return respond(request)
 
     @router.post(ROUTE_DISPATCH_EMAIL)
@@ -105,6 +109,7 @@ def build_dispatch_email_router(
         confirm: Literal["1"] | None = Form(default=None),
         resend: Literal["1"] | None = Form(default=None),
     ) -> Response:
+        """Preview, confirm or renew a dispatch link from an email."""
         if resend and not recovery.allow_client(request):
             return respond(request, HTTPStatus.TOO_MANY_REQUESTS, limited)
         try:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -111,13 +111,14 @@ def _resolve_outlook_mode(
     *,
     draft_only: bool,
 ) -> OutlookMode:
+    """Pick the Outlook mode: none for draft-only, else the flag, else the setting."""
     if draft_only:
         return OutlookMode.NONE
     return explicit_mode if explicit_mode is not None else settings.outlook_mode
 
 
 @asynccontextmanager
-async def _managed_database(settings: AppSettings) -> AsyncIterator[DatabasePlugin]:
+async def _managed_database(settings: AppSettings) -> AsyncGenerator[DatabasePlugin, None]:
     """Connect the configured plugin and always commit and disconnect on exit."""
     database = build_database(settings)
     await database.connect()
@@ -131,7 +132,7 @@ async def _managed_database(settings: AppSettings) -> AsyncIterator[DatabasePlug
 async def _managed_repository(
     settings: AppSettings,
     repository: ManifestRepository | None,
-) -> AsyncIterator[ManifestRepository]:
+) -> AsyncGenerator[ManifestRepository, None]:
     """Yield the caller's repository, or the configured plugin's for the command."""
     if repository is not None:
         yield repository
@@ -405,11 +406,13 @@ async def run_send_dispatch_reminders(
 
 
 async def _run_email_requests(settings: AppSettings, *, watch: bool, retry_failed: bool) -> int:
+    """Process queued email requests once or in a watch loop; return the exit code."""
     if not settings.outlook_recovery_enabled:
         announce("Outlook recovery is disabled. Configure it on the portal and sender first.")
         return 1
 
     async def send(message: PreparedEmail) -> int:
+        """Send one prepared message through Outlook and return the count sent."""
         return await dispatch_messages_via_outlook([message], mode=OutlookMode.SEND)
 
     async with _managed_database(settings) as database:
@@ -438,6 +441,7 @@ async def _run_email_requests(settings: AppSettings, *, watch: bool, retry_faile
 
 
 async def _retry_campaign(settings: AppSettings, kind: EmailCampaignKind, output: Path) -> int:
+    """Resend only the messages that failed in an earlier campaign; return the exit code."""
     async with _managed_repository(settings, None) as repo:
         manifest = await repo.refresh_if_clean()
         if manifest is None:
@@ -460,6 +464,7 @@ async def _retry_campaign(settings: AppSettings, kind: EmailCampaignKind, output
 
 
 async def _run_pairings(args: argparse.Namespace, settings: AppSettings) -> int:
+    """List pairings, or preview and confirm a three-way swap; return the exit code."""
     if not settings.pairing_swaps_enabled:
         announce("Pairing editor is disabled.")
         return 1
@@ -524,6 +529,7 @@ async def _run_pairings(args: argparse.Namespace, settings: AppSettings) -> int:
 
 
 def _build_parser() -> argparse.ArgumentParser:
+    """Build the organizer command-line parser with all sub-commands."""
     parser = argparse.ArgumentParser(
         description="Zero-Knowledge Secret Santa Organizer CLI (local .eml drafting by default)."
     )
@@ -745,6 +751,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run_command(args: argparse.Namespace, settings: AppSettings) -> int:
+    """Run the chosen sub-command and return its process exit code."""
     if args.command == OrganizerCommand.PAIRINGS:
         return asyncio.run(_run_pairings(args, settings))
     if args.command == OrganizerCommand.RETRY_CAMPAIGN:

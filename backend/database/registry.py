@@ -30,6 +30,7 @@ class StagedDatabase(DatabasePlugin):
     """The active plugin's driver behind the stage-and-commit buffer."""
 
     def __init__(self, driver: DatabaseDriver, manifests: ManifestRepository) -> None:
+        """Hold the plugin driver and the buffered repository that wraps it."""
         self._driver = driver
         self._manifests = manifests
 
@@ -57,6 +58,7 @@ class StagedDatabase(DatabasePlugin):
 
 
 def _load_plugin_spec(name: DatabasePluginName) -> DatabasePluginSpec:
+    """Import the named plugin package and return its spec, or raise if it is missing."""
     module_path = PLUGIN_MODULES[name]
     try:
         module = importlib.import_module(module_path)
@@ -94,6 +96,7 @@ def _build_manifests(
     settings: AppSettings,
     redis_client: AsyncRedisClient | None,
 ) -> ManifestRepository:
+    """Pick the Redis stage buffer when a Redis URL is set, else the in-memory buffer."""
     redis_url = settings.redis_url.get_secret_value().strip()
     if not redis_url:
         return InMemoryStagedRepository(

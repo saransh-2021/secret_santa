@@ -29,6 +29,8 @@ _SAFE_ADMIN_ROOT = re.compile(r"/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*")
 
 
 class PageRoutes(TypedDict):
+    """The public and organizer page paths the single-page app serves."""
+
     public: list[str]
     organizer: list[str]
 
@@ -52,6 +54,7 @@ def spa_route_entries(routes: PageRoutes, admin_root: str) -> str:
 
 
 def _backend_route_entries(admin_root: str) -> str:
+    """Build the Nginx map lines for paths that must go to the backend."""
     exact_paths = [
         ROUTE_HEALTH,
         ROUTE_PING,
@@ -74,6 +77,7 @@ def _backend_route_entries(admin_root: str) -> str:
 
 
 def _write_spa_shells(runtime_dir: Path, admin_root: str) -> str:
+    """Write the public and organizer page shells and return the Nginx page route lines."""
     routes: PageRoutes = json.loads((_CONFIG_DIR / "routes.json").read_text(encoding="utf-8"))
     entries = spa_route_entries(routes, admin_root)
     page = (_STATIC_DIR / "index.html").read_text(encoding="utf-8")

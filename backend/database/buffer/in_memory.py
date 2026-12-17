@@ -56,6 +56,7 @@ class InMemoryStagedRepository(ManifestRepository):
         retry_base_delay: float = STORAGE_RETRY_BASE_DELAY_SECONDS,
         flush_interval_seconds: float = STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     ) -> None:
+        """Set up an empty cache over the committed store with retry and flush settings."""
         self._store = store
         self._lock = asyncio.Lock()
         self._max_retries = max_retries
@@ -77,6 +78,7 @@ class InMemoryStagedRepository(ManifestRepository):
     # Storage hooks; the Redis buffer overrides these to keep its staging area in step.
 
     async def _read_manifest(self) -> DrawManifest | None:
+        """Read the draw from the committed store."""
         return await self._store.read_committed_manifest()
 
     async def _write_manifest(
@@ -87,6 +89,7 @@ class InMemoryStagedRepository(ManifestRepository):
         expected_manifest_hash: str | None = None,
         allow_overwrite: bool = True,
     ) -> None:
+        """Write the draw straight to the committed store, passing on the CAS values."""
         await self._store.write_committed_manifest(
             manifest,
             expected_draw_id=expected_draw_id,
@@ -95,11 +98,13 @@ class InMemoryStagedRepository(ManifestRepository):
         )
 
     async def _read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
+        """Read signups and the open flag from the committed store."""
         return await self._store.read_committed_registrations()
 
     async def _write_registrations(
         self, participants: Sequence[ParticipantInput], *, registration_open: bool
     ) -> None:
+        """Write signups and the open flag straight to the committed store."""
         await self._store.write_committed_registrations(
             participants, registration_open=registration_open
         )
@@ -117,6 +122,7 @@ class InMemoryStagedRepository(ManifestRepository):
     async def _publish_rotation(
         self, original: DrawManifest, updated: DrawManifest, selected: Sequence[str]
     ) -> None:
+        """Write the rotated draw with a compare-and-set against the original draw."""
         _ = selected
         await self._write_manifest(
             updated,
@@ -127,6 +133,7 @@ class InMemoryStagedRepository(ManifestRepository):
     # Registrations
 
     async def _load_registrations_unlocked(self) -> list[ParticipantInput]:
+        """Reload signups and the open flag into the cache; the caller holds the lock."""
         participants, is_open = await self._read_registrations()
         if is_open is None:
             if not self._cache_loaded:
@@ -193,6 +200,7 @@ class InMemoryStagedRepository(ManifestRepository):
     # Draw cache and commit
 
     async def _load_into_cache_unlocked(self) -> DrawManifest | None:
+        """Load and verify the committed draw into the cache; the caller holds the lock."""
         manifest = await self._read_manifest()
         if manifest is not None and not manifest.verify_integrity():
             msg = "Stored DrawManifest failed cryptographic integrity check."
@@ -203,6 +211,7 @@ class InMemoryStagedRepository(ManifestRepository):
         return self._cached_manifest
 
     async def _require_manifest_unlocked(self) -> DrawManifest:
+        """Return the cached draw, loading it first, or raise if no draw exists."""
         if not self._cache_loaded:
             await self._load_into_cache_unlocked()
         if self._cached_manifest is None:
@@ -218,6 +227,7 @@ class InMemoryStagedRepository(ManifestRepository):
         expected_manifest_hash: str | None = None,
         allow_overwrite: bool = True,
     ) -> None:
+        """Write the draw, retrying temporary storage failures with growing delays."""
         last_error: ManifestStorageError | None = None
         for attempt in range(self._max_retries):
             try:
@@ -238,6 +248,7 @@ class InMemoryStagedRepository(ManifestRepository):
         raise ManifestStorageError(msg, retryable=False) from last_error
 
     async def _flush_unlocked(self) -> bool:
+        """Verify and commit the staged draw; the caller holds the lock."""
         if not self._dirty or self._cached_manifest is None:
             return False
         if not self._cached_manifest.verify_integrity():
@@ -392,6 +403,7 @@ class InMemoryStagedRepository(ManifestRepository):
             return await self._record_reveal_unlocked(giver_id, revealed_at_iso)
 
     async def _record_reveal_unlocked(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
+        """Stage a reveal for this giver; the caller holds the lock."""
         current = await self._require_manifest_unlocked()
         updated, matched_entry = apply_reveal_mutation(current, giver_id, revealed_at_iso)
         await self._stage_unlocked(updated, {"op": BufferTxOp.REVEAL.value, "giver_id": giver_id})
@@ -530,6 +542,7 @@ class InMemoryStagedRepository(ManifestRepository):
     # Background commit worker
 
     async def _periodic_flush_worker(self, stop_event: asyncio.Event) -> None:
+        """Until stopped, commit staged changes or refresh the cache on each interval."""
         while not stop_event.is_set():
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop_event.wait(), timeout=self._flush_interval_seconds)

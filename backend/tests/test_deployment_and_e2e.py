@@ -105,6 +105,7 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
 
 
 def test_compose_uses_shared_image_and_private_optional_data_services() -> None:
+    """Compose builds one shared image and keeps optional data services private."""
     compose = yaml.safe_load((PROJECT_ROOT / "compose.yaml").read_text(encoding="utf-8"))
     web = compose["services"]["web"]
 
@@ -127,6 +128,7 @@ def test_compose_uses_shared_image_and_private_optional_data_services() -> None:
 
 
 def test_container_spa_routes_are_read_only_and_exact() -> None:
+    """Page routes match only exact GET and HEAD paths, and unsafe admin paths fail."""
     entries = container.spa_route_entries(
         {"public": ["/", "/register"], "organizer": ["", "/setup"]},
         "/private-organizer",
@@ -151,6 +153,7 @@ def test_container_spa_routes_are_read_only_and_exact() -> None:
 
 
 def _write_container_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lay out the template and page files the container setup reads."""
     template = (PROJECT_ROOT / "docker" / "nginx.conf.template").read_text(encoding="utf-8")
     (tmp_path / "nginx.conf.template").write_text(template, encoding="utf-8")
     (tmp_path / "routes.json").write_text('{"public":["/"],"organizer":[""]}', encoding="utf-8")
@@ -163,6 +166,7 @@ def _write_container_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 def test_container_refuses_to_start_without_database_plugin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Container setup exits with an error and writes no config when no database is chosen."""
     _write_container_inputs(tmp_path, monkeypatch)
     monkeypatch.setattr(container, "get_settings", lambda: AppSettings(app_env=AppEnv.TEST))
 
@@ -175,6 +179,7 @@ def test_container_refuses_to_start_without_database_plugin(
 def test_container_generates_react_only_routes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Container setup writes the proxy config and page files for the React app only."""
     _write_container_inputs(tmp_path, monkeypatch)
     monkeypatch.setattr(
         container,

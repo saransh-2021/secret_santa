@@ -81,6 +81,8 @@ def _mongo_matches(document: dict[str, Any], query: dict[str, Any]) -> bool:
 
 @dataclass(frozen=True)
 class _FakeUpdateResult:
+    """Imitate a pymongo update result: only the matched count is kept."""
+
     matched_count: int
 
 
@@ -88,18 +90,22 @@ class FakeAsyncMongoCursor:
     """find() cursor supporting sort, limit and async iteration."""
 
     def __init__(self, documents: list[dict[str, Any]]) -> None:
+        """Hold the matching documents this cursor will return."""
         self._documents = documents
 
     def sort(self, keys: list[tuple[str, int]]) -> FakeAsyncMongoCursor:
+        """Imitate cursor.sort: order the documents by each (field, direction) pair."""
         for field, direction in reversed(keys):
             self._documents.sort(key=lambda doc: doc[field], reverse=direction < 0)
         return self
 
     def limit(self, count: int) -> FakeAsyncMongoCursor:
+        """Imitate cursor.limit: keep only the first count documents."""
         self._documents = self._documents[:count]
         return self
 
     async def __aiter__(self) -> AsyncIterator[dict[str, Any]]:
+        """Yield a copy of each document so callers cannot change the stored ones."""
         for document in self._documents:
             yield copy.deepcopy(document)
 
@@ -108,27 +114,34 @@ class FakeAsyncMongoCollection:
     """Single-process stand-in for an AsyncCollection; each call is atomic."""
 
     def __init__(self) -> None:
+        """Start with no documents and no recorded index requests."""
         self.documents: dict[str, dict[str, Any]] = {}
         self.created_indexes: list[Any] = []
 
     async def index_information(self) -> dict[str, Any]:
+        """Imitate index_information: report only the default _id index."""
         return {"_id_": {"key": [(_MONGO_ID, 1)]}}
 
     async def create_indexes(self, indexes: list[Any]) -> list[str]:
+        """Imitate create_indexes: record the models and return their names."""
         self.created_indexes.extend(indexes)
         return [index.document["name"] for index in indexes]
 
     def _matching(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+        """Return the stored documents (not copies) that match the query."""
         return [doc for doc in self.documents.values() if _mongo_matches(doc, query)]
 
     async def find_one(self, query: dict[str, Any]) -> dict[str, Any] | None:
+        """Imitate find_one: return a copy of the first match, or None."""
         found = self._matching(query)
         return copy.deepcopy(found[0]) if found else None
 
     def find(self, query: dict[str, Any]) -> FakeAsyncMongoCursor:
+        """Imitate find: return a cursor over the matching documents."""
         return FakeAsyncMongoCursor(self._matching(query))
 
     async def insert_one(self, document: dict[str, Any]) -> None:
+        """Imitate insert_one: store a copy, or raise DuplicateKeyError if _id exists."""
         if document[_MONGO_ID] in self.documents:
             raise DuplicateKeyError("E11000 duplicate key", 11000)
         self.documents[document[_MONGO_ID]] = copy.deepcopy(document)
@@ -136,6 +149,7 @@ class FakeAsyncMongoCollection:
     async def replace_one(
         self, query: dict[str, Any], document: dict[str, Any], *, upsert: bool = False
     ) -> _FakeUpdateResult:
+        """Imitate replace_one: replace the match, or insert when upsert is set."""
         found = self._matching(query)
         if found or upsert:
             self.documents[document[_MONGO_ID]] = copy.deepcopy(document)
@@ -144,6 +158,7 @@ class FakeAsyncMongoCollection:
     async def update_one(
         self, query: dict[str, Any], update: dict[str, Any], *, upsert: bool = False
     ) -> _FakeUpdateResult:
+        """Imitate update_one with $set: update the first match, or upsert a new one."""
         found = self._matching(query)
         if found:
             found[0].update(copy.deepcopy(update["$set"]))
@@ -158,6 +173,7 @@ class FakeAsyncMongoCollection:
         *,
         return_document: bool = ReturnDocument.BEFORE,
     ) -> dict[str, Any] | None:
+        """Imitate find_one_and_update with $set: return the document before or after."""
         found = self._matching(query)
         if not found:
             return None
@@ -166,12 +182,16 @@ class FakeAsyncMongoCollection:
         return copy.deepcopy(found[0]) if return_document else before
 
     async def delete_many(self, query: dict[str, Any]) -> None:
+        """Imitate delete_many: remove every document that matches the query."""
         for document in self._matching(query):
             del self.documents[document[_MONGO_ID]]
 
 
 class _FakeMongoClient:
+    """Imitate the pymongo client that init_beanie touches."""
+
     def append_metadata(self, metadata: object) -> None:
+        """Imitate append_metadata: accept the driver metadata and ignore it."""
         _ = metadata
 
 
@@ -179,17 +199,21 @@ class FakeAsyncMongoDatabase:
     """Just enough of an AsyncDatabase for init_beanie and the mongodb plugin."""
 
     def __init__(self) -> None:
+        """Start with a fake client and no collections."""
         self.client = _FakeMongoClient()
         self.collections: dict[str, FakeAsyncMongoCollection] = {}
 
     def __getitem__(self, name: str) -> FakeAsyncMongoCollection:
+        """Return the named collection, creating an empty one on first use."""
         return self.collections.setdefault(name, FakeAsyncMongoCollection())
 
     async def command(self, command: dict[str, Any]) -> dict[str, Any]:
+        """Imitate db.command: ignore the command and report a fixed server version."""
         _ = command
         return {"version": _FAKE_MONGO_VERSION}
 
     async def list_collection_names(self, **_: object) -> list[str]:
+        """Imitate list_collection_names: return the names created so far."""
         return list(self.collections)
 
 
@@ -197,18 +221,22 @@ class InMemoryAsyncRedisClient:
     """In-memory async Redis double: get, set, delete, rpush, llen, lrange, ltrim, aclose."""
 
     def __init__(self) -> None:
+        """Start with empty key-value and list stores, not closed."""
         self.kv: dict[str, str] = {}
         self.lists: dict[str, list[str]] = {}
         self.closed = False
 
     async def get(self, key: str) -> str | None:
+        """Imitate Redis GET: return the stored string, or None."""
         return self.kv.get(key)
 
     async def set(self, key: str, value: str) -> bool:
+        """Imitate Redis SET: store the string and report success."""
         self.kv[key] = value
         return True
 
     async def delete(self, *keys: str) -> int:
+        """Imitate Redis DEL: remove the keys and return how many were removed."""
         deleted = 0
         for k in keys:
             if k in self.kv:
@@ -220,14 +248,17 @@ class InMemoryAsyncRedisClient:
         return deleted
 
     async def rpush(self, key: str, *values: str) -> int:
+        """Imitate Redis RPUSH: append the values and return the new list length."""
         bucket = self.lists.setdefault(key, [])
         bucket.extend(values)
         return len(bucket)
 
     async def llen(self, key: str) -> int:
+        """Imitate Redis LLEN: return the length of the list, or 0."""
         return len(self.lists.get(key, []))
 
     async def lrange(self, key: str, start: int, end: int) -> list[str]:
+        """Imitate Redis LRANGE: return the inclusive slice; end -1 means to the end."""
         bucket = self.lists.get(key, [])
         if not bucket:
             return []
@@ -236,6 +267,7 @@ class InMemoryAsyncRedisClient:
         return list(bucket[start : end + 1])
 
     async def ltrim(self, key: str, start: int, end: int) -> bool:
+        """Imitate Redis LTRIM: keep only the inclusive slice; end -1 means to the end."""
         bucket = self.lists.get(key, [])
         if not bucket:
             return True
@@ -248,6 +280,7 @@ class InMemoryAsyncRedisClient:
         return True
 
     async def aclose(self) -> None:
+        """Imitate aclose: mark the client as closed."""
         self.closed = True
 
 
@@ -316,6 +349,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
     """Committed storage double that counts primary reads and writes."""
 
     def __init__(self) -> None:
+        """Start with no manifest, no registrations and zero write counts."""
         self.manifest: DrawManifest | None = None
         self.registrations: list[ParticipantInput] = []
         self.registration_open: bool | None = None
@@ -323,6 +357,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
         self.registration_writes = 0
 
     async def read_committed_manifest(self) -> DrawManifest | None:
+        """Return a copy of the stored manifest, or None."""
         return self.manifest.model_copy(deep=True) if self.manifest is not None else None
 
     async def write_committed_manifest(
@@ -333,6 +368,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
         expected_manifest_hash: str | None = None,
         allow_overwrite: bool = True,
     ) -> None:
+        """Store a copy of the manifest, enforcing the overwrite checks, and count it."""
         current = self.manifest
         if expected_draw_id is not None and expected_manifest_hash is not None:
             if (
@@ -347,11 +383,13 @@ class InMemoryCommittedStore(CommittedManifestStore):
         self.manifest_writes += 1
 
     async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
+        """Return the stored participants and the registration-open flag."""
         return list(self.registrations), self.registration_open
 
     async def write_committed_registrations(
         self, participants: Sequence[ParticipantInput], *, registration_open: bool
     ) -> None:
+        """Store the participants and the registration-open flag, and count the write."""
         self.registrations = list(participants)
         self.registration_open = registration_open
         self.registration_writes += 1
@@ -359,6 +397,8 @@ class InMemoryCommittedStore(CommittedManifestStore):
 
 @dataclass
 class _QueuedRequest:
+    """One queued email request with its state, timing, claim and PIN data."""
+
     state: RecoveryState
     ready_at: int
     expires_at: int
@@ -371,26 +411,31 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
     """Recovery queue double following the same claim, cooldown and consume rules."""
 
     def __init__(self, *, environment: AppEnv, cooldown_seconds: int) -> None:
+        """Set up empty request, check-in and availability state."""
         super().__init__(environment=environment, cooldown_seconds=cooldown_seconds)
         self.requests: dict[tuple[str, str, RecoveryKind], _QueuedRequest] = {}
         self.checked: dict[str, int] = {}
         self.available = True
 
     def _require_available(self) -> None:
+        """Raise QueueUnavailableError while the simulated outage flag is on."""
         if not self.available:
             raise QueueUnavailableError("Email queue unavailable (test outage).")
 
     def _expire(self, now: int) -> None:
+        """Drop requests whose expiry time has passed."""
         self.requests = {k: v for k, v in self.requests.items() if v.expires_at > now}
 
     @staticmethod
     def _ready(row: _QueuedRequest, now: int, retry_failed: bool) -> bool:
+        """Tell whether a request can be picked up now, given the retry setting."""
         states = {RecoveryState.PENDING}
         if retry_failed:
             states |= {RecoveryState.FAILED, RecoveryState.SENDING}
         return row.state in states and row.ready_at <= now < row.expires_at
 
     async def check_in(self, manifest: DrawManifest) -> None:
+        """Record that a worker checked in for this draw, and forget old check-ins."""
         self._require_available()
         now = int(time.time())
         self.checked = {
@@ -399,6 +444,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         self.checked[self.scope(manifest)] = now
 
     async def summary(self, manifest: DrawManifest) -> QueueSummary:
+        """Build the queue summary for this draw, treating stale sending rows as failed."""
         self._require_available()
         now = int(time.time())
         scope = self.scope(manifest)
@@ -415,6 +461,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
     async def enqueue(
         self, manifest: DrawManifest, giver_id: str | None, kind: RecoveryKind
     ) -> bool:
+        """Queue a request unless a live one exists; return whether it was queued."""
         self._require_available()
         now = int(time.time())
         self._expire(now)
@@ -431,6 +478,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         return True
 
     async def pending(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
+        """List ready requests for this draw, oldest first, up to the batch size."""
         self._require_available()
         now = int(time.time())
         scope = self.scope(manifest)
@@ -442,6 +490,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         return [EmailRequest(scope, giver, kind) for _, giver, kind in ready][:RECOVERY_BATCH_SIZE]
 
     async def claim(self, job: EmailRequest, *, retry_failed: bool) -> str | None:
+        """Mark a ready request as sending and return its claim, or None."""
         self._require_available()
         now = int(time.time())
         row = self.requests.get((job.scope, job.giver_id, job.kind))
@@ -453,6 +502,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         return row.claim
 
     async def finish(self, claim: str, *, sent: bool, token: str = "", pin_until: int = 0) -> None:
+        """Settle a claimed request as sent or failed; raise if the claim is gone."""
         self._require_available()
         now = int(time.time())
         for row in self.requests.values():
@@ -468,6 +518,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
 
     async def consume(self, manifest: DrawManifest, token: str) -> str | None:
+        """Use up a valid PIN token once and return the giver it belongs to, or None."""
         self._require_available()
         now = int(time.time())
         digest = pin_digest(token)
@@ -496,6 +547,7 @@ class InMemoryDriver(DatabaseDriver):
         store: InMemoryCommittedStore | None = None,
         queue: RecoveryQueueRepository | None = None,
     ) -> None:
+        """Use the given store and queue, or build in-memory ones, and zero the counters."""
         self.store = store or InMemoryCommittedStore()
         self.queue = queue or InMemoryRecoveryQueue(
             environment=environment, cooldown_seconds=TEST_COOLDOWN_SECONDS
@@ -509,16 +561,20 @@ class InMemoryDriver(DatabaseDriver):
 
     @property
     def committed_store(self) -> InMemoryCommittedStore:
+        """Return the in-memory committed store."""
         return self.store
 
     @property
     def recovery_queue(self) -> RecoveryQueueRepository:
+        """Return the recovery queue."""
         return self.queue
 
     async def open(self) -> None:
+        """Count one open call."""
         self.open_calls += 1
 
     async def close(self) -> None:
+        """Count one close call."""
         self.close_calls += 1
 
 
@@ -556,6 +612,7 @@ class InMemoryDatabasePlugin(StagedDatabase):
         redis_client: InMemoryAsyncRedisClient | None = None,
         flush_interval_seconds: float = STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     ) -> None:
+        """Build the driver and a staged repository over its store unless one is given."""
         self.driver = driver or InMemoryDriver()
         super().__init__(
             self.driver,
@@ -569,11 +626,13 @@ class InMemoryDatabasePlugin(StagedDatabase):
 
 
 def _validate_memory_url(url: str) -> None:
+    """Accept only the fixed memory:// test URL."""
     if url != MEMORY_DATABASE_URL:
         raise DatabaseConfigurationError("DATABASE_URL is not a memory:// URL.")
 
 
 def _build_memory_driver(settings: AppSettings) -> DatabaseDriver:
+    """Build an in-memory driver for the configured environment."""
     return InMemoryDriver(environment=settings.app_env)
 
 

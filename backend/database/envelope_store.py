@@ -41,6 +41,7 @@ class EnvelopeManifestStore(CommittedManifestStore):
     """
 
     def __init__(self, environment: AppEnv, codec: EnvelopeCodec) -> None:
+        """Bind the store to one environment and the codec that seals its rows."""
         self._environment = environment.value
         self._codec = codec
         self._last_read_envelope: str | None = None
@@ -77,6 +78,7 @@ class EnvelopeManifestStore(CommittedManifestStore):
         """Insert or replace the signups."""
 
     async def read_committed_manifest(self) -> DrawManifest | None:
+        """Read and decrypt the stored draw, remembering the envelope for later checks."""
         envelope = await self._read_manifest_envelope()
         self._last_read_envelope = envelope
         return await self._codec.open_manifest(envelope) if envelope else None
@@ -89,6 +91,7 @@ class EnvelopeManifestStore(CommittedManifestStore):
         expected_manifest_hash: str | None = None,
         allow_overwrite: bool = True,
     ) -> None:
+        """Seal the draw, then insert, replace or conditionally update the stored row."""
         values = ManifestValues(
             environment=self._environment,
             draw_id=manifest.draw_id,
@@ -116,6 +119,7 @@ class EnvelopeManifestStore(CommittedManifestStore):
         self._last_read_envelope = values.encrypted_envelope
 
     async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
+        """Read and decrypt signups; return no flag when nothing is stored."""
         envelope = await self._read_registrations_envelope()
         if not envelope:
             return [], None
@@ -124,6 +128,7 @@ class EnvelopeManifestStore(CommittedManifestStore):
     async def write_committed_registrations(
         self, participants: Sequence[ParticipantInput], *, registration_open: bool
     ) -> None:
+        """Seal the signups with the open flag and replace the stored row."""
         envelope = await self._codec.seal_registrations(
             participants, registration_open=registration_open
         )
@@ -135,4 +140,5 @@ class EnvelopeManifestStore(CommittedManifestStore):
 
 
 def _now_iso() -> str:
+    """Return the current UTC time as an ISO 8601 string."""
     return datetime.now(UTC).isoformat()

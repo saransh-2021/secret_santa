@@ -134,6 +134,7 @@ _ALLOWED_DRIVERS = {
 
 
 def _imported_modules(tree: ast.AST) -> list[tuple[int, str]]:
+    """List the line and name of every absolute import in a parsed file."""
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -170,6 +171,7 @@ class _OutageStore(InMemoryCommittedStore):
     INTERNAL_LEAK_TOKEN = "postgres://db_admin:SuperSecretDbPass99@internal-pg.corp.local:5432"
 
     async def read_committed_manifest(self) -> DrawManifest | None:
+        """Fail with the sensitive outage text."""
         raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
 
     async def write_committed_manifest(
@@ -180,15 +182,18 @@ class _OutageStore(InMemoryCommittedStore):
         expected_manifest_hash: str | None = None,
         allow_overwrite: bool = True,
     ) -> None:
+        """Fail with the sensitive outage text."""
         _ = (manifest, expected_draw_id, expected_manifest_hash, allow_overwrite)
         raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
 
     async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
+        """Fail with the sensitive outage text."""
         raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
 
     async def write_committed_registrations(
         self, participants: Sequence[ParticipantInput], *, registration_open: bool
     ) -> None:
+        """Fail with the sensitive outage text."""
         _ = (participants, registration_open)
         raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
 
@@ -380,6 +385,7 @@ async def test_spoof_safe_client_ip_and_webhook_ssrf_guards() -> None:
 
     # 4) Redirect-based SSRF (302 from HTTPS host -> cloud metadata IP) is blocked by event hook!
     def malicious_redirect_handler(_request: httpx.Request) -> httpx.Response:
+        """Answer every request with a redirect to the cloud metadata address."""
         return httpx.Response(
             302,
             headers={"Location": "https://169.254.169.254/latest/meta-data/"},
@@ -423,6 +429,7 @@ async def test_zero_pii_written_to_logs_across_end_to_end_flows(
         fail_next_reveal_write = False
 
         async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
+            """Fail once when armed, then record the reveal as usual."""
             if self.fail_next_reveal_write:
                 self.fail_next_reveal_write = False
                 msg = "Simulated transient storage timeout"

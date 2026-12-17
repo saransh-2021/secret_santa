@@ -25,6 +25,8 @@ class ManifestDocument(Document):
     updated_at: str
 
     class Settings:
+        """Beanie collection settings."""
+
         name = MANIFESTS_TABLE
 
 
@@ -36,6 +38,8 @@ class RegistrationDocument(Document):
     updated_at: str
 
     class Settings:
+        """Beanie collection settings."""
+
         name = REGISTRATIONS_TABLE
 
 
@@ -54,6 +58,8 @@ class RecoveryRequestDocument(Document):
     pin_until: int | None = None
 
     class Settings:
+        """Beanie collection settings and indexes."""
+
         name = RECOVERY_QUEUE_TABLE
         indexes: ClassVar[list[IndexModel]] = [
             IndexModel([("scope", ASCENDING), ("state", ASCENDING), ("ready_at", ASCENDING)]),
@@ -69,6 +75,8 @@ class RecoveryWorkerDocument(Document):
     checked_at: int
 
     class Settings:
+        """Beanie collection settings."""
+
         name = RECOVERY_WORKER_TABLE
 
 

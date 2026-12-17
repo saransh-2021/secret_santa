@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 ErrorTypes = tuple[type[BaseException], ...]
@@ -16,6 +16,7 @@ class ManifestStorageError(RuntimeError):
     """Raised when reading or writing the underlying manifest store fails."""
 
     def __init__(self, message: str, *, retryable: bool = True) -> None:
+        """Keep the message and whether the caller may retry the operation."""
         self.retryable = retryable
         super().__init__(message)
 
@@ -24,6 +25,7 @@ class ManifestNotFoundError(ManifestStorageError):
     """Raised when no active DrawManifest exists in storage."""
 
     def __init__(self, message: str) -> None:
+        """Create a non-retryable error with this message."""
         super().__init__(message, retryable=False)
 
 
@@ -31,6 +33,7 @@ class ManifestOverwriteError(ManifestStorageError):
     """Raised when attempting to overwrite an active DrawManifest without force flag."""
 
     def __init__(self, message: str) -> None:
+        """Create a non-retryable error with this message."""
         super().__init__(message, retryable=False)
 
 
@@ -38,6 +41,7 @@ class ManifestImmutabilityError(ManifestStorageError):
     """Raised when any immutable pairing or cryptographic field is altered or invalid."""
 
     def __init__(self, message: str) -> None:
+        """Create a non-retryable error with this message."""
         super().__init__(message, retryable=False)
 
 
@@ -45,6 +49,7 @@ class RegistrationClosedError(ManifestStorageError):
     """Raised when attempting to submit a participant registration while signups are closed."""
 
     def __init__(self, message: str) -> None:
+        """Create a non-retryable error with this message."""
         super().__init__(message, retryable=False)
 
 
@@ -58,7 +63,7 @@ CLAIM_LOST_MESSAGE = "Email request ownership changed."
 @asynccontextmanager
 async def translate_storage_errors(
     database: str, *, transient: ErrorTypes, permanent: ErrorTypes, duplicate: ErrorTypes
-) -> AsyncIterator[None]:
+) -> AsyncGenerator[None, None]:
     """Turn driver errors into storage errors without leaking driver messages."""
     try:
         yield
@@ -71,7 +76,7 @@ async def translate_storage_errors(
 
 
 @asynccontextmanager
-async def translate_queue_errors(transient: ErrorTypes) -> AsyncIterator[None]:
+async def translate_queue_errors(transient: ErrorTypes) -> AsyncGenerator[None, None]:
     """Turn driver errors into queue errors without leaking driver messages."""
     try:
         yield

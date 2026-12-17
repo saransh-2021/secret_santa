@@ -51,6 +51,7 @@ logger = logging.getLogger(__name__)
 
 
 def _participant_options(manifest: DrawManifest | None) -> list[dict[str, str]]:
+    """List each giver's id and name for the participant picker."""
     if manifest is None:
         return []
     return [{"giver_id": entry.giver_id, "name": entry.giver_name} for entry in manifest.entries]
@@ -62,10 +63,12 @@ def build_probe_router(*, settings: AppSettings) -> APIRouter:
 
     @router.get(ROUTE_PING, response_class=PlainTextResponse)
     async def keep_alive_ping() -> PlainTextResponse:
+        """Answer a keep-alive ping with plain text."""
         return PlainTextResponse(content=PING_RESPONSE_TEXT, status_code=HTTPStatus.OK)
 
     @router.get(ROUTE_HEALTH)
     async def health_check() -> JSONResponse:
+        """Report that the service is running."""
         return JSONResponse(
             status_code=HTTPStatus.OK,
             content={"status": "ok", "environment": settings.app_env.value},
@@ -100,6 +103,7 @@ def build_public_api_router(
         cleaned_token: str,
         cleaned_pin: str,
     ) -> EncryptedEntry | None:
+        """Find the caller's entry using a signed token or a giver id plus PIN."""
         token_claim = parse_dispatch_token(
             cleaned_token,
             secret_key=settings.admin_session_secret.get_secret_value(),
@@ -140,6 +144,7 @@ def build_public_api_router(
 
     @router.get(ROUTE_INDEX)
     async def index_page() -> Response:
+        """Show the participant portal home page data."""
         try:
             manifest = await repository.fetch_manifest()
             registered_count = 0
@@ -167,6 +172,7 @@ def build_public_api_router(
 
     @router.get(ROUTE_REGISTER)
     async def register_page() -> Response:
+        """Show the registration page data."""
         try:
             manifest = await repository.fetch_manifest()
             registrations = await repository.fetch_registrations()
@@ -202,6 +208,7 @@ def build_public_api_router(
         interests: str = Form(default=""),
         please_avoid: str = Form(default=""),
     ) -> Response:
+        """Register a participant for the draw."""
         try:
             updated_roster = await repository.add_registration(
                 name=name,
@@ -239,6 +246,7 @@ def build_public_api_router(
         giver_id: str = Form(default=""),
         pin: str = Form(default=""),
     ) -> Response:
+        """Reveal a participant's match when the PIN is correct."""
         cleaned_giver = giver_id.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
         cleaned_pin = pin.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
 
@@ -337,6 +345,7 @@ def build_public_api_router(
         dispatch_token: str = Form(default=""),
         pin: str = Form(default=""),
     ) -> Response:
+        """Save whether the participant has dispatched their gift."""
         cleaned_giver = giver_id.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
         cleaned_answer = dispatched.strip().lower()[:MAX_DISPATCH_ANSWER_LENGTH]
         cleaned_token = dispatch_token.strip()[:MAX_SIGNED_TOKEN_LENGTH]

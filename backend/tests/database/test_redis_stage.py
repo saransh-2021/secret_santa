@@ -18,6 +18,7 @@ TX_QUEUE_KEY = f"{REDIS_KEY_PREFIX}:{AppEnv.TEST.value}:tx_queue"
 
 
 async def _stage_three(repo: ManifestRepository) -> None:
+    """Stage two reveals and one dispatch update."""
     await repo.record_reveal("p_001", "2026-12-10T10:00:00+00:00")
     await repo.record_dispatch_status(
         "p_002", dispatched=True, updated_at_iso="2026-12-10T10:01:00+00:00"
@@ -26,6 +27,7 @@ async def _stage_three(repo: ManifestRepository) -> None:
 
 
 def _assert_three_committed(store: InMemoryCommittedStore) -> None:
+    """Check the three staged changes are in the committed manifest."""
     assert store.manifest is not None
     by_id = {entry.giver_id: entry for entry in store.manifest.entries}
     assert by_id["p_001"].status == ParticipantStatus.REVEALED
@@ -36,6 +38,7 @@ def _assert_three_committed(store: InMemoryCommittedStore) -> None:
 
 @pytest.mark.parametrize("use_redis", [False, True])
 async def test_three_staged_changes_commit_as_one_write(use_redis: bool) -> None:
+    """Three staged changes reach the committed store as one write."""
     store = InMemoryCommittedStore()
     redis = InMemoryAsyncRedisClient() if use_redis else None
     repo = make_staged_repository(store, redis_client=redis)
@@ -58,6 +61,7 @@ async def test_three_staged_changes_commit_as_one_write(use_redis: bool) -> None
 
 
 async def test_staged_changes_survive_restart_and_commit_once() -> None:
+    """Changes staged in Redis outlive a restart and commit as one write."""
     store = InMemoryCommittedStore()
     redis = InMemoryAsyncRedisClient()
     first = make_staged_repository(store, redis_client=redis)
@@ -77,6 +81,7 @@ async def test_staged_changes_survive_restart_and_commit_once() -> None:
 
 
 async def test_redis_holds_only_ciphertext() -> None:
+    """Redis keys and lists hold no readable names or emails."""
     redis = InMemoryAsyncRedisClient()
     repo = make_staged_repository(InMemoryCommittedStore(), redis_client=redis)
     await repo.add_registration(
@@ -90,6 +95,7 @@ async def test_redis_holds_only_ciphertext() -> None:
 
 
 async def test_unknown_staged_count_commits_but_trims_nothing() -> None:
+    """If the staged count cannot be read, the flush commits but trims nothing."""
     store = InMemoryCommittedStore()
     redis = InMemoryAsyncRedisClient()
     repo = make_staged_repository(store, redis_client=redis)
@@ -97,6 +103,7 @@ async def test_unknown_staged_count_commits_but_trims_nothing() -> None:
     await _stage_three(repo)
 
     async def broken_llen(key: str) -> int:
+        """Fail the way an unreachable Redis would."""
         raise RedisError("unavailable")
 
     redis.llen = broken_llen  # type: ignore[method-assign]
@@ -106,6 +113,7 @@ async def test_unknown_staged_count_commits_but_trims_nothing() -> None:
 
 
 async def test_close_releases_redis_client() -> None:
+    """Stopping background sync commits staged changes and closes Redis."""
     redis = InMemoryAsyncRedisClient()
     store = InMemoryCommittedStore()
     repo = make_staged_repository(store, redis_client=redis)

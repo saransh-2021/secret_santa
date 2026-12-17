@@ -24,15 +24,20 @@ from backend.tests.fakes import InMemoryCommittedStore, InMemoryDatabasePlugin, 
 
 
 class _ReadCountingStore(InMemoryCommittedStore):
+    """Committed store double that counts how many reads it serves."""
+
     def __init__(self) -> None:
+        """Start with a zero read count."""
         super().__init__()
         self.reads = 0
 
     async def read_committed_manifest(self) -> DrawManifest | None:
+        """Count the read, then return the stored manifest."""
         self.reads += 1
         return await super().read_committed_manifest()
 
     async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
+        """Count the read, then return the stored registrations."""
         self.reads += 1
         return await super().read_committed_registrations()
 
@@ -135,6 +140,7 @@ async def test_self_ping_periodic_loop_render_fallback_and_fault_tolerance(
     fail_first = True
 
     def mock_ping_handler(request: httpx.Request) -> httpx.Response:
+        """Record each ping, failing the first one with a network error."""
         nonlocal fail_first
         ping_hits.append(str(request.url))
         if fail_first:

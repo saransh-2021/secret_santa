@@ -55,6 +55,7 @@ from backend.settings import AppSettings
 def test_event_dates_and_budget_are_derived(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, day: int, suffix: str
 ) -> None:
+    """Event title, budget and date labels are built from the event settings."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("EVENT_NAME", "Team Gift Exchange")
     monkeypatch.setenv("EVENT_BUDGET", "750")
@@ -75,6 +76,7 @@ def test_event_dates_and_budget_are_derived(
 def test_invalid_event_dates_are_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dispatch: str
 ) -> None:
+    """Impossible dates, or a dispatch date after the reveal date, fail validation."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("DISPATCH_DATE", dispatch)
     monkeypatch.setenv("REVEAL_DATE", "2027-03-01")
@@ -85,6 +87,7 @@ def test_invalid_event_dates_are_rejected(
 def test_public_portal_uses_host_only_when_not_explicit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The host URL is the portal address unless a portal base URL is set."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("PORTAL_BASE_URL", raising=False)
     monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://season.example.com")
@@ -108,6 +111,7 @@ def test_public_portal_uses_host_only_when_not_explicit(
 def test_invalid_event_or_recovery_settings_fail_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, value: str
 ) -> None:
+    """Bad event or recovery values stop the settings from loading."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv(key, value)
     with pytest.raises(ValidationError):
@@ -115,6 +119,7 @@ def test_invalid_event_or_recovery_settings_fail_closed(
 
 
 def test_old_event_labels_still_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The older title, budget and date label variables are still honoured."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("EVENT_TITLE", "Winter Exchange")
     monkeypatch.setenv("BUDGET_LABEL", "Under 100")

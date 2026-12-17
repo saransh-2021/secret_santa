@@ -96,18 +96,22 @@ _PAIRINGS_DISABLED_MSG = "Reveal day pairings feature flag is disabled"
 
 
 def _unauthorized_json() -> Response:
+    """Build the 401 reply for requests without an organizer session."""
     return failure(HTTPStatus.UNAUTHORIZED)
 
 
 def _no_manifest_json() -> Response:
+    """Build the 404 reply used when no draw exists yet."""
     return failure(HTTPStatus.NOT_FOUND, _NO_MANIFEST_MSG)
 
 
 def _storage_unavailable_json() -> Response:
+    """Build the 503 reply used when storage cannot be reached."""
     return failure(HTTPStatus.SERVICE_UNAVAILABLE, _STORAGE_UNAVAILABLE_MSG)
 
 
 def _pairings_disabled_json() -> Response:
+    """Build the 403 reply used when the pairings feature is switched off."""
     return failure(HTTPStatus.FORBIDDEN, _PAIRINGS_DISABLED_MSG)
 
 
@@ -117,6 +121,7 @@ def _attachment_response(
     filename: str,
     media_type: str = _XLSX_MEDIA_TYPE,
 ) -> Response:
+    """Wrap bytes in a file-download response with the given name."""
     return Response(
         content=payload,
         media_type=media_type,
@@ -125,6 +130,7 @@ def _attachment_response(
 
 
 def _manifest_counts(manifest: DrawManifest | None) -> dict[str, int]:
+    """Count participants by reveal and dispatch state (all zeros without a draw)."""
     if manifest is None:
         return {
             "total_count": 0,
@@ -150,6 +156,7 @@ def _manifest_counts(manifest: DrawManifest | None) -> dict[str, int]:
 
 
 def _build_admin_urls(base_path: str) -> dict[str, str]:
+    """Build the organizer page and action URLs under the admin base path."""
     return {
         "dashboard_url": base_path,
         "setup_page_url": f"{base_path}{ADMIN_SUBROUTE_SETUP_PAGE}",
@@ -193,6 +200,7 @@ def build_admin_routers(
     queue = recovery_queue if settings.outlook_recovery_enabled else None
 
     async def _resolve_pairings(manifest: DrawManifest) -> dict[str, str]:
+        """Decrypt the pairings for a draw, reusing a bounded in-memory cache."""
         existing = cached_pairings.get(manifest.manifest_hash)
         if existing is not None:
             return existing
@@ -207,12 +215,14 @@ def build_admin_routers(
         return decrypted
 
     def _is_authenticated(request: Request) -> bool:
+        """Check the session cookie and store the session on the request."""
         cookie_val = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
         session = authenticator.sessions.active_session(cookie_val)
         request.state.admin_session = session
         return session is not None
 
     def _success(request: Request, destination: str, message: str) -> Response:
+        """Queue a notice for the next page load and send the user there."""
         session: AdminSession = request.state.admin_session
         session.notices[destination] = message
         return completed(destination)
@@ -220,6 +230,7 @@ def build_admin_routers(
     async def _check_submission(
         request: Request, submission_id: str, *, download: bool = False
     ) -> Response | None:
+        """Return an error reply if the login or one-time form id is not valid, else None."""
         if not _is_authenticated(request):
             return _unauthorized_json()
         session: AdminSession = request.state.admin_session
@@ -236,6 +247,7 @@ def build_admin_routers(
     assignment_lock = asyncio.Lock()
 
     async def serialize_assignments(request: Request) -> AsyncIterator[None]:
+        """Run organizer POSTs one at a time so pairing changes never overlap."""
         if (
             settings.pairing_swaps_enabled
             and request.method == "POST"
@@ -259,6 +271,7 @@ def build_admin_routers(
         )
 
     async def _sync_and_get_live_manifest() -> DrawManifest | None:
+        """Fetch the current draw, saving pending changes first when there are any."""
         if repository.is_dirty:
             manifest = await repository.fetch_manifest()
             try:
@@ -272,6 +285,7 @@ def build_admin_routers(
         return await repository.refresh_if_clean()
 
     async def _dashboard_json(request: Request) -> Response:
+        """Build the organizer dashboard reply for the requested page."""
         path = action_path(request, settings.admin_secret_path)
         session: AdminSession = request.state.admin_session
         notice = session.notices.pop(path, None) if request.method == "GET" else None
@@ -311,6 +325,7 @@ def build_admin_routers(
         force_flag: bool,
         source_label: str,
     ) -> Response:
+        """Create a verified draw from the roster, save it and report the result."""
         try:
             bundle = await asyncio.to_thread(
                 generate_verified_draw,
@@ -347,6 +362,7 @@ def build_admin_routers(
 
     @api_router.get("")
     async def admin_entry(request: Request) -> Response:
+        """Show the organizer dashboard."""
         if not _is_authenticated(request):
             response = _unauthorized_json()
             if ADMIN_SESSION_COOKIE_NAME in request.cookies:
@@ -356,18 +372,21 @@ def build_admin_routers(
 
     @api_router.get(ADMIN_SUBROUTE_SETUP_PAGE)
     async def admin_setup_page(request: Request) -> Response:
+        """Show the organizer setup page."""
         if not _is_authenticated(request):
             return _unauthorized_json()
         return await _dashboard_json(request)
 
     @api_router.get(ADMIN_SUBROUTE_ACTIONS_PAGE)
     async def admin_actions_page(request: Request) -> Response:
+        """Show the organizer actions page."""
         if not _is_authenticated(request):
             return _unauthorized_json()
         return await _dashboard_json(request)
 
     @api_router.get(ADMIN_SUBROUTE_PAIRINGS_PAGE)
     async def admin_pairings_page(request: Request) -> Response:
+        """Show every giver and recipient pair to the organizer."""
         if not _is_authenticated(request):
             return _unauthorized_json()
         if not settings.reveal_day_pairings_enabled:
@@ -401,6 +420,7 @@ def build_admin_routers(
         admin_pin: str = Form(default=""),
         totp_code: str = Form(default=""),
     ) -> Response:
+        """Sign in the organizer with the admin PIN and authenticator code."""
         client_ip = extract_client_ip(
             request,
             trust_proxy_headers=settings.trust_proxy_headers,
@@ -433,6 +453,7 @@ def build_admin_routers(
 
     @downloads_router.get(ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED)
     async def download_unrevealed_xlsx(request: Request) -> Response:
+        """Download a workbook of participants who have not revealed yet."""
         if not _is_authenticated(request):
             return _unauthorized_json()
         try:
@@ -451,6 +472,7 @@ def build_admin_routers(
 
     @downloads_router.get(ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED)
     async def download_undispatched_xlsx(request: Request) -> Response:
+        """Download a workbook of participants not yet marked as dispatched."""
         if not _is_authenticated(request):
             return _unauthorized_json()
         try:
@@ -469,6 +491,7 @@ def build_admin_routers(
 
     @downloads_router.get(ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS)
     async def download_pairings_xlsx(request: Request) -> Response:
+        """Download a workbook of all giver and recipient pairs."""
         if not _is_authenticated(request):
             return _unauthorized_json()
         if not settings.reveal_day_pairings_enabled:
@@ -501,6 +524,7 @@ def build_admin_routers(
 
     @downloads_router.get(ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE)
     async def download_sample_template(request: Request) -> Response:
+        """Download a sample participant workbook to fill in."""
         if not _is_authenticated(request):
             return _unauthorized_json()
         xlsx_bytes = await asyncio.to_thread(generate_sample_template_bytes)
@@ -508,6 +532,7 @@ def build_admin_routers(
 
     @downloads_router.get(ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS)
     async def download_registrations_xlsx(request: Request) -> Response:
+        """Download a workbook of everyone who has registered."""
         if not _is_authenticated(request):
             return _unauthorized_json()
         try:
@@ -524,6 +549,7 @@ def build_admin_routers(
         action: str = Form(default=""),
         submission_id: str = Form(default=""),
     ) -> Response:
+        """Open or close participant registration."""
         if rejected := await _check_submission(request, submission_id):
             return rejected
         if action not in RegistrationAction:
@@ -550,6 +576,7 @@ def build_admin_routers(
         force_reinitialize: str = Form(default=""),
         submission_id: str = Form(default=""),
     ) -> Response:
+        """Create the draw from the people who registered themselves."""
         if rejected := await _check_submission(request, submission_id):
             return rejected
         force_flag = force_reinitialize.strip().lower() in TRUTHY_FORM_VALUES
@@ -573,6 +600,7 @@ def build_admin_routers(
         force_reinitialize: str = Form(default=""),
         submission_id: str = Form(default=""),
     ) -> Response:
+        """Create the draw from an uploaded participant file."""
         if rejected := await _check_submission(request, submission_id):
             return rejected
         if excel_file is None:
@@ -624,6 +652,7 @@ def build_admin_routers(
         draw_id: str = Form(default=""),
         submission_id: str = Form(default=""),
     ) -> Response:
+        """Send or download an email campaign, or retry the failed recipients."""
         if rejected := await _check_submission(
             request, submission_id, download=delivery_mode == EmailDeliveryMode.ZIP
         ):
@@ -744,6 +773,7 @@ def build_admin_routers(
         confirmed: str = Form(default=""),
         submission_id: str = Form(default=""),
     ) -> Response:
+        """Record that a pending participant was sent their result by hand."""
         if rejected := await _check_submission(request, submission_id):
             return rejected
         try:
@@ -785,6 +815,7 @@ def build_admin_routers(
         giver_id: str = Form(default=""),
         submission_id: str = Form(default=""),
     ) -> Response:
+        """Reset reveal status for one participant, fallback ones or everyone."""
         if rejected := await _check_submission(request, submission_id):
             return rejected
 
@@ -822,6 +853,7 @@ def build_admin_routers(
 
     @api_router.post(ADMIN_SUBROUTE_LOGOUT)
     async def admin_logout(request: Request) -> Response:
+        """Sign the organizer out."""
         authenticator.sessions.end_session(request.cookies.get(ADMIN_SESSION_COOKIE_NAME))
         response = completed(settings.admin_secret_path)
         response.delete_cookie(

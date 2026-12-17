@@ -60,6 +60,7 @@ from cli import (
 
 
 def _extract_html_body(eml_bytes: bytes) -> str:
+    """Return the HTML part of a raw email message."""
     msg = BytesParser(policy=policy.default).parsebytes(eml_bytes)
     html_part = msg.get_body(preferencelist=("html",))
     assert html_part is not None
@@ -69,6 +70,7 @@ def _extract_html_body(eml_bytes: bytes) -> str:
 
 
 def _write_team_excel(path: Path) -> Path:
+    """Write a four person sample participant sheet and return its path."""
     wb = openpyxl.Workbook()
     ws = wb.active
     assert ws is not None
@@ -95,6 +97,7 @@ def _write_team_excel(path: Path) -> Path:
 async def _dispatch_draw(
     tmp_path: Path,
 ) -> tuple[AppSettings, InMemoryStagedRepository, DrawManifest]:
+    """Run a draft draw and mark one giver as dispatched and one as not."""
     repo = InMemoryDriver().fresh_repository()
     settings = AppSettings(
         app_env=AppEnv.TEST,
@@ -128,6 +131,7 @@ async def _dispatch_draw(
 async def test_dispatch_cli_and_zip_keep_the_same_names(
     tmp_path: Path, command: DispatchCampaign, kind: EmailCampaignKind, folder: str
 ) -> None:
+    """The CLI folder and the zip file name both use the same campaign name."""
     settings, _, manifest = await _dispatch_draw(tmp_path)
     args = cli._build_parser().parse_args([command])
     batch = await build_campaign_batch(manifest=manifest, kind=kind, settings=settings)
@@ -138,6 +142,7 @@ async def test_dispatch_cli_and_zip_keep_the_same_names(
 async def test_failed_pin_delivery_logs_context_without_message_contents(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """A failed PIN send logs the giver id but never the email or error text."""
     settings, _, manifest = await _dispatch_draw(tmp_path)
     recovery = RecoveryMailer(settings, None)
     entry = manifest.entries[0]
@@ -156,6 +161,7 @@ async def test_failed_pin_delivery_logs_context_without_message_contents(
 async def test_cancelled_pin_delivery_discards_recovery_link(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A cancelled PIN send leaves no usable recovery link behind."""
     settings, _, manifest = await _dispatch_draw(tmp_path)
     recovery = RecoveryMailer(settings, None)
     relay = AsyncMock(side_effect=asyncio.CancelledError)
@@ -171,12 +177,14 @@ async def test_cancelled_pin_delivery_discards_recovery_link(
 async def test_dispatch_and_recovery_render_outside_event_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Email rendering runs on worker threads and never on the event loop thread."""
     settings, repo, manifest = await _dispatch_draw(tmp_path)
     loop_thread = threading.get_ident()
     render_threads: list[int] = []
     render_message = Mock(wraps=mailer._render_prepared_email)
 
     def render(**kwargs: object) -> mailer.PreparedEmail:
+        """Record the calling thread, then render the email."""
         render_threads.append(threading.get_ident())
         message = render_message(**kwargs)
         assert isinstance(message, mailer.PreparedEmail)
@@ -196,6 +204,7 @@ async def test_dispatch_and_recovery_render_outside_event_loop(
 
 
 def test_organizer_commands_preserve_existing_defaults() -> None:
+    """Organizer commands keep their default folders and account name."""
     parser = cli._build_parser()
     draw = parser.parse_args(["init-draw", "--excel", "sample.xlsx"])
     reminder = parser.parse_args(["send-reminders"])
@@ -210,6 +219,7 @@ def test_organizer_commands_preserve_existing_defaults() -> None:
 async def test_initial_dispatch_cli_drafts_for_everyone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The first dispatch request writes a draft for every giver and records nothing."""
     settings, repo, manifest = await _dispatch_draw(tmp_path)
     settings.outlook_mode = OutlookMode.SEND
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
@@ -253,6 +263,7 @@ async def test_initial_dispatch_cli_drafts_for_everyone(
 async def test_partial_outlook_campaign_retries_only_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """After a partial Outlook send, a retry mails only the givers that failed."""
     settings, repo, manifest = await _dispatch_draw(tmp_path)
     settings.test_safe_recipient_override = ""
     outlook = Mock()
@@ -306,11 +317,13 @@ async def test_partial_outlook_campaign_retries_only_failures(
 async def test_dispatch_outlook_send_records_only_confirmed_targets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Only sends that Outlook confirms are saved, and a wrong count saves nothing."""
     settings, repo, manifest = await _dispatch_draw(tmp_path)
     outlook = AsyncMock(return_value=0)
     monkeypatch.setattr(cli, "dispatch_messages_via_outlook", outlook)
 
     async def deliver() -> None:
+        """Send the dispatch campaign through the faked Outlook sender."""
         await run_send_dispatch_reminders(
             output_dir=tmp_path / "dispatch",
             settings=settings,
@@ -348,6 +361,7 @@ async def test_dispatch_outlook_send_records_only_confirmed_targets(
 
 
 async def test_dispatch_reminders_only_include_no_and_unanswered(tmp_path: Path) -> None:
+    """Reminders skip givers who already dispatched and cover the rest."""
     settings, repo, manifest = await _dispatch_draw(tmp_path)
     result = await run_send_dispatch_reminders(
         output_dir=tmp_path / "dispatch",
@@ -602,7 +616,10 @@ async def test_eml_double_click_plus_desktop_outlook_drafts_and_send_modes(
     driver = InMemoryDriver()
 
     class FakeOutlookMailItem:
+        """Stand-in for an Outlook mail item that records save and send calls."""
+
         def __init__(self) -> None:
+            """Start with empty fields and no save or send."""
             self.To = ""
             self.Subject = ""
             self.Body = ""
@@ -611,15 +628,20 @@ async def test_eml_double_click_plus_desktop_outlook_drafts_and_send_modes(
             self.sent = False
 
         def Save(self) -> None:  # noqa: N802
+            """Mark the item as saved."""
             self.saved = True
 
         def Send(self) -> None:  # noqa: N802
+            """Mark the item as sent."""
             self.sent = True
 
     created_items: list[FakeOutlookMailItem] = []
 
     class FakeOutlookApp:
+        """Stand-in for the Outlook application that hands out fake mail items."""
+
         def CreateItem(self, item_type: int) -> FakeOutlookMailItem:  # noqa: N802
+            """Create and track a fake mail item."""
             assert item_type == 0
             item = FakeOutlookMailItem()
             created_items.append(item)
@@ -791,6 +813,7 @@ async def test_cli_send_reminders_targets_pending_and_keeps_status_pending(
 async def test_dispatch_relay_requires_an_exact_delivery_count(
     tmp_path: Path, acknowledgement: dict[str, object]
 ) -> None:
+    """The relay fails unless it confirms exactly one delivery for one message."""
     settings, _, manifest = await _dispatch_draw(tmp_path)
     message = prepare_dispatch_email(
         entry=manifest.entries[0], draw_id=manifest.draw_id, initial=True, settings=settings
@@ -839,6 +862,7 @@ async def test_eml_zip_builder_and_google_apps_script_https_relay() -> None:
     captured_requests: list[dict[str, object]] = []
 
     def webhook_handler(request: httpx.Request) -> httpx.Response:
+        """Fake relay that rejects a wrong secret and counts the messages sent."""
         body = json.loads(request.content.decode("utf-8"))
         captured_requests.append(body)
         if body.get("secret") != "valid-webhook-secret-123456":
@@ -868,6 +892,7 @@ async def test_eml_zip_builder_and_google_apps_script_https_relay() -> None:
         )
 
     def _read_code_gs() -> str:
+        """Read the Apps Script source file from the project root."""
         code_gs = PROJECT_ROOT / "Code.gs"
         assert code_gs.is_file()
         return code_gs.read_text(encoding="utf-8")

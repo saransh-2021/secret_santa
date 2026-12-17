@@ -22,6 +22,8 @@ from backend.settings import AppSettings
 
 
 class StatusRow(BaseModel):
+    """One participant's reveal and dispatch status for the organizer."""
+
     model_config = ConfigDict(from_attributes=True)
     giver_id: str
     giver_name: str
@@ -35,12 +37,16 @@ class StatusRow(BaseModel):
 
 
 class Backlog(BaseModel):
+    """Summary of waiting email requests in the recovery queue."""
+
     counts: dict[RecoveryKind, dict[RecoveryState, int]]
     oldest_seconds: float | None
     checked_at: str | None
 
 
 class Dashboard(Page):
+    """Everything the organizer dashboard shows."""
+
     proof: ProofReport | None
     arrival_label: str
     entries: list[StatusRow]
@@ -72,6 +78,7 @@ def dashboard(
     setup: bool,
     actions: bool,
 ) -> Dashboard:
+    """Build the organizer dashboard, hiding emails on the setup and actions pages."""
     submissions = {
         suffix: session.issue(settings.admin_secret_path + suffix)
         for suffix in (

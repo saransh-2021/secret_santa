@@ -26,6 +26,7 @@ ITERATIONS = 1_000
 
 @pytest.fixture
 def draw() -> tuple[AppSettings, DrawGenerationBundle]:
+    """Build settings and a verified nine person draw with swaps turned on."""
     settings = AppSettings(deterministic_seed=55, pairing_swaps_enabled=True)
     return settings, generate_verified_draw(
         _make_participants(9), settings, pbkdf2_iterations=ITERATIONS
@@ -33,6 +34,7 @@ def draw() -> tuple[AppSettings, DrawGenerationBundle]:
 
 
 def _cycle(bundle: DrawGenerationBundle, manifest: DrawManifest) -> list[str]:
+    """Return the giver ids in gift chain order, starting from the first entry."""
     ids = {entry.giver_name: entry.giver_id for entry in manifest.entries}
     links = {}
     for entry in manifest.entries:
@@ -52,6 +54,7 @@ def _cycle(bundle: DrawGenerationBundle, manifest: DrawManifest) -> list[str]:
 async def test_reroll_samples_recipients_once_and_confirms_without_redrawing(
     draw: tuple[AppSettings, DrawGenerationBundle], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A reroll picks recipients once, and confirming it reuses that preview."""
     settings, bundle = draw
     original = bundle.manifest.model_copy(deep=True)
     order = _cycle(bundle, original)
@@ -91,6 +94,7 @@ async def test_reroll_samples_recipients_once_and_confirms_without_redrawing(
 async def test_shortlist_uses_recipient_ids_and_never_expands(
     draw: tuple[AppSettings, DrawGenerationBundle],
 ) -> None:
+    """A shortlist is matched by recipient id and is never widened."""
     settings, bundle = draw
     manifest = bundle.manifest
     order = _cycle(bundle, manifest)
@@ -122,6 +126,7 @@ async def test_shortlist_uses_recipient_ids_and_never_expands(
 async def test_rotate_preserves_pins_and_untouched_assignments(
     draw: tuple[AppSettings, DrawGenerationBundle],
 ) -> None:
+    """A swap keeps every PIN and leaves givers outside the swap unchanged."""
     settings, bundle = draw
     original = bundle.manifest.model_copy(deep=True)
     order = _cycle(bundle, original)
@@ -144,6 +149,7 @@ async def test_rotate_preserves_pins_and_untouched_assignments(
 async def test_swap_rejects_invalid_or_opened_givers(
     draw: tuple[AppSettings, DrawGenerationBundle],
 ) -> None:
+    """A swap is refused for unknown givers and for givers who already opened."""
     settings, bundle = draw
     manifest = bundle.manifest
     order = _cycle(bundle, manifest)
@@ -165,6 +171,7 @@ async def test_swap_rejects_invalid_or_opened_givers(
 async def test_swap_write_is_conditional_and_future_reveals_persist(
     draw: tuple[AppSettings, DrawGenerationBundle], store: str
 ) -> None:
+    """Saving a swap fails if the manifest changed, and later reveals still persist."""
     settings, bundle = draw
     plugin = InMemoryDatabasePlugin(
         redis_client=InMemoryAsyncRedisClient() if store == "redis" else None
@@ -203,6 +210,7 @@ async def test_swap_write_is_conditional_and_future_reveals_persist(
 async def test_swap_preserves_queued_recovery_scope(
     draw: tuple[AppSettings, DrawGenerationBundle],
 ) -> None:
+    """A swap keeps the recovery queue scope, while a new draw id changes it."""
     settings, bundle = draw
     queue = InMemoryDriver(environment=settings.app_env).queue
     original = bundle.manifest
@@ -217,6 +225,7 @@ async def test_swap_preserves_queued_recovery_scope(
 async def test_editor_requires_flag_and_admin_and_applies_preview_once(
     draw: tuple[AppSettings, DrawGenerationBundle],
 ) -> None:
+    """The editor needs the flag and an admin session, and a preview applies once."""
     settings, bundle = draw
     repo = InMemoryDriver().fresh_repository()
     original = await repo.initialize_manifest(bundle.manifest)
@@ -228,6 +237,7 @@ async def test_editor_requires_flag_and_admin_and_applies_preview_once(
     headers = {"Origin": "http://test", "X-Requested-With": "XMLHttpRequest"}
 
     def client_for(config: AppSettings) -> httpx.AsyncClient:
+        """Build a test client for an app that uses the given settings."""
         app = create_app(
             settings=config,
             database=InMemoryDatabasePlugin(manifests=repo),
@@ -301,6 +311,7 @@ async def test_cli_lists_previews_and_confirms_recipient_rerolls(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """The pairings command lists, previews and confirms rerolls only when enabled."""
     settings, bundle = draw
     repo = InMemoryDriver().fresh_repository()
     original = await repo.initialize_manifest(bundle.manifest)

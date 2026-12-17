@@ -21,6 +21,7 @@ class EnvelopeCodec:
     """Seal and open stored draws and signups off the event loop."""
 
     def __init__(self, master_key: str, *, iterations: int = PBKDF2_ITERATIONS) -> None:
+        """Keep the master key and key-derivation rounds; refuse an empty key."""
         if not master_key:
             raise ValueError("MASTER_ENCRYPTION_KEY must not be empty for envelope encryption.")
         self._master_key = master_key

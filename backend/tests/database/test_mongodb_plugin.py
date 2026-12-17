@@ -44,6 +44,7 @@ MILLISECONDS = 1000
     ],
 )
 def test_accepts_mongodb_urls_and_resolves_database(url: str, expected: str | None) -> None:
+    """Valid mongodb URLs are accepted and give the right database name."""
     assert connection.database_name(url) == (expected or DEFAULT_DATABASE_NAME)
 
 
@@ -59,12 +60,14 @@ def test_accepts_mongodb_urls_and_resolves_database(url: str, expected: str | No
     ],
 )
 def test_rejects_other_urls_without_echoing_them(url: str) -> None:
+    """A URL that is not valid mongodb is refused and never echoed back."""
     with pytest.raises(DatabaseConfigurationError) as caught:
         connection.validate_mongodb_url(url)
     assert SECRET not in str(caught.value)
 
 
 def test_client_sets_connect_selection_and_socket_timeouts() -> None:
+    """The client is built with connect, selection and socket timeouts."""
     with patch.object(connection, "AsyncMongoClient") as client:
         connection.create_mongodb_client("mongodb://db.example.com/santa")
     kwargs = client.call_args.kwargs
@@ -74,6 +77,7 @@ def test_client_sets_connect_selection_and_socket_timeouts() -> None:
 
 
 def test_registry_builds_mongodb_plugin_without_connecting() -> None:
+    """Building the mongodb plugin does not open a connection."""
     settings = AppSettings(
         database_plugin=DatabasePluginName.MONGODB,
         database_url=SecretStr("mongodb://santa:pw@db.example.com/santa"),
@@ -82,12 +86,14 @@ def test_registry_builds_mongodb_plugin_without_connecting() -> None:
 
 
 async def test_open_creates_queue_indexes() -> None:
+    """Opening the driver creates the three recovery queue indexes."""
     database = FakeAsyncMongoDatabase()
     await mongo_driver(database).open()
     assert len(database[RECOVERY_QUEUE_TABLE].created_indexes) == 3
 
 
 async def test_only_ciphertext_is_stored() -> None:
+    """Stored documents hold no readable names or emails."""
     database = FakeAsyncMongoDatabase()
     driver = mongo_driver(database)
     await driver.open()
@@ -113,6 +119,7 @@ async def test_only_ciphertext_is_stored() -> None:
 
 
 async def test_wrong_master_key_fails_closed() -> None:
+    """Reading with a different master key is refused."""
     database = FakeAsyncMongoDatabase()
     writer = mongo_driver(database)
     await writer.open()
@@ -123,6 +130,7 @@ async def test_wrong_master_key_fails_closed() -> None:
 
 
 async def test_insert_refuses_existing_draw() -> None:
+    """A no-overwrite write fails when a draw is already stored."""
     driver = mongo_driver(FakeAsyncMongoDatabase())
     await driver.open()
     await driver.committed_store.write_committed_manifest(sample_manifest(), allow_overwrite=False)
@@ -133,6 +141,7 @@ async def test_insert_refuses_existing_draw() -> None:
 
 
 async def test_new_pairings_require_the_exact_document_that_was_read() -> None:
+    """A write based on an out-of-date document is refused."""
     database = FakeAsyncMongoDatabase()
     first, second = mongo_driver(database), mongo_driver(database)
     await first.open()
@@ -158,6 +167,7 @@ async def test_new_pairings_require_the_exact_document_that_was_read() -> None:
 
 
 async def test_close_closes_the_client() -> None:
+    """Closing the driver closes the client once."""
     client = Mock(close=AsyncMock())
     driver = MongoDriver(
         Mock(),

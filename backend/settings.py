@@ -142,6 +142,7 @@ class AppSettings(BaseSettings):
         return self
 
     def _has_database(self) -> bool:
+        """Report whether both a database plugin and a database URL are set."""
         return self.database_plugin is not None and bool(
             self.database_url.get_secret_value().strip()
         )

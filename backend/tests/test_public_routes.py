@@ -55,6 +55,7 @@ API_HEADERS = {"Origin": "http://testserver", "X-Requested-With": "XMLHttpReques
 
 
 def _sample_participants() -> list[ParticipantInput]:
+    """Return three fake participants used across these tests."""
     return [
         ParticipantInput(
             giver_id="p_001",
@@ -90,6 +91,7 @@ async def _setup_draw(
     _tmp_path: Path,
     participants: list[ParticipantInput] | None = None,
 ) -> tuple[AppSettings, InMemoryStagedRepository, DrawGenerationBundle, InMemoryDriver]:
+    """Build test settings, make a verified draw and store it in a fresh repository."""
     driver = InMemoryDriver()
     settings = AppSettings(
         app_env=AppEnv.TEST,
@@ -107,6 +109,7 @@ async def _setup_draw(
 
 
 def _email_token(settings: AppSettings, manifest: DrawManifest, answer: DispatchAnswer) -> str:
+    """Return the token from a dispatch email link for the first giver."""
     link = create_dispatch_email_link(
         settings=settings, draw_id=manifest.draw_id, giver_id="p_001", answer=answer
     )
@@ -120,6 +123,7 @@ def _email_token(settings: AppSettings, manifest: DrawManifest, answer: Dispatch
 async def test_email_preview_never_records_an_answer(
     tmp_path: Path, answer: DispatchAnswer, expected_choice: bool
 ) -> None:
+    """Previewing an email link shows the choice but never saves an answer."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     original = bundle.manifest.model_copy(deep=True)
     token = _email_token(settings, original, answer)
@@ -146,6 +150,7 @@ async def test_email_preview_never_records_an_answer(
 async def test_email_expiry_between_preview_and_confirmation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A link that expires after the preview is refused on confirm and nothing is saved."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
     now = 100
@@ -169,6 +174,7 @@ async def test_email_expiry_between_preview_and_confirmation(
 
 
 def _mock_relay(settings: AppSettings, monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Configure the mail relay in settings and replace its send call with a mock."""
     settings.google_script_webhook_url = "https://script.google.com/macros/s/example/exec"
     settings.google_script_secret = SecretStr(secrets.token_urlsafe())
     settings.test_safe_recipient_override = ""
@@ -181,6 +187,7 @@ def _mock_relay(settings: AppSettings, monkeypatch: pytest.MonkeyPatch) -> Async
 async def test_portal_dispatch_resend_requires_individual_delivery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Resend mails only a giver with an open request and gives every caller one reply."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     relay = _mock_relay(settings, monkeypatch)
     app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
@@ -220,6 +227,7 @@ async def test_portal_dispatch_resend_requires_individual_delivery(
 def _enable_outlook(
     settings: AppSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncMock:
+    """Turn on Outlook recovery with the relay off and return a mocked Outlook send."""
     settings.google_script_webhook_url = ""
     settings.portal_base_url = "https://example.com"
     settings.test_safe_recipient_override = ""
@@ -234,6 +242,7 @@ def _enable_outlook(
 async def test_outlook_requests_survive_restart_and_redeem_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Queued Outlook requests persist across restarts and each recovery link works once."""
     settings, repo, bundle, driver = await _setup_draw(tmp_path)
     relay = _mock_relay(settings, monkeypatch)
     outlook = _enable_outlook(settings, tmp_path, monkeypatch)
@@ -248,6 +257,7 @@ async def test_outlook_requests_survive_restart_and_redeem_once(
     )
 
     def portal() -> httpx.AsyncClient:
+        """Return a client for a freshly started app on the shared storage."""
         app = create_app(
             settings=settings,
             database=InMemoryDatabasePlugin(driver=driver, manifests=repo),
@@ -301,6 +311,7 @@ async def test_outlook_watch_failure_needs_explicit_retry(
     com_failure: bool,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """A failed Outlook send is not retried until the organizer asks for a retry."""
     settings, repo, bundle, driver = await _setup_draw(tmp_path)
     outlook = _enable_outlook(settings, tmp_path, monkeypatch)
     monkeypatch.setattr(
@@ -349,6 +360,7 @@ async def test_outlook_watch_failure_needs_explicit_retry(
 async def test_outlook_queue_outage_does_not_confirm_eligibility(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """When the queue is down, known and unknown emails both get an error, not 'queued'."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     outlook = _enable_outlook(settings, tmp_path, monkeypatch)
     queue = InMemoryRecoveryQueue(environment=AppEnv.TEST, cooldown_seconds=TEST_COOLDOWN_SECONDS)
@@ -375,6 +387,7 @@ async def test_outlook_queue_outage_does_not_confirm_eligibility(
 async def test_expired_link_requests_fresh_choices_only_on_explicit_action(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delivered: bool
 ) -> None:
+    """An expired link sends fresh choices only on an explicit, rate-limited request."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     relay = _mock_relay(settings, monkeypatch)
     relay.return_value = int(delivered)
@@ -427,6 +440,7 @@ async def test_expired_link_requests_fresh_choices_only_on_explicit_action(
 async def test_expired_dispatch_preview_checks_signature_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Previewing an expired link verifies the signature once and sends no mail."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     relay = _mock_relay(settings, monkeypatch)
     app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
@@ -454,6 +468,7 @@ async def test_expired_dispatch_preview_checks_signature_once(
 async def test_pin_recovery_uses_registered_inbox_and_requires_one_time_confirmation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """PIN recovery mails the registered inbox and the link shows the PIN only once."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     relay = _mock_relay(settings, monkeypatch)
     app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
@@ -511,6 +526,7 @@ async def test_pin_recovery_uses_registered_inbox_and_requires_one_time_confirma
 async def test_recovery_uses_configured_expiry_and_client_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Recovery honours the configured link lifetime and per-client request limit."""
     monkeypatch.setenv("PIN_RECOVERY_MINUTES", "2")
     monkeypatch.setenv("RECOVERY_IP_MAX_REQUESTS", "1")
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
@@ -542,6 +558,7 @@ async def test_recovery_uses_configured_expiry_and_client_limit(
 async def test_pin_recovery_invalidation_and_test_recipient(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
 ) -> None:
+    """A recovery link is dead once expired, replaced or unsent, and goes to the test inbox."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     relay = _mock_relay(settings, monkeypatch)
     if reason == "undelivered":
@@ -577,6 +594,7 @@ async def test_pin_recovery_invalidation_and_test_recipient(
 
 
 async def test_pin_recovery_without_relay_has_an_organizer_fallback(tmp_path: Path) -> None:
+    """With no mail relay set up, the recovery page tells people to ask the organizer."""
     settings, repo, _, _ = await _setup_draw(tmp_path)
     settings.google_script_webhook_url = ""
     app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
@@ -591,6 +609,7 @@ async def test_pin_recovery_without_relay_has_an_organizer_fallback(tmp_path: Pa
 
 
 async def test_confirm_email_response_preserves_first_yes(tmp_path: Path) -> None:
+    """Confirming from email records one answer for the token's giver and keeps a first yes."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
     links = {choice: _email_token(settings, bundle.manifest, choice) for choice in DispatchAnswer}
@@ -602,6 +621,7 @@ async def test_confirm_email_response_preserves_first_yes(tmp_path: Path) -> Non
     ) as client:
 
         async def confirm(choice: DispatchAnswer, expected: bool) -> str:
+            """Confirm one choice, check the stored state and return the saved time."""
             response = await client.post(
                 route,
                 data={
@@ -643,10 +663,12 @@ async def test_confirm_email_response_preserves_first_yes(tmp_path: Path) -> Non
 async def test_confirm_email_response_does_not_hide_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A storage failure on confirm gives a 503 with no thank-you and no internal details."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
 
     async def unavailable(*args: object, **kwargs: object) -> None:
+        """Fail every dispatch status write with a storage error."""
         raise ManifestStorageError("storage details")
 
     monkeypatch.setattr(repo, "record_dispatch_status", unavailable)
@@ -666,6 +688,7 @@ async def test_confirm_email_response_does_not_hide_failure(
 
 
 def test_dispatch_claim_expires_and_is_bound_to_the_draw(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dispatch token fails for another draw and once its time limit has passed."""
     monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: 100)
     token = create_dispatch_token(secret_key="k" * 40, draw_id="draw-1", giver_id="p_001")
     assert verify_dispatch_token(token, secret_key="k" * 40, draw_id="draw-1", giver_id="p_001")
@@ -678,6 +701,7 @@ async def test_dispatch_confirmation_is_bound_to_the_authenticated_participant(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A dispatch answer is accepted only for the signed-in giver and fails safely on errors."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     await repo.mark_dispatch_requested(
         draw_id=bundle.manifest.draw_id,
@@ -727,6 +751,7 @@ async def test_dispatch_confirmation_is_bound_to_the_authenticated_participant(
         async def fail_dispatch_update(
             giver_id: str, *, dispatched: bool, updated_at_iso: str
         ) -> EncryptedEntry:
+            """Fail every dispatch status write with a storage error."""
             raise ManifestStorageError("storage unavailable")
 
         monkeypatch.setattr(repo, "record_dispatch_status", fail_dispatch_update)
@@ -859,7 +884,10 @@ async def test_graceful_reveal_when_status_write_fails_transiently(tmp_path: Pat
     settings, _, bundle, driver = await _setup_draw(tmp_path)
 
     class WriteFailingRepo(InMemoryStagedRepository):
+        """Repository whose reveal status write always fails."""
+
         async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
+            """Raise a storage error instead of saving the reveal."""
             msg = "Simulated transient storage outage during status write"
             raise ManifestStorageError(msg)
 
@@ -885,7 +913,10 @@ async def test_tampered_commitment_hash_fails_closed_on_reveal(tmp_path: Path) -
     settings, _, bundle, driver = await _setup_draw(tmp_path)
 
     class TamperedCommitmentRepo(InMemoryStagedRepository):
+        """Repository that returns a manifest with a wrong commitment hash."""
+
         async def fetch_manifest(self) -> DrawManifest | None:
+            """Return the stored manifest with the first entry's hash corrupted."""
             raw = await self._read_manifest()
             assert raw is not None
             raw.entries[0].match_commitment_hash = "0" * 64

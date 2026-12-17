@@ -62,6 +62,7 @@ _queue_errors = partial(translate_queue_errors, _TRANSIENT_ERRORS)
 
 
 def _manifest_document(values: ManifestValues) -> ManifestDocument:
+    """Build the draw document, using the environment as its id."""
     fields = asdict(values)
     return ManifestDocument(id=fields.pop("environment"), **fields)
 
@@ -70,15 +71,18 @@ class MongoCommittedStore(EnvelopeManifestStore):
     """Stores only AES-256-GCM envelopes; writes are conditional where the buffer asks."""
 
     async def _read_manifest_envelope(self) -> str | None:
+        """Return the stored draw envelope, or None if there is none."""
         async with _storage_errors():
             document = await operations.read_manifest(self._environment)
         return document.encrypted_envelope if document else None
 
     async def _insert_manifest(self, values: ManifestValues) -> None:
+        """Insert the first draw document for the environment."""
         async with _storage_errors():
             await operations.insert_manifest(_manifest_document(values))
 
     async def _upsert_manifest(self, values: ManifestValues) -> None:
+        """Insert or replace the draw document for the environment."""
         async with _storage_errors():
             await operations.upsert_manifest(_manifest_document(values))
 
@@ -90,6 +94,7 @@ class MongoCommittedStore(EnvelopeManifestStore):
         expected_manifest_hash: str,
         expected_envelope: str | None,
     ) -> bool:
+        """Replace the draw only if it still matches; return False if it changed."""
         async with _storage_errors():
             return await operations.compare_and_set_manifest(
                 _manifest_document(values),
@@ -99,11 +104,13 @@ class MongoCommittedStore(EnvelopeManifestStore):
             )
 
     async def _read_registrations_envelope(self) -> str | None:
+        """Return the stored signups envelope, or None if there is none."""
         async with _storage_errors():
             document = await operations.read_registrations(self._environment)
         return document.encrypted_envelope if document else None
 
     async def _upsert_registrations(self, values: RegistrationValues) -> None:
+        """Insert or replace the signups document for the environment."""
         document = RegistrationDocument(
             id=values.environment,
             encrypted_envelope=values.encrypted_envelope,
@@ -117,12 +124,14 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
     """Each step is one atomic document operation; nothing is locked while mail is sent."""
 
     async def check_in(self, manifest: DrawManifest) -> None:
+        """Record that the email worker polled this draw just now."""
         async with _queue_errors():
             await operations.record_check_in(
                 self.scope(manifest), int(time.time()), RECOVERY_QUEUE_TTL_SECONDS
             )
 
     async def summary(self, manifest: DrawManifest) -> QueueSummary:
+        """Return queue counts by kind and state, plus the last worker check-in."""
         now = int(time.time())
         scope = self.scope(manifest)
         async with _queue_errors():
@@ -144,6 +153,7 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
     async def enqueue(
         self, manifest: DrawManifest, giver_id: str | None, kind: RecoveryKind
     ) -> bool:
+        """Queue an email request; return True if it was added or requeued."""
         now = int(time.time())
         expires_at = now + RECOVERY_QUEUE_TTL_SECONDS
         async with _queue_errors():
@@ -167,6 +177,7 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
             return True
 
     async def pending(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
+        """Return one batch of requests that are ready to send."""
         scope = self.scope(manifest)
         async with _queue_errors():
             rows = await operations.ready_requests(
@@ -175,6 +186,7 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
         return [EmailRequest(scope, giver_id, kind) for giver_id, kind in rows]
 
     async def claim(self, job: EmailRequest, *, retry_failed: bool) -> str | None:
+        """Reserve a request for this worker; return the claim id, or None if taken."""
         now = int(time.time())
         claim = uuid4().hex
         async with _queue_errors():
@@ -190,6 +202,7 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
         return claim if claimed else None
 
     async def finish(self, claim: str, *, sent: bool, token: str = "", pin_until: int = 0) -> None:
+        """Record the send outcome for a claim; raise if the claim was lost."""
         values = self.finish_values(
             sent=sent, token=token, pin_until=pin_until, now=int(time.time())
         )
@@ -199,6 +212,7 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
             raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
 
     async def consume(self, manifest: DrawManifest, token: str) -> str | None:
+        """Use up a one-time PIN token once and return its giver id, or None."""
         async with _queue_errors():
             return await operations.consume_pin_digest(
                 self.scope(manifest), pin_digest(token), int(time.time())
@@ -222,6 +236,7 @@ class MongoDriver(DatabaseDriver):
         cooldown_seconds: int,
         pbkdf2_iterations: int,
     ) -> None:
+        """Build the committed store and recovery queue on one shared database."""
         self._database = database
         self._client = client
         self._store = MongoCommittedStore(
@@ -231,10 +246,12 @@ class MongoDriver(DatabaseDriver):
 
     @property
     def committed_store(self) -> MongoCommittedStore:
+        """Return the store that holds the draw and signups."""
         return self._store
 
     @property
     def recovery_queue(self) -> MongoRecoveryQueue:
+        """Return the queue that holds participant email requests."""
         return self._queue
 
     async def open(self) -> None:
@@ -246,5 +263,6 @@ class MongoDriver(DatabaseDriver):
             raise ManifestStorageError(msg, retryable=False) from None
 
     async def close(self) -> None:
+        """Close the client if this driver owns one."""
         if self._client is not None:
             await self._client.close()

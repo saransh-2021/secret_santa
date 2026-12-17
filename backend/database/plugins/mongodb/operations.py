@@ -21,6 +21,7 @@ Collection = AsyncCollection[dict[str, Any]]
 
 
 def _collection(model: type[Any]) -> Collection:
+    """Return the raw PyMongo collection that backs a Beanie document."""
     collection: Collection = model.get_pymongo_collection()
     return collection
 
@@ -94,6 +95,7 @@ async def upsert_registrations(document: RegistrationDocument) -> None:
 
 
 def _ready(now: int, retry_failed: bool) -> dict[str, Any]:
+    """Match unexpired requests that are due now, optionally including failed ones."""
     states = [RecoveryState.PENDING.value]
     if retry_failed:
         states.extend((RecoveryState.FAILED.value, RecoveryState.SENDING.value))

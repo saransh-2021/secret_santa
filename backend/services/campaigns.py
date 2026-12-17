@@ -143,6 +143,7 @@ def _decrypt_pairings_sync(
     master_key: str,
     pbkdf2_iterations: int,
 ) -> dict[str, str]:
+    """Blocking version of the pairings decrypt, meant to run on a worker thread."""
     resolved: dict[str, str] = {}
     for entry in manifest.entries:
         payload = decrypt_verified_fallback_payload_sync(
@@ -178,6 +179,7 @@ def _resolve_pins_sync(
     pbkdf2_iterations: int,
     entries: Sequence[EncryptedEntry],
 ) -> dict[str, str]:
+    """Blocking version of the PIN lookup, meant to run on a worker thread."""
     pins_by_giver_id = (
         load_pins_from_invite_dir(invites_dir)
         if any(entry.pin_encrypted_blob is None for entry in entries)
@@ -222,6 +224,7 @@ def _decrypt_fallback_entries_sync(
     master_key: str,
     pbkdf2_iterations: int,
 ) -> list[tuple[EncryptedEntry, RecipientPayload]]:
+    """Decrypt and verify each entry's fallback payload on a worker thread."""
     return [
         (
             entry,

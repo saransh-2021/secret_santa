@@ -41,6 +41,7 @@ def build_pin_recovery_router(
         *,
         pin: str | None = None,
     ) -> Response:
+        """Build a failure reply for error statuses, otherwise the recovery page reply."""
         if status >= HTTPStatus.BAD_REQUEST:
             return failure(status, message)
         return Link(
@@ -50,6 +51,7 @@ def build_pin_recovery_router(
     @router.get(ROUTE_FORGOT_PIN)
     @router.get(ROUTE_RESEND_DISPATCH)
     async def request_form() -> Response:
+        """Show the email request form, or an error when email recovery is off."""
         if not recovery.enabled:
             return respond(HTTPStatus.SERVICE_UNAVAILABLE, unavailable)
         return respond(HTTPStatus.OK)
@@ -59,6 +61,7 @@ def build_pin_recovery_router(
     async def request_email(
         request: Request, tasks: BackgroundTasks, email: str = Form(default="")
     ) -> Response:
+        """Ask for a PIN or dispatch email, with the same reply for every address."""
         if not recovery.enabled:
             return respond(HTTPStatus.SERVICE_UNAVAILABLE, unavailable)
         if not recovery.allow_client(request):
@@ -110,10 +113,12 @@ def build_pin_recovery_router(
 
     @router.get(ROUTE_RECOVER_PIN)
     async def recovery_landing() -> Response:
+        """Show the PIN recovery landing page."""
         return respond(HTTPStatus.OK)
 
     @router.post(ROUTE_RECOVER_PIN)
     async def show_pin(token: str = Form(default="")) -> Response:
+        """Show the original PIN once for a valid recovery link."""
         try:
             manifest = await repository.fetch_manifest()
             entry = await recovery.consume_pin(token, manifest) if manifest else None

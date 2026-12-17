@@ -113,6 +113,7 @@ _REQUESTS = RecoveryRequestRecord
 
 
 def _ready(now: int, retry_failed: bool) -> ColumnElement[bool]:
+    """Match unexpired requests that are due now, optionally including failed ones."""
     states = [RecoveryState.PENDING]
     if retry_failed:
         states.extend((RecoveryState.FAILED, RecoveryState.SENDING))

@@ -50,6 +50,7 @@ def build_pairing_editor(
         previous: Annotated[str | None, Form()] = None,
         confirmation: Annotated[str | None, Form()] = None,
     ) -> Response:
+        """Show pairings, preview a three-giver swap, or confirm it."""
         if not settings.pairing_swaps_enabled:
             return Response(status_code=HTTPStatus.NOT_FOUND)
         if not authenticated(request):
