@@ -97,7 +97,7 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
   - Draw writes are conditional (compare-and-set). A status commit only succeeds if the stored draw id and manifest hash still match; otherwise the write is refused instead of overwriting newer data.
 - **Stage-and-Commit Buffer (in memory by default, Redis with `REDIS_URL`)**:
   - Reveals and dispatch answers are staged and committed in batches. With Redis, staged updates are encrypted and queued with `RPUSH secret_santa:{env}:tx_queue` next to an encrypted cached manifest.
-  - Staged updates are committed as one conditional write every `STORAGE_FLUSH_INTERVAL_SECONDS` (default `180`), on explicit flush, before organizer actions that need fresh data, and on graceful shutdown. A forced stop can still lose unflushed in-memory changes; with Redis, staged changes survive a restart and are committed once.
+  - Staged updates are committed as one conditional write every `STORAGE_FLUSH_INTERVAL_SECONDS` (default `30`), on explicit flush, before organizer actions that need fresh data, and on graceful shutdown. A forced stop can still lose unflushed in-memory changes; with Redis, staged changes survive a restart and are committed once.
 
 <a id="feature-online-admin"></a>
 ### 👑 4. Unified Online Admin Portal & Interactive Reveal Day Board
@@ -455,7 +455,7 @@ In TEST, email links default to `http://127.0.0.1:8000`, which has no pages. Set
 
 Set `REDIS_URL=redis://localhost:6379/0` (or Upstash / Render Redis URL) in `.env`:
 - Bursts of participant updates (reveals, dispatch answers) are staged encrypted in Redis (`secret_santa:{env}:tx_queue`) next to the encrypted cached manifest. The app runs exactly one Uvicorn worker.
-- Staged updates are committed as one conditional (compare-and-set) write to the active database every `STORAGE_FLUSH_INTERVAL_SECONDS` (default `180`), on explicit flush, before organizer actions that need fresh data, and on graceful shutdown. Staged changes survive a restart and are committed once.
+- Staged updates are committed as one conditional (compare-and-set) write to the active database every `STORAGE_FLUSH_INTERVAL_SECONDS` (default `30`), on explicit flush, before organizer actions that need fresh data, and on graceful shutdown. Staged changes survive a restart and are committed once.
 - Without `REDIS_URL` the same batching happens in process memory, and a forced stop can lose unflushed changes.
 
 ### 3. Setting Up the Free Google Apps Script Email Relay (`2 Minutes`)

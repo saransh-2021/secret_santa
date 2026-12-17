@@ -302,7 +302,7 @@ In Render -> **Service -> Environment**, set these variables. The checked-in `re
 | `DATABASE_PLUGIN` | `postgres` or `mongodb` (no default) |
 | `DATABASE_URL` | Secret URL for that plugin: `postgres://` / `postgresql://` with host and database name (Neon, Supabase, Render Postgres; `?sslmode=require` allowed), or `mongodb://` / `mongodb+srv://` with a host (MongoDB Atlas) |
 | `REDIS_URL` | *(Optional)* Private, authenticated Redis URL for the stage buffer |
-| `STORAGE_FLUSH_INTERVAL_SECONDS` | `180` |
+| `STORAGE_FLUSH_INTERVAL_SECONDS` | `30` |
 | `MASTER_ENCRYPTION_KEY` | **Exact same** `>= 32`-char `MASTER_ENCRYPTION_KEY` used when running `cli.py init-draw` locally |
 | `ADMIN_SECRET_PATH` | Your secret path starting with `/` (e.g., `/reveal_yourself/admin/superuser`) |
 | `ADMIN_PIN` *(or `ADMIN_PIN_HASH`)* | Your Admin PIN (`>= 6` chars) or its 64-char SHA-256 hex hash |

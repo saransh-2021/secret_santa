@@ -17,6 +17,7 @@ from backend.constants import (
     RECOVERY_BATCH_SIZE,
     RECOVERY_CLAIM_SECONDS,
     RECOVERY_QUEUE_TTL_SECONDS,
+    STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     AppEnv,
     DatabasePluginName,
     RecoveryKind,
@@ -521,7 +522,7 @@ def make_staged_repository(
     store: CommittedManifestStore,
     *,
     redis_client: InMemoryAsyncRedisClient | None = None,
-    flush_interval_seconds: float = 180.0,
+    flush_interval_seconds: float = STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
 ) -> ManifestRepository:
     """Wrap a committed store with the Redis or in-memory stage buffer."""
     if redis_client is None:
@@ -549,7 +550,7 @@ class InMemoryDatabasePlugin(StagedDatabase):
         driver: InMemoryDriver | None = None,
         manifests: ManifestRepository | None = None,
         redis_client: InMemoryAsyncRedisClient | None = None,
-        flush_interval_seconds: float = 180.0,
+        flush_interval_seconds: float = STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     ) -> None:
         self.driver = driver or InMemoryDriver()
         super().__init__(
