@@ -586,7 +586,8 @@ async def _run_pairings(args: argparse.Namespace, settings: AppSettings) -> int:
         announce("Use --exclusive only with --confirm PREVIEW_CODE.")
         return 1
     try:
-        async with _managed_repository(settings, None) as repo:
+        async with _managed_database(settings) as database:
+            repo = database.manifests
             if not settings.pairing_swaps_enabled:
                 announce("Pairing editor is disabled.")
                 return 1
@@ -623,6 +624,11 @@ async def _run_pairings(args: argparse.Namespace, settings: AppSettings) -> int:
                     f"  Stop other writers, then apply: --confirm {plan.confirmation} --exclusive"
                 )
                 return 0
+            if await database.recovery_queue.has_active_campaign(
+                manifest, EmailCampaignKind.UNREVEALED_FALLBACK
+            ):
+                announce("A direct reveal campaign is still pending or sending.")
+                return 1
             await confirm_swap(
                 repo, manifest, plan, args.confirm, settings, pbkdf2_iterations=PBKDF2_ITERATIONS
             )
@@ -632,7 +638,12 @@ async def _run_pairings(args: argparse.Namespace, settings: AppSettings) -> int:
         announce(str(exc))
     except ManifestOverwriteError:
         announce("Draw or selection changed. Preview again.")
-    except (ManifestStorageError, CryptoDecryptionError, ZeroKnowledgeProofError):
+    except (
+        ManifestStorageError,
+        QueueUnavailableError,
+        CryptoDecryptionError,
+        ZeroKnowledgeProofError,
+    ):
         announce("Could not verify or save the draw. Check assignments before retrying.")
     return 1
 

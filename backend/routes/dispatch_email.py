@@ -68,7 +68,9 @@ def build_dispatch_email_router(
             )
         if recovery.queue is not None:
             return respond(
-                request, HTTPStatus.ACCEPTED, "Your request is queued for the next Outlook send."
+                request,
+                HTTPStatus.ACCEPTED,
+                "Your request is queued for the active mail worker.",
             )
         return respond(request, message="Check your inbox for fresh dispatch links.")
 

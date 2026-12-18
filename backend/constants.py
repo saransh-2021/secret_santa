@@ -210,6 +210,7 @@ class EmailDeliveryMode(StrEnum):
 
     ZIP = "zip"
     WEBHOOK = "webhook"
+    QUEUE = "queue"
 
 
 class ResetScope(StrEnum):
@@ -487,6 +488,15 @@ MAX_EMAIL_WORKER_POLL_SECONDS = 3600
 DEFAULT_EMAIL_WORKER_POLL_SECONDS = 60
 WORKER_STALE_MULTIPLIER = 3
 WORKER_MIN_ACTIVE_WINDOW_SECONDS = 180
+EMAIL_WORKER_QUEUE_LABELS = {
+    EmailWorkerPlugin.SMTP: "Queue for active worker (SMTP)",
+    EmailWorkerPlugin.OUTLOOK: "Queue for active worker (Outlook)",
+}
+EMAIL_WORKER_INACTIVE_LABEL = "Queue for CLI worker (inactive)"
+EMAIL_WORKER_INACTIVE_NOTE = (
+    "Start 'python cli.py watch-email-requests --smtp-send' (or '--outlook-send') "
+    "or configure Apps Script."
+)
 RECOVERY_BATCH_SIZE = 50
 DEFAULT_RECOVERY_IP_MAX_REQUESTS = 10
 DEFAULT_PIN_RECOVERY_MINUTES = 15

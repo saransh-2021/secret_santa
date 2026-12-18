@@ -343,6 +343,38 @@ async def campaign_retry_timestamp(conn: AsyncConnection, draw_id: str, kind: st
     )
 
 
+async def has_active_campaign(conn: AsyncConnection, draw_id: str, kind: str, now: Any) -> bool:
+    """Return whether one campaign has pending or active leased rows."""
+    value = await conn.scalar(
+        select(_CAMPAIGNS.giver_id)
+        .where(
+            _CAMPAIGNS.draw_id == draw_id,
+            _CAMPAIGNS.kind == kind,
+            (_CAMPAIGNS.state == RecoveryState.PENDING)
+            | ((_CAMPAIGNS.state == RecoveryState.SENDING) & (_CAMPAIGNS.ready_at > now)),
+        )
+        .limit(1)
+    )
+    return value is not None
+
+
+async def failed_campaign_targets(
+    conn: AsyncConnection, draw_id: str, kind: str, now: Any
+) -> list[str]:
+    """Return failed or expired-lease campaign recipient IDs in stable order."""
+    result = await conn.execute(
+        select(_CAMPAIGNS.giver_id)
+        .where(
+            _CAMPAIGNS.draw_id == draw_id,
+            _CAMPAIGNS.kind == kind,
+            (_CAMPAIGNS.state == RecoveryState.FAILED)
+            | ((_CAMPAIGNS.state == RecoveryState.SENDING) & (_CAMPAIGNS.ready_at <= now)),
+        )
+        .order_by(_CAMPAIGNS.giver_id)
+    )
+    return [str(value) for value in result.scalars().all()]
+
+
 async def retry_campaign_requests(
     conn: AsyncConnection,
     *,

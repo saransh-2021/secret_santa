@@ -9,7 +9,12 @@ import httpx
 import pytest
 
 import cli
-from backend.constants import ADMIN_SESSION_COOKIE_NAME, ParticipantStatus
+from backend.constants import (
+    ADMIN_SESSION_COOKIE_NAME,
+    EmailCampaignKind,
+    ParticipantStatus,
+    RecoveryState,
+)
 from backend.database import ManifestOverwriteError
 from backend.main import create_app
 from backend.models.domain import DrawManifest
@@ -304,6 +309,61 @@ async def test_editor_requires_flag_and_admin_and_applies_preview_once(
         assert reveal.json()["recipient"]["name"] == recipient.giver_name
         assert (await client.post(route, data=data)).status_code == HTTPStatus.BAD_REQUEST
     await repo.close()
+
+
+async def test_pairing_confirmation_waits_for_direct_reveal_queue(
+    draw: tuple[AppSettings, DrawGenerationBundle], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """API and CLI pairing confirmation refuse active direct-reveal intent rows."""
+    settings, bundle = draw
+    driver = InMemoryDriver()
+    repo = driver.fresh_repository()
+    original = await repo.initialize_manifest(bundle.manifest)
+    order = _cycle(bundle, original)
+    await driver.queue.enqueue_campaign(
+        original,
+        giver_ids=(original.entries[0].giver_id,),
+        kind=EmailCampaignKind.UNREVEALED_FALLBACK,
+    )
+    database = InMemoryDatabasePlugin(driver=driver, manifests=repo)
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "build_database", lambda _settings: database)
+    monkeypatch.setattr(cli, "PBKDF2_ITERATIONS", ITERATIONS)
+
+    plan = await plan_reroll(original, order[0], settings, pbkdf2_iterations=ITERATIONS)
+    confirmation = ["pairings", "--reroll", order[0], "--confirm", plan.confirmation, "--exclusive"]
+    assert await asyncio.to_thread(cli.main, confirmation) == 1
+
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=database,
+        admin_authenticator=auth,
+        pbkdf2_iterations=ITERATIONS,
+    )
+    route = f"{settings.admin_secret_path}/api/pairing-editor"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Origin": "http://test", "X-Requested-With": "XMLHttpRequest"},
+    ) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        blocked = await client.post(
+            route,
+            data={
+                "giver_id": order[0],
+                "preference": "any",
+                "confirmation": plan.confirmation,
+            },
+        )
+    assert blocked.status_code == HTTPStatus.CONFLICT
+    assert await repo.refresh_if_clean() == original
+
+    jobs = await driver.queue.ready_jobs(original, retry_failed=False)
+    claim = await driver.queue.claim(jobs[0], retry_failed=False)
+    assert claim is not None
+    await driver.queue.finish(claim, sent=False, state=RecoveryState.SKIPPED)
+    assert await asyncio.to_thread(cli.main, confirmation) == 0
 
 
 async def test_cli_lists_previews_and_confirms_recipient_rerolls(

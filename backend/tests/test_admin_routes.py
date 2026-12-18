@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import secrets
 import zipfile
+from datetime import UTC, datetime, timedelta
 from email import policy
 from email.parser import BytesParser
 from http import HTTPStatus
@@ -64,7 +65,7 @@ from backend.constants import (
 from backend.database import ManifestRepository, ManifestStorageError
 from backend.database.buffer.in_memory import InMemoryStagedRepository
 from backend.main import create_app
-from backend.models.domain import ParticipantInput
+from backend.models.domain import EnvironmentSettings, ParticipantInput
 from backend.security.mfa import AdminAuthenticator, AdminSessionManager
 from backend.services.excel_io import read_unrevealed_excel
 from backend.services.mailer import PreparedEmail, dispatch_messages_via_google_script
@@ -337,6 +338,154 @@ async def test_admin_campaign_uses_injected_email_plugin(tmp_path: Path) -> None
     assert response.status_code == HTTPStatus.OK
     assert len(email.sent_batches) == 1
     assert len(email.sent_batches[0]) == len(bundle.manifest.entries)
+
+
+async def test_admin_campaign_queues_intent_without_decryption_when_worker_active(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An active worker accepts campaign IDs without preparing or decrypting messages."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings.google_script_webhook_url = ""
+    settings.google_script_secret = SecretStr("")
+    settings.apply_environment_settings(
+        EnvironmentSettings.from_app_settings(settings).model_copy(
+            update={
+                "email_worker_plugin": EmailWorkerPlugin.SMTP,
+                "email_worker_checked_at": datetime.now(UTC),
+            }
+        )
+    )
+    database = _database(repo)
+    auth = AdminAuthenticator(settings=settings)
+    prepare = AsyncMock(side_effect=AssertionError("queued mail must not be decrypted"))
+    monkeypatch.setattr("backend.routes.admin.build_campaign_batch", prepare)
+    app = create_app(
+        settings=settings,
+        database=database,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        response = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.INVITES,
+                "delivery_mode": EmailDeliveryMode.QUEUE,
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+    assert response.status_code == HTTPStatus.OK
+    prepare.assert_not_awaited()
+    jobs = await database.recovery_queue.ready_jobs(bundle.manifest, retry_failed=False)
+    assert {(job.giver_id, job.kind) for job in jobs} == {
+        (entry.giver_id, EmailCampaignKind.INVITES) for entry in bundle.manifest.entries
+    }
+
+
+async def test_admin_queues_stale_safe_campaign_retry(tmp_path: Path) -> None:
+    """Queued retry requeues only failed recipients and refuses an old concurrency token."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings.google_script_webhook_url = ""
+    settings.google_script_secret = SecretStr("")
+    settings.apply_environment_settings(
+        EnvironmentSettings.from_app_settings(settings).model_copy(
+            update={
+                "email_worker_plugin": EmailWorkerPlugin.SMTP,
+                "email_worker_checked_at": datetime.now(UTC),
+            }
+        )
+    )
+    database = _database(repo)
+    await database.recovery_queue.enqueue_campaign(
+        bundle.manifest,
+        giver_ids=tuple(entry.giver_id for entry in bundle.manifest.entries),
+        kind=EmailCampaignKind.INVITES,
+    )
+    jobs = await database.recovery_queue.ready_jobs(bundle.manifest, retry_failed=False)
+    first = await database.recovery_queue.claim(jobs[0], retry_failed=False)
+    assert first is not None
+    await database.recovery_queue.finish(first, sent=False)
+    retry_at = await database.recovery_queue.campaign_retry_at(
+        bundle.manifest, EmailCampaignKind.INVITES
+    )
+    assert retry_at is not None
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=database,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        stale = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.INVITES,
+                "delivery_mode": EmailDeliveryMode.QUEUE,
+                "draw_id": bundle.manifest.draw_id,
+                "retry_at": (retry_at - timedelta(seconds=1)).isoformat(),
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+        retried = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.INVITES,
+                "delivery_mode": EmailDeliveryMode.QUEUE,
+                "draw_id": bundle.manifest.draw_id,
+                "retry_at": retry_at.isoformat(),
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+    assert stale.status_code == HTTPStatus.CONFLICT
+    assert retried.status_code == HTTPStatus.OK
+    ready = await database.recovery_queue.ready_jobs(bundle.manifest, retry_failed=False)
+    assert jobs[0].giver_id in {job.giver_id for job in ready}
+    assert (
+        await database.recovery_queue.failed_campaign_targets(
+            bundle.manifest, EmailCampaignKind.INVITES
+        )
+        == ()
+    )
+
+
+async def test_admin_queue_refuses_inactive_worker_but_keeps_zip_available(
+    tmp_path: Path,
+) -> None:
+    """An unwatched queue is disabled while draft ZIP generation remains available."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    settings.google_script_webhook_url = ""
+    settings.google_script_secret = SecretStr("")
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=_database(repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        queue_response = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.INVITES,
+                "delivery_mode": EmailDeliveryMode.QUEUE,
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+        zip_response = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.INVITES,
+                "delivery_mode": EmailDeliveryMode.ZIP,
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+    assert queue_response.status_code == HTTPStatus.CONFLICT
+    assert zip_response.status_code == HTTPStatus.OK
+    assert zip_response.headers["content-type"].startswith("application/zip")
 
 
 async def test_admin_partial_campaign_and_manual_fallback(

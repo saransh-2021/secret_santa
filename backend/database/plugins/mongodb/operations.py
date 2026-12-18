@@ -250,6 +250,38 @@ async def campaign_retry_timestamp(draw_id: str, kind: str) -> Any | None:
     return max(updates) if updates else None
 
 
+async def has_active_campaign(draw_id: str, kind: str, now: Any) -> bool:
+    """Return whether one campaign has pending or active leased rows."""
+    cursor = _collection(EmailDocument).find({"draw_id": draw_id, "kind": kind})
+    async for raw in cursor:
+        document = EmailDocument.model_validate(raw)
+        if document.state == RecoveryState.PENDING.value:
+            return True
+        if (
+            document.state == RecoveryState.SENDING.value
+            and document.ready_at is not None
+            and document.ready_at > now
+        ):
+            return True
+    return False
+
+
+async def failed_campaign_targets(draw_id: str, kind: str, now: Any) -> tuple[str, ...]:
+    """Return failed or expired-lease campaign IDs in stable order."""
+    cursor = _collection(EmailDocument).find({"draw_id": draw_id, "kind": kind})
+    targets: list[str] = []
+    async for raw in cursor:
+        document = EmailDocument.model_validate(raw)
+        expired_sending = (
+            document.state == RecoveryState.SENDING.value
+            and document.ready_at is not None
+            and document.ready_at <= now
+        )
+        if document.state == RecoveryState.FAILED.value or expired_sending:
+            targets.append(document.giver_id)
+    return tuple(sorted(targets))
+
+
 async def retry_email_requests(
     *,
     draw_id: str,

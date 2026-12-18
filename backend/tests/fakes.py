@@ -811,6 +811,38 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         ]
         return datetime.fromtimestamp(max(updates), UTC) if updates else None
 
+    async def failed_campaign_targets(
+        self, manifest: DrawManifest, kind: EmailCampaignKind
+    ) -> tuple[str, ...]:
+        """Return failed or expired-lease campaign targets in stable order."""
+        self._require_available()
+        now = int(time.time())
+        scope = self.scope(manifest)
+        targets: list[str] = []
+        for (row_scope, giver_id, row_kind), row in self.requests.items():
+            if row_scope != scope or row_kind != kind:
+                continue
+            if row.state == RecoveryState.FAILED or (
+                row.state == RecoveryState.SENDING and row.ready_at <= now
+            ):
+                targets.append(giver_id)
+        return tuple(sorted(targets))
+
+    async def has_active_campaign(self, manifest: DrawManifest, kind: EmailCampaignKind) -> bool:
+        """Return whether a pending or active lease blocks pairing writes."""
+        self._require_available()
+        now = int(time.time())
+        scope = self.scope(manifest)
+        return any(
+            row_scope == scope
+            and row_kind == kind
+            and (
+                row.state == RecoveryState.PENDING
+                or (row.state == RecoveryState.SENDING and row.ready_at > now)
+            )
+            for (row_scope, _, row_kind), row in self.requests.items()
+        )
+
     async def retry_campaign(
         self,
         manifest: DrawManifest,

@@ -320,6 +320,22 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
         async with _queue_errors():
             return await operations.campaign_retry_timestamp(manifest.draw_id, kind.value)
 
+    async def failed_campaign_targets(
+        self, manifest: DrawManifest, kind: EmailCampaignKind
+    ) -> tuple[str, ...]:
+        """Return failed or expired-lease campaign targets in stable order."""
+        async with _queue_errors():
+            return await operations.failed_campaign_targets(
+                manifest.draw_id, kind.value, utc_now_milliseconds()
+            )
+
+    async def has_active_campaign(self, manifest: DrawManifest, kind: EmailCampaignKind) -> bool:
+        """Return whether a pending or active lease blocks pairing writes."""
+        async with _queue_errors():
+            return await operations.has_active_campaign(
+                manifest.draw_id, kind.value, utc_now_milliseconds()
+            )
+
     async def retry_campaign(
         self,
         manifest: DrawManifest,

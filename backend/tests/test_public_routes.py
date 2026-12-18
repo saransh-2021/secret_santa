@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import secrets
 import time
+from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -39,7 +40,12 @@ from backend.database import ManifestStorageError
 from backend.database.buffer.in_memory import InMemoryStagedRepository
 from backend.email import EmailTransportError
 from backend.main import create_app
-from backend.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
+from backend.models.domain import (
+    DrawManifest,
+    EncryptedEntry,
+    EnvironmentSettings,
+    ParticipantInput,
+)
 from backend.security.dispatch_email import create_dispatch_email_link
 from backend.security.mfa import create_dispatch_token, parse_dispatch_token, verify_dispatch_token
 from backend.services import mailer
@@ -211,6 +217,75 @@ async def test_forgot_pin_uses_injected_email_plugin(tmp_path: Path) -> None:
     assert len(email.sent_batches[0]) == 1
 
 
+@pytest.mark.parametrize("route", [ROUTE_FORGOT_PIN, ROUTE_RESEND_DISPATCH])
+async def test_recovery_queues_only_for_active_worker(tmp_path: Path, route: str) -> None:
+    """Participant mail queues with a fresh worker heartbeat and otherwise returns 503."""
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    settings.google_script_webhook_url = ""
+    settings.google_script_secret = SecretStr("")
+    database = _database(repo)
+    row = EnvironmentSettings.from_app_settings(settings).model_copy(
+        update={
+            "email_worker_plugin": EmailWorkerPlugin.SMTP,
+            "email_worker_checked_at": datetime.now(UTC),
+        }
+    )
+    settings.apply_environment_settings(row)
+    app = create_app(settings=settings, database=database, pbkdf2_iterations=1_000)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        queued = await client.post(
+            API_PREFIX + route,
+            data={"email": bundle.manifest.entries[0].giver_email},
+        )
+    assert queued.status_code == HTTPStatus.ACCEPTED
+
+    stale = row.model_copy(
+        update={"email_worker_checked_at": datetime.now(UTC) - timedelta(minutes=10)}
+    )
+    settings.apply_environment_settings(stale)
+    app = create_app(settings=settings, database=database, pbkdf2_iterations=1_000)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        unavailable = await client.post(
+            API_PREFIX + route,
+            data={"email": bundle.manifest.entries[0].giver_email},
+        )
+    assert unavailable.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+
+
+async def test_partial_apps_script_never_falls_through_to_worker_queue(tmp_path: Path) -> None:
+    """A partial relay config fails closed even when a worker heartbeat is active."""
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    settings.google_script_webhook_url = "https://script.google.com/macros/s/test/exec"
+    settings.google_script_secret = SecretStr("")
+    settings.apply_environment_settings(
+        EnvironmentSettings.from_app_settings(settings).model_copy(
+            update={
+                "email_worker_plugin": EmailWorkerPlugin.SMTP,
+                "email_worker_checked_at": datetime.now(UTC),
+            }
+        )
+    )
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        response = await client.post(
+            API_PREFIX + ROUTE_FORGOT_PIN,
+            data={"email": bundle.manifest.entries[0].giver_email},
+        )
+    assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+
+
 async def test_portal_dispatch_resend_requires_individual_delivery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -256,11 +331,15 @@ def _enable_outlook(
 ) -> AsyncMock:
     """Turn on Outlook recovery with the relay off and return a mocked Outlook send."""
     settings.google_script_webhook_url = ""
+    settings.google_script_secret = SecretStr("")
     settings.portal_base_url = "https://example.com"
     settings.test_safe_recipient_override = ""
     settings.database_url = SecretStr(f"sqlite:///{(tmp_path / 'mail.db').as_posix()}")
     settings._runtime_environment = settings._runtime_environment.model_copy(
-        update={"email_worker_plugin": EmailWorkerPlugin.OUTLOOK}
+        update={
+            "email_worker_plugin": EmailWorkerPlugin.OUTLOOK,
+            "email_worker_checked_at": datetime.now(UTC),
+        }
     )
     outlook = AsyncMock(return_value=1)
     plugin = InMemoryEmailPlugin()

@@ -17,6 +17,7 @@ from backend.constants import (
     PIN_RECOVERY_TOKEN_BYTES,
     ROUTE_DISPATCH_EMAIL,
     ROUTE_FORGOT_PIN,
+    EmailDeliveryMode,
     RecoveryKind,
 )
 from backend.database import RecoveryQueueRepository
@@ -105,10 +106,22 @@ class RecoveryMailer:
 
     @property
     def queue(self) -> RecoveryQueueRepository | None:
-        """Select the persistent Outlook queue when no immediate provider is active."""
-        if self._email is not None or self.relay_enabled:
-            return None
-        if self.settings.email_worker_plugin is not None:
+        """Select the active worker queue only when request-time state is ready."""
+        state = resolve_portal_email_state(self.settings, injected=self._email)
+        if (
+            state.provider_ready
+            and state.delivery_mode == EmailDeliveryMode.QUEUE
+            and state.plugin is None
+        ):
+            return self._queue_repository
+        return None
+
+    @property
+    def persistent_queue(self) -> RecoveryQueueRepository | None:
+        """Return the worker queue for consuming links after a worker stops."""
+        webhook_url = self.settings.google_script_webhook_url.strip()
+        webhook_secret = self.settings.google_script_secret.get_secret_value().strip()
+        if not webhook_url and not webhook_secret and self.settings.email_worker_plugin is not None:
             return self._queue_repository
         return None
 
@@ -222,12 +235,13 @@ class RecoveryMailer:
                 self._pending.pop(digest, None)
 
     async def consume_pin(self, token: str, manifest: DrawManifest) -> EncryptedEntry | None:
-        """Resolve a one-time reference in the active delivery method's store."""
-        if self.queue is None:
+        """Resolve one-time recovery links from the transport that issued them."""
+        persistent_queue = self.persistent_queue
+        if persistent_queue is None:
             return self.redeem_pin(token, manifest)
         if not token or len(token) > MAX_SIGNED_TOKEN_LENGTH:
             return None
-        giver_id = await self.queue.consume(manifest, token)
+        giver_id = await persistent_queue.consume(manifest, token)
         return next((entry for entry in manifest.entries if entry.giver_id == giver_id), None)
 
     def redeem_pin(self, token: str, manifest: DrawManifest) -> EncryptedEntry | None:

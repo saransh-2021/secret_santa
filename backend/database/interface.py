@@ -406,6 +406,16 @@ class RecoveryQueueRepository(abc.ABC):
         """Return the latest campaign row update token for an explicit retry."""
 
     @abc.abstractmethod
+    async def failed_campaign_targets(
+        self, manifest: DrawManifest, kind: EmailCampaignKind
+    ) -> tuple[str, ...]:
+        """Return failed or expired-lease giver IDs in stable order."""
+
+    @abc.abstractmethod
+    async def has_active_campaign(self, manifest: DrawManifest, kind: EmailCampaignKind) -> bool:
+        """Return whether any pending or actively leased row blocks paired writes."""
+
+    @abc.abstractmethod
     async def retry_campaign(
         self,
         manifest: DrawManifest,

@@ -4,20 +4,28 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from typing import cast
 
 import httpx
 import pytest
 
-from backend.constants import EmailDeliveryMode, EmailPluginName, OutlookMode
+from backend.constants import (
+    EmailDeliveryMode,
+    EmailPluginName,
+    EmailWorkerPlugin,
+    OutlookMode,
+)
 from backend.email import (
     EmailConfigurationError,
     EmailTransportError,
     PartialDeliveryError,
     SeedBlocksMailError,
     build_email_plugin,
+    resolve_portal_email_state,
 )
+from backend.models.domain import EnvironmentSettings
 from backend.services.mailer import PreparedEmail
 from backend.settings import AppSettings
 from backend.tests.fakes import InMemoryEmailPlugin
@@ -113,6 +121,43 @@ def test_registry_fails_closed_for_partial_apps_script_configuration(
     """The registry rejects either half of webhook configuration instead of falling through."""
     with pytest.raises(EmailConfigurationError, match="both be configured"):
         build_email_plugin(EmailPluginName.APPS_SCRIPT, _settings(**overrides))
+
+
+def test_portal_state_routes_apps_script_then_active_or_inactive_worker() -> None:
+    """Fresh runtime settings select immediate relay, queue, or a disabled queue fail-closed."""
+    active = _settings(google_script_webhook_url="", google_script_secret="")
+    active.apply_environment_settings(
+        EnvironmentSettings.from_app_settings(active).model_copy(
+            update={
+                "email_worker_plugin": EmailWorkerPlugin.SMTP,
+                "email_worker_checked_at": datetime.now(UTC),
+                "email_worker_poll_seconds": 20,
+            }
+        )
+    )
+    queued = resolve_portal_email_state(active)
+    assert queued.delivery_mode == EmailDeliveryMode.QUEUE
+    assert queued.provider_ready is True
+    assert queued.provider_label == "Queue for active worker (SMTP)"
+
+    active.apply_environment_settings(
+        EnvironmentSettings.from_app_settings(active).model_copy(
+            update={
+                "email_worker_plugin": EmailWorkerPlugin.SMTP,
+                "email_worker_checked_at": datetime.now(UTC) - timedelta(minutes=10),
+                "email_worker_poll_seconds": 20,
+            }
+        )
+    )
+    inactive = resolve_portal_email_state(active)
+    assert inactive.delivery_mode == EmailDeliveryMode.QUEUE
+    assert inactive.provider_ready is False
+    assert "watch-email-requests" in (inactive.provider_note or "")
+
+    partial = _settings(google_script_secret="")
+    failed = resolve_portal_email_state(partial)
+    assert failed.delivery_mode == EmailDeliveryMode.WEBHOOK
+    assert failed.provider_ready is False
 
 
 def test_registry_loads_only_the_requested_plugin() -> None:

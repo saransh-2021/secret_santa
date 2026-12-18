@@ -16,6 +16,7 @@ from backend.email.interface import (
 )
 from backend.email.registry import (
     build_email_plugin,
+    email_worker_active,
     load_email_plugin_spec,
     resolve_portal_email_state,
 )
@@ -32,6 +33,7 @@ __all__ = [
     "PortalEmailState",
     "SeedBlocksMailError",
     "build_email_plugin",
+    "email_worker_active",
     "load_email_plugin_spec",
     "resolve_portal_email_state",
 ]

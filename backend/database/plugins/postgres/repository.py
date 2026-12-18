@@ -282,6 +282,23 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
         async with self._transaction() as conn:
             return await operations.campaign_retry_timestamp(conn, manifest.draw_id, kind.value)
 
+    async def failed_campaign_targets(
+        self, manifest: DrawManifest, kind: EmailCampaignKind
+    ) -> tuple[str, ...]:
+        """Return failed or expired-lease campaign targets in stable order."""
+        async with self._transaction() as conn:
+            targets = await operations.failed_campaign_targets(
+                conn, manifest.draw_id, kind.value, utc_now_milliseconds()
+            )
+        return tuple(targets)
+
+    async def has_active_campaign(self, manifest: DrawManifest, kind: EmailCampaignKind) -> bool:
+        """Return whether a pending or active lease blocks pairing writes."""
+        async with self._transaction() as conn:
+            return await operations.has_active_campaign(
+                conn, manifest.draw_id, kind.value, utc_now_milliseconds()
+            )
+
     async def retry_campaign(
         self,
         manifest: DrawManifest,

@@ -45,6 +45,7 @@ from backend.constants import (
     ResetScope,
 )
 from backend.database import (
+    CampaignConflictError,
     ManifestOverwriteError,
     ManifestRepository,
     ManifestStorageError,
@@ -69,6 +70,7 @@ from backend.services.campaigns import (
     build_campaign_batch,
     build_retry_batch,
     decrypt_pairings_map,
+    select_campaign_targets,
 )
 from backend.services.excel_io import (
     ExcelValidationError,
@@ -261,6 +263,7 @@ def build_admin_routers(
         build_pairing_editor(
             settings=settings,
             repository=repository,
+            queue=queue,
             authenticated=_is_authenticated,
             editor_url=nav_urls["pairing_editor_url"],
             pbkdf2_iterations=pbkdf2_iterations,
@@ -650,16 +653,33 @@ def build_admin_routers(
             request, submission_id, download=delivery_mode == EmailDeliveryMode.ZIP
         ):
             return rejected
+        try:
+            selected_mode = EmailDeliveryMode(delivery_mode)
+        except ValueError:
+            return failure(HTTPStatus.BAD_REQUEST, "Unsupported delivery mode.")
         email_state = resolve_portal_email_state(settings, injected=email)
-        if delivery_mode == EmailDeliveryMode.WEBHOOK:
+        if selected_mode in {EmailDeliveryMode.WEBHOOK, EmailDeliveryMode.QUEUE}:
             try:
                 ensure_mail_allowed(settings)
             except SeedBlocksMailError as exc:
                 return failure(HTTPStatus.CONFLICT, str(exc))
-            if not email_state.provider_ready or email_state.plugin is None:
+            if email_state.delivery_mode != selected_mode:
                 return failure(
-                    HTTPStatus.BAD_REQUEST,
-                    "Configure a valid Apps Script webhook before sending.",
+                    HTTPStatus.CONFLICT,
+                    "Email delivery configuration changed. Refresh before sending.",
+                )
+            if not email_state.provider_ready:
+                return failure(
+                    HTTPStatus.BAD_REQUEST
+                    if selected_mode == EmailDeliveryMode.WEBHOOK
+                    else HTTPStatus.CONFLICT,
+                    email_state.provider_note
+                    or "Email delivery is not ready. Refresh before sending.",
+                )
+            if selected_mode == EmailDeliveryMode.WEBHOOK and email_state.plugin is None:
+                return failure(
+                    HTTPStatus.CONFLICT,
+                    "Email provider is unavailable. Refresh before sending.",
                 )
 
         try:
@@ -677,11 +697,72 @@ def build_admin_routers(
             return failure(HTTPStatus.BAD_REQUEST, "Unsupported email_kind.")
 
         include_rev_flag = _form_flag(include_revealed)
+        if selected_mode == EmailDeliveryMode.QUEUE:
+            try:
+                if retry_at is not None:
+                    try:
+                        retry_token = datetime.fromisoformat(retry_at.replace("Z", "+00:00"))
+                    except ValueError:
+                        return failure(
+                            HTTPStatus.CONFLICT, "Campaign changed. Refresh before retrying."
+                        )
+                    latest = await queue.campaign_retry_at(manifest, parsed_kind)
+                    if draw_id != manifest.draw_id or latest != retry_token:
+                        return failure(
+                            HTTPStatus.CONFLICT, "Campaign changed. Refresh before retrying."
+                        )
+                    failed_targets = await queue.failed_campaign_targets(manifest, parsed_kind)
+                    if not failed_targets:
+                        return failure(HTTPStatus.CONFLICT, "No failed recipients remain.")
+                    queued_count = await queue.retry_campaign(
+                        manifest,
+                        kind=parsed_kind,
+                        giver_ids=failed_targets,
+                        retry_at=retry_token,
+                    )
+                else:
+                    targets = select_campaign_targets(
+                        manifest,
+                        kind=parsed_kind,
+                        include_revealed=include_rev_flag,
+                    )
+                    queued_count = await queue.enqueue_campaign(
+                        manifest,
+                        giver_ids=targets.giver_ids,
+                        kind=parsed_kind,
+                        arrival_date_label=(
+                            settings.for_draw(manifest).target_arrival(arrival_date)
+                            if parsed_kind
+                            in {
+                                EmailCampaignKind.REMINDERS,
+                                EmailCampaignKind.DISPATCH_REQUEST,
+                                EmailCampaignKind.DISPATCH_REMINDERS,
+                            }
+                            else ""
+                        ),
+                        include_revealed=include_rev_flag,
+                    )
+            except MissingPinVaultError as exc:
+                return failure(HTTPStatus.BAD_REQUEST, str(exc))
+            except CampaignConflictError:
+                return failure(
+                    HTTPStatus.CONFLICT,
+                    "This campaign already has pending or actively sending email requests.",
+                )
+            except QueueUnavailableError:
+                logger.exception("Failed to queue organizer email campaign")
+                return failure(HTTPStatus.SERVICE_UNAVAILABLE, "Email queue is unavailable.")
+            return _success(
+                request,
+                nav_urls["actions_page_url"],
+                f"Queued {queued_count} '{parsed_kind.value}' emails for the active worker.",
+            )
+
         try:
             if retry_at is not None:
                 previous = manifest.deliveries.get(parsed_kind)
                 if (
-                    delivery_mode != EmailDeliveryMode.WEBHOOK
+                    selected_mode != EmailDeliveryMode.WEBHOOK
                     or draw_id != manifest.draw_id
                     or not previous
                     or previous.recorded_at != retry_at

@@ -4,9 +4,15 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
 from backend.constants import (
+    EMAIL_WORKER_INACTIVE_LABEL,
+    EMAIL_WORKER_INACTIVE_NOTE,
+    EMAIL_WORKER_QUEUE_LABELS,
+    WORKER_MIN_ACTIVE_WINDOW_SECONDS,
+    WORKER_STALE_MULTIPLIER,
     EmailDeliveryMode,
     EmailPluginActionLabel,
     EmailPluginName,
@@ -66,6 +72,19 @@ async def dispatch_messages_via_outlook(
     return await plugin.send_messages(messages)
 
 
+def email_worker_active(settings: AppSettings, *, now: datetime | None = None) -> bool:
+    """Return whether the fresh environment heartbeat is inside its active window."""
+    checked_at = settings.email_worker_checked_at
+    if checked_at is None or settings.email_worker_plugin is None:
+        return False
+    observed = now or datetime.now(UTC)
+    active_window = max(
+        WORKER_MIN_ACTIVE_WINDOW_SECONDS,
+        WORKER_STALE_MULTIPLIER * settings.email_worker_poll_seconds,
+    )
+    return (observed - checked_at).total_seconds() <= active_window
+
+
 def resolve_portal_email_state(
     settings: AppSettings,
     *,
@@ -103,11 +122,20 @@ def resolve_portal_email_state(
             provider_ready=True,
         )
 
+    worker_plugin = settings.email_worker_plugin
+    if email_worker_active(settings) and worker_plugin is not None:
+        return PortalEmailState(
+            plugin=None,
+            provider="local_worker",
+            delivery_mode=EmailDeliveryMode.QUEUE,
+            provider_label=EMAIL_WORKER_QUEUE_LABELS[worker_plugin],
+            provider_ready=True,
+        )
     return PortalEmailState(
         plugin=None,
-        provider=EmailPluginName.APPS_SCRIPT,
-        delivery_mode=EmailDeliveryMode.WEBHOOK,
-        provider_label=EmailPluginActionLabel.APPS_SCRIPT.value,
+        provider="local_worker",
+        delivery_mode=EmailDeliveryMode.QUEUE,
+        provider_label=EMAIL_WORKER_INACTIVE_LABEL,
         provider_ready=False,
-        provider_note="Configure both Google Apps Script webhook settings before sending.",
+        provider_note=EMAIL_WORKER_INACTIVE_NOTE,
     )
