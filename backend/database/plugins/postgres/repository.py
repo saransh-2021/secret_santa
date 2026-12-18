@@ -513,26 +513,7 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
     async def finish_review(self, claim: str, action: EmailReviewAction) -> None:
         """Settle an organizer review as explicitly sent or pending retry."""
         now = utc_now_milliseconds()
-        sent = action == EmailReviewAction.MARK_SENT
-        campaign_values = {
-            "state": (RecoveryState.SENT if sent else RecoveryState.PENDING).value,
-            "claim": None,
-            "ready_at": now,
-            "expires_at": now + timedelta(seconds=self.retention_seconds),
-            "sent_at": now if sent else None,
-            "updated_at": now,
-        }
-        recovery_values = {
-            "state": (RecoveryState.SENT if sent else RecoveryState.PENDING).value,
-            "claim": None,
-            "ready_at": int(now.timestamp()) + (self.cooldown_seconds if sent else 0),
-            "expires_at": int(now.timestamp()) + self.retention_seconds,
-        }
-        if not sent:
-            campaign_values["token_digest"] = None
-            campaign_values["token_until"] = None
-            recovery_values["pin_digest"] = None
-            recovery_values["pin_until"] = None
+        campaign_values, recovery_values = self.review_values(action, now)
         async with self._transaction() as conn:
             finished = await operations.finish_review_campaign_request(conn, claim, campaign_values)
             if not finished:

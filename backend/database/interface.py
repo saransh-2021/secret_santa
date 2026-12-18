@@ -380,6 +380,34 @@ class RecoveryQueueRepository(abc.ABC):
         }
         return values
 
+    def review_values(
+        self, action: EmailReviewAction, now: datetime
+    ) -> tuple[dict[str, object], dict[str, object]]:
+        """Build campaign and recovery settlement values for one organizer review."""
+        sent = action == EmailReviewAction.MARK_SENT
+        state = (RecoveryState.SENT if sent else RecoveryState.PENDING).value
+        campaign_values: dict[str, object] = {
+            "state": state,
+            "claim": None,
+            "ready_at": now,
+            "expires_at": now + timedelta(seconds=self.retention_seconds),
+            "sent_at": now if sent else None,
+            "updated_at": now,
+        }
+        unix_now = int(now.timestamp())
+        recovery_values: dict[str, object] = {
+            "state": state,
+            "claim": None,
+            "ready_at": unix_now + (self.cooldown_seconds if sent else 0),
+            "expires_at": unix_now + self.retention_seconds,
+        }
+        if not sent:
+            campaign_values["token_digest"] = None
+            campaign_values["token_until"] = None
+            recovery_values["pin_digest"] = None
+            recovery_values["pin_until"] = None
+        return campaign_values, recovery_values
+
     @abc.abstractmethod
     async def check_in(self, manifest: DrawManifest) -> None:
         """Record a worker poll independently of request lifetimes."""
