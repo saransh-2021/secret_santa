@@ -146,6 +146,40 @@ class CommittedManifestStore(abc.ABC):
 class LegacyCommittedManifestStore(abc.ABC):
     """Compatibility boundary for envelope plugins until their focused migrations land."""
 
+    @property
+    def targeted_writes_enabled(self) -> bool:
+        """Return True when focused row operations are available for migrated data."""
+        return False
+
+    async def record_reveal(
+        self, draw_id: str, giver_id: str, revealed_at_iso: str
+    ) -> EncryptedEntry | None:
+        """Atomically record a relational reveal, or raise when the row is unavailable."""
+        raise NotImplementedError
+
+    async def record_dispatch(
+        self,
+        draw_id: str,
+        giver_id: str,
+        *,
+        dispatched: bool,
+        updated_at_iso: str,
+    ) -> EncryptedEntry | None:
+        """Atomically record a relational dispatch answer, or raise when unavailable."""
+        raise NotImplementedError
+
+    async def record_campaign_result(
+        self,
+        draw_id: str,
+        kind: EmailCampaignKind,
+        delivery: CampaignDelivery,
+        *,
+        previous: CampaignDelivery | None = None,
+        manual: bool = False,
+    ) -> None:
+        """Upsert relational campaign outcomes, or raise when target rows are unavailable."""
+        raise NotImplementedError
+
     @abc.abstractmethod
     async def read_committed_manifest(self) -> DrawManifest | None:
         """Return the committed draw for this environment, or None if there is none."""

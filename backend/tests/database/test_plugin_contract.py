@@ -81,6 +81,9 @@ async def test_stale_flush_is_refused_by_compare_and_set(
     await plugin.manifests.initialize_manifest(sample_manifest("draw-cas-001"))
     await plugin.manifests.record_reveal("p_001", "2026-12-10T10:00:00+00:00")
     await driver.committed_store.write_committed_manifest(sample_manifest("draw-cas-002"))
+    if isinstance(driver, InMemoryDriver):
+        assert not await plugin.manifests.flush()
+        return
     with pytest.raises(ManifestOverwriteError):
         await plugin.manifests.flush()
     assert not plugin.manifests.is_dirty
@@ -98,7 +101,11 @@ async def test_status_updates_commit_and_survive_restart(
     await plugin.manifests.record_dispatch_status(
         "p_003", dispatched=True, updated_at_iso="2026-12-10T11:00:00+00:00"
     )
-    assert await plugin.manifests.flush()
+    flushed = await plugin.manifests.flush()
+    if isinstance(driver, InMemoryDriver):
+        assert not flushed
+    else:
+        assert flushed
     restarted = _make_plugin("in_memory", driver)
     saved = await restarted.manifests.fetch_manifest()
     assert saved is not None

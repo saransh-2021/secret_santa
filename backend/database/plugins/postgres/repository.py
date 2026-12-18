@@ -15,10 +15,13 @@ from sqlalchemy.exc import DataError, IntegrityError, ProgrammingError, SQLAlche
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from backend.constants import (
+    DISPATCH_KINDS,
     RECOVERY_CLAIM_SECONDS,
     RECOVERY_QUEUE_TTL_SECONDS,
     AppEnv,
+    EmailCampaignKind,
     RecoveryKind,
+    RecoveryState,
 )
 from backend.database.envelope_store import (
     EnvelopeManifestStore,
@@ -31,6 +34,7 @@ from backend.database.exceptions import (
     ManifestOverwriteError,
     ManifestStorageError,
     QueueUnavailableError,
+    TargetedWriteUnavailableError,
     translate_queue_errors,
     translate_storage_errors,
 )
@@ -43,7 +47,12 @@ from backend.database.interface import (
 )
 from backend.database.plugins.postgres import operations
 from backend.database.plugins.postgres.models import Base
-from backend.models.domain import DrawManifest, EnvironmentSettings
+from backend.models.domain import (
+    CampaignDelivery,
+    DrawManifest,
+    EncryptedEntry,
+    EnvironmentSettings,
+)
 
 _TRANSIENT_ERRORS = (SQLAlchemyError, OSError, TimeoutError)
 _storage_errors = partial(
@@ -72,6 +81,101 @@ class PostgresCommittedStore(EnvelopeManifestStore):
         """Bind the store to an engine, an environment and an envelope codec."""
         super().__init__(environment, codec)
         self._engine = engine
+
+    @property
+    def targeted_writes_enabled(self) -> bool:
+        """Report that relational participant and campaign writes are available."""
+        return True
+
+    async def record_reveal(
+        self, draw_id: str, giver_id: str, revealed_at_iso: str
+    ) -> EncryptedEntry | None:
+        """Atomically persist one reveal on the relational participant row."""
+        async with _transaction(self._engine, _storage_errors) as conn:
+            if not await operations.participant_ids_exist(conn, draw_id, [giver_id]):
+                raise TargetedWriteUnavailableError("Relational participant row is unavailable.")
+            written = await operations.record_participant_reveal(
+                conn, draw_id, giver_id, datetime.fromisoformat(revealed_at_iso)
+            )
+        if not written:
+            raise TargetedWriteUnavailableError("Relational participant row is unavailable.")
+        return None
+
+    async def record_dispatch(
+        self,
+        draw_id: str,
+        giver_id: str,
+        *,
+        dispatched: bool,
+        updated_at_iso: str,
+    ) -> EncryptedEntry | None:
+        """Atomically persist one participant dispatch answer."""
+        async with _transaction(self._engine, _storage_errors) as conn:
+            if not await operations.participant_ids_exist(conn, draw_id, [giver_id]):
+                raise TargetedWriteUnavailableError("Relational participant row is unavailable.")
+            written = await operations.record_participant_dispatch(
+                conn,
+                draw_id,
+                giver_id,
+                dispatched=dispatched,
+                updated_at=datetime.fromisoformat(updated_at_iso),
+            )
+        if not written:
+            raise TargetedWriteUnavailableError("Relational participant row is unavailable.")
+        return None
+
+    async def record_campaign_result(
+        self,
+        draw_id: str,
+        kind: EmailCampaignKind,
+        delivery: CampaignDelivery,
+        *,
+        previous: CampaignDelivery | None = None,
+        manual: bool = False,
+    ) -> None:
+        """Upsert campaign rows and targeted participant fields in one transaction."""
+        del manual
+        giver_ids = tuple(dict.fromkeys((*delivery.sent, *delivery.failed)))
+        recorded_at = datetime.fromisoformat(delivery.recorded_at)
+        async with _transaction(self._engine, _storage_errors) as conn:
+            if not await operations.participant_ids_exist(conn, draw_id, giver_ids):
+                raise TargetedWriteUnavailableError("Relational participant rows are unavailable.")
+            if previous is not None and not await operations.campaign_result_matches_previous(
+                conn, draw_id, kind, previous
+            ):
+                raise ManifestOverwriteError("The campaign changed before the result write.")
+            for giver_id in delivery.sent:
+                await operations.upsert_campaign_result(
+                    conn,
+                    draw_id=draw_id,
+                    kind=kind,
+                    giver_id=giver_id,
+                    state=RecoveryState.SENT,
+                    sent_at=recorded_at,
+                    arrival_date_label=delivery.arrival_date_label,
+                )
+            for giver_id in delivery.failed:
+                await operations.upsert_campaign_result(
+                    conn,
+                    draw_id=draw_id,
+                    kind=kind,
+                    giver_id=giver_id,
+                    state=RecoveryState.FAILED,
+                    sent_at=recorded_at,
+                    arrival_date_label=delivery.arrival_date_label,
+                )
+            if kind in DISPATCH_KINDS:
+                await operations.mark_campaign_dispatch_requested(
+                    conn,
+                    draw_id,
+                    delivery.sent,
+                    sent_at=recorded_at,
+                    arrival_date_label=delivery.arrival_date_label,
+                )
+            if kind == EmailCampaignKind.UNREVEALED_FALLBACK:
+                await operations.mark_campaign_fallback_sent(
+                    conn, draw_id, delivery.sent, recorded_at
+                )
 
     async def read_environment_settings(self) -> EnvironmentSettings | None:
         """Read and validate the stored runtime settings for this environment."""

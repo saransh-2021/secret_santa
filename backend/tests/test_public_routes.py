@@ -653,7 +653,7 @@ async def test_confirm_email_response_preserves_first_yes(tmp_path: Path) -> Non
         first_yes = await confirm(DispatchAnswer.YES, True)
         assert await confirm(DispatchAnswer.YES, True) == first_yes
         assert await confirm(DispatchAnswer.NO, True) == first_yes
-        assert await repo.flush() is True
+        assert await repo.flush() is False
         stored = await repo.refresh_if_clean()
         assert stored is not None
         assert next(item for item in stored.entries if item.giver_id == "p_001").dispatched is True

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import case, delete, func, select, update
@@ -11,14 +12,23 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql import ColumnElement
 
-from backend.constants import RECOVERY_BATCH_SIZE, RecoveryKind, RecoveryState
+from backend.constants import (
+    RECOVERY_BATCH_SIZE,
+    EmailCampaignKind,
+    ParticipantStatus,
+    RecoveryKind,
+    RecoveryState,
+)
 from backend.database.plugins.postgres.models import (
+    EmailRecord,
     EnvironmentRecord,
     ManifestRecord,
+    ParticipantRecord,
     RecoveryRequestRecord,
     RecoveryWorkerRecord,
     RegistrationRecord,
 )
+from backend.models.domain import CampaignDelivery
 
 _SQLITE_DIALECT = "sqlite"
 
@@ -62,6 +72,171 @@ async def write_environment_settings(
         )
     result = await conn.execute(statement.returning(EnvironmentRecord.environment))
     return result.scalar_one_or_none() is not None
+
+
+# Targeted participant and campaign writes
+
+
+async def participant_ids_exist(
+    conn: AsyncConnection, draw_id: str, giver_ids: Sequence[str]
+) -> bool:
+    """Return True only when every requested participant row exists in the draw."""
+    unique_ids = set(giver_ids)
+    if not unique_ids:
+        return True
+    result = await conn.scalar(
+        select(func.count())
+        .select_from(ParticipantRecord)
+        .where(
+            ParticipantRecord.draw_id == draw_id,
+            ParticipantRecord.giver_id.in_(unique_ids),
+        )
+    )
+    return int(result or 0) == len(unique_ids)
+
+
+async def record_participant_reveal(
+    conn: AsyncConnection, draw_id: str, giver_id: str, revealed_at: datetime
+) -> bool:
+    """Atomically increment one reveal count and its independent timestamps."""
+    result = await conn.execute(
+        update(ParticipantRecord)
+        .where(ParticipantRecord.draw_id == draw_id, ParticipantRecord.giver_id == giver_id)
+        .values(
+            status=ParticipantStatus.REVEALED.value,
+            reveal_count=ParticipantRecord.reveal_count + 1,
+            first_revealed_at=func.coalesce(ParticipantRecord.first_revealed_at, revealed_at),
+            last_revealed_at=revealed_at,
+        )
+        .returning(ParticipantRecord.giver_id)
+    )
+    return result.scalar_one_or_none() is not None
+
+
+async def record_participant_dispatch(
+    conn: AsyncConnection,
+    draw_id: str,
+    giver_id: str,
+    *,
+    dispatched: bool,
+    updated_at: datetime,
+) -> bool:
+    """Atomically update only one participant's dispatch answer columns."""
+    result = await conn.execute(
+        update(ParticipantRecord)
+        .where(ParticipantRecord.draw_id == draw_id, ParticipantRecord.giver_id == giver_id)
+        .values(dispatched=dispatched, dispatched_at=updated_at)
+        .returning(ParticipantRecord.giver_id)
+    )
+    return result.scalar_one_or_none() is not None
+
+
+async def campaign_result_matches_previous(
+    conn: AsyncConnection,
+    draw_id: str,
+    kind: EmailCampaignKind,
+    previous: CampaignDelivery,
+) -> bool:
+    """Check that all previously recorded participant outcomes still match."""
+    expected = dict.fromkeys(previous.sent, RecoveryState.SENT)
+    expected.update(dict.fromkeys(previous.failed, RecoveryState.FAILED))
+    if not expected:
+        return True
+    rows = await conn.execute(
+        select(EmailRecord.giver_id, EmailRecord.state, EmailRecord.sent_at).where(
+            EmailRecord.draw_id == draw_id,
+            EmailRecord.kind == kind.value,
+            EmailRecord.giver_id.in_(expected),
+        )
+    )
+    found = {row.giver_id: (row.state, row.sent_at) for row in rows}
+    expected_sent_at = datetime.fromisoformat(previous.recorded_at)
+
+    def current_sent_at(giver_id: str) -> datetime | None:
+        """Normalize SQLite's timezone-less timestamp to the canonical UTC value."""
+        value = found[giver_id][1]
+        if not isinstance(value, datetime):
+            return None
+        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+    return set(found) == set(expected) and all(
+        found[giver_id][0] == expected[giver_id].value
+        and current_sent_at(giver_id) == expected_sent_at
+        for giver_id in expected
+    )
+
+
+async def upsert_campaign_result(
+    conn: AsyncConnection,
+    *,
+    draw_id: str,
+    kind: EmailCampaignKind,
+    giver_id: str,
+    state: RecoveryState,
+    sent_at: datetime,
+    arrival_date_label: str,
+) -> None:
+    """Insert or replace one participant campaign outcome row."""
+    values = {
+        "draw_id": draw_id,
+        "giver_id": giver_id,
+        "kind": kind.value,
+        "state": state.value,
+        "sent_at": sent_at,
+        "arrival_date_label": arrival_date_label or None,
+    }
+    statement = _insert(conn, EmailRecord).values(**values)
+    await conn.execute(
+        statement.on_conflict_do_update(
+            index_elements=[EmailRecord.draw_id, EmailRecord.giver_id, EmailRecord.kind],
+            set_={
+                "state": state.value,
+                "sent_at": sent_at,
+                "arrival_date_label": arrival_date_label or None,
+            },
+        )
+    )
+
+
+async def mark_campaign_dispatch_requested(
+    conn: AsyncConnection,
+    draw_id: str,
+    giver_ids: Sequence[str],
+    *,
+    sent_at: datetime,
+    arrival_date_label: str,
+) -> None:
+    """Set only dispatch request fields for acknowledged recipients."""
+    if not giver_ids:
+        return
+    await conn.execute(
+        update(ParticipantRecord)
+        .where(
+            ParticipantRecord.draw_id == draw_id,
+            ParticipantRecord.giver_id.in_(giver_ids),
+        )
+        .values(
+            dispatch_requested_at=sent_at,
+            dispatch_arrival_label=arrival_date_label,
+        )
+    )
+
+
+async def mark_campaign_fallback_sent(
+    conn: AsyncConnection, draw_id: str, giver_ids: Sequence[str], sent_at: datetime
+) -> None:
+    """Mark only still-pending fallback participants without changing other status fields."""
+    if not giver_ids:
+        return
+    await conn.execute(
+        update(ParticipantRecord)
+        .where(
+            ParticipantRecord.draw_id == draw_id,
+            ParticipantRecord.giver_id.in_(giver_ids),
+            ParticipantRecord.status == ParticipantStatus.PENDING.value,
+        )
+        .values(status=ParticipantStatus.FALLBACK_SENT.value, last_revealed_at=sent_at)
+    )
 
 
 # Draws

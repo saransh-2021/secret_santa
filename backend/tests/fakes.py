@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import time
 from collections.abc import AsyncIterator, Sequence
@@ -71,10 +72,10 @@ _FAKE_MONGO_VERSION = "7.0.0"
 
 
 def _mongo_matches(document: dict[str, Any], query: dict[str, Any]) -> bool:
-    """Equality plus the $in/$lt/$lte/$gt operators the mongodb plugin uses."""
+    """Equality plus the query operators the MongoDB plugin uses."""
     for field, condition in query.items():
         value = document.get(field)
-        if not isinstance(condition, dict):
+        if not isinstance(condition, dict) or not any(key.startswith("$") for key in condition):
             if value != condition:
                 return False
             continue
@@ -153,11 +154,17 @@ class FakeAsyncMongoCollection:
         """Imitate find: return a cursor over the matching documents."""
         return FakeAsyncMongoCursor(self._matching(query))
 
+    @staticmethod
+    def _key(document_id: object) -> str:
+        """Return a hashable representation for string or compound MongoDB ids."""
+        return repr(document_id)
+
     async def insert_one(self, document: dict[str, Any]) -> None:
         """Imitate insert_one: store a copy, or raise DuplicateKeyError if _id exists."""
-        if document[_MONGO_ID] in self.documents:
+        key = self._key(document[_MONGO_ID])
+        if key in self.documents:
             raise DuplicateKeyError("E11000 duplicate key", 11000)
-        self.documents[document[_MONGO_ID]] = copy.deepcopy(document)
+        self.documents[key] = copy.deepcopy(document)
 
     async def replace_one(
         self, query: dict[str, Any], document: dict[str, Any], *, upsert: bool = False
@@ -165,18 +172,47 @@ class FakeAsyncMongoCollection:
         """Imitate replace_one: replace the match, or insert when upsert is set."""
         found = self._matching(query)
         if found or upsert:
-            self.documents[document[_MONGO_ID]] = copy.deepcopy(document)
+            self.documents[self._key(document[_MONGO_ID])] = copy.deepcopy(document)
         return _FakeUpdateResult(len(found[:1]))
 
     async def update_one(
-        self, query: dict[str, Any], update: dict[str, Any], *, upsert: bool = False
+        self,
+        query: dict[str, Any],
+        update: dict[str, Any] | list[dict[str, Any]],
+        *,
+        upsert: bool = False,
     ) -> _FakeUpdateResult:
-        """Imitate update_one with $set: update the first match, or upsert a new one."""
+        """Imitate focused $set/$inc and pipeline updates atomically."""
         found = self._matching(query)
         if found:
-            found[0].update(copy.deepcopy(update["$set"]))
+            target = found[0]
+            if isinstance(update, list):
+                for stage in update:
+                    values = stage["$set"]
+                    for field, expression in values.items():
+                        if isinstance(expression, dict) and "$ifNull" in expression:
+                            target[field] = target.get(field) or expression["$ifNull"][1]
+                        elif isinstance(expression, dict) and "$add" in expression:
+                            first, second = expression["$add"]
+                            left = target.get(field, 0) if first.startswith("$") else first
+                            right = (
+                                target.get(second[1:], 0)
+                                if isinstance(second, str) and second.startswith("$")
+                                else second
+                            )
+                            target[field] = left + right
+                        else:
+                            target[field] = copy.deepcopy(expression)
+            else:
+                target.update(copy.deepcopy(update.get("$set", {})))
+                for field, amount in update.get("$inc", {}).items():
+                    target[field] = target.get(field, 0) + amount
         elif upsert:
-            self.documents[query[_MONGO_ID]] = {**query, **copy.deepcopy(update["$set"])}
+            values = update if isinstance(update, dict) else {}
+            self.documents[self._key(query[_MONGO_ID])] = {
+                **query,
+                **copy.deepcopy(values.get("$set", {})),
+            }
         return _FakeUpdateResult(len(found[:1]))
 
     async def find_one_and_update(
@@ -197,7 +233,7 @@ class FakeAsyncMongoCollection:
     async def delete_many(self, query: dict[str, Any]) -> None:
         """Imitate delete_many: remove every document that matches the query."""
         for document in self._matching(query):
-            del self.documents[document[_MONGO_ID]]
+            del self.documents[self._key(document[_MONGO_ID])]
 
 
 class _FakeMongoClient:
@@ -370,6 +406,12 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
         self.manifest_writes = 0
         self.registration_writes = 0
         self.settings_writes = 0
+        self._row_lock = asyncio.Lock()
+
+    @property
+    def targeted_writes_enabled(self) -> bool:
+        """Report that focused row writes are available."""
+        return True
 
     async def read_active_draw(self) -> DrawManifest | None:
         """Assemble the active draw from its committed rows."""
@@ -385,16 +427,13 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
         self, draw_id: str, giver_id: str, revealed_at_iso: str
     ) -> EncryptedEntry:
         """Apply and conditionally persist one reveal."""
-        current = await self.read_committed_manifest()
-        if current is None or current.draw_id != draw_id:
-            raise ManifestOverwriteError("The active draw changed before the reveal write.")
-        updated, entry = apply_reveal_mutation(current, giver_id, revealed_at_iso)
-        await self.write_committed_manifest(
-            updated,
-            expected_draw_id=current.draw_id,
-            expected_manifest_hash=current.manifest_hash,
-        )
-        return entry
+        async with self._row_lock:
+            current = await self.read_committed_manifest()
+            if current is None or current.draw_id != draw_id:
+                raise ManifestOverwriteError("The active draw changed before the reveal write.")
+            updated, entry = apply_reveal_mutation(current, giver_id, revealed_at_iso)
+            self.manifest = updated
+            return entry
 
     async def record_dispatch(
         self,
@@ -405,23 +444,20 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
         updated_at_iso: str,
     ) -> EncryptedEntry:
         """Apply and conditionally persist one dispatch answer."""
-        current = await self.read_committed_manifest()
-        if current is None or current.draw_id != draw_id:
-            raise ManifestOverwriteError("The active draw changed before the dispatch write.")
-        updated, entry = apply_dispatch_status_mutation(
-            current,
-            giver_id,
-            dispatched=dispatched,
-            updated_at_iso=updated_at_iso,
-            email_draw_id=draw_id,
-        )
-        if updated is not current:
-            await self.write_committed_manifest(
-                updated,
-                expected_draw_id=current.draw_id,
-                expected_manifest_hash=current.manifest_hash,
+        async with self._row_lock:
+            current = await self.read_committed_manifest()
+            if current is None or current.draw_id != draw_id:
+                raise ManifestOverwriteError("The active draw changed before the dispatch write.")
+            updated, entry = apply_dispatch_status_mutation(
+                current,
+                giver_id,
+                dispatched=dispatched,
+                updated_at_iso=updated_at_iso,
+                email_draw_id=draw_id,
             )
-        return entry
+            if updated is not current:
+                self.manifest = updated
+            return entry
 
     async def record_campaign_result(
         self,
@@ -433,36 +469,35 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
         manual: bool = False,
     ) -> None:
         """Persist campaign outcomes and the participant fields they control."""
-        current = await self.read_committed_manifest()
-        if current is None or current.draw_id != draw_id:
-            raise ManifestOverwriteError("The active draw changed before the campaign write.")
-        if previous is not None and current.deliveries.get(kind) != previous:
-            raise ManifestOverwriteError("The campaign changed before the result write.")
-        targets = set(delivery.sent)
-        if not targets.union(delivery.failed).issubset(entry.giver_id for entry in current.entries):
-            raise ManifestOverwriteError("The campaign audience changed.")
-        if kind == EmailCampaignKind.UNREVEALED_FALLBACK:
-            updated = apply_fallback_sent_mutation(current, delivery.sent, delivery.recorded_at)
-        else:
-            updated = current.model_copy(deep=True)
-        if kind in DISPATCH_KINDS:
-            request = DispatchRequest(
-                sent_at=delivery.recorded_at,
-                arrival_date_label=delivery.arrival_date_label,
-            )
-            for entry in updated.entries:
-                if entry.giver_id in targets:
-                    entry.dispatch_request = request
-        if not manual:
-            if previous is not None:
-                delivery = delivery.model_copy(update={"sent": previous.sent + delivery.sent})
-            updated.deliveries[kind] = delivery
-        validate_update_preserves_immutability(current, updated)
-        await self.write_committed_manifest(
-            updated,
-            expected_draw_id=current.draw_id,
-            expected_manifest_hash=current.manifest_hash,
-        )
+        async with self._row_lock:
+            current = await self.read_committed_manifest()
+            if current is None or current.draw_id != draw_id:
+                raise ManifestOverwriteError("The active draw changed before the campaign write.")
+            if previous is not None and current.deliveries.get(kind) != previous:
+                raise ManifestOverwriteError("The campaign changed before the result write.")
+            targets = set(delivery.sent)
+            if not targets.union(delivery.failed).issubset(
+                entry.giver_id for entry in current.entries
+            ):
+                raise ManifestOverwriteError("The campaign audience changed.")
+            if kind == EmailCampaignKind.UNREVEALED_FALLBACK:
+                updated = apply_fallback_sent_mutation(current, delivery.sent, delivery.recorded_at)
+            else:
+                updated = current.model_copy(deep=True)
+            if kind in DISPATCH_KINDS:
+                request = DispatchRequest(
+                    sent_at=delivery.recorded_at,
+                    arrival_date_label=delivery.arrival_date_label,
+                )
+                for entry in updated.entries:
+                    if entry.giver_id in targets:
+                        entry.dispatch_request = request
+            if not manual:
+                if previous is not None:
+                    delivery = delivery.model_copy(update={"sent": previous.sent + delivery.sent})
+                updated.deliveries[kind] = delivery
+            validate_update_preserves_immutability(current, updated)
+            self.manifest = updated
 
     async def swap_pairings(
         self,

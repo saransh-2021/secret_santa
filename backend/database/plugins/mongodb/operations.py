@@ -2,21 +2,32 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from pymongo import ASCENDING, ReturnDocument
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import DuplicateKeyError
 
-from backend.constants import RECOVERY_BATCH_SIZE, RecoveryKind, RecoveryState
+from backend.constants import (
+    RECOVERY_BATCH_SIZE,
+    EmailCampaignKind,
+    ParticipantStatus,
+    RecoveryKind,
+    RecoveryState,
+)
 from backend.database.plugins.mongodb.models import (
+    EmailDocument,
+    EmailDocumentId,
     EnvironmentDocument,
     ManifestDocument,
+    ParticipantDocument,
     RecoveryRequestDocument,
     RecoveryWorkerDocument,
     RegistrationDocument,
     request_id,
 )
+from backend.models.domain import CampaignDelivery
 
 _ID = "_id"
 Collection = AsyncCollection[dict[str, Any]]
@@ -53,6 +64,161 @@ async def write_environment_settings(
         query, document.model_dump(by_alias=True), upsert=False
     )
     return result.matched_count == 1
+
+
+# Targeted participant and campaign writes
+
+
+def _participant_id(draw_id: str, giver_id: str) -> dict[str, str]:
+    """Build the exact compound MongoDB participant key."""
+    return {"draw_id": draw_id, "giver_id": giver_id}
+
+
+async def participant_ids_exist(draw_id: str, giver_ids: list[str]) -> bool:
+    """Return True only when every requested participant document exists."""
+    for giver_id in set(giver_ids):
+        if (
+            await _collection(ParticipantDocument).find_one(
+                {_ID: _participant_id(draw_id, giver_id)}
+            )
+            is None
+        ):
+            return False
+    return True
+
+
+async def record_participant_reveal(draw_id: str, giver_id: str, revealed_at: datetime) -> bool:
+    """Atomically increment one reveal count and its independent timestamps."""
+    result = await _collection(ParticipantDocument).update_one(
+        {_ID: _participant_id(draw_id, giver_id)},
+        [
+            {
+                "$set": {
+                    "status": ParticipantStatus.REVEALED.value,
+                    "first_revealed_at": {"$ifNull": ["$first_revealed_at", revealed_at]},
+                    "last_revealed_at": revealed_at,
+                }
+            },
+            {"$set": {"reveal_count": {"$add": ["$reveal_count", 1]}}},
+        ],
+    )
+    return result.matched_count == 1
+
+
+async def record_participant_dispatch(
+    draw_id: str,
+    giver_id: str,
+    *,
+    dispatched: bool,
+    updated_at: datetime,
+) -> bool:
+    """Atomically update only one participant's dispatch answer fields."""
+    result = await _collection(ParticipantDocument).update_one(
+        {_ID: _participant_id(draw_id, giver_id)},
+        {"$set": {"dispatched": dispatched, "dispatched_at": updated_at}},
+    )
+    return result.matched_count == 1
+
+
+def bson_datetime(value: datetime) -> datetime:
+    """Normalize Python datetimes to MongoDB's millisecond precision."""
+    return value.replace(microsecond=(value.microsecond // 1000) * 1000)
+
+
+async def campaign_result_matches_previous(
+    draw_id: str, kind: EmailCampaignKind, previous: CampaignDelivery
+) -> bool:
+    """Check that all previously recorded participant outcomes still match."""
+    expected = dict.fromkeys(previous.sent, RecoveryState.SENT)
+    expected.update(dict.fromkeys(previous.failed, RecoveryState.FAILED))
+    for giver_id, state in expected.items():
+        raw = await _collection(EmailDocument).find_one(
+            {_ID: EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind.value).model_dump()}
+        )
+        if (
+            raw is None
+            or raw.get("state") != state.value
+            or raw.get("sent_at") != bson_datetime(datetime.fromisoformat(previous.recorded_at))
+        ):
+            return False
+    return True
+
+
+async def upsert_campaign_result(
+    *,
+    draw_id: str,
+    kind: EmailCampaignKind,
+    giver_id: str,
+    state: RecoveryState,
+    sent_at: datetime,
+    arrival_date_label: str,
+    expected_state: RecoveryState | None = None,
+    expected_sent_at: datetime | None = None,
+) -> bool:
+    """Insert or replace one participant campaign outcome document."""
+    document_id = EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind.value)
+    condition: dict[str, Any] = {_ID: document_id.model_dump()}
+    if expected_state is not None and expected_sent_at is not None:
+        condition.update(
+            {
+                "state": expected_state.value,
+                "sent_at": bson_datetime(expected_sent_at),
+            }
+        )
+    result = await _collection(EmailDocument).update_one(
+        condition,
+        {
+            "$set": {
+                "draw_id": draw_id,
+                "giver_id": giver_id,
+                "kind": kind.value,
+                "state": state.value,
+                "sent_at": bson_datetime(sent_at),
+                "arrival_date_label": arrival_date_label or None,
+            }
+        },
+        upsert=expected_state is None,
+    )
+    return result.matched_count == 1
+
+
+async def mark_campaign_dispatch_requested(
+    draw_id: str,
+    giver_ids: list[str],
+    *,
+    sent_at: datetime,
+    arrival_date_label: str,
+) -> None:
+    """Set only dispatch request fields for acknowledged recipients."""
+    for giver_id in giver_ids:
+        await _collection(ParticipantDocument).update_one(
+            {_ID: _participant_id(draw_id, giver_id)},
+            {
+                "$set": {
+                    "dispatch_requested_at": sent_at,
+                    "dispatch_arrival_label": arrival_date_label,
+                }
+            },
+        )
+
+
+async def mark_campaign_fallback_sent(
+    draw_id: str, giver_ids: list[str], sent_at: datetime
+) -> None:
+    """Mark only still-pending fallback participants."""
+    for giver_id in giver_ids:
+        await _collection(ParticipantDocument).update_one(
+            {
+                _ID: _participant_id(draw_id, giver_id),
+                "status": ParticipantStatus.PENDING.value,
+            },
+            {
+                "$set": {
+                    "status": ParticipantStatus.FALLBACK_SENT.value,
+                    "last_revealed_at": sent_at,
+                }
+            },
+        )
 
 
 # Draws

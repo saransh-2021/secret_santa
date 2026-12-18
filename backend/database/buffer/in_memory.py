@@ -24,6 +24,7 @@ from backend.database.exceptions import (
     ManifestOverwriteError,
     ManifestStorageError,
     RegistrationClosedError,
+    TargetedWriteUnavailableError,
 )
 from backend.database.interface import LegacyCommittedManifestStore, ManifestRepository
 from backend.database.mutations import (
@@ -118,6 +119,13 @@ class InMemoryStagedRepository(ManifestRepository):
 
     async def _clear_stage_unlocked(self) -> None:
         """Forget staged changes outside process memory (nothing to do here)."""
+
+    async def _complete_targeted_write_unlocked(self, updated: DrawManifest) -> None:
+        """Publish a focused database result into the local verified cache."""
+        self._cached_manifest = updated
+        self._cache_loaded = True
+        self._dirty = False
+        await self._clear_stage_unlocked()
 
     async def _publish_rotation(
         self, original: DrawManifest, updated: DrawManifest, selected: Sequence[str]
@@ -406,6 +414,14 @@ class InMemoryStagedRepository(ManifestRepository):
         """Stage a reveal for this giver; the caller holds the lock."""
         current = await self._require_manifest_unlocked()
         updated, matched_entry = apply_reveal_mutation(current, giver_id, revealed_at_iso)
+        if self._store.targeted_writes_enabled:
+            try:
+                await self._store.record_reveal(current.draw_id, giver_id, revealed_at_iso)
+            except TargetedWriteUnavailableError:
+                pass
+            else:
+                await self._complete_targeted_write_unlocked(updated)
+                return matched_entry
         await self._stage_unlocked(updated, {"op": BufferTxOp.REVEAL.value, "giver_id": giver_id})
         return matched_entry
 
@@ -466,6 +482,20 @@ class InMemoryStagedRepository(ManifestRepository):
                     delivery = delivery.model_copy(update={"sent": previous.sent + delivery.sent})
                 updated.deliveries[kind] = delivery
             validate_update_preserves_immutability(current, updated)
+            if self._store.targeted_writes_enabled:
+                try:
+                    await self._store.record_campaign_result(
+                        draw_id,
+                        kind,
+                        delivery,
+                        previous=previous,
+                        manual=manual,
+                    )
+                except TargetedWriteUnavailableError:
+                    pass
+                else:
+                    await self._complete_targeted_write_unlocked(updated)
+                    return
             await self._write_with_retries_unlocked(
                 updated, expected_draw_id=draw_id, expected_manifest_hash=current.manifest_hash
             )
@@ -491,6 +521,19 @@ class InMemoryStagedRepository(ManifestRepository):
             )
             if updated is current:
                 return matched_entry
+            if self._store.targeted_writes_enabled:
+                try:
+                    await self._store.record_dispatch(
+                        current.draw_id,
+                        giver_id,
+                        dispatched=dispatched,
+                        updated_at_iso=updated_at_iso,
+                    )
+                except TargetedWriteUnavailableError:
+                    pass
+                else:
+                    await self._complete_targeted_write_unlocked(updated)
+                    return matched_entry
             await self._stage_unlocked(
                 updated,
                 {

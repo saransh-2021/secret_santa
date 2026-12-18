@@ -15,9 +15,11 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import ConfigurationError, DuplicateKeyError, OperationFailure, PyMongoError
 
 from backend.constants import (
+    DISPATCH_KINDS,
     RECOVERY_CLAIM_SECONDS,
     RECOVERY_QUEUE_TTL_SECONDS,
     AppEnv,
+    EmailCampaignKind,
     RecoveryKind,
     RecoveryState,
 )
@@ -32,6 +34,7 @@ from backend.database.exceptions import (
     ManifestOverwriteError,
     ManifestStorageError,
     QueueUnavailableError,
+    TargetedWriteUnavailableError,
     translate_queue_errors,
     translate_storage_errors,
 )
@@ -51,7 +54,12 @@ from backend.database.plugins.mongodb.models import (
     RegistrationDocument,
     request_id,
 )
-from backend.models.domain import DrawManifest, EnvironmentSettings
+from backend.models.domain import (
+    CampaignDelivery,
+    DrawManifest,
+    EncryptedEntry,
+    EnvironmentSettings,
+)
 
 _TRANSIENT_ERRORS = (PyMongoError, OSError, TimeoutError)
 _storage_errors = partial(
@@ -72,6 +80,137 @@ def _manifest_document(values: ManifestValues) -> ManifestDocument:
 
 class MongoCommittedStore(EnvelopeManifestStore):
     """Stores only AES-256-GCM envelopes; writes are conditional where the buffer asks."""
+
+    @property
+    def targeted_writes_enabled(self) -> bool:
+        """Report that relational participant and campaign writes are available."""
+        return True
+
+    async def record_reveal(
+        self, draw_id: str, giver_id: str, revealed_at_iso: str
+    ) -> EncryptedEntry | None:
+        """Atomically persist one reveal on the relational participant document."""
+        async with _storage_errors():
+            if not await operations.participant_ids_exist(draw_id, [giver_id]):
+                raise TargetedWriteUnavailableError(
+                    "Relational participant document is unavailable."
+                )
+            written = await operations.record_participant_reveal(
+                draw_id, giver_id, datetime.fromisoformat(revealed_at_iso)
+            )
+        if not written:
+            raise TargetedWriteUnavailableError("Relational participant document is unavailable.")
+        return None
+
+    async def record_dispatch(
+        self,
+        draw_id: str,
+        giver_id: str,
+        *,
+        dispatched: bool,
+        updated_at_iso: str,
+    ) -> EncryptedEntry | None:
+        """Atomically persist one participant dispatch answer."""
+        async with _storage_errors():
+            if not await operations.participant_ids_exist(draw_id, [giver_id]):
+                raise TargetedWriteUnavailableError(
+                    "Relational participant document is unavailable."
+                )
+            written = await operations.record_participant_dispatch(
+                draw_id,
+                giver_id,
+                dispatched=dispatched,
+                updated_at=datetime.fromisoformat(updated_at_iso),
+            )
+        if not written:
+            raise TargetedWriteUnavailableError("Relational participant document is unavailable.")
+        return None
+
+    async def record_campaign_result(
+        self,
+        draw_id: str,
+        kind: EmailCampaignKind,
+        delivery: CampaignDelivery,
+        *,
+        previous: CampaignDelivery | None = None,
+        manual: bool = False,
+    ) -> None:
+        """Upsert campaign documents and targeted participant fields."""
+        del manual
+        giver_ids = list(dict.fromkeys((*delivery.sent, *delivery.failed)))
+        recorded_at = datetime.fromisoformat(delivery.recorded_at)
+        async with _storage_errors():
+            if not await operations.participant_ids_exist(draw_id, giver_ids):
+                raise TargetedWriteUnavailableError(
+                    "Relational participant documents are unavailable."
+                )
+            if previous is not None and not await operations.campaign_result_matches_previous(
+                draw_id, kind, previous
+            ):
+                raise ManifestOverwriteError("The campaign changed before the result write.")
+            for giver_id in delivery.sent:
+                expected_state = (
+                    RecoveryState.SENT
+                    if previous is not None and giver_id in previous.sent
+                    else (
+                        RecoveryState.FAILED
+                        if previous is not None and giver_id in previous.failed
+                        else None
+                    )
+                )
+                written = await operations.upsert_campaign_result(
+                    draw_id=draw_id,
+                    kind=kind,
+                    giver_id=giver_id,
+                    state=RecoveryState.SENT,
+                    sent_at=recorded_at,
+                    arrival_date_label=delivery.arrival_date_label,
+                    expected_state=expected_state,
+                    expected_sent_at=(
+                        datetime.fromisoformat(previous.recorded_at)
+                        if expected_state is not None and previous is not None
+                        else None
+                    ),
+                )
+                if expected_state is not None and not written:
+                    raise ManifestOverwriteError("The campaign changed before the result write.")
+            for giver_id in delivery.failed:
+                expected_state = (
+                    RecoveryState.FAILED
+                    if previous is not None and giver_id in previous.failed
+                    else (
+                        RecoveryState.SENT
+                        if previous is not None and giver_id in previous.sent
+                        else None
+                    )
+                )
+                written = await operations.upsert_campaign_result(
+                    draw_id=draw_id,
+                    kind=kind,
+                    giver_id=giver_id,
+                    state=RecoveryState.FAILED,
+                    sent_at=recorded_at,
+                    arrival_date_label=delivery.arrival_date_label,
+                    expected_state=expected_state,
+                    expected_sent_at=(
+                        datetime.fromisoformat(previous.recorded_at)
+                        if expected_state is not None and previous is not None
+                        else None
+                    ),
+                )
+                if expected_state is not None and not written:
+                    raise ManifestOverwriteError("The campaign changed before the result write.")
+            if kind in DISPATCH_KINDS:
+                await operations.mark_campaign_dispatch_requested(
+                    draw_id,
+                    list(delivery.sent),
+                    sent_at=recorded_at,
+                    arrival_date_label=delivery.arrival_date_label,
+                )
+            if kind == EmailCampaignKind.UNREVEALED_FALLBACK:
+                await operations.mark_campaign_fallback_sent(
+                    draw_id, list(delivery.sent), recorded_at
+                )
 
     async def read_environment_settings(self) -> EnvironmentSettings | None:
         """Read and validate the stored runtime settings for this environment."""

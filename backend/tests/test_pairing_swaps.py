@@ -197,7 +197,7 @@ async def test_swap_write_is_conditional_and_future_reveals_persist(
         with pytest.raises(ManifestOverwriteError):
             await repo.replace_pairings(current, updated, plan.order)
         await repo.record_reveal(order[0], "later")
-        assert await repo.flush()
+        assert not await repo.flush()
         saved = await repo.refresh_if_clean()
         assert saved is not None
         assert saved.entries[0].reveal_count == 1

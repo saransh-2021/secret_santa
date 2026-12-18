@@ -10,6 +10,7 @@ from backend.database.exceptions import (
     ManifestStorageError,
     QueueUnavailableError,
     RegistrationClosedError,
+    TargetedWriteUnavailableError,
 )
 from backend.database.interface import (
     CommittedManifestStore,
@@ -42,6 +43,7 @@ __all__ = [
     "RecoveryQueueRepository",
     "RegistrationClosedError",
     "StagedDatabase",
+    "TargetedWriteUnavailableError",
     "build_database",
     "validate_plugin_settings",
 ]
