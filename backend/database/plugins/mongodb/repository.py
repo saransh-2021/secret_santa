@@ -65,6 +65,7 @@ from backend.models.domain import (
     DrawManifest,
     EncryptedEntry,
     EnvironmentSettings,
+    canonical_storage_datetime,
 )
 
 _TRANSIENT_ERRORS = (PyMongoError, OSError, TimeoutError)
@@ -344,11 +345,17 @@ class MongoCommittedStore(EnvelopeManifestStore):
         expected_updated_at: datetime | None = None,
     ) -> None:
         """Insert or conditionally replace runtime settings without racing newer values."""
-        values = settings.model_dump()
+        canonical = EnvironmentSettings.model_validate(settings.model_dump())
+        values = canonical.model_dump()
         document = EnvironmentDocument(id=values.pop("environment"), **values)
+        expected_version = (
+            canonical_storage_datetime(expected_updated_at)
+            if expected_updated_at is not None
+            else None
+        )
         async with _storage_errors():
             written = await operations.write_environment_settings(
-                document, expected_updated_at=expected_updated_at
+                document, expected_updated_at=expected_version
             )
         if not written:
             raise ManifestOverwriteError("Environment settings changed concurrently.")

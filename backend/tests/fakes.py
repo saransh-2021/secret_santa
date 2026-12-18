@@ -60,6 +60,7 @@ from backend.models.domain import (
     EnvironmentSettings,
     ParticipantInput,
     ProofReport,
+    canonical_storage_datetime,
     compute_manifest_hash,
 )
 from backend.settings import AppSettings
@@ -565,14 +566,19 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
         expected_updated_at: datetime | None = None,
     ) -> None:
         """Store one typed environment-settings value, honoring compare-and-set."""
+        expected_version = (
+            canonical_storage_datetime(expected_updated_at)
+            if expected_updated_at is not None
+            else None
+        )
         if self.environment_settings is not None and (
-            expected_updated_at is None
-            or self.environment_settings.updated_at != expected_updated_at
+            expected_version is None or self.environment_settings.updated_at != expected_version
         ):
             raise ManifestOverwriteError("Environment settings changed concurrently.")
         if expected_updated_at is not None and self.environment_settings is None:
             raise ManifestOverwriteError("Environment settings changed concurrently.")
-        self.environment_settings = settings.model_copy(deep=True)
+        canonical = EnvironmentSettings.model_validate(settings.model_dump())
+        self.environment_settings = canonical.model_copy(deep=True)
         self.settings_writes += 1
 
     async def read_committed_manifest(self) -> DrawManifest | None:

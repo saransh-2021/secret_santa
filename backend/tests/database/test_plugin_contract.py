@@ -139,6 +139,30 @@ async def test_environment_settings_persist_and_reject_stale_write(
     assert stored.pairing_swaps_enabled is True
 
 
+async def test_environment_settings_canonicalize_high_precision_versions(
+    driver: DatabaseDriver,
+) -> None:
+    """A model-copy timestamp remains usable as the next conditional version."""
+    initial = EnvironmentSettings.from_app_settings(AppSettings(app_env="test"))
+    precise = initial.model_copy(
+        update={"updated_at": initial.updated_at.replace(microsecond=123456)}
+    )
+    await driver.committed_store.write_environment_settings(precise)
+    stored = await driver.committed_store.read_environment_settings()
+    assert stored is not None
+    assert stored.updated_at.microsecond % 1000 == 0
+    updated = stored.model_copy(
+        update={
+            "pairing_swaps_enabled": True,
+            "updated_at": stored.updated_at + timedelta(milliseconds=1),
+        }
+    )
+    await driver.committed_store.write_environment_settings(
+        updated, expected_updated_at=precise.updated_at
+    )
+    assert await driver.committed_store.read_environment_settings() == updated
+
+
 async def test_environment_settings_can_change_after_relational_draw_activation(
     driver: DatabaseDriver,
 ) -> None:

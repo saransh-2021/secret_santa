@@ -54,6 +54,7 @@ from backend.models.domain import (
     DrawManifest,
     EncryptedEntry,
     EnvironmentSettings,
+    canonical_storage_datetime,
 )
 
 _TRANSIENT_ERRORS = (SQLAlchemyError, OSError, TimeoutError)
@@ -290,11 +291,17 @@ class PostgresCommittedStore(EnvelopeManifestStore):
         expected_updated_at: datetime | None = None,
     ) -> None:
         """Insert or conditionally replace runtime settings without racing newer values."""
+        canonical = EnvironmentSettings.model_validate(settings.model_dump())
+        expected_version = (
+            canonical_storage_datetime(expected_updated_at)
+            if expected_updated_at is not None
+            else None
+        )
         async with _transaction(self._engine, _storage_errors) as conn:
             written = await operations.write_environment_settings(
                 conn,
-                settings.model_dump(),
-                expected_updated_at=expected_updated_at,
+                canonical.model_dump(),
+                expected_updated_at=expected_version,
             )
         if not written:
             raise ManifestOverwriteError("Environment settings changed concurrently.")
