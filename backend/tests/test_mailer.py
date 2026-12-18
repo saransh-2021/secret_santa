@@ -38,7 +38,11 @@ from backend.email import PartialDeliveryError
 from backend.models.domain import DrawManifest, RecipientPayload
 from backend.security.dispatch_email import verify_dispatch_email_token
 from backend.services import mailer
-from backend.services.campaigns import CampaignBatch, build_campaign_batch
+from backend.services.campaigns import (
+    CampaignBatch,
+    build_campaign_batch,
+    select_campaign_targets,
+)
 from backend.services.excel_io import export_unrevealed_excel_bytes
 from backend.services.mailer import (
     build_direct_reveal_email,
@@ -258,6 +262,45 @@ def test_retry_campaign_defaults_to_configured_outlook_only(
     retry.reset_mock()
     assert cli._run_command(args, AppSettings(outlook_mode=OutlookMode.NONE)) == 1
     retry.assert_not_awaited()
+
+
+@pytest.mark.parametrize("kind", list(EmailCampaignKind))
+async def test_campaign_target_selection_never_decrypts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: EmailCampaignKind
+) -> None:
+    """Queue target selection uses status and sealed-vault presence without decryption."""
+    _, _, manifest = await _dispatch_draw(tmp_path)
+    pin_decrypt = AsyncMock(side_effect=AssertionError("PIN decryption must wait for a sender"))
+    fallback_decrypt = Mock(side_effect=AssertionError("Pairing decryption must wait for a sender"))
+    monkeypatch.setattr("backend.services.campaigns.resolve_manifest_pins", pin_decrypt)
+    monkeypatch.setattr(
+        "backend.services.campaigns._decrypt_fallback_entries_sync", fallback_decrypt
+    )
+
+    selected = select_campaign_targets(manifest, kind=kind, include_revealed=False)
+
+    assert selected.giver_ids
+    assert all(
+        entry_id in {entry.giver_id for entry in manifest.entries}
+        for entry_id in selected.giver_ids
+    )
+    pin_decrypt.assert_not_awaited()
+    fallback_decrypt.assert_not_called()
+
+
+async def test_campaign_builder_uses_shared_target_selector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rendering and queue preparation use the same eligibility selector."""
+    settings, _, manifest = await _dispatch_draw(tmp_path)
+    selector = Mock(wraps=select_campaign_targets)
+    monkeypatch.setattr("backend.services.campaigns.select_campaign_targets", selector)
+    await build_campaign_batch(
+        manifest=manifest,
+        kind=EmailCampaignKind.DISPATCH_REQUEST,
+        settings=settings,
+    )
+    selector.assert_called_once()
 
 
 async def test_dispatch_campaign_writes_drafts_then_sends_via_smtp(

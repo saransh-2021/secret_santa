@@ -263,8 +263,10 @@ def _enable_outlook(
         update={"email_worker_plugin": EmailWorkerPlugin.OUTLOOK}
     )
     outlook = AsyncMock(return_value=1)
+    plugin = InMemoryEmailPlugin()
+    monkeypatch.setattr(plugin, "send_messages", outlook)
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(cli, "dispatch_messages_via_outlook", outlook)
+    monkeypatch.setattr(cli, "build_email_plugin", lambda *_args, **_kwargs: plugin)
     return outlook
 
 

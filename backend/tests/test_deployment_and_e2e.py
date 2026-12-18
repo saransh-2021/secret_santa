@@ -142,6 +142,23 @@ def test_compose_uses_shared_image_and_private_optional_data_services() -> None:
         assert f"{name}-data:{mount}" in service["volumes"]
         assert f"{name}-data" in compose["volumes"]
 
+    worker = compose["services"]["email-worker"]
+    assert worker["profiles"] == ["email-worker"]
+    assert worker["image"] == web["image"]
+    assert worker["command"] == [
+        "python",
+        "-m",
+        "cli",
+        "watch-email-requests",
+        "--smtp-send",
+    ]
+    assert worker["cap_drop"] == ["ALL"]
+    assert worker["security_opt"] == ["no-new-privileges:true"]
+    assert "ports" not in worker
+    assert set(worker["networks"]) == set(web["networks"])
+    assert compose["networks"]["data"]["internal"] is True
+    assert "default" in worker["networks"]
+
 
 def test_container_spa_routes_are_read_only_and_exact() -> None:
     """Page routes match only exact GET and HEAD paths, and unsafe admin paths fail."""

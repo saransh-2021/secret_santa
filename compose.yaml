@@ -16,6 +16,18 @@ services:
     security_opt: [no-new-privileges:true]
     stop_grace_period: 60s
 
+  email-worker:
+    image: secret-santa:v3
+    profiles: [email-worker]
+    command: [python, -m, cli, watch-email-requests, --smtp-send]
+    env_file:
+      - path: .env
+        required: false
+    networks: [default, data]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 60s
+
   # Optional local services; start one database with --profile postgres or --profile mongodb.
   redis:
     image: redis:8.2.0-bookworm

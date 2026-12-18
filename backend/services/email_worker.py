@@ -1,0 +1,232 @@
+"""Bounded worker pass for recovery and campaign email intent rows."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from jinja2 import TemplateError
+
+from backend.constants import (
+    PBKDF2_ITERATIONS,
+    PIN_RECOVERY_TOKEN_BYTES,
+    EmailCampaignKind,
+    ParticipantStatus,
+    RecoveryKind,
+    RecoveryState,
+)
+from backend.database import (
+    DatabasePlugin,
+    EmailRequest,
+    ManifestStorageError,
+    QueueUnavailableError,
+)
+from backend.email import (
+    EmailConfigurationError,
+    EmailPlugin,
+    EmailTransportError,
+    PartialDeliveryError,
+)
+from backend.models.domain import DrawManifest, EncryptedEntry
+from backend.security.crypto import CryptoDecryptionError
+from backend.services.campaigns import MissingPinVaultError, build_campaign_batch
+from backend.services.matcher import ZeroKnowledgeProofError
+from backend.services.progress import report
+from backend.services.recovery import eligible_for_recovery, prepare_recovery_message
+from backend.settings import AppSettings
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class EmailWorkerCounts:
+    """One bounded pass summary without participant or provider details."""
+
+    sent: int = 0
+    failed: int = 0
+    skipped: int = 0
+    pending: int = 0
+    awaiting_retry: int = 0
+
+
+class EmailQueueWorker:
+    """Claim, re-check, render, deliver and settle one bounded mixed email batch."""
+
+    def __init__(
+        self,
+        settings: AppSettings,
+        *,
+        database: DatabasePlugin,
+        email: EmailPlugin,
+        pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+    ) -> None:
+        """Bind one database and transport to a stateless worker pass."""
+        self._settings = settings
+        self._database = database
+        self._email = email
+        self._pbkdf2_iterations = pbkdf2_iterations
+
+    async def process(self, *, retry_failed: bool = False) -> EmailWorkerCounts:
+        """Process at most one bounded queue batch from a fresh active draw."""
+        manifest = await self._database.manifests.refresh_if_clean()
+        if manifest is None:
+            return EmailWorkerCounts()
+        jobs = await self._database.recovery_queue.ready_jobs(manifest, retry_failed=retry_failed)
+        sent = 0
+        failed = 0
+        skipped = 0
+        for index, job in enumerate(jobs):
+            report("Processing email requests", index, len(jobs))
+            claim = await self._database.recovery_queue.claim(job, retry_failed=retry_failed)
+            if claim is None:
+                continue
+            outcome = await self._settle_claim(claim, job)
+            if outcome == RecoveryState.SENT:
+                sent += 1
+            elif outcome == RecoveryState.SKIPPED:
+                skipped += 1
+            else:
+                failed += 1
+        remaining = await self._database.recovery_queue.ready_jobs(manifest, retry_failed=False)
+        summary = await self._database.recovery_queue.summary(manifest)
+        report("Processing email requests", len(jobs), len(jobs))
+        return EmailWorkerCounts(
+            sent=sent,
+            failed=failed,
+            skipped=skipped,
+            pending=len(remaining),
+            awaiting_retry=summary.total(RecoveryState.FAILED),
+        )
+
+    async def _settle_claim(self, claim: str, job: EmailRequest) -> RecoveryState:
+        """Send one claimed job and settle its row on every non-catastrophic exit."""
+        state = RecoveryState.FAILED
+        token = ""
+        pin_until = 0
+        try:
+            manifest = await self._database.manifests.refresh_if_clean()
+            if manifest is None:
+                return RecoveryState.FAILED
+            entry = next(
+                (candidate for candidate in manifest.entries if candidate.giver_id == job.giver_id),
+                None,
+            )
+            if isinstance(job.kind, RecoveryKind):
+                if entry is None or not eligible_for_recovery(entry, job.kind):
+                    return RecoveryState.FAILED
+                if job.kind == RecoveryKind.PIN:
+                    token = secrets.token_urlsafe(PIN_RECOVERY_TOKEN_BYTES)
+                    pin_until = int(time.time() + self._settings.pin_recovery_seconds)
+                message = await asyncio.to_thread(
+                    prepare_recovery_message,
+                    self._settings,
+                    manifest,
+                    entry,
+                    job.kind,
+                    token=token,
+                )
+            else:
+                if entry is None or not self._campaign_eligible(entry, job):
+                    state = RecoveryState.SKIPPED
+                    return state
+                effective_arrival = (
+                    job.arrival_date_label or self._settings.for_draw(manifest).target_arrival()
+                )
+                message_batch = await build_campaign_batch(
+                    manifest=manifest.model_copy(update={"entries": [entry]}),
+                    kind=job.kind,
+                    settings=self._settings,
+                    arrival_date_label=effective_arrival,
+                    include_revealed=job.include_revealed,
+                    ordered_giver_ids=(entry.giver_id,),
+                    pbkdf2_iterations=self._pbkdf2_iterations,
+                )
+                if len(message_batch.named_emails) != 1:
+                    return RecoveryState.FAILED
+                message = message_batch.named_emails[0][1]
+
+            acknowledged = await self._email.send_messages([message])
+            if acknowledged != 1:
+                raise EmailTransportError("Email delivery was not acknowledged.")
+            await self._record_campaign_success(manifest, job)
+            state = RecoveryState.SENT
+            return state
+        except asyncio.CancelledError:
+            raise
+        except (
+            CryptoDecryptionError,
+            EmailConfigurationError,
+            EmailTransportError,
+            ManifestStorageError,
+            MissingPinVaultError,
+            PartialDeliveryError,
+            QueueUnavailableError,
+            TemplateError,
+            ValueError,
+            ZeroKnowledgeProofError,
+        ):
+            logger.warning(
+                "Email worker job failed draw_id=%s giver_id=%s kind=%s",
+                job.draw_id or job.scope,
+                job.giver_id,
+                job.kind.value,
+                exc_info=True,
+            )
+            return RecoveryState.FAILED
+        finally:
+            try:
+                await self._database.recovery_queue.finish(
+                    claim,
+                    sent=state == RecoveryState.SENT,
+                    state=state,
+                    token=token,
+                    pin_until=pin_until,
+                )
+            except QueueUnavailableError:
+                if state != RecoveryState.SENT:
+                    raise
+                logger.exception(
+                    "Email delivery sent but claim finish failed draw_id=%s giver_id=%s kind=%s",
+                    job.draw_id or job.scope,
+                    job.giver_id,
+                    job.kind.value,
+                )
+                # Sent mail stays unconfirmed in queue; the expired lease is never auto-retried.
+
+    @staticmethod
+    def _campaign_eligible(entry: EncryptedEntry, job: EmailRequest) -> bool:
+        """Apply the fresh, send-time eligibility rule for each campaign kind."""
+        kind = job.kind
+        if not isinstance(kind, EmailCampaignKind):
+            return False
+        if kind == EmailCampaignKind.INVITES:
+            return entry.pin_encrypted_blob is not None
+        if kind == EmailCampaignKind.REMINDERS:
+            return entry.status == ParticipantStatus.PENDING or (
+                job.include_revealed and entry.status == ParticipantStatus.REVEALED
+            )
+        if kind == EmailCampaignKind.DISPATCH_REQUEST:
+            return True
+        if kind == EmailCampaignKind.DISPATCH_REMINDERS:
+            return entry.dispatched is not True
+        return entry.status == ParticipantStatus.PENDING
+
+    async def _record_campaign_success(self, manifest: DrawManifest, job: EmailRequest) -> None:
+        """Apply acknowledged campaign side effects before releasing the queue claim."""
+        if not isinstance(job.kind, EmailCampaignKind):
+            return
+        if job.kind == EmailCampaignKind.DISPATCH_REQUEST:
+            await self._database.manifests.mark_dispatch_requested(
+                draw_id=manifest.draw_id,
+                giver_ids=(job.giver_id,),
+                arrival_date_label=job.arrival_date_label
+                or self._settings.for_draw(manifest).target_arrival(),
+            )
+        elif job.kind == EmailCampaignKind.UNREVEALED_FALLBACK:
+            await self._database.manifests.mark_fallback_sent(
+                (job.giver_id,), datetime.now(UTC).isoformat()
+            )

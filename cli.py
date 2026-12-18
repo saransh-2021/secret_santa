@@ -23,7 +23,6 @@ from backend.constants import (
     INVITE_DIR,
     PARTICIPANT_TEMPLATE_PATH,
     PBKDF2_ITERATIONS,
-    RECOVERY_POLL_SECONDS,
     REMINDER_DIR,
     TOTP_ISSUER_NAME,
     UNREVEALED_DIR,
@@ -31,6 +30,7 @@ from backend.constants import (
     DispatchCampaign,
     EmailCampaignKind,
     EmailPluginName,
+    EmailWorkerPlugin,
     EnvironmentSettingName,
     OrganizerCommand,
     OutlookMode,
@@ -58,6 +58,7 @@ from backend.services.campaigns import (
     build_retry_batch,
     validate_unrevealed_rows_for_manifest,
 )
+from backend.services.email_worker import EmailQueueWorker
 from backend.services.environment_settings import refresh_runtime_settings
 from backend.services.excel_io import (
     generate_sample_template_bytes,
@@ -67,7 +68,6 @@ from backend.services.excel_io import (
 from backend.services.mailer import (
     OutlookAppFactory,
     PartialDeliveryError,
-    PreparedEmail,
     SeedBlocksMailError,
     dispatch_messages_via_outlook,
     ensure_mail_allowed,
@@ -79,7 +79,6 @@ from backend.services.matcher import (
     ZeroKnowledgeProofError,
     generate_verified_draw,
 )
-from backend.services.outlook_recovery import OutlookRecoveryWorker
 from backend.services.pairing_swaps import SwapError, confirm_swap, pairing_rows, plan_reroll
 from backend.services.progress import announce, cli_progress, report
 from backend.settings import AppSettings, get_settings
@@ -490,39 +489,54 @@ async def run_send_dispatch_reminders(
     )
 
 
-async def _run_email_requests(settings: AppSettings, *, watch: bool, retry_failed: bool) -> int:
-    """Process queued email requests once or in a watch loop; return the exit code."""
-
-    async def send(message: PreparedEmail) -> int:
-        """Send one prepared message through Outlook and return the count sent."""
-        return await dispatch_messages_via_outlook(
-            [message], settings=settings, mode=OutlookMode.SEND
-        )
-
+async def _run_email_requests(
+    settings: AppSettings,
+    *,
+    watch: bool,
+    retry_failed: bool,
+    worker_plugin: EmailWorkerPlugin,
+) -> int:
+    """Process recovery and campaign intent rows through one active local transport."""
+    ensure_mail_allowed(settings)
+    plugin_settings = (
+        settings.model_copy(update={"outlook_mode": OutlookMode.SEND})
+        if worker_plugin == EmailWorkerPlugin.OUTLOOK
+        else settings
+    )
+    email = build_email_plugin(EmailPluginName(worker_plugin.value), plugin_settings)
     async with _managed_database(settings) as database:
-        ensure_mail_allowed(settings)
-        worker = OutlookRecoveryWorker(settings, database.recovery_queue, send)
-        repository = database.manifests
-        while True:
-            try:
-                counts = await worker.process(repository, retry_failed=retry_failed)
-            except (ManifestStorageError, QueueUnavailableError, RuntimeError):
-                announce("Cannot process email requests. Check the active draw and queue storage.")
-                if not watch:
-                    return 1
-            else:
-                announce(
-                    f"This pass: sent={counts.sent}, failed={counts.failed}. "
-                    f"Queue: pending={counts.pending}, awaiting_retry={counts.awaiting_retry}."
-                )
-                if counts.awaiting_retry:
-                    print("Check Outlook before manually using --retry-failed.")
-                if counts.pending and not watch:
-                    print("Pending requests remain. Run another pass.")
-                if not watch:
-                    return int(bool(counts.failed))
-            report(f"Watching queue (poll every {RECOVERY_POLL_SECONDS}s)")
-            await asyncio.sleep(RECOVERY_POLL_SECONDS)
+        if await database.environment_settings.read_environment_settings() is None:
+            await database.environment_settings.write_environment_settings(
+                EnvironmentSettings.from_app_settings(settings)
+            )
+        worker = EmailQueueWorker(settings, database=database, email=email)
+        try:
+            await database.environment_settings.check_in(worker_plugin)
+            while True:
+                await database.environment_settings.check_in(worker_plugin)
+                try:
+                    counts = await worker.process(retry_failed=retry_failed)
+                except (ManifestStorageError, QueueUnavailableError):
+                    announce(
+                        "Cannot process email requests. Check the active draw and queue storage."
+                    )
+                    if not watch:
+                        return 1
+                else:
+                    announce(
+                        f"This pass: sent={counts.sent}, failed={counts.failed}, "
+                        f"skipped={counts.skipped}. Queue: pending={counts.pending}, "
+                        f"awaiting_retry={counts.awaiting_retry}."
+                    )
+                    if counts.pending > 0:
+                        continue
+                    if not watch:
+                        return int(bool(counts.failed))
+                await refresh_runtime_settings(settings, database)
+                report(f"Watching queue (poll every {settings.email_worker_poll_seconds}s)")
+                await asyncio.sleep(settings.email_worker_poll_seconds)
+        finally:
+            await database.environment_settings.check_out()
 
 
 async def _retry_campaign(
@@ -788,7 +802,9 @@ def _build_parser() -> argparse.ArgumentParser:
         (OrganizerCommand.WATCH_EMAIL_REQUESTS, "Poll for queued participant emails until stopped"),
     ):
         requests = sub.add_parser(command, help=help_text)
-        requests.add_argument("--outlook-send", required=True, action="store_true")
+        worker_delivery = requests.add_mutually_exclusive_group(required=True)
+        worker_delivery.add_argument("--outlook-send", action="store_true")
+        worker_delivery.add_argument("--smtp-send", action="store_true")
         if command == OrganizerCommand.PROCESS_EMAIL_REQUESTS:
             requests.add_argument(
                 "--retry-failed", action="store_true", help="Include failed and abandoned sends"
@@ -1013,6 +1029,9 @@ def _run_command(args: argparse.Namespace, settings: AppSettings) -> int:
                     settings,
                     watch=args.command == OrganizerCommand.WATCH_EMAIL_REQUESTS,
                     retry_failed=getattr(args, "retry_failed", False),
+                    worker_plugin=(
+                        EmailWorkerPlugin.SMTP if args.smtp_send else EmailWorkerPlugin.OUTLOOK
+                    ),
                 )
             )
         except KeyboardInterrupt:
