@@ -107,6 +107,9 @@ def test_public_portal_uses_host_only_when_not_explicit(
         ("EVENT_CURRENCY", "BADCODE"),
         ("EVENT_NAME", "   "),
         ("PIN_RECOVERY_MINUTES", "0"),
+        ("PIN_RECOVERY_MINUTES", "241"),
+        ("EMAIL_QUEUE_RETENTION_HOURS", "0"),
+        ("EMAIL_QUEUE_RETENTION_HOURS", "721"),
         ("RECOVERY_EMAIL_COOLDOWN_SECONDS", "0"),
         ("RECOVERY_IP_MAX_REQUESTS", "-1"),
         ("DISPATCH_DATE", "20271215"),
@@ -120,6 +123,21 @@ def test_invalid_event_or_recovery_settings_fail_closed(
     monkeypatch.setenv(key, value)
     with pytest.raises(ValidationError):
         AppSettings()
+
+
+def test_email_queue_retention_and_pin_defaults_are_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Queue retention defaults to seven days and PIN links to one hour."""
+    monkeypatch.chdir(tmp_path)
+    defaults = AppSettings()
+    assert defaults.email_queue_retention_hours == 168
+    assert defaults.email_queue_retention_seconds == 7 * 24 * 60 * 60
+    assert defaults.pin_recovery_minutes == 60
+
+    configured = AppSettings(email_queue_retention_hours=720, pin_recovery_minutes=240)
+    assert configured.email_queue_retention_seconds == 30 * 24 * 60 * 60
+    assert configured.pin_recovery_minutes == 240
 
 
 def test_old_event_labels_still_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -31,10 +31,13 @@ from backend.constants import (
     DEFAULT_ADMIN_SECRET_PATH,
     DEFAULT_ADMIN_SESSION_IDLE_SECONDS,
     DEFAULT_DISPATCH_MONTH_DAY,
+    DEFAULT_EMAIL_QUEUE_RETENTION_HOURS,
     DEFAULT_REVEAL_MONTH_DAY,
     DEFAULT_SMTP_PORT,
     FORBIDDEN_ADMIN_PATHS,
+    MAX_EMAIL_QUEUE_RETENTION_HOURS,
     MIN_ADMIN_PIN_LENGTH,
+    MIN_EMAIL_QUEUE_RETENTION_HOURS,
     MIN_MFA_SECRET_BASE32_LENGTH,
     MIN_SECRET_LENGTH,
     MIN_WEBHOOK_SECRET_LENGTH,
@@ -115,6 +118,11 @@ class AppSettings(BaseSettings):
     smtp_port: int = Field(default=DEFAULT_SMTP_PORT, ge=1, le=65535)
     smtp_sender_email: str = Field(default="")
     smtp_app_password: SecretStr = Field(default=SecretStr(""))
+    email_queue_retention_hours: int = Field(
+        default=DEFAULT_EMAIL_QUEUE_RETENTION_HOURS,
+        ge=MIN_EMAIL_QUEUE_RETENTION_HOURS,
+        le=MAX_EMAIL_QUEUE_RETENTION_HOURS,
+    )
 
     # Optional deterministic seed (strictly TEST only)
     deterministic_seed: int | None = Field(default=None)
@@ -207,6 +215,11 @@ class AppSettings(BaseSettings):
     def email_worker_poll_seconds(self, value: int) -> None:
         """Set the active worker poll interval in runtime settings."""
         self._set_runtime_value(EnvironmentSettingName.EMAIL_WORKER_POLL_SECONDS, value)
+
+    @property
+    def email_queue_retention_seconds(self) -> int:
+        """Return the configured queue retention converted to seconds."""
+        return int(timedelta(hours=self.email_queue_retention_hours).total_seconds())
 
     @property
     def email_worker_plugin(self) -> EmailWorkerPlugin | None:

@@ -228,7 +228,7 @@ Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS` (default seven days
 
 ### 1.7 Participant email recovery
 
-**Forgot PIN?** sends a one-use link to the registered address, never the PIN itself. Open the link in a browser with JavaScript and select **Recover PIN**. The default 15-minute lifetime starts when the sender prepares the email, not when the participant requests it. Recovery does not count as a reveal, change dispatch status or regenerate the draw. Older draws without an encrypted PIN require organizer help.
+**Forgot PIN?** sends a one-use link to the registered address, never the PIN itself. Open the link in a browser with JavaScript and select **Recover PIN**. The default 60-minute lifetime starts when the sender prepares the email, not when the participant requests it, and can be configured up to 240 minutes. Recovery does not count as a reveal, change dispatch status or regenerate the draw. Older draws without an encrypted PIN require organizer help.
 
 The portal always queues recovery and organizer mail first. Apps Script, SMTP and Outlook are equal consumers of the same durable queue. The portal returns an accepted request even when no consumer is currently online.
 
@@ -259,7 +259,7 @@ python cli.py watch-email-requests --outlook-send
 docker compose --profile email-worker up
 ```
 
-Requests remain queued while every consumer is offline and are processed after one starts. Recovery jobs run before campaigns, with at most 50 ready jobs per pass. A fresh queue heartbeat changes the status from waiting/offline to active. Recovery rows expire after seven days. A successful count means the selected transport accepted the message, not that it reached the inbox.
+Requests remain queued while every consumer is offline and are processed after one starts. Recovery jobs run before campaigns, with at most 50 ready jobs per pass. A fresh queue heartbeat changes the status from waiting/offline to active. Queue rows default to seven days and use `EMAIL_QUEUE_RETENTION_HOURS` for a configurable 1–720-hour window on newly queued or settled rows. A successful count means the selected transport accepted the message, not that it reached the inbox.
 
 The dashboard shows the resolved consumer, queued/sending/sent/failed/skipped counts and last queue heartbeat. Failed sends are not retried automatically. Check Sent Items or provider logs before using an explicit retry. For recovery rows, use `--retry-failed`; for organizer campaigns, use **Retry failed** on Actions. An abandoned five-minute claim expires to failed and is never silently resent.
 
@@ -382,7 +382,8 @@ In Render -> **Service -> Environment**, set these variables. The checked-in `re
 | `EVENT_CURRENCY` | Currency code, e.g. `INR`. |
 | `DISPATCH_DATE` | Shipping deadline in `YYYY-MM-DD` format, e.g. `2026-12-15`. |
 | `REVEAL_DATE` | Reveal day and default arrival deadline, e.g. `2026-12-22`. |
-| `PIN_RECOVERY_MINUTES` | One-time recovery link validity, 1-60 minutes (default 15). |
+| `EMAIL_QUEUE_RETENTION_HOURS` | Queue lifetime on the portal and each consumer, 1-720 hours (default 168). Use the same value everywhere. |
+| `PIN_RECOVERY_MINUTES` | One-time recovery link validity, 1-240 minutes (default 60). |
 | `RECOVERY_EMAIL_COOLDOWN_SECONDS` | Participant cooldown and client request window, 1-3600 seconds (default 300). |
 | `RECOVERY_IP_MAX_REQUESTS` | Requests per client per window, 1-100 (default 10). |
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from functools import partial
@@ -184,7 +184,7 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
         """Record that the email worker polled this draw just now."""
         async with _queue_errors():
             await operations.record_check_in(
-                self.scope(manifest), int(time.time()), RECOVERY_QUEUE_TTL_SECONDS
+                self.scope(manifest), int(time.time()), self.retention_seconds
             )
 
     async def summary(self, manifest: DrawManifest) -> QueueSummary:
@@ -212,7 +212,7 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
     ) -> bool:
         """Queue an email request; return True if it was added or requeued."""
         now = int(time.time())
-        expires_at = now + RECOVERY_QUEUE_TTL_SECONDS
+        expires_at = now + self.retention_seconds
         async with _queue_errors():
             await operations.delete_expired_requests(now)
             if giver_id is None:
@@ -260,14 +260,19 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
                 existing = await operations.read_email_request(
                     manifest.draw_id, giver_id, kind.value
                 )
+                unexpired = existing is not None and (
+                    existing.expires_at is None or existing.expires_at > now
+                )
                 active_sending = (
                     existing is not None
                     and existing.state == RecoveryState.SENDING.value
                     and existing.ready_at is not None
                     and existing.ready_at > now
                 )
-                if existing is not None and (
-                    existing.state == RecoveryState.PENDING.value or active_sending
+                if (
+                    existing is not None
+                    and unexpired
+                    and (existing.state == RecoveryState.PENDING.value or active_sending)
                 ):
                     raise CampaignConflictError("Campaign delivery is already pending.")
             for giver_id in unique_ids:
@@ -281,6 +286,7 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
                     state=RecoveryState.PENDING.value,
                     queued_at=now,
                     ready_at=now,
+                    expires_at=now + timedelta(seconds=self.retention_seconds),
                     arrival_date_label=arrival_date_label,
                     include_revealed=include_revealed,
                     updated_at=now,
@@ -341,7 +347,9 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
     ) -> dict[EmailCampaignKind, dict[str, object]]:
         """Group normalized campaign documents into UI-safe progress counts."""
         async with _queue_errors():
-            rows = await operations.campaign_progress_documents(manifest.draw_id)
+            rows = await operations.campaign_progress_documents(
+                manifest.draw_id, utc_now_milliseconds()
+            )
         progress: dict[EmailCampaignKind, dict[str, object]] = {}
         for row in rows:
             try:
@@ -380,13 +388,15 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
     ) -> int:
         """Requeue unchanged failed or expired campaign rows only."""
         unique_ids = self.campaign_targets(manifest, giver_ids)
+        now = utc_now_milliseconds()
         async with _queue_errors():
             return await operations.retry_email_requests(
                 draw_id=manifest.draw_id,
                 kind=kind.value,
                 giver_ids=unique_ids,
                 retry_at=retry_at,
-                now=utc_now_milliseconds(),
+                now=now,
+                expires_at=now + timedelta(seconds=self.retention_seconds),
             )
 
     async def claim(self, job: EmailRequest, *, retry_failed: bool) -> str | None:
@@ -447,6 +457,7 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
                         "state": outcome.value,
                         "claim": None,
                         "ready_at": now,
+                        "expires_at": now + timedelta(seconds=self.retention_seconds),
                         "sent_at": now if outcome == RecoveryState.SENT else None,
                         "updated_at": now,
                     },
@@ -480,6 +491,7 @@ class MongoDriver(DatabaseDriver):
         master_encryption_key: str,
         cooldown_seconds: int,
         pbkdf2_iterations: int,
+        retention_seconds: int | Callable[[], int] = RECOVERY_QUEUE_TTL_SECONDS,
     ) -> None:
         """Build the committed store and recovery queue on one shared database."""
         self._database = database
@@ -487,7 +499,11 @@ class MongoDriver(DatabaseDriver):
         self._store = MongoCommittedStore(
             environment, EnvelopeCodec(master_encryption_key, iterations=pbkdf2_iterations)
         )
-        self._queue = MongoRecoveryQueue(environment=environment, cooldown_seconds=cooldown_seconds)
+        self._queue = MongoRecoveryQueue(
+            environment=environment,
+            cooldown_seconds=cooldown_seconds,
+            retention_seconds=retention_seconds,
+        )
 
     @property
     def committed_store(self) -> MongoCommittedStore:

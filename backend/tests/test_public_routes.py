@@ -626,7 +626,7 @@ async def test_pin_recovery_uses_registered_inbox_and_requires_one_time_confirma
         assert message.to == entry.giver_email
         assert pin not in message.html_body + message.plain_body
         assert message.html_body.count(f"Hi <strong>{entry.giver_name}</strong>,") == 1
-        assert "15 minutes" in message.plain_body
+        assert "60 minutes" in message.plain_body
         url = next(word for word in message.plain_body.split() if word.startswith("https://"))
         assert url in message.html_body
         link = urlsplit(url)
@@ -719,7 +719,7 @@ async def test_pin_recovery_invalidation_and_test_recipient(
             next(word for word in message.plain_body.split() if word.startswith("https://"))
         )
         if reason == "expired":
-            now += 15 * 60 + 1
+            now += settings.pin_recovery_seconds + 1
         elif reason == "replaced":
             replacement = generate_verified_draw(
                 _sample_participants(),

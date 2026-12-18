@@ -50,7 +50,7 @@ def test_environment_setting_names_are_fixed_and_complete() -> None:
         ("event_currency", "BADCODE"),
         ("dispatch_email_max_age_seconds", 0),
         ("pin_recovery_minutes", 0),
-        ("pin_recovery_minutes", 61),
+        ("pin_recovery_minutes", 241),
         ("recovery_email_cooldown_seconds", 0),
         ("recovery_email_cooldown_seconds", 3601),
         ("recovery_ip_max_requests", 0),

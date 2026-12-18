@@ -196,7 +196,7 @@ async def ready_email_requests(
                 "draw_id": draw_id,
                 "state": {"$in": states},
                 "ready_at": {"$lte": now},
-                "expires_at": None,
+                "$or": [{"expires_at": None}, {"expires_at": {"$gt": now}}],
             }
         )
         .sort([("ready_at", ASCENDING), ("giver_id", ASCENDING), ("kind", ASCENDING)])
@@ -224,6 +224,7 @@ async def claim_email_request(
             "_id": EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind).model_dump(),
             "state": {"$in": states},
             "ready_at": {"$lte": now},
+            "$or": [{"expires_at": None}, {"expires_at": {"$gt": now}}],
         },
         {
             "$set": {
@@ -250,9 +251,18 @@ async def campaign_retry_timestamp(draw_id: str, kind: str) -> Any | None:
     return max(updates) if updates else None
 
 
-async def campaign_progress_documents(draw_id: str) -> list[EmailDocument]:
-    """Return all normalized campaign rows for one draw."""
-    cursor = _collection(EmailDocument).find({"draw_id": draw_id})
+async def campaign_progress_documents(draw_id: str, now: Any) -> list[EmailDocument]:
+    """Return current queue state and retained campaign history for one draw."""
+    cursor = _collection(EmailDocument).find(
+        {
+            "draw_id": draw_id,
+            "$or": [
+                {"state": {"$nin": [RecoveryState.PENDING, RecoveryState.SENDING]}},
+                {"expires_at": None},
+                {"expires_at": {"$gt": now}},
+            ],
+        }
+    )
     return [EmailDocument.model_validate(raw) async for raw in cursor]
 
 
@@ -261,12 +271,14 @@ async def has_active_campaign(draw_id: str, kind: str, now: Any) -> bool:
     cursor = _collection(EmailDocument).find({"draw_id": draw_id, "kind": kind})
     async for raw in cursor:
         document = EmailDocument.model_validate(raw)
-        if document.state == RecoveryState.PENDING.value:
+        unexpired = document.expires_at is None or document.expires_at > now
+        if document.state == RecoveryState.PENDING.value and unexpired:
             return True
         if (
             document.state == RecoveryState.SENDING.value
             and document.ready_at is not None
             and document.ready_at > now
+            and unexpired
         ):
             return True
     return False
@@ -283,7 +295,8 @@ async def failed_campaign_targets(draw_id: str, kind: str, now: Any) -> tuple[st
             and document.ready_at is not None
             and document.ready_at <= now
         )
-        if document.state == RecoveryState.FAILED.value or expired_sending:
+        unexpired = document.expires_at is None or document.expires_at > now
+        if unexpired and (document.state == RecoveryState.FAILED.value or expired_sending):
             targets.append(document.giver_id)
     return tuple(sorted(targets))
 
@@ -295,6 +308,7 @@ async def retry_email_requests(
     giver_ids: Sequence[str],
     retry_at: Any,
     now: Any,
+    expires_at: Any,
 ) -> int:
     """Requeue unchanged failed or expired campaign rows only."""
     matched = 0
@@ -308,7 +322,8 @@ async def retry_email_requests(
             and document.ready_at is not None
             and document.ready_at <= now
         )
-        if document.state != RecoveryState.FAILED.value and not expired_sending:
+        unexpired = document.expires_at is None or document.expires_at > now
+        if not unexpired or (document.state != RecoveryState.FAILED.value and not expired_sending):
             continue
         result = await _collection(EmailDocument).update_one(
             {"_id": identity, "updated_at": document.updated_at},
@@ -317,6 +332,7 @@ async def retry_email_requests(
                     "state": RecoveryState.PENDING.value,
                     "claim": None,
                     "ready_at": now,
+                    "expires_at": expires_at,
                     "sent_at": None,
                     "updated_at": now,
                 }

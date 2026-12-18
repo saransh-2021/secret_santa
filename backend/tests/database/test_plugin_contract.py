@@ -7,6 +7,7 @@ from datetime import timedelta
 import pytest
 
 from backend.constants import (
+    AppEnv,
     EmailCampaignKind,
     EmailWorkerPlugin,
     ParticipantStatus,
@@ -29,6 +30,7 @@ from backend.settings import AppSettings
 from backend.tests.fakes import (
     InMemoryAsyncRedisClient,
     InMemoryDriver,
+    InMemoryRecoveryQueue,
     make_staged_repository,
     sample_manifest,
 )
@@ -264,6 +266,66 @@ async def test_queue_claim_cooldown_and_single_use_consume(plugin: DatabasePlugi
     assert summary.counts[RecoveryKind.PIN][RecoveryState.SENT] == 1
     assert summary.total(RecoveryState.PENDING) == 0
     assert summary.checked_at is not None
+
+
+async def test_queue_retention_provider_expires_recovery_and_campaign_jobs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The live retention provider expires both request shapes without a restart."""
+    now = 100
+    retention = {"seconds": 60}
+    monkeypatch.setattr("backend.tests.fakes.time.time", lambda: now)
+    queue = InMemoryRecoveryQueue(
+        environment=AppEnv.TEST,
+        cooldown_seconds=10,
+        retention_seconds=lambda: retention["seconds"],
+    )
+    manifest = sample_manifest()
+    assert await queue.enqueue(manifest, "p_001", RecoveryKind.PIN)
+    assert (
+        await queue.enqueue_campaign(
+            manifest,
+            giver_ids=("p_002",),
+            kind=EmailCampaignKind.INVITES,
+        )
+        == 1
+    )
+    assert len(await queue.ready_jobs(manifest, retry_failed=False)) == 2
+
+    retention["seconds"] = 120
+    now += 121
+    assert await queue.ready_jobs(manifest, retry_failed=False) == []
+    assert not await queue.has_active_campaign(manifest, EmailCampaignKind.INVITES)
+
+    assert await queue.enqueue(manifest, "p_001", RecoveryKind.PIN)
+    assert (
+        await queue.enqueue_campaign(
+            manifest,
+            giver_ids=("p_002",),
+            kind=EmailCampaignKind.INVITES,
+        )
+        == 1
+    )
+    jobs = await queue.ready_jobs(manifest, retry_failed=False)
+    campaign = next(job for job in jobs if isinstance(job.kind, EmailCampaignKind))
+    assert isinstance(campaign.kind, EmailCampaignKind)
+    claim = await queue.claim(campaign, retry_failed=False)
+    assert claim is not None
+    await queue.finish(claim, sent=False)
+    retry_at = await queue.campaign_retry_at(manifest, campaign.kind)
+    assert retry_at is not None
+
+    now += retention["seconds"] + 1
+    assert await queue.failed_campaign_targets(manifest, EmailCampaignKind.INVITES) == ()
+    assert (
+        await queue.retry_campaign(
+            manifest,
+            kind=EmailCampaignKind.INVITES,
+            giver_ids=(campaign.giver_id,),
+            retry_at=retry_at,
+        )
+        == 0
+    )
 
 
 async def test_campaign_queue_conflict_priority_claim_and_retry(plugin: DatabasePlugin) -> None:

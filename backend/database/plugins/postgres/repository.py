@@ -167,9 +167,20 @@ class PostgresCommittedStore(EnvelopeManifestStore):
 class PostgresRecoveryQueue(RecoveryQueueRepository):
     """Short transactions only; never holds a database lock while mail is being sent."""
 
-    def __init__(self, engine: AsyncEngine, *, environment: AppEnv, cooldown_seconds: int) -> None:
-        """Bind the queue to an engine, an environment and a resend cooldown."""
-        super().__init__(environment=environment, cooldown_seconds=cooldown_seconds)
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        *,
+        environment: AppEnv,
+        cooldown_seconds: int,
+        retention_seconds: int | Callable[[], int] = RECOVERY_QUEUE_TTL_SECONDS,
+    ) -> None:
+        """Bind the queue to an engine, environment, cooldown and retention policy."""
+        super().__init__(
+            environment=environment,
+            cooldown_seconds=cooldown_seconds,
+            retention_seconds=retention_seconds,
+        )
         self._engine = engine
 
     def _transaction(self) -> AbstractAsyncContextManager[AsyncConnection]:
@@ -180,7 +191,7 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
         """Record that the email worker polled this draw just now."""
         async with self._transaction() as conn:
             await operations.record_check_in(
-                conn, self.scope(manifest), int(time.time()), RECOVERY_QUEUE_TTL_SECONDS
+                conn, self.scope(manifest), int(time.time()), self.retention_seconds
             )
 
     async def summary(self, manifest: DrawManifest) -> QueueSummary:
@@ -204,9 +215,7 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
             if giver_id is None:
                 return False
             key = {"scope": self.scope(manifest), "giver_id": giver_id, "kind": kind.value}
-            return await operations.enqueue_request(
-                conn, key, now, now + RECOVERY_QUEUE_TTL_SECONDS
-            )
+            return await operations.enqueue_request(conn, key, now, now + self.retention_seconds)
 
     async def pending(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
         """Return one batch of requests that are ready to send."""
@@ -244,6 +253,7 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
                     giver_id=giver_id,
                     kind=kind.value,
                     now=now,
+                    expires_at=now + timedelta(seconds=self.retention_seconds),
                     arrival_date_label=arrival_date_label,
                     include_revealed=include_revealed,
                 ):
@@ -351,6 +361,7 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
                 giver_ids=unique_ids,
                 retry_at=retry_at,
                 now=now,
+                expires_at=now + timedelta(seconds=self.retention_seconds),
             )
 
     async def claim(self, job: EmailRequest, *, retry_failed: bool) -> str | None:
@@ -413,6 +424,7 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
                         "state": outcome.value,
                         "claim": None,
                         "ready_at": now,
+                        "expires_at": now + timedelta(seconds=self.retention_seconds),
                         "sent_at": now if outcome == RecoveryState.SENT else None,
                         "updated_at": now,
                     },
@@ -441,6 +453,7 @@ class PostgresDriver(DatabaseDriver):
         master_encryption_key: str,
         cooldown_seconds: int,
         pbkdf2_iterations: int,
+        retention_seconds: int | Callable[[], int] = RECOVERY_QUEUE_TTL_SECONDS,
     ) -> None:
         """Build the committed store and recovery queue on one shared engine."""
         self._engine = engine
@@ -449,7 +462,10 @@ class PostgresDriver(DatabaseDriver):
             engine, environment, EnvelopeCodec(master_encryption_key, iterations=pbkdf2_iterations)
         )
         self._queue = PostgresRecoveryQueue(
-            engine, environment=environment, cooldown_seconds=cooldown_seconds
+            engine,
+            environment=environment,
+            cooldown_seconds=cooldown_seconds,
+            retention_seconds=retention_seconds,
         )
 
     @property

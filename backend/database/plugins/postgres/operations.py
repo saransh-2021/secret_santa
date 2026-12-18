@@ -204,6 +204,7 @@ async def active_campaign_exists(
             _CAMPAIGNS.draw_id == draw_id,
             _CAMPAIGNS.kind == kind,
             _CAMPAIGNS.giver_id.in_(giver_ids),
+            ((_CAMPAIGNS.expires_at.is_(None)) | (_CAMPAIGNS.expires_at > now)),
             (_CAMPAIGNS.state == RecoveryState.PENDING)
             | ((_CAMPAIGNS.state == RecoveryState.SENDING) & (_CAMPAIGNS.ready_at > now)),
         )
@@ -219,6 +220,7 @@ async def enqueue_campaign_request(
     giver_id: str,
     kind: str,
     now: Any,
+    expires_at: Any,
     arrival_date_label: str,
     include_revealed: bool,
 ) -> bool:
@@ -230,7 +232,7 @@ async def enqueue_campaign_request(
         "state": RecoveryState.PENDING.value,
         "queued_at": now,
         "ready_at": now,
-        "expires_at": None,
+        "expires_at": expires_at,
         "claim": None,
         "token_digest": None,
         "token_until": None,
@@ -248,8 +250,11 @@ async def enqueue_campaign_request(
             if name not in {"draw_id", "giver_id", "kind"}
         },
         where=~(
-            (EmailRecord.state == RecoveryState.PENDING)
-            | ((EmailRecord.state == RecoveryState.SENDING) & (EmailRecord.ready_at > now))
+            ((EmailRecord.expires_at.is_(None)) | (EmailRecord.expires_at > now))
+            & (
+                (EmailRecord.state == RecoveryState.PENDING)
+                | ((EmailRecord.state == RecoveryState.SENDING) & (EmailRecord.ready_at > now))
+            )
         ),
     ).returning(EmailRecord.giver_id)
     result = await conn.execute(statement)
@@ -278,7 +283,7 @@ async def ready_campaign_requests(
             _CAMPAIGNS.draw_id == draw_id,
             _CAMPAIGNS.state.in_(states),
             _CAMPAIGNS.ready_at <= now,
-            _CAMPAIGNS.expires_at.is_(None),
+            (_CAMPAIGNS.expires_at.is_(None)) | (_CAMPAIGNS.expires_at > now),
         )
         .order_by(_CAMPAIGNS.ready_at, _CAMPAIGNS.giver_id, _CAMPAIGNS.kind)
         .limit(RECOVERY_BATCH_SIZE)
@@ -309,6 +314,7 @@ async def claim_campaign_request(
             _CAMPAIGNS.kind == kind,
             _CAMPAIGNS.state.in_(states),
             _CAMPAIGNS.ready_at <= now,
+            (_CAMPAIGNS.expires_at.is_(None)) | (_CAMPAIGNS.expires_at > now),
         )
         .values(
             state=RecoveryState.SENDING.value,
@@ -350,6 +356,7 @@ async def has_active_campaign(conn: AsyncConnection, draw_id: str, kind: str, no
         .where(
             _CAMPAIGNS.draw_id == draw_id,
             _CAMPAIGNS.kind == kind,
+            ((_CAMPAIGNS.expires_at.is_(None)) | (_CAMPAIGNS.expires_at > now)),
             (_CAMPAIGNS.state == RecoveryState.PENDING)
             | ((_CAMPAIGNS.state == RecoveryState.SENDING) & (_CAMPAIGNS.ready_at > now)),
         )
@@ -369,7 +376,12 @@ async def campaign_progress_rows(conn: AsyncConnection, draw_id: str, now: Any) 
             func.max(_CAMPAIGNS.arrival_date_label),
             func.bool_or(_CAMPAIGNS.include_revealed),
         )
-        .where(_CAMPAIGNS.draw_id == draw_id)
+        .where(
+            _CAMPAIGNS.draw_id == draw_id,
+            (_CAMPAIGNS.state.not_in((RecoveryState.PENDING, RecoveryState.SENDING)))
+            | (_CAMPAIGNS.expires_at.is_(None))
+            | (_CAMPAIGNS.expires_at > now),
+        )
         .group_by(_CAMPAIGNS.kind, _CAMPAIGNS.state)
     )
     return list(result.all())
@@ -384,6 +396,7 @@ async def failed_campaign_targets(
         .where(
             _CAMPAIGNS.draw_id == draw_id,
             _CAMPAIGNS.kind == kind,
+            (_CAMPAIGNS.expires_at.is_(None)) | (_CAMPAIGNS.expires_at > now),
             (_CAMPAIGNS.state == RecoveryState.FAILED)
             | ((_CAMPAIGNS.state == RecoveryState.SENDING) & (_CAMPAIGNS.ready_at <= now)),
         )
@@ -400,6 +413,7 @@ async def retry_campaign_requests(
     giver_ids: Sequence[str],
     retry_at: Any,
     now: Any,
+    expires_at: Any,
 ) -> int:
     """Requeue unchanged failed or expired-lease campaign rows only."""
     result = await conn.execute(
@@ -409,6 +423,7 @@ async def retry_campaign_requests(
             _CAMPAIGNS.kind == kind,
             _CAMPAIGNS.giver_id.in_(giver_ids),
             _CAMPAIGNS.updated_at <= retry_at,
+            (_CAMPAIGNS.expires_at.is_(None)) | (_CAMPAIGNS.expires_at > now),
             (_CAMPAIGNS.state == RecoveryState.FAILED)
             | ((_CAMPAIGNS.state == RecoveryState.SENDING) & (_CAMPAIGNS.ready_at <= now)),
         )
@@ -416,6 +431,7 @@ async def retry_campaign_requests(
             state=RecoveryState.PENDING.value,
             claim=None,
             ready_at=now,
+            expires_at=expires_at,
             sent_at=None,
             updated_at=now,
         )

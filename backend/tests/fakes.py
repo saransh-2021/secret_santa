@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -101,8 +101,12 @@ class InMemoryEmailPlugin(EmailPlugin):
 
 
 def _mongo_matches(document: dict[str, Any], query: dict[str, Any]) -> bool:
-    """Equality plus the $in/$lt/$lte/$gt operators the mongodb plugin uses."""
+    """Match the MongoDB query operators exercised by the storage contract."""
     for field, condition in query.items():
+        if field == "$or":
+            if not any(_mongo_matches(document, branch) for branch in condition):
+                return False
+            continue
         value = document.get(field)
         if not isinstance(condition, dict) or not any(
             str(key).startswith("$") for key in condition
@@ -112,6 +116,8 @@ def _mongo_matches(document: dict[str, Any], query: dict[str, Any]) -> bool:
             continue
         for operator, operand in condition.items():
             if operator == "$in" and value not in operand:
+                return False
+            if operator == "$nin" and value in operand:
                 return False
             if value is None and operator in {"$lt", "$lte", "$gt"}:
                 return False
@@ -642,9 +648,14 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         environment: AppEnv,
         cooldown_seconds: int,
         store: InMemoryCommittedStore | None = None,
+        retention_seconds: int | Callable[[], int] = RECOVERY_QUEUE_TTL_SECONDS,
     ) -> None:
         """Set up empty request, check-in and availability state."""
-        super().__init__(environment=environment, cooldown_seconds=cooldown_seconds)
+        super().__init__(
+            environment=environment,
+            cooldown_seconds=cooldown_seconds,
+            retention_seconds=retention_seconds,
+        )
         self._store = store
         self.requests: dict[tuple[str, str, EmailJobKind], _QueuedRequest] = {}
         self.checked: dict[str, int] = {}
@@ -676,9 +687,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         """Record that a worker checked in for this draw, and forget old check-ins."""
         self._require_available()
         now = int(time.time())
-        self.checked = {
-            k: v for k, v in self.checked.items() if v >= now - RECOVERY_QUEUE_TTL_SECONDS
-        }
+        self.checked = {k: v for k, v in self.checked.items() if v >= now - self.retention_seconds}
         self.checked[self.scope(manifest)] = now
 
     async def summary(self, manifest: DrawManifest) -> QueueSummary:
@@ -714,7 +723,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         fresh = _QueuedRequest(
             RecoveryState.PENDING,
             now,
-            now + RECOVERY_QUEUE_TTL_SECONDS,
+            now + self.retention_seconds,
             queued_at=now,
             updated_at=now,
         )
@@ -755,16 +764,21 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         unique_ids = self.campaign_targets(manifest, giver_ids)
         for giver_id in unique_ids:
             row = self.requests.get((scope, giver_id, kind))
+            unexpired = row is not None and (row.expires_at is None or row.expires_at > now)
             active_sending = (
                 row is not None and row.state == RecoveryState.SENDING and row.ready_at > now
             )
-            if row is not None and (row.state == RecoveryState.PENDING or active_sending):
+            if (
+                unexpired
+                and row is not None
+                and (row.state == RecoveryState.PENDING or active_sending)
+            ):
                 raise CampaignConflictError("Campaign delivery is already pending.")
         for giver_id in unique_ids:
             self.requests[(scope, giver_id, kind)] = _QueuedRequest(
                 state=RecoveryState.PENDING,
                 ready_at=now,
-                expires_at=None,
+                expires_at=now + self.retention_seconds,
                 queued_at=now,
                 updated_at=now,
                 arrival_date_label=arrival_date_label,
@@ -822,8 +836,10 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         for (row_scope, giver_id, row_kind), row in self.requests.items():
             if row_scope != scope or row_kind != kind:
                 continue
-            if row.state == RecoveryState.FAILED or (
-                row.state == RecoveryState.SENDING and row.ready_at <= now
+            unexpired = row.expires_at is None or row.expires_at > now
+            if unexpired and (
+                row.state == RecoveryState.FAILED
+                or (row.state == RecoveryState.SENDING and row.ready_at <= now)
             ):
                 targets.append(giver_id)
         return tuple(sorted(targets))
@@ -836,6 +852,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         return any(
             row_scope == scope
             and row_kind == kind
+            and (row.expires_at is None or row.expires_at > now)
             and (
                 row.state == RecoveryState.PENDING
                 or (row.state == RecoveryState.SENDING and row.ready_at > now)
@@ -851,6 +868,17 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         progress: dict[EmailCampaignKind, dict[str, object]] = {}
         for (row_scope, _, row_kind), row in self.requests.items():
             if row_scope != scope or not isinstance(row_kind, EmailCampaignKind):
+                continue
+            expired_active = (
+                row.state
+                in {
+                    RecoveryState.PENDING,
+                    RecoveryState.SENDING,
+                }
+                and row.expires_at is not None
+                and row.expires_at <= int(time.time())
+            )
+            if expired_active:
                 continue
             item = progress.setdefault(
                 row_kind,
@@ -890,11 +918,13 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
             if row is None or row.updated_at > retry_timestamp:
                 continue
             expired_sending = row.state == RecoveryState.SENDING and row.ready_at <= now
-            if row.state not in {RecoveryState.FAILED} and not expired_sending:
+            unexpired = row.expires_at is None or row.expires_at > now
+            if not unexpired or (row.state not in {RecoveryState.FAILED} and not expired_sending):
                 continue
             row.state = RecoveryState.PENDING
             row.claim = None
             row.ready_at = now
+            row.expires_at = now + self.retention_seconds
             row.updated_at = now
             matched += 1
         return matched
@@ -931,7 +961,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
                 row.updated_at = now
                 row.sent_at = now if row.state == RecoveryState.SENT else None
                 if row.expires_at is not None:
-                    row.expires_at = now + RECOVERY_QUEUE_TTL_SECONDS
+                    row.expires_at = now + self.retention_seconds
                 if sent and token:
                     row.pin_digest = pin_digest(token)
                     row.pin_until = pin_until

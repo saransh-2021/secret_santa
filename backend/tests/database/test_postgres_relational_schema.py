@@ -269,7 +269,7 @@ def test_target_schema_checks_domain_enums_and_numeric_bounds() -> None:
         for check in environment_checks
     )
     assert any(
-        "pin_recovery_minutes>0" in check and "pin_recovery_minutes<=60" in check
+        "pin_recovery_minutes>0" in check and "pin_recovery_minutes<=240" in check
         for check in environment_checks
     )
     assert any(

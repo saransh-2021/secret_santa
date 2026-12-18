@@ -99,6 +99,7 @@ SETTING_SECTIONS: dict[str, tuple[Setting, ...]] = {
         Setting("smtp_port", Need.OPTIONAL, UsedBy.CLI),
         Setting("smtp_sender_email", Need.OPTIONAL, UsedBy.CLI),
         Setting("smtp_app_password", Need.OPTIONAL, UsedBy.CLI),
+        Setting("email_queue_retention_hours", Need.OPTIONAL, UsedBy.ALL),
         Setting("outlook_mode", Need.OPTIONAL, UsedBy.CLI),
         Setting("test_safe_recipient_override", Need.OPTIONAL, UsedBy.ALL),
         Setting("email_worker_poll_seconds", Need.OPTIONAL, UsedBy.ALL),

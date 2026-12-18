@@ -329,10 +329,24 @@ class ManifestRepository(abc.ABC):
 class RecoveryQueueRepository(abc.ABC):
     """Participant email request queue; never stores a mailbox, PIN or link."""
 
-    def __init__(self, *, environment: AppEnv, cooldown_seconds: int) -> None:
-        """Store the environment name and the wait between sends to one giver."""
+    def __init__(
+        self,
+        *,
+        environment: AppEnv,
+        cooldown_seconds: int,
+        retention_seconds: int | Callable[[], int] = RECOVERY_QUEUE_TTL_SECONDS,
+    ) -> None:
+        """Store identity, cooldown and the live request retention policy."""
         self.environment = environment
         self.cooldown_seconds = cooldown_seconds
+        self._retention_seconds = retention_seconds
+
+    @property
+    def retention_seconds(self) -> int:
+        """Return the current queue retention window for newly written rows."""
+        if callable(self._retention_seconds):
+            return self._retention_seconds()
+        return self._retention_seconds
 
     def scope(self, manifest: DrawManifest) -> str:
         """Separate active draws and environments even in a shared database."""
@@ -358,7 +372,7 @@ class RecoveryQueueRepository(abc.ABC):
             "state": (RecoveryState.SENT if sent else RecoveryState.FAILED).value,
             "claim": None,
             "ready_at": now + self.cooldown_seconds,
-            "expires_at": now + RECOVERY_QUEUE_TTL_SECONDS,
+            "expires_at": now + self.retention_seconds,
         }
         if sent and token:
             values["pin_digest"] = pin_digest(token)
