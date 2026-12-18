@@ -14,6 +14,13 @@ from beanie import Document
 from backend.database.plugins.mongodb import models as mongo
 from backend.database.plugins.postgres import models as postgres
 
+TARGET_POSTGRES_MODELS = {
+    postgres.EnvironmentRecord,
+    postgres.DrawRecord,
+    postgres.ParticipantRecord,
+    postgres.RelationalRegistrationRecord,
+    postgres.EmailRecord,
+}
 PAIRS = [
     (postgres.ManifestRecord, mongo.ManifestDocument),
     (postgres.RegistrationRecord, mongo.RegistrationDocument),
@@ -86,7 +93,9 @@ def test_both_plugins_build_the_same_indexes(pair: tuple[type[Any], type[Documen
     assert sql_indexes == mongo_indexes
 
 
-def test_every_model_is_compared() -> None:
-    """No postgres or mongodb model is left out of the comparison."""
-    assert {pair[0] for pair in PAIRS} == set(postgres.Base.__subclasses__())
+def test_every_model_is_accounted_for() -> None:
+    """Legacy pairs match, while Stage 1.2 target tables remain PostgreSQL-only."""
+    legacy_postgres = {pair[0] for pair in PAIRS}
+    assert legacy_postgres | TARGET_POSTGRES_MODELS == set(postgres.Base.__subclasses__())
+    assert legacy_postgres.isdisjoint(TARGET_POSTGRES_MODELS)
     assert {pair[1] for pair in PAIRS} == set(mongo.DOCUMENT_MODELS)

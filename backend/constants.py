@@ -313,6 +313,11 @@ PIN_VAULT_AAD_SUFFIX = ":pin"
 
 # Database plugin storage names and Redis stage-buffer keys
 DEFAULT_DATABASE_NAME = "secret_santa"
+ENVIRONMENTS_TABLE = "environments"
+DRAWS_TABLE = "draws"
+PARTICIPANTS_TABLE = "participants"
+RELATIONAL_REGISTRATIONS_TABLE = "registrations"
+EMAILS_TABLE = "emails"
 MANIFESTS_TABLE = "secret_santa_manifests"
 REGISTRATIONS_TABLE = "participant_registrations"
 ENVIRONMENT_KEY_LENGTH = 16
@@ -428,6 +433,9 @@ RECOVERY_BATCH_SIZE = 50
 DEFAULT_RECOVERY_IP_MAX_REQUESTS = 10
 DEFAULT_PIN_RECOVERY_MINUTES = 15
 MAX_PIN_RECOVERY_MINUTES = 60
+EMAIL_KIND_VALUES = tuple(kind.value for kind in (*RecoveryKind, *EmailCampaignKind))
+EMAIL_STATE_VALUES = tuple(state.value for state in RecoveryState)
+PARTICIPANT_STATUS_VALUES = tuple(status.value for status in ParticipantStatus)
 MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS = 3600
 MAX_RECOVERY_REQUESTS_PER_CLIENT = 100
 PIN_RECOVERY_TOKEN_BYTES = 32
