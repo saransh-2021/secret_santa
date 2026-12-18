@@ -11,13 +11,10 @@ from urllib.parse import urlsplit
 import httpx
 
 from backend.constants import (
-    HTTP_CONNECT_TIMEOUT,
-    HTTP_POOL_TIMEOUT,
-    HTTP_READ_TIMEOUT,
-    HTTP_WRITE_TIMEOUT,
     ROUTE_PING,
     SELF_PING_INTERVAL_SECONDS,
 )
+from backend.services.outbound_http import outbound_timeout
 from backend.settings import AppSettings
 
 logger = logging.getLogger(__name__)
@@ -80,12 +77,7 @@ class SelfPingKeepAliveService:
         self._ping_url = ping_url
         self._interval_seconds = interval_seconds
         self._transport = transport
-        self._timeout = httpx.Timeout(
-            connect=HTTP_CONNECT_TIMEOUT,
-            read=HTTP_READ_TIMEOUT,
-            write=HTTP_WRITE_TIMEOUT,
-            pool=HTTP_POOL_TIMEOUT,
-        )
+        self._timeout = outbound_timeout()
         self._client: httpx.AsyncClient | None = None
         self._stop_event: asyncio.Event | None = None
         self._task: asyncio.Task[None] | None = None

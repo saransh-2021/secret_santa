@@ -28,10 +28,7 @@ from backend.constants import (
     DISPATCH_NO_BACKGROUND,
     DISPATCH_YES_BACKGROUND,
     DRAFT_STEMS,
-    HTTP_CONNECT_TIMEOUT,
-    HTTP_POOL_TIMEOUT,
     HTTP_READ_TIMEOUT,
-    HTTP_WRITE_TIMEOUT,
     MAX_DOWNLOAD_SLUG_LENGTH,
     OUTLOOK_OL_MAIL_ITEM,
     RENDER_PLATFORM_ENV,
@@ -49,6 +46,7 @@ from backend.constants import (
 from backend.models.domain import EncryptedEntry, RecipientPayload
 from backend.security.dispatch_email import create_dispatch_email_link
 from backend.security.sanitize import validate_https_webhook_url
+from backend.services.outbound_http import outbound_timeout
 from backend.services.progress import track
 from backend.settings import AppSettings
 
@@ -736,12 +734,7 @@ async def dispatch_messages_via_google_script(
         "secret": cleaned_secret,
         "messages": serialized_msgs,
     }
-    timeout = httpx.Timeout(
-        connect=HTTP_CONNECT_TIMEOUT,
-        read=HTTP_READ_TIMEOUT * 2,
-        write=HTTP_WRITE_TIMEOUT,
-        pool=HTTP_POOL_TIMEOUT,
-    )
+    timeout = outbound_timeout(read=HTTP_READ_TIMEOUT * 2)
     try:
         async with httpx.AsyncClient(
             timeout=timeout,
