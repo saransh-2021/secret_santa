@@ -9,6 +9,8 @@ const campaigns = {
   reminders: 'Pending reminders',
   dispatch_request: 'Dispatch requests',
   dispatch_reminders: 'Dispatch reminders',
+  receipt_request: 'Receipt requests',
+  receipt_reminders: 'Receipt reminders',
   unrevealed_fallback: 'Direct reveals',
 }
 const delivery = { zip: 'zip', send: 'webhook' }
@@ -38,6 +40,14 @@ export function Actions({ data, submit, download }) {
   const pending = data.entries.filter((entry) => entry.status === participantStatus.pending)
   const draw = data.draw_id
   const draft = mode === delivery.zip
+  const receipt = kind.startsWith('receipt_')
+  const receiptOpened = ['receipt_request', 'receipt_reminders'].some(
+    (receiptKind) => data.deliveries[receiptKind]?.sent.length > 0,
+  )
+  const gateBlocked =
+    receipt &&
+    !receiptOpened &&
+    (data.counts.dispatched_yes_count ?? 0) < data.receipt_required_dispatched
   return (
     <div className="space-y-6">
       <section className="organizer-card grid items-start gap-6 lg:grid-cols-[1.1fr_1fr]">
@@ -86,11 +96,23 @@ export function Actions({ data, submit, download }) {
               </select>
             </label>
           </div>
-          {kind.startsWith('dispatch_') && (
+          {(kind.startsWith('dispatch_') || receipt) && (
             <label>
-              Target arrival (optional)
+              {receipt ? 'Expected arrival (optional)' : 'Target arrival (optional)'}
               <input name="arrival_date" placeholder={data.arrival_label} />
             </label>
+          )}
+          {gateBlocked && (
+            <div className="rounded-md border border-rule bg-cream/55 px-3 py-2.5 text-sm">
+              <p>
+                {data.counts.dispatched_yes_count ?? 0} of {data.receipt_required_dispatched} (
+                {data.receipt_min_dispatched_percent}%) marked Dispatched
+              </p>
+              <label className="mt-2 flex items-center gap-2">
+                <input type="checkbox" name="force_early" />
+                Send early anyway
+              </label>
+            </div>
           )}
           {kind === 'reminders' && (
             <label className="flex items-center gap-2 text-sm">

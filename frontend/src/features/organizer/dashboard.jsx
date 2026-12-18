@@ -7,9 +7,11 @@ import { participantStatus } from './status'
 const statTone = {
   revealed_count: 'text-pine',
   dispatched_yes_count: 'text-pine',
+  received_yes_count: 'text-pine',
   pending_count: 'text-[#9a5b13]',
   fallback_count: 'text-[#1e468a]',
   not_dispatched_count: 'text-wine',
+  not_received_count: 'text-wine',
 }
 
 function statusTone(status) {
@@ -108,7 +110,7 @@ export function Dashboard({ data, download }) {
                 · Worker check-in:{' '}
                 {queue.checked_at ? formatUtcActivity(queue.checked_at) : 'Unavailable'}
               </p>
-              <div className="grid gap-2 pt-1 sm:grid-cols-2">
+              <div className="grid gap-2 pt-1 sm:grid-cols-3">
                 {Object.entries(queue.counts).map(([kind, row]) => (
                   <p
                     key={kind}
@@ -142,16 +144,29 @@ export function Dashboard({ data, download }) {
             <Download />
             Undispatched
           </button>
+          <button
+            className="secondary min-h-10 px-3.5 py-2 text-sm"
+            onClick={() => download(exportsByKind.receipt)}
+          >
+            <Download />
+            Unreceived
+          </button>
         </div>
         <div className="organizer-table-wrap">
           <table className="min-w-3xl">
             <thead>
               <tr>
-                {['ID', 'Participant', 'Status', 'Dispatched', 'Reveals', 'Last activity'].map(
-                  (title) => (
-                    <th key={title}>{title}</th>
-                  ),
-                )}
+                {[
+                  'ID',
+                  'Participant',
+                  'Status',
+                  'Dispatched',
+                  'Received',
+                  'Reveals',
+                  'Last activity',
+                ].map((title) => (
+                  <th key={title}>{title}</th>
+                ))}
               </tr>
             </thead>
             <tbody>
@@ -180,10 +195,21 @@ export function Dashboard({ data, download }) {
                       {entry.dispatched === null ? 'Unanswered' : entry.dispatched ? 'Yes' : 'No'}
                     </StatusPill>
                   </td>
+                  <td>
+                    <StatusPill
+                      tone={entry.received === null ? 'warm' : entry.received ? 'good' : 'rose'}
+                    >
+                      {entry.received === null ? 'Unanswered' : entry.received ? 'Yes' : 'No'}
+                    </StatusPill>
+                  </td>
                   <td className="font-medium">{entry.reveal_count}</td>
                   <td className="text-xs text-(--organizer-muted)">
                     {formatUtcActivity(
-                      latestIsoTimestamp(entry.last_revealed_at, entry.dispatched_at),
+                      latestIsoTimestamp(
+                        entry.last_revealed_at,
+                        entry.dispatched_at,
+                        entry.received_at,
+                      ),
                     )}
                   </td>
                 </tr>

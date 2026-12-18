@@ -20,5 +20,6 @@ export const exportsByKind = {
   registrations: '/download-registrations.xlsx',
   pending: '/download-unrevealed.xlsx',
   dispatch: '/download-undispatched.xlsx',
+  receipt: '/download-unreceived.xlsx',
   board: '/download-pairings.xlsx',
 }

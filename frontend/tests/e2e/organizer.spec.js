@@ -11,6 +11,9 @@ const entries = Array.from({ length: 3 }, (_, index) => ({
   giver_name: `Member ${index}`,
   status: 'PENDING',
   dispatched: null,
+  dispatched_at: null,
+  received: index === 0 ? true : index === 1 ? false : null,
+  received_at: null,
   reveal_count: 0,
 }))
 const rows = entries.map((entry, index) => ({
@@ -31,7 +34,15 @@ const overview = {
   relay: true,
   queue_enabled: true,
   queue: null,
-  counts: { pending_count: 3 },
+  counts: {
+    pending_count: 3,
+    dispatched_yes_count: 0,
+    received_yes_count: 1,
+    received_no_count: 1,
+    not_received_count: 2,
+  },
+  receipt_min_dispatched_percent: 50,
+  receipt_required_dispatched: 2,
   submissions: {
     [actions.toggle]: 'toggle',
     [actions.upload]: 'upload',
@@ -106,6 +117,37 @@ test('setup keeps preview separate and submissions refresh safely', async ({ pag
   await expect(page.getByText('Draw integrity')).toBeVisible()
   expect(calls.at(-1)).toBe(actions.upload)
 })
+test('dashboard exposes independent receipt status and unreceived export', async ({ page }) => {
+  await setup(page)
+  let downloaded = 0
+  await page.route('**' + root + exportsByKind.receipt, (route) => {
+    downloaded++
+    return route.fulfill({
+      headers: { 'Content-Disposition': 'attachment; filename="unreceived_sample.xlsx"' },
+      body: 'fixture',
+    })
+  })
+  await page.goto(root)
+  await expect(page.getByRole('columnheader', { name: 'Received' })).toBeVisible()
+  await expect(page.getByText('Received', { exact: true }).first()).toBeVisible()
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Unreceived' }).click()
+  await download
+  expect(downloaded).toBe(1)
+})
+
+test('receipt campaigns show the dispatch gate and submit the force override', async ({ page }) => {
+  await setup(page)
+  await page.goto(root + pages.actions)
+  await page.getByLabel('Campaign').selectOption('receipt_request')
+  await expect(page.getByText('0 of 2 (50%) marked Dispatched')).toBeVisible()
+  await page.getByRole('checkbox', { name: 'Send early anyway' }).check()
+  await page.getByLabel('Delivery').selectOption('webhook')
+  const request = page.waitForRequest('**' + api + actions.email)
+  await page.getByRole('button', { name: 'Send campaign' }).click()
+  expect((await request).postData()).toContain('name="force_early"')
+})
+
 test('campaign failure stays on Actions and duplicate clicks send once', async ({ page }) => {
   await setup(page)
   let attempts = 0
@@ -319,7 +361,15 @@ test('formats UTC timestamps and shows active draw roster on Setup when form sig
   const headerAligns = await page
     .locator('table th')
     .evaluateAll((cells) => cells.map((cell) => getComputedStyle(cell).textAlign))
-  expect(headerAligns).toEqual(['center', 'center', 'center', 'center', 'center', 'center'])
+  expect(headerAligns).toEqual([
+    'center',
+    'center',
+    'center',
+    'center',
+    'center',
+    'center',
+    'center',
+  ])
   await page.getByText('Verification details').click()
   await expect(page.getByText('11 December 2026 at 11:48:01.700 UTC')).toBeVisible()
   await expect(page.locator('.organizer-shell')).not.toContainText('+00:00')
