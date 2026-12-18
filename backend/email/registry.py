@@ -27,6 +27,7 @@ from backend.settings import AppSettings
 PLUGIN_MODULES: Final[dict[EmailPluginName, str]] = {
     EmailPluginName.APPS_SCRIPT: "backend.email.plugins.apps_script",
     EmailPluginName.OUTLOOK: "backend.email.plugins.outlook",
+    EmailPluginName.SMTP: "backend.email.plugins.smtp",
 }
 
 

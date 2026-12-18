@@ -190,6 +190,10 @@ def test_default_settings_use_safe_test_environment(
     assert settings.google_script_webhook_url == ""
     assert settings.google_script_secret.get_secret_value() == ""
     assert settings.outlook_mode == OutlookMode.NONE
+    assert settings.smtp_host == ""
+    assert settings.smtp_port == 587
+    assert settings.smtp_sender_email == ""
+    assert settings.smtp_app_password.get_secret_value() == ""
     assert settings.reveal_day_pairings_enabled is False
     assert settings.storage_flush_interval_seconds == 30.0
     assert settings.admin_secret_path == "/reveal_yourself/admin/superuser"
@@ -257,6 +261,42 @@ def test_live_mode_fails_closed_when_required_secrets_missing(
             admin_session_secret=SecretStr("s" * 40),
             master_encryption_key=SecretStr("m" * 40),
             deterministic_seed=42,
+        )
+
+
+def test_smtp_settings_support_test_loopback_and_reject_unsafe_live_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TEST permits a local TLS relay, while LIVE restricts host and port policy."""
+    monkeypatch.chdir(tmp_path)
+    local = AppSettings(
+        smtp_host="127.0.0.1",
+        smtp_port=25_246,
+        smtp_sender_email="sender@example.com",
+        smtp_app_password=SecretStr(" app-password "),
+    )
+    assert local.smtp_host == "127.0.0.1"
+    assert local.smtp_port == 25_246
+    assert local.smtp_app_password.get_secret_value() == "app-password"
+
+    common_live = {
+        "app_env": AppEnv.LIVE,
+        "database_plugin": DatabasePluginName.POSTGRES,
+        "database_url": SecretStr("postgresql://user:pass@db.example.com/santa"),
+        "admin_pin": SecretStr("StrongAdminPin#99"),
+        "admin_mfa_secret": SecretStr("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"),
+        "admin_session_secret": SecretStr("s" * 40),
+        "master_encryption_key": SecretStr("m" * 40),
+    }
+    with pytest.raises(ValidationError, match="SMTP_PORT"):
+        AppSettings(smtp_port=25, **common_live)
+    with pytest.raises(ValidationError, match="SMTP_HOST"):
+        AppSettings(smtp_host="127.0.0.1", **common_live)
+    with pytest.raises(ValidationError, match="SMTP_HOST"):
+        AppSettings(smtp_host="smtp://smtp.example.com", **common_live)
+    with pytest.raises(ValidationError, match="Email-id"):
+        AppSettings(
+            smtp_sender_email="sender@example.com\r\nBcc: attack@example.com", **common_live
         )
 
 

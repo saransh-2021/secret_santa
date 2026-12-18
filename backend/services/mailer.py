@@ -7,9 +7,11 @@ import re
 import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
+from email.utils import format_datetime, formataddr, make_msgid
 from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
@@ -45,7 +47,7 @@ from backend.email.exceptions import SeedBlocksMailError as SeedBlocksMailError
 from backend.email.interface import OutlookAppFactory as OutlookAppFactory
 from backend.models.domain import EncryptedEntry, RecipientPayload
 from backend.security.dispatch_email import create_dispatch_email_link
-from backend.security.sanitize import validate_https_webhook_url
+from backend.security.sanitize import validate_and_normalize_email, validate_https_webhook_url
 from backend.services.outbound_http import outbound_timeout
 from backend.services.progress import track
 from backend.settings import AppSettings
@@ -78,6 +80,26 @@ class PreparedEmail:
         msg.set_content(self.plain_body)
         msg.add_alternative(self.html_body, subtype="html")
         return msg
+
+    def to_smtp_message(self, *, sender_email: str, sender_name: str) -> EmailMessage:
+        """Construct an outbound RFC 5322 MIME message without draft-only headers."""
+        sender = validate_and_normalize_email(sender_email)
+        recipient = validate_and_normalize_email(self.to)
+        for label, value in (
+            ("subject", self.subject),
+            ("sender_name", sender_name),
+        ):
+            if "\r" in value or "\n" in value or "\x00" in value:
+                raise ValueError(f"Email {label} contains forbidden control characters.")
+        message = EmailMessage(policy=policy.SMTP)
+        message["From"] = formataddr((sender_name.strip(), sender))
+        message["To"] = recipient
+        message["Subject"] = self.subject
+        message["Date"] = format_datetime(datetime.now(UTC))
+        message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2])
+        message.set_content(self.plain_body)
+        message.add_alternative(self.html_body, subtype="html")
+        return message
 
     def as_bytes(self) -> bytes:
         """Serialize as RFC-compliant .eml bytes."""

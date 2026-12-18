@@ -21,6 +21,9 @@ SECRET_VALUES = {
     "MASTER_ENCRYPTION_KEY": "k" * 48,
     "ADMIN_SECRET_PATH": "/hidden-organizer",
     "PORTAL_BASE_URL": "https://santa.example.com",
+    "SMTP_HOST": "smtp.hidden.example",
+    "SMTP_SENDER_EMAIL": "sender-hidden@example.com",
+    "SMTP_APP_PASSWORD": "smtp-app-password-hidden",
 }
 
 
@@ -120,6 +123,10 @@ def test_report_prints_safe_values_and_hides_secrets(
     assert report["REVEAL_DAY_PAIRINGS_ENABLED"] == "off (database)"
     assert report["REDIS_URL"] == "absent"
     assert report["ADMIN_SESSION_IDLE_SECONDS"] == "900 (default)"
+    assert report["SMTP_HOST"] == "present (.env)"
+    assert report["SMTP_PORT"] == "587 (default)"
+    assert report["SMTP_SENDER_EMAIL"] == "present (.env)"
+    assert report["SMTP_APP_PASSWORD"] == "present (.env)"
     assert output.count("| SETTING") == len(SETTING_SECTIONS)
     assert "Settings are valid." in output
 

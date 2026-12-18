@@ -94,6 +94,10 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
         "REDIS_URL=",
         "GOOGLE_SCRIPT_WEBHOOK_URL=",
         "GOOGLE_SCRIPT_SECRET=",
+        "SMTP_HOST=",
+        "SMTP_PORT=587",
+        "SMTP_SENDER_EMAIL=",
+        "SMTP_APP_PASSWORD=",
         "OUTLOOK_MODE=none",
         "python cli.py settings show",
         "python cli.py settings set <name> <value>",
@@ -106,7 +110,6 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
         assert documented_var in env_example_text
     for removed in ("GITHUB_", "STORAGE_BACKEND", "MONGODB_URI", "MONGODB_DATABASE"):
         assert removed not in env_example_text
-    assert "SMTP_" not in env_example_text
 
     readme_path = PROJECT_ROOT / "README.md"
     deploy_path = PROJECT_ROOT / "DEPLOY.md"

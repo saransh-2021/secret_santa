@@ -95,6 +95,10 @@ SETTING_SECTIONS: dict[str, tuple[Setting, ...]] = {
     "Email delivery": (
         Setting("google_script_webhook_url", Need.OPTIONAL, UsedBy.PORTAL),
         Setting("google_script_secret", Need.OPTIONAL, UsedBy.PORTAL),
+        Setting("smtp_host", Need.OPTIONAL, UsedBy.CLI),
+        Setting("smtp_port", Need.OPTIONAL, UsedBy.CLI),
+        Setting("smtp_sender_email", Need.OPTIONAL, UsedBy.CLI),
+        Setting("smtp_app_password", Need.OPTIONAL, UsedBy.CLI),
         Setting("outlook_mode", Need.OPTIONAL, UsedBy.CLI),
         Setting("outlook_recovery_enabled", Need.OPTIONAL, UsedBy.ALL),
         Setting("test_safe_recipient_override", Need.OPTIONAL, UsedBy.ALL),

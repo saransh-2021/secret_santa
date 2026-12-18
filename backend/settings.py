@@ -32,6 +32,7 @@ from backend.constants import (
     DEFAULT_ADMIN_SESSION_IDLE_SECONDS,
     DEFAULT_DISPATCH_MONTH_DAY,
     DEFAULT_REVEAL_MONTH_DAY,
+    DEFAULT_SMTP_PORT,
     FORBIDDEN_ADMIN_PATHS,
     MIN_ADMIN_PIN_LENGTH,
     MIN_MFA_SECRET_BASE32_LENGTH,
@@ -49,7 +50,11 @@ from backend.constants import (
 )
 from backend.event import arrival_label, budget_label, event_date_label
 from backend.models.domain import DrawManifest, EnvironmentSettings
-from backend.security.sanitize import validate_https_webhook_url
+from backend.security.sanitize import (
+    validate_and_normalize_email,
+    validate_https_webhook_url,
+    validate_smtp_settings,
+)
 
 
 class AppSettings(BaseSettings):
@@ -103,6 +108,12 @@ class AppSettings(BaseSettings):
     # Optional Google Apps Script HTTPS mail relay (port 443)
     google_script_webhook_url: str = Field(default="")
     google_script_secret: SecretStr = Field(default=SecretStr(""))
+
+    # Direct SMTP credentials remain deployment-local and never move to the database.
+    smtp_host: str = Field(default="")
+    smtp_port: int = Field(default=DEFAULT_SMTP_PORT, ge=1, le=65535)
+    smtp_sender_email: str = Field(default="")
+    smtp_app_password: SecretStr = Field(default=SecretStr(""))
 
     # Optional deterministic seed (strictly TEST only)
     deterministic_seed: int | None = Field(default=None)
@@ -434,6 +445,28 @@ class AppSettings(BaseSettings):
         if not cleaned:
             return ""
         return validate_https_webhook_url(cleaned)
+
+    @field_validator("smtp_sender_email")
+    @classmethod
+    def validate_smtp_sender(cls, value: str) -> str:
+        """Normalize the optional SMTP sender and reject header control characters."""
+        return validate_and_normalize_email(value) if value.strip() else ""
+
+    @model_validator(mode="after")
+    def validate_smtp_configuration(self) -> AppSettings:
+        """Validate optional SMTP values without requiring the local plugin everywhere."""
+        validated = validate_smtp_settings(
+            smtp_host=self.smtp_host,
+            smtp_port=self.smtp_port,
+            smtp_sender_email=self.smtp_sender_email,
+            smtp_app_password=self.smtp_app_password.get_secret_value(),
+            live=self.is_live,
+            require_complete=False,
+        )
+        self.smtp_host = validated.smtp_host
+        self.smtp_sender_email = validated.smtp_sender_email
+        self.smtp_app_password = SecretStr(validated.smtp_app_password)
+        return self
 
     def _validate_live_storage_and_webhook(self) -> None:
         """Require a database plugin and validate the optional HTTPS webhook in LIVE mode."""

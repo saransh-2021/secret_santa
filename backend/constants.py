@@ -65,6 +65,7 @@ class EmailPluginName(StrEnum):
 
     APPS_SCRIPT = "apps_script"
     OUTLOOK = "outlook"
+    SMTP = "smtp"
 
 
 class EmailPluginLabel(StrEnum):
@@ -72,6 +73,7 @@ class EmailPluginLabel(StrEnum):
 
     APPS_SCRIPT = "Google Apps Script"
     OUTLOOK = "Outlook"
+    SMTP = "SMTP"
 
 
 class EmailPluginActionLabel(StrEnum):
@@ -79,6 +81,7 @@ class EmailPluginActionLabel(StrEnum):
 
     APPS_SCRIPT = "Send via Apps Script"
     OUTLOOK = "Send via Outlook"
+    SMTP = "Send via SMTP"
 
 
 class EnvironmentSettingName(StrEnum):
@@ -364,6 +367,9 @@ DRAW_ID_MAX_LENGTH = 64
 TIMESTAMP_MAX_LENGTH = 64
 REDIS_KEY_PREFIX = "secret_santa"
 MIN_WEBHOOK_SECRET_LENGTH = 16
+DEFAULT_SMTP_PORT = 587
+ALLOWED_LIVE_SMTP_PORTS: frozenset[int] = frozenset({465, 587})
+SMTP_TIMEOUT_SECONDS = 30.0
 FORBIDDEN_WEBHOOK_HOSTNAMES: frozenset[str] = frozenset(
     {
         "localhost",
