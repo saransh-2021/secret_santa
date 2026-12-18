@@ -6,6 +6,8 @@ import hashlib
 import hmac
 import json
 from collections.abc import Sequence
+from datetime import date, datetime
+from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -192,7 +194,28 @@ class CampaignDelivery(BaseModel, frozen=True):
     sent: tuple[str, ...]
     failed: tuple[str, ...]
     arrival_date_label: str = ""
-    include_revealed: bool = False
+
+
+class EnvironmentSettings(BaseModel, frozen=True):
+    """Readable runtime state stored for one application environment."""
+
+    environment: AppEnv
+    active_draw_id: str | None
+    registration_open: bool
+    reveal_day_pairings_enabled: bool
+    pairing_swaps_enabled: bool
+    outlook_recovery_enabled: bool
+    event_name: str
+    event_budget: Decimal
+    event_currency: str
+    dispatch_date: date | None
+    reveal_date: date | None
+    dispatch_email_max_age_seconds: int
+    pin_recovery_minutes: int
+    recovery_email_cooldown_seconds: int
+    recovery_ip_max_requests: int
+    email_worker_checked_at: datetime | None
+    updated_at: datetime
 
 
 class DrawManifest(BaseModel):

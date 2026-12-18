@@ -25,7 +25,7 @@ from backend.database.exceptions import (
     ManifestStorageError,
     RegistrationClosedError,
 )
-from backend.database.interface import CommittedManifestStore, ManifestRepository
+from backend.database.interface import LegacyCommittedManifestStore, ManifestRepository
 from backend.database.mutations import (
     apply_dispatch_status_mutation,
     apply_fallback_sent_mutation,
@@ -50,7 +50,7 @@ class InMemoryStagedRepository(ManifestRepository):
 
     def __init__(
         self,
-        store: CommittedManifestStore,
+        store: LegacyCommittedManifestStore,
         *,
         max_retries: int = STORAGE_MAX_RETRIES,
         retry_base_delay: float = STORAGE_RETRY_BASE_DELAY_SECONDS,

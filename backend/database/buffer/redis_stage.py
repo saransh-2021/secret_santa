@@ -26,7 +26,7 @@ from backend.database.exceptions import (
     ManifestOverwriteError,
     ManifestStorageError,
 )
-from backend.database.interface import CommittedManifestStore
+from backend.database.interface import LegacyCommittedManifestStore
 from backend.models.domain import DrawManifest, ParticipantInput
 
 logger = logging.getLogger(__name__)
@@ -66,7 +66,7 @@ class RedisStagedRepository(InMemoryStagedRepository):
 
     def __init__(
         self,
-        store: CommittedManifestStore,
+        store: LegacyCommittedManifestStore,
         *,
         redis_url: str,
         environment: AppEnv,

@@ -87,7 +87,6 @@ class CampaignBatch:
             sent=tuple(giver for index, giver in enumerate(self.giver_ids) if index not in failed),
             failed=tuple(self.giver_ids[index] for index in sorted(failed)),
             arrival_date_label=self.arrival_date_label,
-            include_revealed=self.include_revealed,
         )
         report("Saving delivery results")
         await repository.record_campaign(draw_id, self.kind, delivery, previous=self.previous)
@@ -453,12 +452,13 @@ async def build_retry_batch(
         for entry in manifest.entries
         if entry.giver_id in targets and not (kind in DISPATCH_KINDS and entry.dispatched is True)
     ]
+    include_revealed = any(entry.status == ParticipantStatus.REVEALED for entry in entries)
     batch = await build_campaign_batch(
         manifest=manifest.model_copy(update={"entries": entries}),
         kind=kind,
         settings=settings,
         arrival_date_label=previous.arrival_date_label or None,
-        include_revealed=previous.include_revealed,
+        include_revealed=include_revealed,
         pbkdf2_iterations=pbkdf2_iterations,
     )
     return replace(batch, previous=previous)

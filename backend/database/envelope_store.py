@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from backend.constants import AppEnv
 from backend.database.envelopes import EnvelopeCodec
 from backend.database.exceptions import ManifestOverwriteError
-from backend.database.interface import CommittedManifestStore
+from backend.database.interface import LegacyCommittedManifestStore
 from backend.models.domain import DrawManifest, ParticipantInput
 
 
@@ -34,7 +34,7 @@ class RegistrationValues:
     updated_at: str
 
 
-class EnvelopeManifestStore(CommittedManifestStore):
+class EnvelopeManifestStore(LegacyCommittedManifestStore):
     """Seals everything it stores and makes conditional writes where the buffer asks.
 
     Plugins only implement the storage hooks; each hook translates its own driver errors.

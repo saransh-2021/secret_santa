@@ -21,6 +21,7 @@ from backend.models.domain import (
     CampaignDelivery,
     DrawManifest,
     EncryptedEntry,
+    EnvironmentSettings,
     ParticipantInput,
 )
 
@@ -73,7 +74,77 @@ def pin_digest(token: str) -> str:
 
 
 class CommittedManifestStore(abc.ABC):
-    """Durable storage a plugin provides; the stage buffer is its only caller."""
+    """Focused durable operations used to assemble application manifests from rows."""
+
+    @abc.abstractmethod
+    async def read_active_draw(self) -> DrawManifest | None:
+        """Read and assemble the active draw, or return None when no draw is active."""
+
+    @abc.abstractmethod
+    async def create_draw(
+        self, manifest: DrawManifest, *, force_reinitialize: bool = False
+    ) -> None:
+        """Create a draw, refusing replacement unless the caller explicitly forces it."""
+
+    @abc.abstractmethod
+    async def record_reveal(
+        self, draw_id: str, giver_id: str, revealed_at_iso: str
+    ) -> EncryptedEntry:
+        """Atomically record one participant reveal and return the updated entry."""
+
+    @abc.abstractmethod
+    async def record_dispatch(
+        self,
+        draw_id: str,
+        giver_id: str,
+        *,
+        dispatched: bool,
+        updated_at_iso: str,
+    ) -> EncryptedEntry:
+        """Atomically record one participant dispatch answer and return the entry."""
+
+    @abc.abstractmethod
+    async def record_campaign_result(
+        self,
+        draw_id: str,
+        kind: EmailCampaignKind,
+        delivery: CampaignDelivery,
+        *,
+        previous: CampaignDelivery | None = None,
+        manual: bool = False,
+    ) -> None:
+        """Record confirmed campaign outcomes without exposing message content."""
+
+    @abc.abstractmethod
+    async def swap_pairings(
+        self,
+        original: DrawManifest,
+        updated: DrawManifest,
+        selected: Sequence[str],
+    ) -> None:
+        """Conditionally publish one verified pairing rotation."""
+
+    @abc.abstractmethod
+    async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
+        """Read signup rows and the persisted registration-open flag."""
+
+    @abc.abstractmethod
+    async def write_registrations(
+        self, participants: Sequence[ParticipantInput], *, registration_open: bool
+    ) -> None:
+        """Persist signup rows and the registration-open flag."""
+
+    @abc.abstractmethod
+    async def read_environment_settings(self) -> EnvironmentSettings | None:
+        """Read runtime event and feature settings for the configured environment."""
+
+    @abc.abstractmethod
+    async def write_environment_settings(self, settings: EnvironmentSettings) -> None:
+        """Persist runtime event and feature settings for the configured environment."""
+
+
+class LegacyCommittedManifestStore(abc.ABC):
+    """Compatibility boundary for envelope plugins until their focused migrations land."""
 
     @abc.abstractmethod
     async def read_committed_manifest(self) -> DrawManifest | None:
@@ -284,8 +355,8 @@ class DatabaseDriver(abc.ABC):
 
     @property
     @abc.abstractmethod
-    def committed_store(self) -> CommittedManifestStore:
-        """Return the durable draw and signup store."""
+    def committed_store(self) -> LegacyCommittedManifestStore:
+        """Return the legacy envelope store while plugins migrate to focused operations."""
 
     @property
     @abc.abstractmethod
