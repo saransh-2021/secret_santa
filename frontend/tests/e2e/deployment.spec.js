@@ -27,7 +27,10 @@ test.beforeEach(async ({ request }) => {
   expect(await health.json()).toMatchObject({ status: 'ok', environment: 'test' })
 })
 
-test('public React pages and their built assets load through the proxy', async ({ page, request }) => {
+test('public React pages and their built assets load through the proxy', async ({
+  page,
+  request,
+}) => {
   for (const path of paths) {
     const apiResponse = await openPage(page, path, '/api' + path)
     expect(new URL(page.url()).pathname).toBe(path)
@@ -39,7 +42,9 @@ test('public React pages and their built assets load through the proxy', async (
     } else {
       expect(apiResponse.status(), path).toBe(200)
       if (path === routes.dispatch || path === routes.recover) {
-        await expect(page.getByRole('alert')).toHaveText('Open your original email link to continue.')
+        await expect(page.getByRole('alert')).toHaveText(
+          'Open your original email link to continue.',
+        )
       } else {
         await expect(page.getByRole('alert')).toHaveCount(0)
       }
@@ -65,7 +70,11 @@ test('organizer deep links require sign-in and downloads require a session', asy
   expect(organizerPath.split('/')).not.toContain('.')
 
   for (const suffix of Object.values(pages)) {
-    const apiResponse = await openPage(page, organizerPath + suffix, organizerPath + '/api' + suffix)
+    const apiResponse = await openPage(
+      page,
+      organizerPath + suffix,
+      organizerPath + '/api' + suffix,
+    )
     if (suffix === pages.editor && apiResponse.status() === 404) {
       await expect(page.getByRole('alert')).toHaveText('Not Found')
     } else {

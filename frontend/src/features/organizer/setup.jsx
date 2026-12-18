@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Copy, Download, ExternalLink, Upload } from 'lucide-react'
 import { routes } from '../../app/router'
+import { StatusPill } from '../../shared/ui/status-pill'
 import { actions, exportsByKind } from './routes'
 export function Setup({ data, download, submit, busy }) {
   const [copied, setCopied] = useState('')
@@ -24,15 +25,9 @@ export function Setup({ data, download, submit, busy }) {
       <section className="organizer-card space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2>Participant setup</h2>
-          <span
-            className={
-              data.registration_open
-                ? 'status-pill status-pill-good'
-                : 'status-pill status-pill-warm'
-            }
-          >
+          <StatusPill tone={data.registration_open ? 'good' : 'warm'}>
             {data.registration_open ? 'Open' : 'Closed'}
-          </span>
+          </StatusPill>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <button

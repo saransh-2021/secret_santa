@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { KeyRound, Mail, Truck } from 'lucide-react'
 import { useApi, useTask } from '../../app/providers'
 import { routes } from '../../app/router'
+import { StatusPill } from '../../shared/ui/status-pill'
 export function Recovery({ path, token, page, renewable }) {
   const api = useApi()
   const { run, busy, error } = useTask()
@@ -70,28 +71,16 @@ export function Recovery({ path, token, page, renewable }) {
         <Icon className="mx-auto size-7 text-wine" aria-hidden="true" />
         <h2>{action}</h2>
         {dispatch && !renew && typeof page?.choice === 'boolean' && (
-          <span
-            className={
-              page.choice ? 'status-pill status-pill-good' : 'status-pill status-pill-warm'
-            }
-          >
+          <StatusPill tone={page.choice ? 'good' : 'warm'}>
             {page.choice ? 'Marking as dispatched' : 'Marking as not dispatched yet'}
-          </span>
+          </StatusPill>
         )}
       </div>
-      {(page?.message || hint) && (
-        <p className="text-sm text-(--muted)">{page?.message || hint}</p>
-      )}
+      {(page?.message || hint) && <p className="text-sm text-(--muted)">{page?.message || hint}</p>}
       {!redeem && !dispatch && (
         <label>
           Registered email
-          <input
-            name="email"
-            type="email"
-            placeholder="you@example.com"
-            maxLength={254}
-            required
-          />
+          <input name="email" type="email" placeholder="you@example.com" maxLength={254} required />
         </label>
       )}
       {error && <p role="alert">{error.message}</p>}

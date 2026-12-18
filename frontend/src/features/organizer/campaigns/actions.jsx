@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { Download, Send, RefreshCw } from 'lucide-react'
 import { formatUtcActivity } from '../../../shared/time'
+import { StatusPill } from '../../../shared/ui/status-pill'
 import { actions } from '../routes'
+import { participantStatus } from '../status'
 const campaigns = {
   invites: 'Invitations',
   reminders: 'Pending reminders',
@@ -33,7 +35,7 @@ export function Actions({ data, submit, download }) {
   const [mode, setMode] = useState(delivery.zip)
   const [scope, setScope] = useState('')
   if (!data.draw_id) return <p role="status">No active draw.</p>
-  const pending = data.entries.filter((entry) => entry.status === 'PENDING')
+  const pending = data.entries.filter((entry) => entry.status === participantStatus.pending)
   const draw = data.draw_id
   const draft = mode === delivery.zip
   return (
@@ -122,16 +124,10 @@ export function Actions({ data, submit, download }) {
                     {!record ? (
                       <span className="text-xs text-(--organizer-muted)">Not sent yet</span>
                     ) : (
-                      <span
-                        className={
-                          record.failed.length
-                            ? 'status-pill status-pill-rose'
-                            : 'status-pill status-pill-good'
-                        }
-                      >
+                      <StatusPill tone={record.failed.length ? 'rose' : 'good'}>
                         {record.sent.length} sent
                         {record.failed.length > 0 ? ` · ${record.failed.length} failed` : ''}
-                      </span>
+                      </StatusPill>
                     )}
                   </div>
                   {record && (

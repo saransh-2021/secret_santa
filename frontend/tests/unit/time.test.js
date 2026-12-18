@@ -18,7 +18,5 @@ test('formats Verified At with full month, 3 millisecond digits and UTC', () => 
   expect(formatUtcVerifiedAt('2026-12-01T11:48:01.7+00:00')).toBe(
     '1 December 2026 at 11:48:01.700 UTC',
   )
-  expect(formatUtcVerifiedAt('2026-12-01T11:48:01Z')).toBe(
-    '1 December 2026 at 11:48:01.000 UTC',
-  )
+  expect(formatUtcVerifiedAt('2026-12-01T11:48:01Z')).toBe('1 December 2026 at 11:48:01.000 UTC')
 })

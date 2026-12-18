@@ -1,6 +1,8 @@
 import { Download, ShieldCheck } from 'lucide-react'
 import { formatUtcActivity, formatUtcVerifiedAt, latestIsoTimestamp } from '../../shared/time'
+import { StatusPill } from '../../shared/ui/status-pill'
 import { exportsByKind } from './routes'
+import { participantStatus } from './status'
 
 const statTone = {
   revealed_count: 'text-pine',
@@ -11,9 +13,9 @@ const statTone = {
 }
 
 function statusTone(status) {
-  if (status === 'REVEALED') return 'status-pill status-pill-good'
-  if (status === 'FALLBACK_SENT') return 'status-pill status-pill-info'
-  return 'status-pill status-pill-warm'
+  if (status === participantStatus.revealed) return 'good'
+  if (status === participantStatus.fallbackSent) return 'info'
+  return 'warm'
 }
 
 export function Dashboard({ data, download }) {
@@ -43,9 +45,7 @@ export function Dashboard({ data, download }) {
       </dl>
       <section
         className={
-          failedIntegrity
-            ? 'organizer-card border-[#ebbbbb] bg-[#fff5f5]'
-            : 'organizer-integrity'
+          failedIntegrity ? 'organizer-card border-[#ebbbbb] bg-[#fff5f5]' : 'organizer-integrity'
         }
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -53,21 +53,13 @@ export function Dashboard({ data, download }) {
             <ShieldCheck className="size-5 shrink-0" aria-hidden="true" />
             Draw integrity
           </h3>
-          <span
-            className={
-              !data.draw_id
-                ? 'status-pill status-pill-warm'
-                : data.integrity_ok
-                  ? 'status-pill status-pill-good'
-                  : 'status-pill status-pill-rose'
-            }
-          >
+          <StatusPill tone={!data.draw_id ? 'warm' : data.integrity_ok ? 'good' : 'rose'}>
             {data.draw_id
               ? data.integrity_ok
                 ? 'Verified'
                 : 'Verification failed'
               : 'No active draw'}
-          </span>
+          </StatusPill>
         </div>
         <p className="mt-1.5 text-sm text-[#355243]">
           {data.draw_id
@@ -179,20 +171,14 @@ export function Dashboard({ data, download }) {
                     )}
                   </td>
                   <td>
-                    <span className={statusTone(entry.status)}>{entry.status}</span>
+                    <StatusPill tone={statusTone(entry.status)}>{entry.status}</StatusPill>
                   </td>
                   <td>
-                    <span
-                      className={
-                        entry.dispatched === null
-                          ? 'status-pill status-pill-warm'
-                          : entry.dispatched
-                            ? 'status-pill status-pill-good'
-                            : 'status-pill status-pill-rose'
-                      }
+                    <StatusPill
+                      tone={entry.dispatched === null ? 'warm' : entry.dispatched ? 'good' : 'rose'}
                     >
                       {entry.dispatched === null ? 'Unanswered' : entry.dispatched ? 'Yes' : 'No'}
-                    </span>
+                    </StatusPill>
                   </td>
                   <td className="font-medium">{entry.reveal_count}</td>
                   <td className="text-xs text-(--organizer-muted)">

@@ -5,6 +5,7 @@ import './style.css'
 import { App } from './app/App'
 import { ApiProvider } from './app/providers'
 import { currentPage, routes } from './app/router'
+import { pages, SAVED_SWAP_QUERY } from './features/organizer/routes'
 import { createClient } from './shared/api/client'
 const root = createRoot(document.getElementById('root'))
 const privateRoot = decodeURIComponent(
@@ -84,7 +85,7 @@ ensureSession()
 if (privateRoot) {
   const suffix = bootPage.path.slice(privateRoot.length)
   activeApi.prime(
-    suffix === '/pairing-editor' && location.search === '?saved=1'
+    suffix === pages.editor && location.search === SAVED_SWAP_QUERY
       ? suffix + location.search
       : suffix,
   )

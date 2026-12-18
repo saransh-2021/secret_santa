@@ -6,6 +6,10 @@ export const routes = {
   dispatch: '/dispatch-confirm',
   recover: '/recover-pin',
 }
+export const actions = {
+  reveal: '/reveal',
+  dispatchStatus: '/dispatch-status',
+}
 export const paths = Object.values(routes)
 export function currentPage() {
   const path = location.pathname

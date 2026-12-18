@@ -1,6 +1,9 @@
 const TIMEOUT_MS = 60000
 const MAX_PRIMED_PATHS = 8
 const PRIME_TTL_MS = 2500
+const URL_RELEASE_MS = 1000
+const DOWNLOAD_NAME = /^[\w.-]+\.(xlsx|zip)$/i
+export const UNAUTHORIZED = 401
 export class ApiError extends Error {
   status
   renewable
@@ -10,12 +13,47 @@ export class ApiError extends Error {
     this.renewable = renewable
   }
 }
+// Workbook GETs are served next to the API; every other request goes through it.
+function endpoint(root, path, body, binary) {
+  return `${root}${binary && !body ? '' : '/api'}${path}`
+}
+async function readError(response) {
+  const data = response.headers.get('content-type')?.includes('application/json')
+    ? await response.json()
+    : {}
+  return new ApiError(
+    typeof data.detail === 'string' ? data.detail : 'Request unavailable.',
+    response.status,
+    data.renewable === true,
+  )
+}
+async function saveDownload(response) {
+  const filename = response.headers.get('content-disposition')?.match(/filename="?([^";]+)/i)?.[1]
+  if (!filename || !DOWNLOAD_NAME.test(filename))
+    throw new ApiError('Download unavailable.', response.status)
+  const link = document.createElement('a')
+  link.download = filename
+  link.href = URL.createObjectURL(await response.blob())
+  try {
+    link.click()
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(link.href), URL_RELEASE_MS)
+  }
+}
+function unreachable(body) {
+  return new ApiError(
+    body
+      ? 'Result unknown. Check before trying again.'
+      : 'Service unavailable. Please try again later.',
+    0,
+  )
+}
 export function createClient(root = '', session) {
   const inflight = new Map()
   const primed = new Map()
   async function send(path, body, binary = false) {
     try {
-      const response = await fetch(`${root}${binary && !body ? '' : '/api'}${path}`, {
+      const response = await fetch(endpoint(root, path, body, binary), {
         method: body ? 'POST' : 'GET',
         body,
         mode: 'same-origin',
@@ -27,38 +65,11 @@ export function createClient(root = '', session) {
       })
       const seconds = response.headers.get('X-Session-Seconds')
       if (seconds !== null) session?.(Number(seconds))
-      if (!response.ok) {
-        const data = response.headers.get('content-type')?.includes('application/json')
-          ? await response.json()
-          : {}
-        throw new ApiError(
-          typeof data.detail === 'string' ? data.detail : 'Request unavailable.',
-          response.status,
-          data.renewable === true,
-        )
-      }
-      if (!binary) return await response.json()
-      const filename = response.headers
-        .get('content-disposition')
-        ?.match(/filename="?([^";]+)/i)?.[1]
-      if (!filename || !/^[\w.-]+\.(xlsx|zip)$/i.test(filename))
-        throw new ApiError('Download unavailable.', response.status)
-      const link = document.createElement('a')
-      link.download = filename
-      link.href = URL.createObjectURL(await response.blob())
-      try {
-        link.click()
-      } finally {
-        setTimeout(() => URL.revokeObjectURL(link.href), 1000)
-      }
+      if (!response.ok) throw await readError(response)
+      return binary ? await saveDownload(response) : await response.json()
     } catch (error) {
       if (error instanceof ApiError) throw error
-      throw new ApiError(
-        body
-          ? 'Result unknown. Check before trying again.'
-          : 'Service unavailable. Please try again later.',
-        0,
-      )
+      throw unreachable(body)
     }
   }
   function fetchOnce(path) {

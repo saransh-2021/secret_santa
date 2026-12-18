@@ -1,0 +1,131 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { ApiError, createClient } from '../../src/shared/api/client'
+
+const ROOT = '/organizer-root'
+const json = (body, init = {}) =>
+  new Response(JSON.stringify(body), {
+    status: 200,
+    ...init,
+    headers: { 'content-type': 'application/json', ...init.headers },
+  })
+const file = (name) =>
+  new Response('bytes', { headers: { 'content-disposition': `attachment; filename="${name}"` } })
+const calls = (mock) => mock.mock.calls.map(([url, init]) => [url, init.method])
+
+let fetchMock
+beforeEach(() => {
+  fetchMock = vi.fn()
+  vi.stubGlobal('fetch', fetchMock)
+  URL.createObjectURL = vi.fn(() => 'blob:download')
+  URL.revokeObjectURL = vi.fn()
+})
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+test('JSON reads and writes use the API prefix and report the session time', async () => {
+  const session = vi.fn()
+  fetchMock
+    .mockResolvedValueOnce(json({ page: 1 }, { headers: { 'X-Session-Seconds': '90' } }))
+    .mockResolvedValueOnce(json({ destination: '/done' }))
+  const api = createClient(ROOT, session)
+  const form = new FormData()
+  expect(await api.read('/setup')).toEqual({ page: 1 })
+  expect(await api.submit('/reset-status', form)).toEqual({ destination: '/done' })
+  expect(calls(fetchMock)).toEqual([
+    [`${ROOT}/api/setup`, 'GET'],
+    [`${ROOT}/api/reset-status`, 'POST'],
+  ])
+  expect(fetchMock.mock.calls[1][1].body).toBe(form)
+  expect(session).toHaveBeenCalledTimes(1)
+  expect(session).toHaveBeenCalledWith(90)
+})
+
+test('server errors keep their detail, status and renewable flag', async () => {
+  fetchMock
+    .mockResolvedValueOnce(json({ detail: 'Link expired', renewable: true }, { status: 403 }))
+    .mockResolvedValueOnce(new Response('<html>', { status: 502 }))
+  const api = createClient()
+  const expired = await api.submit('/dispatch-confirm', new FormData()).catch((error) => error)
+  const gateway = await api.read('/').catch((error) => error)
+  expect(expired).toBeInstanceOf(ApiError)
+  expect([expired.message, expired.status, expired.renewable]).toEqual(['Link expired', 403, true])
+  expect([gateway.message, gateway.status, gateway.renewable]).toEqual([
+    'Request unavailable.',
+    502,
+    false,
+  ])
+})
+
+test('network failures use different messages for reads and uncertain writes', async () => {
+  fetchMock.mockRejectedValue(new TypeError('offline'))
+  const api = createClient()
+  const read = await api.read('/').catch((error) => error)
+  const write = await api.submit('/reveal', new FormData()).catch((error) => error)
+  expect([read.message, read.status]).toEqual(['Service unavailable. Please try again later.', 0])
+  expect([write.message, write.status]).toEqual(['Result unknown. Check before trying again.', 0])
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+})
+
+test('workbook GETs skip the API prefix, ZIP POSTs use it, and files keep their names', async () => {
+  vi.useFakeTimers()
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  fetchMock
+    .mockResolvedValueOnce(file('pairings_draw-1.xlsx'))
+    .mockResolvedValueOnce(file('invites_draw-1.zip'))
+  const api = createClient(ROOT)
+  await api.download('/download-pairings.xlsx')
+  await api.download('/email-action', new FormData())
+  expect(calls(fetchMock)).toEqual([
+    [`${ROOT}/download-pairings.xlsx`, 'GET'],
+    [`${ROOT}/api/email-action`, 'POST'],
+  ])
+  expect(click.mock.contexts.map((link) => link.download)).toEqual([
+    'pairings_draw-1.xlsx',
+    'invites_draw-1.zip',
+  ])
+  expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(1000)
+  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2)
+})
+
+test('a failed click still releases the URL and unsafe file names are refused', async () => {
+  vi.useFakeTimers()
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {
+    throw new Error('blocked')
+  })
+  fetchMock.mockResolvedValueOnce(file('pending.xlsx')).mockResolvedValueOnce(file('../run.exe'))
+  const api = createClient(ROOT)
+  const blocked = await api.download('/download-unrevealed.xlsx').catch((error) => error)
+  const unsafe = await api.download('/download-unrevealed.xlsx').catch((error) => error)
+  expect(blocked).toBeInstanceOf(ApiError)
+  expect([unsafe.message, click.mock.calls.length]).toEqual(['Download unavailable.', 1])
+  vi.advanceTimersByTime(1000)
+  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
+})
+
+test('pending reads are shared, primed reads are used once and failed reads can be retried', async () => {
+  fetchMock.mockImplementation(() => Promise.resolve(json({ page: 1 })))
+  const now = vi.spyOn(Date, 'now').mockReturnValue(0)
+  const api = createClient()
+  await Promise.all([api.read('/'), api.read('/')])
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+  api.prime('/register')
+  api.prime('/register')
+  await api.read('/register')
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  await api.read('/register')
+  expect(fetchMock).toHaveBeenCalledTimes(3)
+  api.prime('/forgot-pin')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  now.mockReturnValue(2501)
+  await api.read('/forgot-pin')
+  expect(fetchMock).toHaveBeenCalledTimes(5)
+  fetchMock.mockImplementationOnce(() => Promise.reject(new TypeError('offline')))
+  await expect(api.read('/resend-dispatch')).rejects.toBeInstanceOf(ApiError)
+  await expect(api.read('/resend-dispatch')).resolves.toEqual({ page: 1 })
+  expect(fetchMock).toHaveBeenCalledTimes(7)
+})

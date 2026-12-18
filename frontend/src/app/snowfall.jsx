@@ -25,7 +25,11 @@ export function Snowfall() {
         <Snowflake
           key={left}
           className="snowflake"
-          style={{ left: `${left}%`, animationDuration: `${duration}s`, animationDelay: `-${phase}s` }}
+          style={{
+            left: `${left}%`,
+            animationDuration: `${duration}s`,
+            animationDelay: `-${phase}s`,
+          }}
           strokeWidth={1.5}
         />
       ))}

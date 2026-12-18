@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useApi, useTask } from '../../../app/providers'
-import { ApiError } from '../../../shared/api/client'
+import { ApiError, UNAUTHORIZED } from '../../../shared/api/client'
+import { StatusPill } from '../../../shared/ui/status-pill'
 import { pages } from '../routes'
 export function Editor({ data, signIn, complete }) {
   const api = useApi()
@@ -28,17 +29,13 @@ export function Editor({ data, signIn, complete }) {
         else setPreview(await api.submit(pages.editor, form))
       } catch (reason) {
         setPreview(undefined)
-        if (reason instanceof ApiError && reason.status === 401) return signIn()
+        if (reason instanceof ApiError && reason.status === UNAUTHORIZED) return signIn()
         throw reason
       }
     })
   }
   return (
-    <fieldset
-      disabled={busy}
-      aria-busy={busy || undefined}
-      className="min-w-0 space-y-6"
-    >
+    <fieldset disabled={busy} aria-busy={busy || undefined} className="min-w-0 space-y-6">
       {error && <p role="alert">{error.message}</p>}
       {preview ? (
         <section className="organizer-card space-y-5">
@@ -93,9 +90,9 @@ export function Editor({ data, signIn, complete }) {
                   intact.
                 </p>
               </div>
-              <span className="status-pill status-pill-good">
+              <StatusPill tone="good">
                 {eligible.length} of {data.rows.length} eligible
-              </span>
+              </StatusPill>
             </div>
             <form
               className="gap-4"
@@ -139,10 +136,7 @@ export function Editor({ data, signIn, complete }) {
                     ))}
                   </div>
                 </div>
-                <button
-                  className="lg:px-6"
-                  disabled={!chosen || (restricted && !shortlist.length)}
-                >
+                <button className="lg:px-6" disabled={!chosen || (restricted && !shortlist.length)}>
                   Generate preview
                 </button>
               </div>
@@ -235,15 +229,9 @@ export function Editor({ data, signIn, complete }) {
                         <td className="font-semibold">{row.giver}</td>
                         <td>{row.recipient}</td>
                         <td>
-                          <span
-                            className={
-                              row.eligible
-                                ? 'status-pill status-pill-good'
-                                : 'status-pill status-pill-warm'
-                            }
-                          >
+                          <StatusPill tone={row.eligible ? 'good' : 'warm'}>
                             {row.eligible ? 'Eligible' : 'Locked'}
-                          </span>
+                          </StatusPill>
                         </td>
                       </tr>
                     ))}

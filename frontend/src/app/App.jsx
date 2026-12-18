@@ -3,6 +3,7 @@ import { ArrowLeft, Gift as Present, Truck, CalendarDays } from 'lucide-react'
 import { Participant } from '../features/participant/portal'
 import { Registration } from '../features/registration/registration'
 import { Recovery } from '../features/recovery/recovery'
+import { prefetchOn } from '../shared/ui/prefetch'
 import { useApi } from './providers'
 import { routes } from './router'
 import { Snowfall } from './snowfall'
@@ -22,7 +23,8 @@ export function App({ path, token, revision, navigate }) {
   useEffect(() => {
     setError(undefined)
     if (isPortal && portalRef.current && !portalDirtyRef.current) {
-      const hasHomeRoster = !portalRef.current.draw_ready || portalRef.current.participants.length > 0
+      const hasHomeRoster =
+        !portalRef.current.draw_ready || portalRef.current.participants.length > 0
       if (path === routes.home ? hasHomeRoster : registerLoadedRef.current) return
     }
     if (!isPortal && linksRef.current[linkKey] && !(path === routes.dispatch && token)) return
@@ -40,7 +42,8 @@ export function App({ path, token, revision, navigate }) {
         if (!current) return
         if (result.portal) {
           portalDirtyRef.current = false
-          if (path === routes.register || !result.portal.draw_ready) registerLoadedRef.current = true
+          if (path === routes.register || !result.portal.draw_ready)
+            registerLoadedRef.current = true
           const merged =
             path === routes.register && portalRef.current?.participants?.length
               ? { ...result.portal, participants: portalRef.current.participants }
@@ -71,6 +74,11 @@ export function App({ path, token, revision, navigate }) {
     }
   }, [api, isPortal, linkKey, path, revision, token])
   const event = portal?.event ?? link?.event
+  const primeHome = () => {
+    const loaded = portalRef.current
+    if (!loaded || portalDirtyRef.current || (loaded.draw_ready && !loaded.participants.length))
+      api.prime?.(routes.home)
+  }
   const showRecovery =
     !isPortal && (Boolean(link) || Boolean(error?.renewable) || (missingToken && Boolean(event)))
   const pending = isPortal ? !portal && !error : !showRecovery && !error
@@ -133,22 +141,7 @@ export function App({ path, token, revision, navigate }) {
         {path !== routes.home && (
           <button
             className="link justify-self-center"
-            onPointerEnter={() => {
-              if (
-                !portalRef.current ||
-                portalDirtyRef.current ||
-                (portalRef.current.draw_ready && !portalRef.current.participants.length)
-              )
-                api.prime?.(routes.home)
-            }}
-            onFocus={() => {
-              if (
-                !portalRef.current ||
-                portalDirtyRef.current ||
-                (portalRef.current.draw_ready && !portalRef.current.participants.length)
-              )
-                api.prime?.(routes.home)
-            }}
+            {...prefetchOn(primeHome)}
             onClick={() => navigate(routes.home)}
           >
             <ArrowLeft />

@@ -240,7 +240,8 @@ test('switching tabs is instant without remounting, loading flashes or width shi
   let overviewReads = 0
   await setup(page)
   await page.route(
-    (url) => url.pathname === api || url.pathname === api + '/setup' || url.pathname === api + '/actions',
+    (url) =>
+      url.pathname === api || url.pathname === api + '/setup' || url.pathname === api + '/actions',
     (route) => {
       if (route.request().method() === 'GET') overviewReads++
       return route.fallback()
@@ -248,9 +249,9 @@ test('switching tabs is instant without remounting, loading flashes or width shi
   )
   await page.goto(root)
   await expect(page.getByRole('heading', { name: 'Draw overview' })).toBeVisible()
-  expect(await page.evaluate(() => getComputedStyle(document.documentElement).scrollbarGutter)).toBe(
-    'stable',
-  )
+  expect(
+    await page.evaluate(() => getComputedStyle(document.documentElement).scrollbarGutter),
+  ).toBe('stable')
   const panel = page.locator('.organizer-shell')
   const before = await panel.boundingBox()
   await page.locator('main').evaluate((node) => {

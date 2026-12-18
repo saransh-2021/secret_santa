@@ -5,6 +5,7 @@ export const pages = {
   board: '/pairings',
   editor: '/pairing-editor',
 }
+export const SAVED_SWAP_QUERY = '?saved=1'
 export const actions = {
   logout: '/logout',
   toggle: '/toggle-registration',

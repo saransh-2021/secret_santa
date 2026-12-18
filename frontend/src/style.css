@@ -230,8 +230,7 @@
     background-color: var(--backdrop-dark);
     background-image:
       repeating-linear-gradient(90deg, #fff1 0 1px, transparent 1px 38px),
-      repeating-linear-gradient(0deg, #fff1 0 1px, transparent 1px 38px),
-      var(--backdrop);
+      repeating-linear-gradient(0deg, #fff1 0 1px, transparent 1px 38px), var(--backdrop);
   }
   .snow-layer {
     position: fixed;
@@ -543,7 +542,11 @@
     padding: 1.2rem 1rem;
   }
   .pin-vault-code {
-    font: 700 1.65rem ui-monospace, SFMono-Regular, Consolas, monospace;
+    font:
+      700 1.65rem ui-monospace,
+      SFMono-Regular,
+      Consolas,
+      monospace;
     letter-spacing: 0.06em;
     color: var(--wine);
     background: #fffdf9;

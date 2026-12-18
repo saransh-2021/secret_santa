@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { ArrowRight, LockKeyhole } from 'lucide-react'
 import { useApi, useTask } from '../../app/providers'
-import { routes } from '../../app/router'
+import { actions, routes } from '../../app/router'
+import { prefetchOn } from '../../shared/ui/prefetch'
 import { CheckIn } from '../dispatch/check-in'
 import { Gift } from './gift'
 export function Participant({ page, navigate }) {
@@ -49,7 +50,7 @@ export function Participant({ page, navigate }) {
             pin: String(form.get('pin')),
           })
           void run(async () =>
-            setResult({ match: await api.submit('/reveal', credentials), credentials }),
+            setResult({ match: await api.submit(actions.reveal, credentials), credentials }),
           )
         }}
       >
@@ -80,16 +81,14 @@ export function Participant({ page, navigate }) {
       <nav>
         <button
           className="link"
-          onPointerEnter={() => api.prime?.(routes.forgot)}
-          onFocus={() => api.prime?.(routes.forgot)}
+          {...prefetchOn(() => api.prime?.(routes.forgot))}
           onClick={() => navigate(routes.forgot)}
         >
           Forgot PIN?
         </button>
         <button
           className="link"
-          onPointerEnter={() => api.prime?.(routes.resend)}
-          onFocus={() => api.prime?.(routes.resend)}
+          {...prefetchOn(() => api.prime?.(routes.resend))}
           onClick={() => navigate(routes.resend)}
         >
           Resend dispatch email
