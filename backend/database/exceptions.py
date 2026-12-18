@@ -57,6 +57,10 @@ class QueueUnavailableError(RuntimeError):
     """Queue storage could not confirm the requested operation."""
 
 
+class CampaignConflictError(QueueUnavailableError):
+    """A campaign is already pending or actively sending."""
+
+
 CLAIM_LOST_MESSAGE = "Email request ownership changed."
 
 

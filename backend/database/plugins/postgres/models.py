@@ -26,6 +26,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from backend.constants import (
     DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS,
+    DEFAULT_EMAIL_WORKER_POLL_SECONDS,
     DRAW_ID_MAX_LENGTH,
     DRAWS_TABLE,
     EMAIL_KIND_VALUES,
@@ -34,9 +35,11 @@ from backend.constants import (
     ENVIRONMENT_KEY_LENGTH,
     ENVIRONMENTS_TABLE,
     MANIFESTS_TABLE,
+    MAX_EMAIL_WORKER_POLL_SECONDS,
     MAX_PIN_RECOVERY_MINUTES,
     MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS,
     MAX_RECOVERY_REQUESTS_PER_CLIENT,
+    MIN_EMAIL_WORKER_POLL_SECONDS,
     PARTICIPANT_STATUS_VALUES,
     PARTICIPANTS_TABLE,
     RECOVERY_QUEUE_TABLE,
@@ -46,6 +49,7 @@ from backend.constants import (
     SHA256_HEX_LENGTH,
     TIMESTAMP_MAX_LENGTH,
     AppEnv,
+    EmailWorkerPlugin,
 )
 
 
@@ -82,6 +86,17 @@ class EnvironmentRecord(Base):
             name="ck_environments_recovery_ip_requests_range",
         ),
         CheckConstraint(
+            f"email_worker_poll_seconds >= {MIN_EMAIL_WORKER_POLL_SECONDS} "
+            f"AND email_worker_poll_seconds <= {MAX_EMAIL_WORKER_POLL_SECONDS}",
+            name="ck_environments_email_worker_poll_range",
+        ),
+        CheckConstraint(
+            "email_worker_plugin IS NULL OR email_worker_plugin IN ("
+            + ", ".join(f"'{plugin.value}'" for plugin in EmailWorkerPlugin)
+            + ")",
+            name="ck_environments_email_worker_plugin",
+        ),
+        CheckConstraint(
             "dispatch_date IS NULL OR reveal_date IS NULL OR dispatch_date <= reveal_date",
             name="ck_environments_event_date_order",
         ),
@@ -94,7 +109,10 @@ class EnvironmentRecord(Base):
     registration_open: Mapped[bool] = mapped_column(Boolean)
     reveal_day_pairings_enabled: Mapped[bool] = mapped_column(Boolean)
     pairing_swaps_enabled: Mapped[bool] = mapped_column(Boolean)
-    outlook_recovery_enabled: Mapped[bool] = mapped_column(Boolean)
+    email_worker_poll_seconds: Mapped[int] = mapped_column(
+        Integer, default=DEFAULT_EMAIL_WORKER_POLL_SECONDS
+    )
+    email_worker_plugin: Mapped[str | None] = mapped_column(String)
     event_name: Mapped[str] = mapped_column(Text)
     event_budget: Mapped[Decimal] = mapped_column(Numeric(12, 2))
     event_currency: Mapped[str] = mapped_column(CHAR(3))
@@ -230,13 +248,16 @@ class EmailRecord(Base):
     giver_id: Mapped[str] = mapped_column(Text, primary_key=True)
     kind: Mapped[str] = mapped_column(String, primary_key=True)
     state: Mapped[str] = mapped_column(String)
+    queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     claim: Mapped[str | None] = mapped_column(Text)
     token_digest: Mapped[str | None] = mapped_column(CHAR(SHA256_HEX_LENGTH))
     token_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     arrival_date_label: Mapped[str | None] = mapped_column(Text)
+    include_revealed: Mapped[bool] = mapped_column(Boolean, default=False)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class ManifestRecord(Base):

@@ -45,6 +45,7 @@ from backend.constants import (
     TEST_PORTAL_BASE_URL,
     AppEnv,
     DatabasePluginName,
+    EmailWorkerPlugin,
     EnvironmentSettingName,
     OutlookMode,
 )
@@ -198,12 +199,20 @@ class AppSettings(BaseSettings):
         self._set_runtime_value(EnvironmentSettingName.PAIRING_SWAPS_ENABLED, value)
 
     @property
-    def outlook_recovery_enabled(self) -> bool:
-        return self._runtime_environment.outlook_recovery_enabled
+    def email_worker_poll_seconds(self) -> int:
+        return self._runtime_environment.email_worker_poll_seconds
 
-    @outlook_recovery_enabled.setter
-    def outlook_recovery_enabled(self, value: bool) -> None:
-        self._set_runtime_value(EnvironmentSettingName.OUTLOOK_RECOVERY_ENABLED, value)
+    @email_worker_poll_seconds.setter
+    def email_worker_poll_seconds(self, value: int) -> None:
+        self._set_runtime_value(EnvironmentSettingName.EMAIL_WORKER_POLL_SECONDS, value)
+
+    @property
+    def email_worker_plugin(self) -> EmailWorkerPlugin | None:
+        return self._runtime_environment.email_worker_plugin
+
+    @property
+    def email_worker_checked_at(self) -> datetime | None:
+        return self._runtime_environment.email_worker_checked_at
 
     @property
     def event_name(self) -> str:

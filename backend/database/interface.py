@@ -10,10 +10,12 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from backend.constants import (
+    MAX_PARTICIPANTS,
     RECOVERY_QUEUE_TTL_SECONDS,
     AppEnv,
     DatabasePluginName,
     EmailCampaignKind,
+    EmailWorkerPlugin,
     RecoveryKind,
     RecoveryState,
 )
@@ -59,18 +61,30 @@ class QueueSummary:
         )
 
 
+type EmailJobKind = RecoveryKind | EmailCampaignKind
+
+
 @dataclass(frozen=True)
 class EmailRequest:
-    """A pending job identified without storing a mailbox, PIN or link."""
+    """A pending intent identified without storing a mailbox, PIN or link."""
 
     scope: str
     giver_id: str
-    kind: RecoveryKind
+    kind: EmailJobKind
+    draw_id: str | None = None
+    arrival_date_label: str = ""
+    include_revealed: bool = False
 
 
 def pin_digest(token: str) -> str:
     """Digest stored in place of a one-time link token."""
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def utc_now_milliseconds() -> datetime:
+    """Return UTC now rounded to the precision persisted by domain timestamp models."""
+    now = datetime.now(UTC)
+    return now.replace(microsecond=(now.microsecond // 1000) * 1000)
 
 
 class CommittedManifestStore(abc.ABC):
@@ -183,6 +197,14 @@ class LegacyCommittedManifestStore(abc.ABC):
         expected_updated_at: datetime | None = None,
     ) -> None:
         """Persist settings, conditionally refusing an update when the row changed."""
+
+    @abc.abstractmethod
+    async def check_in(self, plugin: EmailWorkerPlugin) -> None:
+        """Refresh the environment-level email worker heartbeat and transport name."""
+
+    @abc.abstractmethod
+    async def check_out(self) -> None:
+        """Clear the environment-level email worker heartbeat on graceful shutdown."""
 
 
 class ManifestRepository(abc.ABC):
@@ -317,6 +339,17 @@ class RecoveryQueueRepository(abc.ABC):
         key = f"{self.environment}:{manifest.draw_id}:{manifest.recovery_scope}"
         return hashlib.sha256(key.encode()).hexdigest()
 
+    @staticmethod
+    def campaign_targets(manifest: DrawManifest, giver_ids: Sequence[str]) -> tuple[str, ...]:
+        """Return a bounded unique target list containing only active-draw participants."""
+        unique = tuple(dict.fromkeys(giver_ids))
+        if len(unique) > MAX_PARTICIPANTS:
+            raise ValueError("Campaign target count exceeds the participant limit.")
+        participant_ids = {entry.giver_id for entry in manifest.entries}
+        if not set(unique).issubset(participant_ids):
+            raise ValueError("Campaign target is not part of the active draw.")
+        return unique
+
     def finish_values(
         self, *, sent: bool, token: str, pin_until: int, now: int
     ) -> dict[str, object]:
@@ -348,15 +381,56 @@ class RecoveryQueueRepository(abc.ABC):
 
     @abc.abstractmethod
     async def pending(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
-        """List ready requests; only manual retries include failed or abandoned sends."""
+        """List ready recovery requests; only manual retries include failed or abandoned sends."""
+
+    @abc.abstractmethod
+    async def enqueue_campaign(
+        self,
+        manifest: DrawManifest,
+        *,
+        giver_ids: Sequence[str],
+        kind: EmailCampaignKind,
+        arrival_date_label: str = "",
+        include_revealed: bool = False,
+    ) -> int:
+        """Enqueue a fresh intent-only campaign, rejecting active duplicate rows."""
+
+    @abc.abstractmethod
+    async def ready_jobs(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
+        """Return ready recovery jobs first, then campaigns, bounded by one batch."""
+
+    @abc.abstractmethod
+    async def campaign_retry_at(
+        self, manifest: DrawManifest, kind: EmailCampaignKind
+    ) -> datetime | None:
+        """Return the latest campaign row update token for an explicit retry."""
+
+    @abc.abstractmethod
+    async def retry_campaign(
+        self,
+        manifest: DrawManifest,
+        *,
+        kind: EmailCampaignKind,
+        giver_ids: Sequence[str],
+        retry_at: datetime,
+    ) -> int:
+        """Requeue unchanged failed or expired-lease rows and return the matched count."""
 
     @abc.abstractmethod
     async def claim(self, job: EmailRequest, *, retry_failed: bool) -> str | None:
         """Atomically reserve a still-eligible job; return the claim token or None."""
 
     @abc.abstractmethod
-    async def finish(self, claim: str, *, sent: bool, token: str = "", pin_until: int = 0) -> None:
-        """Release a claim, storing only the digest of a sent one-time link."""
+    async def finish(
+        self,
+        claim: str,
+        *,
+        sent: bool,
+        state: RecoveryState | None = None,
+        token: str = "",
+        pin_until: int = 0,
+    ) -> None:
+        """Release a claim with sent, failed or skipped state and safe token data."""
 
     @abc.abstractmethod
     async def consume(self, manifest: DrawManifest, token: str) -> str | None:

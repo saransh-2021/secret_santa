@@ -28,7 +28,7 @@ def test_environment_setting_names_are_fixed_and_complete() -> None:
     assert {name.value for name in EnvironmentSettingName} == {
         "reveal_day_pairings_enabled",
         "pairing_swaps_enabled",
-        "outlook_recovery_enabled",
+        "email_worker_poll_seconds",
         "event_name",
         "event_budget",
         "event_currency",
@@ -55,6 +55,8 @@ def test_environment_setting_names_are_fixed_and_complete() -> None:
         ("recovery_email_cooldown_seconds", 3601),
         ("recovery_ip_max_requests", 0),
         ("recovery_ip_max_requests", 101),
+        ("email_worker_poll_seconds", 4),
+        ("email_worker_poll_seconds", 3601),
     ],
 )
 def test_environment_settings_reuse_runtime_range_validation(field: str, value: object) -> None:

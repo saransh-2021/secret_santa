@@ -109,7 +109,7 @@ def dashboard(
         counts=counts,
         submissions=submissions,
         deliveries=manifest.deliveries if manifest else {},
-        queue_enabled=settings.outlook_recovery_enabled,
+        queue_enabled=settings.email_worker_plugin is not None,
         queue=Backlog(
             counts=summary.counts,
             checked_at=summary.checked_at,

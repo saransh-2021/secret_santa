@@ -306,7 +306,7 @@ def build_admin_routers(
 
         summary = None
         if (
-            settings.outlook_recovery_enabled
+            settings.email_worker_plugin is not None
             and manifest is not None
             and path == nav_urls["dashboard_url"]
         ):

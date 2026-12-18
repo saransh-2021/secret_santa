@@ -54,6 +54,7 @@ from backend.constants import (
     DispatchExportLabel,
     EmailCampaignKind,
     EmailDeliveryMode,
+    EmailWorkerPlugin,
     ParticipantStatus,
     RecoveryKind,
     RecoveryState,
@@ -242,7 +243,9 @@ async def test_active_draw_keeps_its_event_details_after_settings_change(tmp_pat
 async def test_dashboard_reports_outlook_backlog_and_worker(tmp_path: Path) -> None:
     """The dashboard shows queued Outlook jobs per kind and when the worker last checked in."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
-    settings.outlook_recovery_enabled = True
+    settings._runtime_environment = settings._runtime_environment.model_copy(
+        update={"email_worker_plugin": EmailWorkerPlugin.OUTLOOK}
+    )
     settings.google_script_webhook_url = ""
     settings.database_url = SecretStr(f"sqlite:///{(tmp_path / 'queue.db').as_posix()}")
     driver = InMemoryDriver()
@@ -273,12 +276,14 @@ async def test_dashboard_reports_outlook_backlog_and_worker(tmp_path: Path) -> N
             RecoveryState.SENDING: 0,
             RecoveryState.SENT: 0,
             RecoveryState.FAILED: 0,
+            RecoveryState.SKIPPED: 0,
         }
         assert initial_data["queue"]["counts"][RecoveryKind.DISPATCH] == {
             RecoveryState.PENDING: 2,
             RecoveryState.SENDING: 0,
             RecoveryState.SENT: 0,
             RecoveryState.FAILED: 0,
+            RecoveryState.SKIPPED: 0,
         }
         await queue.check_in(draw)
         for job in await queue.pending(draw, retry_failed=False):
@@ -296,12 +301,14 @@ async def test_dashboard_reports_outlook_backlog_and_worker(tmp_path: Path) -> N
             RecoveryState.SENDING: 0,
             RecoveryState.SENT: 0,
             RecoveryState.FAILED: 0,
+            RecoveryState.SKIPPED: 0,
         }
         assert after_data["queue"]["counts"][RecoveryKind.DISPATCH] == {
             RecoveryState.PENDING: 0,
             RecoveryState.SENDING: 0,
             RecoveryState.SENT: 1,
             RecoveryState.FAILED: 1,
+            RecoveryState.SKIPPED: 0,
         }
 
 

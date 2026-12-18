@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import copy
+import json
 import time
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -23,10 +24,12 @@ from backend.constants import (
     DatabasePluginName,
     EmailCampaignKind,
     EmailDeliveryMode,
+    EmailWorkerPlugin,
     RecoveryKind,
     RecoveryState,
 )
 from backend.database import (
+    CampaignConflictError,
     CommittedManifestStore,
     DatabaseConfigurationError,
     DatabaseDriver,
@@ -35,6 +38,7 @@ from backend.database import (
     LegacyCommittedManifestStore,
     ManifestOverwriteError,
     ManifestRepository,
+    ManifestStorageError,
     QueueSummary,
     QueueUnavailableError,
     RecoveryQueueRepository,
@@ -43,7 +47,7 @@ from backend.database import (
 from backend.database.buffer.in_memory import InMemoryStagedRepository
 from backend.database.buffer.redis_stage import RedisStagedRepository
 from backend.database.exceptions import CLAIM_LOST_MESSAGE
-from backend.database.interface import pin_digest
+from backend.database.interface import EmailJobKind, pin_digest, utc_now_milliseconds
 from backend.database.mutations import (
     apply_dispatch_status_mutation,
     apply_fallback_sent_mutation,
@@ -100,7 +104,9 @@ def _mongo_matches(document: dict[str, Any], query: dict[str, Any]) -> bool:
     """Equality plus the $in/$lt/$lte/$gt operators the mongodb plugin uses."""
     for field, condition in query.items():
         value = document.get(field)
-        if not isinstance(condition, dict):
+        if not isinstance(condition, dict) or not any(
+            str(key).startswith("$") for key in condition
+        ):
             if value != condition:
                 return False
             continue
@@ -157,6 +163,13 @@ class FakeAsyncMongoCollection:
         self.documents: dict[str, dict[str, Any]] = {}
         self.created_indexes: list[Any] = []
 
+    @staticmethod
+    def _document_key(value: object) -> str:
+        """Canonicalize string and compound MongoDB _id values for the in-memory map."""
+        if isinstance(value, dict):
+            return json.dumps(value, sort_keys=True, separators=(",", ":"))
+        return str(value)
+
     async def index_information(self) -> dict[str, Any]:
         """Imitate index_information: report only the default _id index."""
         return {"_id_": {"key": [(_MONGO_ID, 1)]}}
@@ -181,9 +194,10 @@ class FakeAsyncMongoCollection:
 
     async def insert_one(self, document: dict[str, Any]) -> None:
         """Imitate insert_one: store a copy, or raise DuplicateKeyError if _id exists."""
-        if document[_MONGO_ID] in self.documents:
+        key = self._document_key(document[_MONGO_ID])
+        if key in self.documents:
             raise DuplicateKeyError("E11000 duplicate key", 11000)
-        self.documents[document[_MONGO_ID]] = copy.deepcopy(document)
+        self.documents[key] = copy.deepcopy(document)
 
     async def replace_one(
         self, query: dict[str, Any], document: dict[str, Any], *, upsert: bool = False
@@ -191,7 +205,7 @@ class FakeAsyncMongoCollection:
         """Imitate replace_one: replace the match, or insert when upsert is set."""
         found = self._matching(query)
         if found or upsert:
-            self.documents[document[_MONGO_ID]] = copy.deepcopy(document)
+            self.documents[self._document_key(document[_MONGO_ID])] = copy.deepcopy(document)
         return _FakeUpdateResult(len(found[:1]))
 
     async def update_one(
@@ -202,7 +216,8 @@ class FakeAsyncMongoCollection:
         if found:
             found[0].update(copy.deepcopy(update["$set"]))
         elif upsert:
-            self.documents[query[_MONGO_ID]] = {**query, **copy.deepcopy(update["$set"])}
+            key = self._document_key(query[_MONGO_ID])
+            self.documents[key] = {**query, **copy.deepcopy(update["$set"])}
         return _FakeUpdateResult(len(found[:1]))
 
     async def find_one_and_update(
@@ -223,7 +238,7 @@ class FakeAsyncMongoCollection:
     async def delete_many(self, query: dict[str, Any]) -> None:
         """Imitate delete_many: remove every document that matches the query."""
         for document in self._matching(query):
-            del self.documents[document[_MONGO_ID]]
+            del self.documents[self._document_key(document[_MONGO_ID])]
 
 
 class _FakeMongoClient:
@@ -540,6 +555,28 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
         self.environment_settings = settings.model_copy(deep=True)
         self.settings_writes += 1
 
+    async def check_in(self, plugin: EmailWorkerPlugin) -> None:
+        """Refresh the in-memory environment worker heartbeat."""
+        if self.environment_settings is None:
+            raise ManifestStorageError("Environment settings are unavailable.")
+        self.environment_settings = self.environment_settings.model_copy(
+            update={
+                "email_worker_plugin": plugin,
+                "email_worker_checked_at": utc_now_milliseconds(),
+                "updated_at": utc_now_milliseconds(),
+            }
+        )
+        self.settings_writes += 1
+
+    async def check_out(self) -> None:
+        """Clear the in-memory environment worker heartbeat."""
+        if self.environment_settings is None:
+            raise ManifestStorageError("Environment settings are unavailable.")
+        self.environment_settings = self.environment_settings.model_copy(
+            update={"email_worker_checked_at": None, "updated_at": utc_now_milliseconds()}
+        )
+        self.settings_writes += 1
+
     async def read_committed_manifest(self) -> DrawManifest | None:
         """Return a copy of the stored manifest, or None."""
         return self.manifest.model_copy(deep=True) if self.manifest is not None else None
@@ -581,23 +618,35 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
 
 @dataclass
 class _QueuedRequest:
-    """One queued email request with its state, timing, claim and PIN data."""
+    """One queued email request with lifecycle, timing, claim and safe options."""
 
     state: RecoveryState
     ready_at: int
-    expires_at: int
+    expires_at: int | None
     claim: str | None = None
     pin_digest: str | None = None
     pin_until: int | None = None
+    queued_at: int = 0
+    updated_at: int = 0
+    arrival_date_label: str = ""
+    include_revealed: bool = False
+    sent_at: int | None = None
 
 
 class InMemoryRecoveryQueue(RecoveryQueueRepository):
     """Recovery queue double following the same claim, cooldown and consume rules."""
 
-    def __init__(self, *, environment: AppEnv, cooldown_seconds: int) -> None:
+    def __init__(
+        self,
+        *,
+        environment: AppEnv,
+        cooldown_seconds: int,
+        store: InMemoryCommittedStore | None = None,
+    ) -> None:
         """Set up empty request, check-in and availability state."""
         super().__init__(environment=environment, cooldown_seconds=cooldown_seconds)
-        self.requests: dict[tuple[str, str, RecoveryKind], _QueuedRequest] = {}
+        self._store = store
+        self.requests: dict[tuple[str, str, EmailJobKind], _QueuedRequest] = {}
         self.checked: dict[str, int] = {}
         self.available = True
 
@@ -607,8 +656,12 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
             raise QueueUnavailableError("Email queue unavailable (test outage).")
 
     def _expire(self, now: int) -> None:
-        """Drop requests whose expiry time has passed."""
-        self.requests = {k: v for k, v in self.requests.items() if v.expires_at > now}
+        """Drop recovery rows whose expiry time has passed."""
+        self.requests = {
+            key: row
+            for key, row in self.requests.items()
+            if row.expires_at is None or row.expires_at > now
+        }
 
     @staticmethod
     def _ready(row: _QueuedRequest, now: int, retry_failed: bool) -> bool:
@@ -616,7 +669,8 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         states = {RecoveryState.PENDING}
         if retry_failed:
             states |= {RecoveryState.FAILED, RecoveryState.SENDING}
-        return row.state in states and row.ready_at <= now < row.expires_at
+        unexpired = row.expires_at is None or now < row.expires_at
+        return row.state in states and row.ready_at <= now and unexpired
 
     async def check_in(self, manifest: DrawManifest) -> None:
         """Record that a worker checked in for this draw, and forget old check-ins."""
@@ -634,7 +688,9 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         scope = self.scope(manifest)
         rows: list[tuple[str, str, int, int]] = []
         for (row_scope, _, kind), row in self.requests.items():
-            if row_scope != scope or row.expires_at <= now:
+            if not isinstance(kind, RecoveryKind):
+                continue
+            if row_scope != scope or (row.expires_at is not None and row.expires_at <= now):
                 continue
             state = row.state
             if state == RecoveryState.SENDING and row.ready_at <= now:
@@ -655,7 +711,13 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         row = self.requests.get(key)
         if row is not None and not (row.state == RecoveryState.SENT and row.ready_at <= now):
             return False
-        fresh = _QueuedRequest(RecoveryState.PENDING, now, now + RECOVERY_QUEUE_TTL_SECONDS)
+        fresh = _QueuedRequest(
+            RecoveryState.PENDING,
+            now,
+            now + RECOVERY_QUEUE_TTL_SECONDS,
+            queued_at=now,
+            updated_at=now,
+        )
         if row is not None:
             fresh.pin_digest, fresh.pin_until = row.pin_digest, row.pin_until
         self.requests[key] = fresh
@@ -669,9 +731,113 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         ready = sorted(
             (row.ready_at, giver_id, kind)
             for (row_scope, giver_id, kind), row in self.requests.items()
-            if row_scope == scope and self._ready(row, now, retry_failed)
+            if row_scope == scope
+            and isinstance(kind, RecoveryKind)
+            and self._ready(row, now, retry_failed)
         )
-        return [EmailRequest(scope, giver, kind) for _, giver, kind in ready][:RECOVERY_BATCH_SIZE]
+        return [
+            EmailRequest(scope, giver, kind, draw_id=manifest.draw_id) for _, giver, kind in ready
+        ][:RECOVERY_BATCH_SIZE]
+
+    async def enqueue_campaign(
+        self,
+        manifest: DrawManifest,
+        *,
+        giver_ids: Sequence[str],
+        kind: EmailCampaignKind,
+        arrival_date_label: str = "",
+        include_revealed: bool = False,
+    ) -> int:
+        """Queue a fresh campaign unless any requested row is pending or actively sending."""
+        self._require_available()
+        now = int(time.time())
+        scope = self.scope(manifest)
+        unique_ids = self.campaign_targets(manifest, giver_ids)
+        for giver_id in unique_ids:
+            row = self.requests.get((scope, giver_id, kind))
+            active_sending = (
+                row is not None and row.state == RecoveryState.SENDING and row.ready_at > now
+            )
+            if row is not None and (row.state == RecoveryState.PENDING or active_sending):
+                raise CampaignConflictError("Campaign delivery is already pending.")
+        for giver_id in unique_ids:
+            self.requests[(scope, giver_id, kind)] = _QueuedRequest(
+                state=RecoveryState.PENDING,
+                ready_at=now,
+                expires_at=None,
+                queued_at=now,
+                updated_at=now,
+                arrival_date_label=arrival_date_label,
+                include_revealed=include_revealed,
+            )
+        return len(unique_ids)
+
+    async def ready_jobs(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
+        """Return recovery jobs first, then campaigns, up to one bounded batch."""
+        recovery = await self.pending(manifest, retry_failed=retry_failed)
+        if len(recovery) >= RECOVERY_BATCH_SIZE:
+            return recovery
+        now = int(time.time())
+        scope = self.scope(manifest)
+        campaigns = sorted(
+            (row.ready_at, giver_id, kind, row)
+            for (row_scope, giver_id, kind), row in self.requests.items()
+            if row_scope == scope
+            and isinstance(kind, EmailCampaignKind)
+            and self._ready(row, now, retry_failed)
+        )
+        jobs = [
+            EmailRequest(
+                scope,
+                giver,
+                kind,
+                draw_id=manifest.draw_id,
+                arrival_date_label=row.arrival_date_label,
+                include_revealed=row.include_revealed,
+            )
+            for _, giver, kind, row in campaigns
+        ]
+        return [*recovery, *jobs[: RECOVERY_BATCH_SIZE - len(recovery)]]
+
+    async def campaign_retry_at(
+        self, manifest: DrawManifest, kind: EmailCampaignKind
+    ) -> datetime | None:
+        """Return the newest campaign update timestamp for stale-write retries."""
+        scope = self.scope(manifest)
+        updates = [
+            row.updated_at
+            for (row_scope, _, row_kind), row in self.requests.items()
+            if row_scope == scope and row_kind == kind
+        ]
+        return datetime.fromtimestamp(max(updates), UTC) if updates else None
+
+    async def retry_campaign(
+        self,
+        manifest: DrawManifest,
+        *,
+        kind: EmailCampaignKind,
+        giver_ids: Sequence[str],
+        retry_at: datetime,
+    ) -> int:
+        """Requeue only selected failed or expired rows unchanged since retry_at."""
+        self._require_available()
+        now = int(time.time())
+        retry_timestamp = retry_at.timestamp()
+        scope = self.scope(manifest)
+        matched = 0
+        for giver_id in self.campaign_targets(manifest, giver_ids):
+            row = self.requests.get((scope, giver_id, kind))
+            if row is None or row.updated_at > retry_timestamp:
+                continue
+            expired_sending = row.state == RecoveryState.SENDING and row.ready_at <= now
+            if row.state not in {RecoveryState.FAILED} and not expired_sending:
+                continue
+            row.state = RecoveryState.PENDING
+            row.claim = None
+            row.ready_at = now
+            row.updated_at = now
+            matched += 1
+        return matched
 
     async def claim(self, job: EmailRequest, *, retry_failed: bool) -> str | None:
         """Mark a ready request as sending and return its claim, or None."""
@@ -685,19 +851,38 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         row.ready_at = now + RECOVERY_CLAIM_SECONDS
         return row.claim
 
-    async def finish(self, claim: str, *, sent: bool, token: str = "", pin_until: int = 0) -> None:
-        """Settle a claimed request as sent or failed; raise if the claim is gone."""
+    async def finish(
+        self,
+        claim: str,
+        *,
+        sent: bool,
+        state: RecoveryState | None = None,
+        token: str = "",
+        pin_until: int = 0,
+    ) -> None:
+        """Settle a claimed job as sent, failed or skipped; raise if the claim is gone."""
         self._require_available()
         now = int(time.time())
         for row in self.requests.values():
             if row.claim == claim:
-                row.state = RecoveryState.SENT if sent else RecoveryState.FAILED
+                row.state = state or (RecoveryState.SENT if sent else RecoveryState.FAILED)
                 row.claim = None
                 row.ready_at = now + self.cooldown_seconds
-                row.expires_at = now + RECOVERY_QUEUE_TTL_SECONDS
+                row.updated_at = now
+                row.sent_at = now if row.state == RecoveryState.SENT else None
+                if row.expires_at is not None:
+                    row.expires_at = now + RECOVERY_QUEUE_TTL_SECONDS
                 if sent and token:
                     row.pin_digest = pin_digest(token)
                     row.pin_until = pin_until
+                if self._store is not None and self._store.environment_settings is not None:
+                    heartbeat = utc_now_milliseconds()
+                    self._store.environment_settings = self._store.environment_settings.model_copy(
+                        update={
+                            "email_worker_checked_at": heartbeat,
+                            "updated_at": heartbeat,
+                        }
+                    )
                 return
         raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
 
@@ -734,7 +919,9 @@ class InMemoryDriver(DatabaseDriver):
         """Use the given store and queue, or build in-memory ones, and zero the counters."""
         self.store = store or InMemoryCommittedStore()
         self.queue = queue or InMemoryRecoveryQueue(
-            environment=environment, cooldown_seconds=TEST_COOLDOWN_SECONDS
+            environment=environment,
+            cooldown_seconds=TEST_COOLDOWN_SECONDS,
+            store=self.store,
         )
         self.open_calls = 0
         self.close_calls = 0

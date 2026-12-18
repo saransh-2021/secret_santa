@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from uuid import uuid4
 
@@ -15,10 +15,14 @@ from sqlalchemy.exc import DataError, IntegrityError, ProgrammingError, SQLAlche
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from backend.constants import (
+    RECOVERY_BATCH_SIZE,
     RECOVERY_CLAIM_SECONDS,
     RECOVERY_QUEUE_TTL_SECONDS,
     AppEnv,
+    EmailCampaignKind,
+    EmailWorkerPlugin,
     RecoveryKind,
+    RecoveryState,
 )
 from backend.database.envelope_store import (
     EnvelopeManifestStore,
@@ -28,6 +32,7 @@ from backend.database.envelope_store import (
 from backend.database.envelopes import EnvelopeCodec
 from backend.database.exceptions import (
     CLAIM_LOST_MESSAGE,
+    CampaignConflictError,
     ManifestOverwriteError,
     ManifestStorageError,
     QueueUnavailableError,
@@ -40,6 +45,7 @@ from backend.database.interface import (
     QueueSummary,
     RecoveryQueueRepository,
     pin_digest,
+    utc_now_milliseconds,
 )
 from backend.database.plugins.postgres import operations
 from backend.database.plugins.postgres.models import Base
@@ -94,6 +100,25 @@ class PostgresCommittedStore(EnvelopeManifestStore):
             )
         if not written:
             raise ManifestOverwriteError("Environment settings changed concurrently.")
+
+    async def check_in(self, plugin: EmailWorkerPlugin) -> None:
+        """Refresh the environment worker heartbeat without reading or replacing settings."""
+        checked_at = utc_now_milliseconds()
+        async with _transaction(self._engine, _storage_errors) as conn:
+            updated = await operations.check_email_worker_in(
+                conn, self._environment, plugin.value, checked_at
+            )
+        if not updated:
+            raise ManifestStorageError("Environment settings are unavailable.")
+
+    async def check_out(self) -> None:
+        """Clear the environment worker heartbeat without replacing other settings."""
+        async with _transaction(self._engine, _storage_errors) as conn:
+            updated = await operations.check_email_worker_out(
+                conn, self._environment, utc_now_milliseconds()
+            )
+        if not updated:
+            raise ManifestStorageError("Environment settings are unavailable.")
 
     async def _read_manifest_envelope(self) -> str | None:
         """Return the stored draw envelope, or None if there is none."""
@@ -192,24 +217,160 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
             )
         return [EmailRequest(scope, giver_id, kind) for giver_id, kind in rows]
 
-    async def claim(self, job: EmailRequest, *, retry_failed: bool) -> str | None:
-        """Reserve a request for this worker; return the claim id, or None if taken."""
-        now = int(time.time())
-        claim = uuid4().hex
-        key = {"scope": job.scope, "giver_id": job.giver_id, "kind": job.kind.value}
+    async def enqueue_campaign(
+        self,
+        manifest: DrawManifest,
+        *,
+        giver_ids: Sequence[str],
+        kind: EmailCampaignKind,
+        arrival_date_label: str = "",
+        include_revealed: bool = False,
+    ) -> int:
+        """Queue a fresh campaign in one transaction, refusing active duplicate work."""
+        unique_ids = self.campaign_targets(manifest, giver_ids)
+        if not unique_ids:
+            return 0
+        now = utc_now_milliseconds()
         async with self._transaction() as conn:
-            claimed = await operations.claim_request(
-                conn, key, claim, now, now + RECOVERY_CLAIM_SECONDS, retry_failed=retry_failed
+            if await operations.active_campaign_exists(
+                conn, manifest.draw_id, unique_ids, kind.value, now
+            ):
+                raise CampaignConflictError("Campaign delivery is already pending.")
+            queued = 0
+            for giver_id in unique_ids:
+                if not await operations.enqueue_campaign_request(
+                    conn,
+                    draw_id=manifest.draw_id,
+                    giver_id=giver_id,
+                    kind=kind.value,
+                    now=now,
+                    arrival_date_label=arrival_date_label,
+                    include_revealed=include_revealed,
+                ):
+                    raise CampaignConflictError("Campaign delivery changed while queuing.")
+                queued += 1
+        return queued
+
+    async def ready_jobs(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
+        """Return recovery jobs first and fill the remaining batch with campaigns."""
+        recovery = await self.pending(manifest, retry_failed=retry_failed)
+        remaining = RECOVERY_BATCH_SIZE - len(recovery)
+        if remaining <= 0:
+            return recovery
+        now = utc_now_milliseconds()
+        async with self._transaction() as conn:
+            rows = await operations.ready_campaign_requests(
+                conn, manifest.draw_id, now, retry_failed=retry_failed
             )
+        campaigns = [
+            EmailRequest(
+                self.scope(manifest),
+                str(giver_id),
+                EmailCampaignKind(str(kind)),
+                draw_id=manifest.draw_id,
+                arrival_date_label=str(arrival_date_label or ""),
+                include_revealed=bool(include_revealed),
+            )
+            for giver_id, kind, arrival_date_label, include_revealed in rows[:remaining]
+        ]
+        return [*recovery, *campaigns]
+
+    async def campaign_retry_at(
+        self, manifest: DrawManifest, kind: EmailCampaignKind
+    ) -> datetime | None:
+        """Return the latest row update token for an explicit campaign retry."""
+        async with self._transaction() as conn:
+            return await operations.campaign_retry_timestamp(conn, manifest.draw_id, kind.value)
+
+    async def retry_campaign(
+        self,
+        manifest: DrawManifest,
+        *,
+        kind: EmailCampaignKind,
+        giver_ids: Sequence[str],
+        retry_at: datetime,
+    ) -> int:
+        """Requeue unchanged failed or expired campaign rows only."""
+        unique_ids = self.campaign_targets(manifest, giver_ids)
+        if not unique_ids:
+            return 0
+        now = utc_now_milliseconds()
+        async with self._transaction() as conn:
+            return await operations.retry_campaign_requests(
+                conn,
+                draw_id=manifest.draw_id,
+                kind=kind.value,
+                giver_ids=unique_ids,
+                retry_at=retry_at,
+                now=now,
+            )
+
+    async def claim(self, job: EmailRequest, *, retry_failed: bool) -> str | None:
+        """Reserve a recovery or campaign request for this worker."""
+        now = utc_now_milliseconds()
+        claim = uuid4().hex
+        if isinstance(job.kind, EmailCampaignKind):
+            if job.draw_id is None:
+                return None
+            async with self._transaction() as conn:
+                claimed = await operations.claim_campaign_request(
+                    conn,
+                    draw_id=job.draw_id,
+                    giver_id=job.giver_id,
+                    kind=job.kind.value,
+                    claim=claim,
+                    now=now,
+                    lease_until=now + timedelta(seconds=RECOVERY_CLAIM_SECONDS),
+                    retry_failed=retry_failed,
+                )
+        else:
+            key = {"scope": job.scope, "giver_id": job.giver_id, "kind": job.kind.value}
+            unix_now = int(now.timestamp())
+            async with self._transaction() as conn:
+                claimed = await operations.claim_request(
+                    conn,
+                    key,
+                    claim,
+                    unix_now,
+                    unix_now + RECOVERY_CLAIM_SECONDS,
+                    retry_failed=retry_failed,
+                )
         return claim if claimed else None
 
-    async def finish(self, claim: str, *, sent: bool, token: str = "", pin_until: int = 0) -> None:
+    async def finish(
+        self,
+        claim: str,
+        *,
+        sent: bool,
+        state: RecoveryState | None = None,
+        token: str = "",
+        pin_until: int = 0,
+    ) -> None:
         """Record the send outcome for a claim; raise if the claim was lost."""
+        now = utc_now_milliseconds()
         values = self.finish_values(
-            sent=sent, token=token, pin_until=pin_until, now=int(time.time())
+            sent=sent and state != RecoveryState.SKIPPED,
+            token=token,
+            pin_until=pin_until,
+            now=int(now.timestamp()),
         )
         async with self._transaction() as conn:
             finished = await operations.finish_request(conn, claim, values)
+            if not finished:
+                outcome = state or (RecoveryState.SENT if sent else RecoveryState.FAILED)
+                finished = await operations.finish_campaign_request(
+                    conn,
+                    claim,
+                    {
+                        "state": outcome.value,
+                        "claim": None,
+                        "ready_at": now,
+                        "sent_at": now if outcome == RecoveryState.SENT else None,
+                        "updated_at": now,
+                    },
+                )
+            if finished:
+                await operations.refresh_email_worker(conn, self.environment.value, now)
         if not finished:
             raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
 

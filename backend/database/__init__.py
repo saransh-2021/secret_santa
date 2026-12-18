@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from backend.database.exceptions import (
+    CampaignConflictError,
     DatabaseConfigurationError,
     ManifestImmutabilityError,
     ManifestNotFoundError,
@@ -25,6 +26,7 @@ from backend.database.interface import (
 from backend.database.registry import StagedDatabase, build_database, validate_plugin_settings
 
 __all__ = [
+    "CampaignConflictError",
     "CommittedManifestStore",
     "DatabaseConfigurationError",
     "DatabaseDriver",

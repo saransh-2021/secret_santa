@@ -13,6 +13,7 @@ from sqlalchemy.sql import ColumnElement
 
 from backend.constants import RECOVERY_BATCH_SIZE, RecoveryKind, RecoveryState
 from backend.database.plugins.postgres.models import (
+    EmailRecord,
     EnvironmentRecord,
     ManifestRecord,
     RecoveryRequestRecord,
@@ -61,6 +62,46 @@ async def write_environment_settings(
             where=EnvironmentRecord.updated_at == expected_updated_at,
         )
     result = await conn.execute(statement.returning(EnvironmentRecord.environment))
+    return result.scalar_one_or_none() is not None
+
+
+async def check_email_worker_in(
+    conn: AsyncConnection,
+    environment: str,
+    plugin: str,
+    checked_at: Any,
+) -> bool:
+    """Atomically refresh the environment worker plugin and heartbeat timestamp."""
+    result = await conn.execute(
+        update(EnvironmentRecord)
+        .where(EnvironmentRecord.environment == environment)
+        .values(
+            email_worker_plugin=plugin,
+            email_worker_checked_at=checked_at,
+            updated_at=checked_at,
+        )
+        .returning(EnvironmentRecord.environment)
+    )
+    return result.scalar_one_or_none() is not None
+
+
+async def refresh_email_worker(conn: AsyncConnection, environment: str, now: Any) -> None:
+    """Refresh an existing worker heartbeat as email rows finish."""
+    await conn.execute(
+        update(EnvironmentRecord)
+        .where(EnvironmentRecord.environment == environment)
+        .values(email_worker_checked_at=now, updated_at=now)
+    )
+
+
+async def check_email_worker_out(conn: AsyncConnection, environment: str, now: Any) -> bool:
+    """Atomically clear a graceful worker heartbeat without changing its plugin name."""
+    result = await conn.execute(
+        update(EnvironmentRecord)
+        .where(EnvironmentRecord.environment == environment)
+        .values(email_worker_checked_at=None, updated_at=now)
+        .returning(EnvironmentRecord.environment)
+    )
     return result.scalar_one_or_none() is not None
 
 
@@ -143,9 +184,195 @@ async def upsert_registrations(conn: AsyncConnection, values: dict[str, str]) ->
     )
 
 
-# Recovery queue
+# Unified email queue and legacy recovery compatibility
 
 _REQUESTS = RecoveryRequestRecord
+_CAMPAIGNS = EmailRecord
+
+
+async def active_campaign_exists(
+    conn: AsyncConnection,
+    draw_id: str,
+    giver_ids: Sequence[str],
+    kind: str,
+    now: Any,
+) -> bool:
+    """Return whether a requested campaign has a pending or active leased row."""
+    result = await conn.scalar(
+        select(_CAMPAIGNS.giver_id)
+        .where(
+            _CAMPAIGNS.draw_id == draw_id,
+            _CAMPAIGNS.kind == kind,
+            _CAMPAIGNS.giver_id.in_(giver_ids),
+            (_CAMPAIGNS.state == RecoveryState.PENDING)
+            | ((_CAMPAIGNS.state == RecoveryState.SENDING) & (_CAMPAIGNS.ready_at > now)),
+        )
+        .limit(1)
+    )
+    return result is not None
+
+
+async def enqueue_campaign_request(
+    conn: AsyncConnection,
+    *,
+    draw_id: str,
+    giver_id: str,
+    kind: str,
+    now: Any,
+    arrival_date_label: str,
+    include_revealed: bool,
+) -> bool:
+    """Insert or refresh one campaign intent only while no active row exists."""
+    values = {
+        "draw_id": draw_id,
+        "giver_id": giver_id,
+        "kind": kind,
+        "state": RecoveryState.PENDING.value,
+        "queued_at": now,
+        "ready_at": now,
+        "expires_at": None,
+        "claim": None,
+        "token_digest": None,
+        "token_until": None,
+        "arrival_date_label": arrival_date_label,
+        "include_revealed": include_revealed,
+        "sent_at": None,
+        "updated_at": now,
+    }
+    statement = _insert(conn, EmailRecord).values(**values)
+    statement = statement.on_conflict_do_update(
+        index_elements=[EmailRecord.draw_id, EmailRecord.giver_id, EmailRecord.kind],
+        set_={
+            name: value
+            for name, value in values.items()
+            if name not in {"draw_id", "giver_id", "kind"}
+        },
+        where=~(
+            (EmailRecord.state == RecoveryState.PENDING)
+            | ((EmailRecord.state == RecoveryState.SENDING) & (EmailRecord.ready_at > now))
+        ),
+    ).returning(EmailRecord.giver_id)
+    result = await conn.execute(statement)
+    return result.scalar_one_or_none() is not None
+
+
+async def ready_campaign_requests(
+    conn: AsyncConnection,
+    draw_id: str,
+    now: Any,
+    *,
+    retry_failed: bool,
+) -> list[Any]:
+    """Return one bounded batch of campaign intent rows, oldest first."""
+    states = [RecoveryState.PENDING]
+    if retry_failed:
+        states.extend((RecoveryState.FAILED, RecoveryState.SENDING))
+    result = await conn.execute(
+        select(
+            _CAMPAIGNS.giver_id,
+            _CAMPAIGNS.kind,
+            _CAMPAIGNS.arrival_date_label,
+            _CAMPAIGNS.include_revealed,
+        )
+        .where(
+            _CAMPAIGNS.draw_id == draw_id,
+            _CAMPAIGNS.state.in_(states),
+            _CAMPAIGNS.ready_at <= now,
+            _CAMPAIGNS.expires_at.is_(None),
+        )
+        .order_by(_CAMPAIGNS.ready_at, _CAMPAIGNS.giver_id, _CAMPAIGNS.kind)
+        .limit(RECOVERY_BATCH_SIZE)
+    )
+    return list(result.all())
+
+
+async def claim_campaign_request(
+    conn: AsyncConnection,
+    *,
+    draw_id: str,
+    giver_id: str,
+    kind: str,
+    claim: str,
+    now: Any,
+    lease_until: Any,
+    retry_failed: bool,
+) -> bool:
+    """Atomically lease one still-ready campaign row."""
+    states = [RecoveryState.PENDING]
+    if retry_failed:
+        states.extend((RecoveryState.FAILED, RecoveryState.SENDING))
+    result = await conn.execute(
+        update(_CAMPAIGNS)
+        .where(
+            _CAMPAIGNS.draw_id == draw_id,
+            _CAMPAIGNS.giver_id == giver_id,
+            _CAMPAIGNS.kind == kind,
+            _CAMPAIGNS.state.in_(states),
+            _CAMPAIGNS.ready_at <= now,
+        )
+        .values(
+            state=RecoveryState.SENDING.value,
+            claim=claim,
+            ready_at=lease_until,
+            updated_at=now,
+        )
+        .returning(_CAMPAIGNS.giver_id)
+    )
+    return result.scalar_one_or_none() is not None
+
+
+async def finish_campaign_request(
+    conn: AsyncConnection, claim: str, values: dict[str, Any]
+) -> bool:
+    """Release one owned campaign claim with a final delivery state."""
+    result = await conn.execute(
+        update(_CAMPAIGNS)
+        .where(_CAMPAIGNS.claim == claim)
+        .values(**values)
+        .returning(_CAMPAIGNS.giver_id)
+    )
+    return result.scalar_one_or_none() is not None
+
+
+async def campaign_retry_timestamp(conn: AsyncConnection, draw_id: str, kind: str) -> Any | None:
+    """Return the newest update timestamp for one campaign kind."""
+    return await conn.scalar(
+        select(func.max(_CAMPAIGNS.updated_at)).where(
+            _CAMPAIGNS.draw_id == draw_id, _CAMPAIGNS.kind == kind
+        )
+    )
+
+
+async def retry_campaign_requests(
+    conn: AsyncConnection,
+    *,
+    draw_id: str,
+    kind: str,
+    giver_ids: Sequence[str],
+    retry_at: Any,
+    now: Any,
+) -> int:
+    """Requeue unchanged failed or expired-lease campaign rows only."""
+    result = await conn.execute(
+        update(_CAMPAIGNS)
+        .where(
+            _CAMPAIGNS.draw_id == draw_id,
+            _CAMPAIGNS.kind == kind,
+            _CAMPAIGNS.giver_id.in_(giver_ids),
+            _CAMPAIGNS.updated_at <= retry_at,
+            (_CAMPAIGNS.state == RecoveryState.FAILED)
+            | ((_CAMPAIGNS.state == RecoveryState.SENDING) & (_CAMPAIGNS.ready_at <= now)),
+        )
+        .values(
+            state=RecoveryState.PENDING.value,
+            claim=None,
+            ready_at=now,
+            sent_at=None,
+            updated_at=now,
+        )
+        .returning(_CAMPAIGNS.giver_id)
+    )
+    return len(result.scalars().all())
 
 
 def _ready(now: int, retry_failed: bool) -> ColumnElement[bool]:

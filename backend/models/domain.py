@@ -14,17 +14,21 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from backend.constants import (
     DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS,
+    DEFAULT_EMAIL_WORKER_POLL_SECONDS,
     DEFAULT_EVENT_BUDGET,
     DEFAULT_EVENT_CURRENCY,
     DEFAULT_EVENT_NAME,
     DEFAULT_PIN_RECOVERY_MINUTES,
     DEFAULT_RECOVERY_EMAIL_COOLDOWN_SECONDS,
     DEFAULT_RECOVERY_IP_MAX_REQUESTS,
+    MAX_EMAIL_WORKER_POLL_SECONDS,
     MAX_PIN_RECOVERY_MINUTES,
     MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS,
     MAX_RECOVERY_REQUESTS_PER_CLIENT,
+    MIN_EMAIL_WORKER_POLL_SECONDS,
     AppEnv,
     EmailCampaignKind,
+    EmailWorkerPlugin,
     ParticipantStatus,
 )
 
@@ -224,7 +228,12 @@ class EnvironmentSettings(BaseModel):
     registration_open: bool = True
     reveal_day_pairings_enabled: bool = False
     pairing_swaps_enabled: bool = False
-    outlook_recovery_enabled: bool = False
+    email_worker_poll_seconds: int = Field(
+        default=DEFAULT_EMAIL_WORKER_POLL_SECONDS,
+        ge=MIN_EMAIL_WORKER_POLL_SECONDS,
+        le=MAX_EMAIL_WORKER_POLL_SECONDS,
+    )
+    email_worker_plugin: EmailWorkerPlugin | None = None
     event_name: str = Field(default=DEFAULT_EVENT_NAME, pattern=r"\S")
     event_budget: Decimal = Field(
         default=Decimal(DEFAULT_EVENT_BUDGET), gt=0, max_digits=12, decimal_places=2
@@ -284,7 +293,9 @@ class EnvironmentSettings(BaseModel):
             environment=settings.app_env,
             reveal_day_pairings_enabled=settings.reveal_day_pairings_enabled,
             pairing_swaps_enabled=settings.pairing_swaps_enabled,
-            outlook_recovery_enabled=settings.outlook_recovery_enabled,
+            email_worker_poll_seconds=settings.email_worker_poll_seconds,
+            email_worker_plugin=settings.email_worker_plugin,
+            email_worker_checked_at=settings.email_worker_checked_at,
             event_name=settings.event_name,
             event_budget=settings.event_budget,
             event_currency=settings.event_currency,

@@ -30,6 +30,7 @@ from backend.constants import (
     ROUTE_RESEND_DISPATCH,
     AppEnv,
     DispatchAnswer,
+    EmailWorkerPlugin,
     OrganizerCommand,
     ParticipantStatus,
     RecoveryKind,
@@ -258,7 +259,9 @@ def _enable_outlook(
     settings.portal_base_url = "https://example.com"
     settings.test_safe_recipient_override = ""
     settings.database_url = SecretStr(f"sqlite:///{(tmp_path / 'mail.db').as_posix()}")
-    settings.outlook_recovery_enabled = True
+    settings._runtime_environment = settings._runtime_environment.model_copy(
+        update={"email_worker_plugin": EmailWorkerPlugin.OUTLOOK}
+    )
     outlook = AsyncMock(return_value=1)
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     monkeypatch.setattr(cli, "dispatch_messages_via_outlook", outlook)

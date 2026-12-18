@@ -19,15 +19,18 @@ from pydantic import (
 from pymongo import ASCENDING, IndexModel
 
 from backend.constants import (
+    DEFAULT_EMAIL_WORKER_POLL_SECONDS,
     DRAWS_TABLE,
     EMAIL_KIND_VALUES,
     EMAIL_STATE_VALUES,
     EMAILS_TABLE,
     ENVIRONMENTS_TABLE,
     MANIFESTS_TABLE,
+    MAX_EMAIL_WORKER_POLL_SECONDS,
     MAX_PIN_RECOVERY_MINUTES,
     MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS,
     MAX_RECOVERY_REQUESTS_PER_CLIENT,
+    MIN_EMAIL_WORKER_POLL_SECONDS,
     PARTICIPANT_STATUS_VALUES,
     PARTICIPANTS_TABLE,
     RECOVERY_QUEUE_TABLE,
@@ -35,6 +38,7 @@ from backend.constants import (
     REGISTRATIONS_TABLE,
     RELATIONAL_REGISTRATIONS_TABLE,
     AppEnv,
+    EmailWorkerPlugin,
 )
 
 
@@ -83,7 +87,12 @@ class EnvironmentDocument(Document):
     registration_open: bool
     reveal_day_pairings_enabled: bool
     pairing_swaps_enabled: bool
-    outlook_recovery_enabled: bool
+    email_worker_poll_seconds: int = Field(
+        default=DEFAULT_EMAIL_WORKER_POLL_SECONDS,
+        ge=MIN_EMAIL_WORKER_POLL_SECONDS,
+        le=MAX_EMAIL_WORKER_POLL_SECONDS,
+    )
+    email_worker_plugin: str | None = None
     event_name: str = Field(min_length=1)
     event_budget: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     event_currency: str = Field(min_length=3, max_length=3)
@@ -101,6 +110,18 @@ class EnvironmentDocument(Document):
     def validate_environment(cls, value: str) -> str:
         """Accept only configured application environments."""
         return _choice(value, tuple(environment.value for environment in AppEnv), "environment")
+
+    @field_validator("email_worker_plugin")
+    @classmethod
+    def validate_email_worker_plugin(cls, value: str | None) -> str | None:
+        """Accept only transports supported by the active CLI worker."""
+        if value is not None:
+            _choice(
+                value,
+                tuple(plugin.value for plugin in EmailWorkerPlugin),
+                "email_worker_plugin",
+            )
+        return value
 
     @field_validator("event_currency")
     @classmethod
@@ -267,13 +288,16 @@ class EmailDocument(Document):
     giver_id: str
     kind: str
     state: str
+    queued_at: datetime
     ready_at: datetime | None = None
     expires_at: datetime | None = None
     claim: str | None = None
     token_digest: str | None = None
     token_until: datetime | None = None
     arrival_date_label: str | None = None
+    include_revealed: bool = False
     sent_at: datetime | None = None
+    updated_at: datetime
 
     @field_validator("kind")
     @classmethod

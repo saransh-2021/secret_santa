@@ -6,8 +6,15 @@ from datetime import timedelta
 
 import pytest
 
-from backend.constants import ParticipantStatus, RecoveryKind, RecoveryState
+from backend.constants import (
+    EmailCampaignKind,
+    EmailWorkerPlugin,
+    ParticipantStatus,
+    RecoveryKind,
+    RecoveryState,
+)
 from backend.database import (
+    CampaignConflictError,
     DatabaseDriver,
     DatabasePlugin,
     ManifestImmutabilityError,
@@ -137,6 +144,48 @@ async def test_environment_settings_persist_and_reject_stale_write(
     assert stored.pairing_swaps_enabled is True
 
 
+async def test_email_worker_heartbeat_is_environment_scoped(
+    plugin: StagedDatabase, driver: DatabaseDriver
+) -> None:
+    """Worker check-in/out updates operational state without requiring an active draw."""
+    initial = EnvironmentSettings.from_app_settings(AppSettings(app_env="test"))
+    await driver.committed_store.write_environment_settings(initial)
+    assert initial.active_draw_id is None
+
+    await plugin.environment_settings.check_in(EmailWorkerPlugin.SMTP)
+    active = await plugin.environment_settings.read_environment_settings()
+    assert active is not None
+    assert active.email_worker_plugin == EmailWorkerPlugin.SMTP
+    assert active.email_worker_checked_at is not None
+
+    stale = active.model_copy(
+        update={
+            "email_worker_checked_at": active.email_worker_checked_at - timedelta(minutes=10),
+            "updated_at": active.updated_at + timedelta(milliseconds=1),
+        }
+    )
+    await plugin.environment_settings.write_environment_settings(
+        stale, expected_updated_at=active.updated_at
+    )
+    manifest = sample_manifest()
+    assert await plugin.recovery_queue.enqueue(manifest, "p_001", RecoveryKind.PIN)
+    job = (await plugin.recovery_queue.pending(manifest, retry_failed=False))[0]
+    claim = await plugin.recovery_queue.claim(job, retry_failed=False)
+    assert claim is not None
+    await plugin.recovery_queue.finish(claim, sent=False)
+    refreshed = await plugin.environment_settings.read_environment_settings()
+    assert refreshed is not None
+    assert stale.email_worker_checked_at is not None
+    assert refreshed.email_worker_checked_at is not None
+    assert refreshed.email_worker_checked_at > stale.email_worker_checked_at
+
+    await plugin.environment_settings.check_out()
+    stopped = await plugin.environment_settings.read_environment_settings()
+    assert stopped is not None
+    assert stopped.email_worker_plugin == EmailWorkerPlugin.SMTP
+    assert stopped.email_worker_checked_at is None
+
+
 async def test_registration_closes_on_draw_and_persists(
     plugin: StagedDatabase, driver: DatabaseDriver
 ) -> None:
@@ -215,6 +264,60 @@ async def test_queue_claim_cooldown_and_single_use_consume(plugin: DatabasePlugi
     assert summary.counts[RecoveryKind.PIN][RecoveryState.SENT] == 1
     assert summary.total(RecoveryState.PENDING) == 0
     assert summary.checked_at is not None
+
+
+async def test_campaign_queue_conflict_priority_claim_and_retry(plugin: DatabasePlugin) -> None:
+    """Campaign intent rows stay bounded, atomic, retry-safe and recovery-first."""
+    queue = plugin.recovery_queue
+    manifest = sample_manifest()
+    kind = EmailCampaignKind.REMINDERS
+    with pytest.raises(ValueError, match="active draw"):
+        await queue.enqueue_campaign(
+            manifest,
+            giver_ids=("p_999",),
+            kind=kind,
+        )
+    queued = await queue.enqueue_campaign(
+        manifest,
+        giver_ids=("p_001", "p_002"),
+        kind=kind,
+        arrival_date_label="Dec 20th",
+        include_revealed=True,
+    )
+    assert queued == 2
+    with pytest.raises(CampaignConflictError):
+        await queue.enqueue_campaign(
+            manifest,
+            giver_ids=("p_001",),
+            kind=kind,
+            arrival_date_label="Dec 20th",
+            include_revealed=True,
+        )
+    assert await queue.enqueue(manifest, "p_003", RecoveryKind.DISPATCH)
+
+    jobs = await queue.ready_jobs(manifest, retry_failed=False)
+    assert [job.kind for job in jobs] == [RecoveryKind.DISPATCH, kind, kind]
+    recovery_claim = await queue.claim(jobs[0], retry_failed=False)
+    assert recovery_claim is not None
+    await queue.finish(recovery_claim, sent=True)
+
+    campaign_claim = await queue.claim(jobs[1], retry_failed=False)
+    assert campaign_claim is not None
+    await queue.finish(campaign_claim, sent=False, state=RecoveryState.SKIPPED)
+    failed_claim = await queue.claim(jobs[2], retry_failed=False)
+    assert failed_claim is not None
+    await queue.finish(failed_claim, sent=False)
+    retry_at = await queue.campaign_retry_at(manifest, kind)
+    assert retry_at is not None
+    retried = await queue.retry_campaign(
+        manifest,
+        kind=kind,
+        giver_ids=("p_002",),
+        retry_at=retry_at,
+    )
+    assert retried == 1
+    retry_jobs = await queue.ready_jobs(manifest, retry_failed=False)
+    assert [(job.giver_id, job.kind) for job in retry_jobs] == [("p_002", kind)]
 
 
 async def test_queue_scope_separates_draws(plugin: DatabasePlugin) -> None:

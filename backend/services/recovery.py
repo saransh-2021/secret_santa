@@ -108,7 +108,7 @@ class RecoveryMailer:
         """Select the persistent Outlook queue when no immediate provider is active."""
         if self._email is not None or self.relay_enabled:
             return None
-        if self.settings.outlook_recovery_enabled:
+        if self.settings.email_worker_plugin is not None:
             return self._queue_repository
         return None
 

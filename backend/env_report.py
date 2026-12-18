@@ -100,8 +100,8 @@ SETTING_SECTIONS: dict[str, tuple[Setting, ...]] = {
         Setting("smtp_sender_email", Need.OPTIONAL, UsedBy.CLI),
         Setting("smtp_app_password", Need.OPTIONAL, UsedBy.CLI),
         Setting("outlook_mode", Need.OPTIONAL, UsedBy.CLI),
-        Setting("outlook_recovery_enabled", Need.OPTIONAL, UsedBy.ALL),
         Setting("test_safe_recipient_override", Need.OPTIONAL, UsedBy.ALL),
+        Setting("email_worker_poll_seconds", Need.OPTIONAL, UsedBy.ALL),
     ),
     "Event details": (
         Setting("event_name", Need.OPTIONAL, UsedBy.ALL),

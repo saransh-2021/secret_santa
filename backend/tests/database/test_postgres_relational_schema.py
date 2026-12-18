@@ -154,7 +154,8 @@ def test_target_schema_has_exact_fields_and_storage_types() -> None:
             "registration_open",
             "reveal_day_pairings_enabled",
             "pairing_swaps_enabled",
-            "outlook_recovery_enabled",
+            "email_worker_poll_seconds",
+            "email_worker_plugin",
             "event_name",
             "event_budget",
             "event_currency",
@@ -222,13 +223,16 @@ def test_target_schema_has_exact_fields_and_storage_types() -> None:
             "giver_id",
             "kind",
             "state",
+            "queued_at",
             "ready_at",
             "expires_at",
             "claim",
             "token_digest",
             "token_until",
             "arrival_date_label",
+            "include_revealed",
             "sent_at",
+            "updated_at",
         ),
     }
     assert {name: _columns(model) for name, model in TARGET_MODELS.items()} == expected_columns
@@ -249,10 +253,21 @@ def test_target_schema_checks_domain_enums_and_numeric_bounds() -> None:
     assert "reveal_count>=0" in _checks(ParticipantRecord)
     assert any("PENDING" in check and "REVEALED" in check for check in _checks(ParticipantRecord))
     assert any("pin" in check and "dispatch" in check for check in _checks(EmailRecord))
-    assert any("pending" in check and "sending" in check for check in _checks(EmailRecord))
+    assert any(
+        "pending" in check and "sending" in check and "skipped" in check
+        for check in _checks(EmailRecord)
+    )
     environment_checks = _checks(EnvironmentRecord)
     assert "event_budget>0" in environment_checks
     assert "dispatch_email_max_age_seconds>0" in environment_checks
+    assert any(
+        "email_worker_poll_seconds>=5" in check and "email_worker_poll_seconds<=3600" in check
+        for check in environment_checks
+    )
+    assert any(
+        "email_worker_pluginISNULLOR" in check and "email_worker_pluginIN(smtp,outlook)" in check
+        for check in environment_checks
+    )
     assert any(
         "pin_recovery_minutes>0" in check and "pin_recovery_minutes<=60" in check
         for check in environment_checks
@@ -275,6 +290,7 @@ def test_target_schema_preserves_nullable_legacy_fields_only_where_planned() -> 
             "active_draw_id",
             "dispatch_date",
             "reveal_date",
+            "email_worker_plugin",
             "email_worker_checked_at",
         },
         DRAWS_TABLE: {"initial_manifest_hash"},

@@ -500,9 +500,6 @@ async def _run_email_requests(settings: AppSettings, *, watch: bool, retry_faile
         )
 
     async with _managed_database(settings) as database:
-        if not settings.outlook_recovery_enabled:
-            announce("Outlook recovery is disabled. Configure it on the portal and sender first.")
-            return 1
         ensure_mail_allowed(settings)
         worker = OutlookRecoveryWorker(settings, database.recovery_queue, send)
         repository = database.manifests

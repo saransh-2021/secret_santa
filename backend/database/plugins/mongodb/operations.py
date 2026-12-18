@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from pymongo import ASCENDING, ReturnDocument
@@ -10,6 +11,8 @@ from pymongo.errors import DuplicateKeyError
 
 from backend.constants import RECOVERY_BATCH_SIZE, RecoveryKind, RecoveryState
 from backend.database.plugins.mongodb.models import (
+    EmailDocument,
+    EmailDocumentId,
     EnvironmentDocument,
     ManifestDocument,
     RecoveryRequestDocument,
@@ -51,6 +54,36 @@ async def write_environment_settings(
     query["updated_at"] = expected_updated_at
     result = await _collection(EnvironmentDocument).replace_one(
         query, document.model_dump(by_alias=True), upsert=False
+    )
+    return result.matched_count == 1
+
+
+async def check_email_worker_in(environment: str, plugin: str, checked_at: Any) -> bool:
+    """Atomically refresh the environment worker plugin and heartbeat timestamp."""
+    result = await _collection(EnvironmentDocument).update_one(
+        {_ID: environment},
+        {
+            "$set": {
+                "email_worker_plugin": plugin,
+                "email_worker_checked_at": checked_at,
+                "updated_at": checked_at,
+            }
+        },
+    )
+    return result.matched_count == 1
+
+
+async def refresh_email_worker(environment: str, now: Any) -> None:
+    """Refresh an existing worker heartbeat as email rows finish."""
+    await _collection(EnvironmentDocument).update_one(
+        {_ID: environment}, {"$set": {"email_worker_checked_at": now, "updated_at": now}}
+    )
+
+
+async def check_email_worker_out(environment: str, now: Any) -> bool:
+    """Atomically clear the worker heartbeat without changing other environment fields."""
+    result = await _collection(EnvironmentDocument).update_one(
+        {_ID: environment}, {"$set": {"email_worker_checked_at": None, "updated_at": now}}
     )
     return result.matched_count == 1
 
@@ -120,7 +153,139 @@ async def upsert_registrations(document: RegistrationDocument) -> None:
     )
 
 
-# Recovery queue
+# Unified email queue and legacy recovery compatibility
+
+
+async def read_email_request(draw_id: str, giver_id: str, kind: str) -> EmailDocument | None:
+    """Read one normalized email intent row by compound identity."""
+    identity = EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind)
+    raw = await _collection(EmailDocument).find_one({_ID: identity.model_dump()})
+    return EmailDocument.model_validate(raw) if raw else None
+
+
+async def enqueue_email_request(document: EmailDocument) -> bool:
+    """Insert or conditionally replace a campaign row without overwriting a newer race."""
+    identity = document.id.model_dump()
+    serialized = document.model_dump(by_alias=True)
+    current = await read_email_request(document.draw_id, document.giver_id, document.kind)
+    if current is None:
+        try:
+            await _collection(EmailDocument).insert_one(serialized)
+        except DuplicateKeyError:
+            return False
+        return True
+    changes = {name: value for name, value in serialized.items() if name != _ID}
+    result = await _collection(EmailDocument).update_one(
+        {_ID: identity, "updated_at": current.updated_at},
+        {"$set": changes},
+    )
+    return result.matched_count == 1
+
+
+async def ready_email_requests(
+    draw_id: str, now: Any, *, retry_failed: bool
+) -> list[EmailDocument]:
+    """Return one bounded batch of normalized campaign rows, oldest first."""
+    states = [RecoveryState.PENDING.value]
+    if retry_failed:
+        states.extend((RecoveryState.FAILED.value, RecoveryState.SENDING.value))
+    cursor = (
+        _collection(EmailDocument)
+        .find(
+            {
+                "draw_id": draw_id,
+                "state": {"$in": states},
+                "ready_at": {"$lte": now},
+                "expires_at": None,
+            }
+        )
+        .sort([("ready_at", ASCENDING), ("giver_id", ASCENDING), ("kind", ASCENDING)])
+        .limit(RECOVERY_BATCH_SIZE)
+    )
+    return [EmailDocument.model_validate(raw) async for raw in cursor]
+
+
+async def claim_email_request(
+    *,
+    draw_id: str,
+    giver_id: str,
+    kind: str,
+    claim: str,
+    now: Any,
+    lease_until: Any,
+    retry_failed: bool,
+) -> bool:
+    """Atomically lease one normalized campaign row."""
+    states = [RecoveryState.PENDING.value]
+    if retry_failed:
+        states.extend((RecoveryState.FAILED.value, RecoveryState.SENDING.value))
+    raw = await _collection(EmailDocument).find_one_and_update(
+        {
+            "_id": EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind).model_dump(),
+            "state": {"$in": states},
+            "ready_at": {"$lte": now},
+        },
+        {
+            "$set": {
+                "state": RecoveryState.SENDING.value,
+                "claim": claim,
+                "ready_at": lease_until,
+                "updated_at": now,
+            }
+        },
+    )
+    return raw is not None
+
+
+async def finish_email_request(claim: str, values: dict[str, Any]) -> bool:
+    """Release one owned normalized campaign claim."""
+    result = await _collection(EmailDocument).update_one({"claim": claim}, {"$set": values})
+    return result.matched_count == 1
+
+
+async def campaign_retry_timestamp(draw_id: str, kind: str) -> Any | None:
+    """Return the newest campaign update timestamp."""
+    cursor = _collection(EmailDocument).find({"draw_id": draw_id, "kind": kind})
+    updates = [raw["updated_at"] async for raw in cursor]
+    return max(updates) if updates else None
+
+
+async def retry_email_requests(
+    *,
+    draw_id: str,
+    kind: str,
+    giver_ids: Sequence[str],
+    retry_at: Any,
+    now: Any,
+) -> int:
+    """Requeue unchanged failed or expired campaign rows only."""
+    matched = 0
+    for giver_id in giver_ids:
+        identity = EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind).model_dump()
+        document = await read_email_request(draw_id, giver_id, kind)
+        if document is None or document.updated_at > retry_at:
+            continue
+        expired_sending = (
+            document.state == RecoveryState.SENDING.value
+            and document.ready_at is not None
+            and document.ready_at <= now
+        )
+        if document.state != RecoveryState.FAILED.value and not expired_sending:
+            continue
+        result = await _collection(EmailDocument).update_one(
+            {"_id": identity, "updated_at": document.updated_at},
+            {
+                "$set": {
+                    "state": RecoveryState.PENDING.value,
+                    "claim": None,
+                    "ready_at": now,
+                    "sent_at": None,
+                    "updated_at": now,
+                }
+            },
+        )
+        matched += int(result.matched_count == 1)
+    return matched
 
 
 def _ready(now: int, retry_failed: bool) -> dict[str, Any]:

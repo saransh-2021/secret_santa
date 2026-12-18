@@ -45,12 +45,20 @@ class RecoveryKind(StrEnum):
 
 
 class RecoveryState(StrEnum):
-    """Durable Outlook request lifecycle."""
+    """Durable email queue lifecycle."""
 
     PENDING = "pending"
     SENDING = "sending"
     SENT = "sent"
     FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+class EmailWorkerPlugin(StrEnum):
+    """Email transports that may run as an active local worker."""
+
+    SMTP = "smtp"
+    OUTLOOK = "outlook"
 
 
 class DatabasePluginName(StrEnum):
@@ -89,7 +97,7 @@ class EnvironmentSettingName(StrEnum):
 
     REVEAL_DAY_PAIRINGS_ENABLED = "reveal_day_pairings_enabled"
     PAIRING_SWAPS_ENABLED = "pairing_swaps_enabled"
-    OUTLOOK_RECOVERY_ENABLED = "outlook_recovery_enabled"
+    EMAIL_WORKER_POLL_SECONDS = "email_worker_poll_seconds"
     EVENT_NAME = "event_name"
     EVENT_BUDGET = "event_budget"
     EVENT_CURRENCY = "event_currency"
@@ -474,6 +482,11 @@ RECOVERY_WORKER_TABLE = "participant_email_worker"
 RECOVERY_QUEUE_TTL_SECONDS = int(timedelta(days=7).total_seconds())
 RECOVERY_CLAIM_SECONDS = 300
 RECOVERY_POLL_SECONDS = 60
+MIN_EMAIL_WORKER_POLL_SECONDS = 5
+MAX_EMAIL_WORKER_POLL_SECONDS = 3600
+DEFAULT_EMAIL_WORKER_POLL_SECONDS = 60
+WORKER_STALE_MULTIPLIER = 3
+WORKER_MIN_ACTIVE_WINDOW_SECONDS = 180
 RECOVERY_BATCH_SIZE = 50
 DEFAULT_RECOVERY_IP_MAX_REQUESTS = 10
 DEFAULT_PIN_RECOVERY_MINUTES = 15

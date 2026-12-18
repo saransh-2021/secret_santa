@@ -62,6 +62,8 @@ class OutlookRecoveryWorker:
         counts = DeliveryCounts()
         for index, job in enumerate(jobs):
             report("Processing requests", index, len(jobs))
+            if not isinstance(job.kind, RecoveryKind):
+                continue
             claim = await self._queue.claim(job, retry_failed=retry_failed)
             if claim is None:
                 continue
