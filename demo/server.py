@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.constants import HEADER_CACHE_CONTROL, PBKDF2_ITERATIONS, SECURITY_RESPONSE_HEADERS
+from demo.scenarios import DEFAULT_SCENARIO, list_scenarios
 from demo.session import DemoSession, SessionHooks, build_demo_session
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -26,6 +27,7 @@ def create_demo_app(
     *,
     portal_root: Path | None = None,
     port: int = 0,
+    scenario_id: str = DEFAULT_SCENARIO,
     pbkdf2_iterations: int | None = None,
     hooks: SessionHooks | None = None,
 ) -> FastAPI:
@@ -35,6 +37,7 @@ def create_demo_app(
     session = build_demo_session(
         port=port,
         portal_root=portal_root,
+        scenario_id=scenario_id,
         pbkdf2_iterations=pbkdf2_iterations or PBKDF2_ITERATIONS,
         hooks=hooks,
     )
@@ -89,6 +92,11 @@ def create_demo_app(
     async def demo_helper_payload() -> Response:
         """Return fresh helper values without pairings or recipient data."""
         return JSONResponse(await session.helper_payload())
+
+    @app.get("/__demo/api/scenarios", include_in_schema=False)
+    async def demo_scenario_catalog() -> Response:
+        """Return all built-in and feature-registered starting points."""
+        return JSONResponse([scenario.to_payload() for scenario in list_scenarios()])
 
     for router in session.hooks.routers:
         app.include_router(router)

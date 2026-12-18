@@ -1,0 +1,330 @@
+"""Contract tests for the email-free local demo scenario registry."""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from datetime import date
+from http import HTTPStatus
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.constants import ParticipantStatus
+from backend.database import DatabasePlugin
+from backend.models.domain import ParticipantInput
+from demo.scenarios import (
+    DEFAULT_SCENARIO,
+    SCENARIO_MODULES,
+    get_scenario,
+    list_scenarios,
+    register_scenario,
+    unregister_scenario,
+)
+from demo.scenarios.contract import (
+    ScenarioAction,
+    ScenarioSpec,
+    SeedContext,
+    build_seed_context,
+)
+from demo.server import create_demo_app
+
+_EXPECTED = {
+    "start-empty": (False, 0, True, Counter(), Counter(), False, False),
+    "registration-open": (False, 6, True, Counter(), Counter(), False, False),
+    "registration-closed": (False, 6, False, Counter(), Counter(), False, False),
+    "spreadsheet-import": (False, 0, True, Counter(), Counter(), False, False),
+    "draw-ready": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({None: 6}),
+        False,
+        False,
+    ),
+    "ready-to-unwrap": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({None: 6}),
+        False,
+        False,
+    ),
+    "return-visit": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.REVEALED: 1, ParticipantStatus.PENDING: 5}),
+        Counter({None: 6}),
+        False,
+        False,
+    ),
+    "adjust-pairings": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({None: 6}),
+        True,
+        False,
+    ),
+    "unwrap-reminders": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.REVEALED: 4, ParticipantStatus.PENDING: 2}),
+        Counter({None: 6}),
+        False,
+        False,
+    ),
+    "deadline-fallback": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.REVEALED: 5, ParticipantStatus.PENDING: 1}),
+        Counter({None: 6}),
+        False,
+        False,
+    ),
+    "manual-direct-reveal": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.REVEALED: 4, ParticipantStatus.PENDING: 2}),
+        Counter({None: 6}),
+        False,
+        False,
+    ),
+    "in-progress": (
+        True,
+        6,
+        False,
+        Counter(
+            {
+                ParticipantStatus.REVEALED: 3,
+                ParticipantStatus.PENDING: 2,
+                ParticipantStatus.FALLBACK_SENT: 1,
+            }
+        ),
+        Counter({True: 2, None: 4}),
+        False,
+        False,
+    ),
+    "correct-a-status": (
+        True,
+        6,
+        False,
+        Counter(
+            {
+                ParticipantStatus.REVEALED: 1,
+                ParticipantStatus.FALLBACK_SENT: 1,
+                ParticipantStatus.PENDING: 4,
+            }
+        ),
+        Counter({None: 6}),
+        False,
+        False,
+    ),
+    "first-dispatch-request": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.REVEALED: 1, ParticipantStatus.PENDING: 5}),
+        Counter({None: 6}),
+        False,
+        False,
+    ),
+    "dispatch-progress": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.REVEALED: 6}),
+        Counter({True: 3, False: 1, None: 2}),
+        False,
+        False,
+    ),
+    "all-gifts-sent": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.REVEALED: 6}),
+        Counter({True: 6}),
+        False,
+        False,
+    ),
+    "reveal-day": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.REVEALED: 6}),
+        Counter({True: 6}),
+        False,
+        True,
+    ),
+}
+
+
+def _write_portal(root: Path) -> None:
+    (root / ".vite").mkdir(parents=True)
+    (root / "assets").mkdir()
+    (root / "index.html").write_text(
+        "<!doctype html><html><head><title>Portal</title></head><body></body></html>",
+        encoding="utf-8",
+    )
+    (root / ".vite" / "manifest.json").write_text(
+        json.dumps({"src/features/organizer/organizer.jsx": {"file": "assets/organizer.js"}}),
+        encoding="utf-8",
+    )
+    (root / "assets" / "organizer.js").write_text("export {};", encoding="utf-8")
+    (root / "routes.json").write_text(
+        json.dumps({"public": ["/", "/register"], "organizer": [""]}),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("scenario_id", _EXPECTED)
+async def test_scenario_seed_contract_and_first_interaction(scenario_id: str) -> None:
+    """Each preset starts in its advertised state and supports a real first interaction."""
+    scenario = get_scenario(scenario_id)
+    context = build_seed_context(port=54321, pbkdf2_iterations=1_000)
+    await scenario.seed(context)
+    manifest = await context.database.manifests.fetch_manifest()
+    registrations = await context.database.manifests.fetch_registrations()
+    registration_open = await context.database.manifests.is_registration_open()
+    (
+        has_draw,
+        registered_count,
+        expected_open,
+        statuses,
+        dispatches,
+        editor,
+        board,
+    ) = _EXPECTED[scenario_id]
+
+    assert (manifest is not None) is has_draw
+    expected_registrations = registered_count if not has_draw else 0
+    assert len(registrations) == expected_registrations
+    assert registration_open is expected_open
+    assert context.settings.pairing_swaps_enabled is editor
+    assert context.settings.reveal_day_pairings_enabled is board
+    assert scenario.action.label
+    assert scenario.action.path
+    assert scenario.try_text
+
+    if manifest is None:
+        if not registration_open:
+            await context.database.manifests.set_registration_open(True)
+        updated = await context.database.manifests.add_registration(
+            name="Extra Participant",
+            email="johndoe@example.com",
+            address="700 Example Street",
+        )
+        assert len(updated) == registered_count + 1
+        return
+
+    assert Counter(entry.status for entry in manifest.entries) == statuses
+    assert Counter(entry.dispatched for entry in manifest.entries) == dispatches
+    assert all(entry.giver_email.endswith("@example.com") for entry in manifest.entries)
+    pass_rows = await context.participant_passes()
+    assert len(pass_rows) == 6
+    assert all(set(row) == {"giver_id", "name", "pin"} for row in pass_rows)
+    immutable_before = [entry.immutable_fingerprint() for entry in manifest.entries]
+    target = manifest.entries[0]
+    await context.database.manifests.record_reveal(
+        target.giver_id,
+        "2026-12-18T12:00:00+00:00",
+    )
+    assert await context.database.manifests.flush()
+    repeated = await context.database.manifests.fetch_manifest()
+    assert repeated is not None
+    assert repeated.entries[0].reveal_count == target.reveal_count + 1
+    assert [entry.immutable_fingerprint() for entry in repeated.entries] == immutable_before
+
+
+async def test_scenario_registry_and_relative_dates_cross_year_boundary() -> None:
+    """The registry is ordered, the default is ready, and relative dates stay in the next year."""
+    scenarios = list_scenarios()
+    assert len(scenarios) == 17
+    assert len(SCENARIO_MODULES) == 5
+    assert [scenario.group for scenario in scenarios] == sorted(
+        (scenario.group for scenario in scenarios),
+        key=lambda group: next(
+            index
+            for index, item in enumerate(SCENARIO_MODULES)
+            if item == f"demo.scenarios.{_group_module(group)}"
+        ),
+    )
+    assert get_scenario(DEFAULT_SCENARIO).scenario_id == "ready-to-unwrap"
+    assert len({scenario.scenario_id for scenario in scenarios}) == 17
+
+    context = build_seed_context(
+        port=54321,
+        pbkdf2_iterations=1_000,
+        today=date(2026, 12, 30),
+    )
+    await get_scenario("deadline-fallback").seed(context)
+    assert context.settings.dispatch_date == date(2026, 12, 30)
+    assert context.settings.reveal_date == date(2027, 1, 6)
+    reveal_day = build_seed_context(
+        port=54321,
+        pbkdf2_iterations=1_000,
+        today=date(2026, 12, 30),
+    )
+    await get_scenario("reveal-day").seed(reveal_day)
+    assert reveal_day.settings.dispatch_date == date(2026, 12, 23)
+    assert reveal_day.settings.reveal_date == date(2026, 12, 30)
+
+
+def _group_module(group: str) -> str:
+    """Map registry group labels to the module names used for ordering assertions."""
+    return {
+        "Registration and setup": "registration",
+        "Invitations and participants": "invitations",
+        "Organizer follow-up": "follow_up",
+        "Gift dispatch": "dispatch",
+        "Event close": "event_close",
+    }[group]
+
+
+async def test_runtime_scenario_registration_appears_in_demo_api(tmp_path: Path) -> None:
+    """A feature branch can add one spec at runtime without changing core routing."""
+    portal = tmp_path / "dist"
+    _write_portal(portal)
+
+    async def seed(_context: SeedContext) -> None:
+        return None
+
+    extension = ScenarioSpec(
+        scenario_id="third-party-receipt",
+        title="Gift receipt",
+        group="Feature extensions",
+        summary="Receipt-specific starting state.",
+        try_text="Try the receipt flow.",
+        action=ScenarioAction(label="Open receipt", path="/"),
+        seed=seed,
+    )
+    register_scenario(extension)
+    try:
+        app = create_demo_app(portal_root=portal, port=54321, pbkdf2_iterations=1_000)
+        with TestClient(app, base_url="http://127.0.0.1:54321") as client:
+            assert client.get("/__demo/api/scenarios").status_code == HTTPStatus.OK
+            payload = client.get("/__demo/api/scenarios").json()
+            assert payload[-1]["id"] == extension.scenario_id
+            assert get_scenario(extension.scenario_id) is extension
+            helper = client.get("/__demo/api/session").json()
+            assert helper["scenario"]["id"] == DEFAULT_SCENARIO
+            assert helper["participant_passes"]
+    finally:
+        unregister_scenario(extension.scenario_id)
+
+
+def test_scenario_context_uses_shared_roster_without_test_helpers() -> None:
+    """The scenario contract owns six fictional entries and imports no test package."""
+    context = build_seed_context(port=54321, pbkdf2_iterations=1_000)
+    assert len(context.participants) == 6
+    assert all(isinstance(person, ParticipantInput) for person in context.participants)
+    assert all(person.email.endswith("@example.com") for person in context.participants)
+    assert isinstance(context.database, DatabasePlugin)

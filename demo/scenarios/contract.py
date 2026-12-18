@@ -1,0 +1,265 @@
+"""Typed contracts and shared helpers for local demo scenarios."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from typing import TypedDict
+
+from backend.event import event_date_label
+from backend.models.domain import DrawManifest, ParticipantInput
+from backend.security.crypto import decrypt_participant_pin
+from backend.services.matcher import generate_verified_draw
+from demo.database import DemoStagedDatabase, build_demo_database
+from demo.settings import DemoSettings, build_demo_settings
+
+
+class ScenarioActionPayload(TypedDict):
+    """One short first action shown by a scenario."""
+
+    label: str
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
+class ScenarioAction:
+    """A visitor action associated with one starting point."""
+
+    label: str
+    path: str
+
+    def to_payload(self) -> ScenarioActionPayload:
+        """Return a JSON-safe representation."""
+        return {"label": self.label, "path": self.path}
+
+
+class ScenarioPayload(TypedDict):
+    """Public scenario metadata served by the demo controls."""
+
+    id: str
+    title: str
+    group: str
+    summary: str
+    try_text: str
+    action: ScenarioActionPayload
+
+
+SeedFunction = Callable[["SeedContext"], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class ScenarioSpec:
+    """One registered demo starting point and its asynchronous seeder."""
+
+    scenario_id: str
+    title: str
+    group: str
+    summary: str
+    try_text: str
+    action: ScenarioAction
+    seed: SeedFunction
+    is_default: bool = False
+
+    def to_payload(self) -> ScenarioPayload:
+        """Return zero-secret metadata for the demo scenario API."""
+        return {
+            "id": self.scenario_id,
+            "title": self.title,
+            "group": self.group,
+            "summary": self.summary,
+            "try_text": self.try_text,
+            "action": self.action.to_payload(),
+        }
+
+
+class ParticipantPass(TypedDict):
+    """A fictional participant's PIN pass without pairing information."""
+
+    giver_id: str
+    name: str
+    pin: str
+
+
+@dataclass(slots=True)
+class SeedContext:
+    """Owned database, settings, roster and extension state for one scenario seed."""
+
+    settings: DemoSettings
+    database: DemoStagedDatabase
+    participants: tuple[ParticipantInput, ...]
+    today: date
+    pbkdf2_iterations: int
+    extra: dict[str, object] = field(default_factory=dict)
+
+    async def participant_passes(self) -> list[ParticipantPass]:
+        """Decrypt only participant PIN blobs from the current draw."""
+        manifest = await self.database.manifests.fetch_manifest()
+        if manifest is None:
+            return []
+        master_key = self.settings.master_encryption_key.get_secret_value()
+
+        async def decrypt(entry_index: int) -> ParticipantPass:
+            entry = manifest.entries[entry_index]
+            if entry.pin_encrypted_blob is None:
+                raise RuntimeError("The demo participant PIN vault is unavailable.")
+            pin = await asyncio.to_thread(
+                decrypt_participant_pin,
+                entry.pin_encrypted_blob,
+                master_key,
+                draw_id=manifest.draw_id,
+                giver_id=entry.giver_id,
+                iterations=self.pbkdf2_iterations,
+            )
+            return {"giver_id": entry.giver_id, "name": entry.giver_name, "pin": pin}
+
+        return list(
+            await asyncio.gather(*(decrypt(index) for index in range(len(manifest.entries))))
+        )
+
+
+def build_seed_context(
+    *,
+    port: int,
+    pbkdf2_iterations: int,
+    today: date | None = None,
+) -> SeedContext:
+    """Build one isolated context with the shared fictional six-person roster."""
+    settings = build_demo_settings(port=port)
+    return SeedContext(
+        settings=settings,
+        database=build_demo_database(settings, pbkdf2_iterations=pbkdf2_iterations),
+        participants=shared_roster(),
+        today=today or datetime.now(UTC).date(),
+        pbkdf2_iterations=pbkdf2_iterations,
+    )
+
+
+def shared_roster() -> tuple[ParticipantInput, ...]:
+    """Return one fictional roster with varied gift hints and stable identities."""
+    interests = (
+        "Books and tea",
+        "Music and puzzles",
+        "Plants and stationery",
+        "Board games and chocolate",
+        "Sketching and coffee",
+        "Travel guides and cooking",
+    )
+    avoid = ("Strong scents", "", "Breakable items", "", "Mugs", "Nuts")
+    return tuple(
+        ParticipantInput(
+            giver_id=f"p_{index:03d}",
+            name=f"Participant {index}",
+            email=f"johndoe{index}@example.com",
+            address=f"{100 + index} Example Street",
+            phone="",
+            interests=interests[index - 1],
+            please_avoid=avoid[index - 1],
+        )
+        for index in range(1, 7)
+    )
+
+
+def set_event_dates(context: SeedContext, *, dispatch_after: int, reveal_after: int) -> None:
+    """Set relative dates and refresh every derived event label before draw generation."""
+    dispatch_date = context.today + timedelta(days=dispatch_after)
+    reveal_date = context.today + timedelta(days=reveal_after)
+    context.settings.dispatch_date = dispatch_date
+    context.settings.reveal_date = reveal_date
+    context.settings.event_title = f"{context.settings.event_name} {reveal_date.year}"
+    context.settings.dispatch_date_label = event_date_label(dispatch_date)
+    context.settings.reveal_date_label = event_date_label(reveal_date)
+
+
+async def seed_registrations(context: SeedContext, *, registration_open: bool) -> None:
+    """Persist the shared roster and chosen registration-open state."""
+    repository = context.database.manifests
+    await repository.set_registration_open(True)
+    for participant in context.participants:
+        await repository.add_registration(
+            name=participant.name,
+            email=participant.email,
+            address=participant.address,
+            phone=participant.phone,
+            interests=participant.interests,
+            please_avoid=participant.please_avoid,
+        )
+    await repository.set_registration_open(registration_open)
+
+
+async def initialize_draw(context: SeedContext) -> DrawManifest:
+    """Generate, verify and initialize a real encrypted draw."""
+    bundle = generate_verified_draw(
+        context.participants,
+        context.settings,
+        pbkdf2_iterations=context.pbkdf2_iterations,
+    )
+    await context.database.manifests.initialize_manifest(bundle.manifest)
+    return await context.database.manifests.fetch_manifest() or bundle.manifest
+
+
+async def reveal_participants(
+    context: SeedContext,
+    count: int,
+    *,
+    repeat_first: bool = False,
+) -> DrawManifest:
+    """Record the requested reveal count through the staged repository."""
+    manifest = await context.database.manifests.fetch_manifest()
+    if manifest is None:
+        manifest = await initialize_draw(context)
+    target_ids = [entry.giver_id for entry in manifest.entries[:count]]
+    if repeat_first and target_ids:
+        target_ids.insert(0, target_ids[0])
+    for index, giver_id in enumerate(target_ids):
+        await context.database.manifests.record_reveal(
+            giver_id,
+            (
+                datetime.combine(context.today, datetime.min.time(), UTC) + timedelta(seconds=index)
+            ).isoformat(),
+        )
+    await context.database.manifests.flush()
+    saved = await context.database.manifests.fetch_manifest()
+    if saved is None:
+        raise RuntimeError("The scenario draw was not initialized.")
+    return saved
+
+
+async def request_dispatch(context: SeedContext, giver_ids: Sequence[str]) -> None:
+    """Record one real organizer dispatch request for the selected givers."""
+    manifest = await context.database.manifests.fetch_manifest()
+    if manifest is None:
+        raise RuntimeError("The scenario requires an active draw before dispatch is requested.")
+    await context.database.manifests.mark_dispatch_requested(
+        draw_id=manifest.draw_id,
+        giver_ids=giver_ids,
+        arrival_date_label=context.settings.reveal_date_label,
+    )
+
+
+async def set_dispatch_answers(context: SeedContext, answers: Sequence[bool]) -> None:
+    """Persist participant Yes/No answers through the staged repository."""
+    manifest = await context.database.manifests.fetch_manifest()
+    if manifest is None:
+        raise RuntimeError("The scenario requires an active draw before dispatch answers.")
+    for index, answer in enumerate(answers):
+        await context.database.manifests.record_dispatch_status(
+            manifest.entries[index].giver_id,
+            dispatched=answer,
+            updated_at_iso=(
+                datetime.combine(context.today, datetime.min.time(), UTC) + timedelta(seconds=index)
+            ).isoformat(),
+        )
+    await context.database.manifests.flush()
+
+
+async def mark_fallback(context: SeedContext, index: int) -> None:
+    """Mark one participant as manually delivered through the repository commit path."""
+    manifest = await context.database.manifests.fetch_manifest()
+    if manifest is None:
+        raise RuntimeError("The scenario requires an active draw before fallback delivery.")
+    await context.database.manifests.mark_fallback_sent(
+        [manifest.entries[index].giver_id],
+        datetime.combine(context.today, datetime.min.time(), UTC).isoformat(),
+    )

@@ -1,0 +1,100 @@
+"""Organizer follow-up starting points for the local demo."""
+
+from __future__ import annotations
+
+from demo.scenarios.contract import (
+    ScenarioAction,
+    ScenarioSpec,
+    SeedContext,
+    initialize_draw,
+    mark_fallback,
+    request_dispatch,
+    reveal_participants,
+    set_dispatch_answers,
+    set_event_dates,
+)
+
+_GROUP = "Organizer follow-up"
+
+
+async def _reminders(context: SeedContext) -> None:
+    set_event_dates(context, dispatch_after=5, reveal_after=10)
+    await initialize_draw(context)
+    await reveal_participants(context, 4)
+
+
+async def _deadline(context: SeedContext) -> None:
+    set_event_dates(context, dispatch_after=0, reveal_after=7)
+    await initialize_draw(context)
+    await reveal_participants(context, 5)
+
+
+async def _manual(context: SeedContext) -> None:
+    set_event_dates(context, dispatch_after=2, reveal_after=9)
+    await initialize_draw(context)
+    await reveal_participants(context, 4)
+
+
+async def _progress(context: SeedContext) -> None:
+    set_event_dates(context, dispatch_after=3, reveal_after=8)
+    manifest = await initialize_draw(context)
+    await reveal_participants(context, 3)
+    await mark_fallback(context, 3)
+    await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
+    await set_dispatch_answers(context, [True, True])
+
+
+async def _correct(context: SeedContext) -> None:
+    set_event_dates(context, dispatch_after=3, reveal_after=8)
+    await initialize_draw(context)
+    await reveal_participants(context, 1, repeat_first=True)
+    await mark_fallback(context, 1)
+
+
+SCENARIOS = (
+    ScenarioSpec(
+        "unwrap-reminders",
+        "Unwrap reminders",
+        _GROUP,
+        "Four participants revealed and two remain pending.",
+        "Download pending-reminder drafts and verify the two pending people stay pending.",
+        ScenarioAction("Open organizer actions", "/"),
+        _reminders,
+    ),
+    ScenarioSpec(
+        "deadline-fallback",
+        "Deadline fallback",
+        _GROUP,
+        "Dispatch is due today; five revealed and one remains pending.",
+        "Download the direct-reveal draft or confirm a manual handoff.",
+        ScenarioAction("Open organizer actions", "/"),
+        _deadline,
+    ),
+    ScenarioSpec(
+        "manual-direct-reveal",
+        "Manual direct reveal",
+        _GROUP,
+        "Four participants revealed and two remain pending.",
+        "Download direct reveals, then manually confirm one fallback.",
+        ScenarioAction("Open organizer actions", "/"),
+        _manual,
+    ),
+    ScenarioSpec(
+        "in-progress",
+        "In progress",
+        _GROUP,
+        "Three revealed, two pending, one fallback sent, and two dispatched.",
+        "Compare dashboard totals with unrevealed and undispatched exports.",
+        ScenarioAction("Open organizer overview", "/"),
+        _progress,
+    ),
+    ScenarioSpec(
+        "correct-a-status",
+        "Correct a status",
+        _GROUP,
+        "One participant revealed twice and another has a sent fallback.",
+        "Reset one reveal or revert the fallback without changing pairings or PINs.",
+        ScenarioAction("Open organizer actions", "/"),
+        _correct,
+    ),
+)
