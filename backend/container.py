@@ -25,7 +25,10 @@ from backend.settings import get_settings
 
 _CONFIG_DIR = Path("/opt/portal")
 _STATIC_DIR = Path("/srv/portal")
+_BUILD_MANIFEST = Path(".vite") / "manifest.json"
+_ORGANIZER_MODULE = "src/features/organizer/organizer.jsx"
 _SAFE_ADMIN_ROOT = re.compile(r"/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*")
+_SAFE_BUNDLE_FILE = re.compile(r"assets/[A-Za-z0-9._-]+\.js")
 
 
 class PageRoutes(TypedDict):
@@ -76,15 +79,30 @@ def _backend_route_entries(admin_root: str) -> str:
     return "\n".join(f"        ~^{pattern} 1;" for pattern in patterns)
 
 
+def _organizer_preload() -> str:
+    """Return a tag that downloads the organizer code alongside the main bundle."""
+    manifest = json.loads((_STATIC_DIR / _BUILD_MANIFEST).read_text(encoding="utf-8"))
+    try:
+        bundle = manifest[_ORGANIZER_MODULE]["file"]
+    except (KeyError, TypeError):
+        raise ValueError("The build manifest has no organizer bundle.") from None
+    if not isinstance(bundle, str) or not _SAFE_BUNDLE_FILE.fullmatch(bundle):
+        raise ValueError("The organizer bundle path is not a plain asset file.")
+    return f'<link rel="modulepreload" href="/{bundle}">'
+
+
 def _write_spa_shells(runtime_dir: Path, admin_root: str) -> str:
     """Write the public and organizer page shells and return the Nginx page route lines."""
     routes: PageRoutes = json.loads((_CONFIG_DIR / "routes.json").read_text(encoding="utf-8"))
     entries = spa_route_entries(routes, admin_root)
     page = (_STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    organizer_tag = f'<meta name="organizer-root" content="{quote(admin_root, safe="")}">'
+    organizer_tags = (
+        f'<meta name="organizer-root" content="{quote(admin_root, safe="")}">\n'
+        f"    {_organizer_preload()}"
+    )
     (runtime_dir / "public.html").write_text(page, encoding="utf-8")
     (runtime_dir / "organizer.html").write_text(
-        page.replace("</head>", f"    {organizer_tag}\n  </head>", 1), encoding="utf-8"
+        page.replace("</head>", f"    {organizer_tags}\n  </head>", 1), encoding="utf-8"
     )
     return entries
 

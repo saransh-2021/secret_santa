@@ -181,3 +181,25 @@ test('client-side navigation reuses loaded portal state and prefetches links on 
   await expect(page.getByRole('heading', { name: 'Registration is closed' })).toBeVisible()
   await expect(page.getByText('5 participants in the active draw.')).toBeVisible()
 })
+test('the previous page stays visible with a progress bar until the next page loads', async ({
+  page,
+}) => {
+  let release
+  const gate = new Promise((resolve) => (release = resolve))
+  await page.route('**/api/forgot-pin', async (route) => {
+    await gate
+    await route.fulfill({ json: { event, message: '' } })
+  })
+  await page.goto('/')
+  const previous = page.getByText('Your secret match')
+  await expect(previous).toBeVisible()
+  await page.getByRole('button', { name: 'Forgot PIN?' }).click()
+  await expect(page.getByRole('progressbar', { name: 'Loading page' })).toBeAttached()
+  await expect(previous).toBeVisible()
+  await expect(page.locator('[inert]')).toHaveCount(1)
+  await expect(page.getByText('Loading...', { exact: true })).toHaveCount(0)
+  release()
+  await expect(page.getByRole('heading', { name: 'Send PIN recovery link' })).toBeVisible()
+  await expect(page.getByRole('progressbar')).toHaveCount(0)
+  await expect(page.locator('[inert]')).toHaveCount(0)
+})

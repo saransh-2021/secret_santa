@@ -232,6 +232,31 @@
       repeating-linear-gradient(90deg, #fff1 0 1px, transparent 1px 38px),
       repeating-linear-gradient(0deg, #fff1 0 1px, transparent 1px 38px), var(--backdrop);
   }
+  .page-progress {
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: 10;
+    height: 3px;
+    overflow: hidden;
+    pointer-events: none;
+    animation: delayed-appear 0.18s ease 0.16s backwards;
+  }
+  .page-progress::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    width: 40%;
+    background: var(--gold);
+    animation: page-progress 1.1s ease-in-out infinite;
+  }
+  @keyframes page-progress {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(250%);
+    }
+  }
   .snow-layer {
     position: fixed;
     inset: 0;

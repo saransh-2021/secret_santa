@@ -12,6 +12,7 @@ export function App({ path, token, revision, navigate }) {
   const [portal, setPortal] = useState()
   const [links, setLinks] = useState({})
   const [error, setError] = useState()
+  const [shown, setShown] = useState()
   const portalRef = useRef()
   const linksRef = useRef({})
   const portalDirtyRef = useRef(false)
@@ -19,7 +20,6 @@ export function App({ path, token, revision, navigate }) {
   const isPortal = path === routes.home || path === routes.register
   const linkKey = `${path}:${token}`
   const link = links[linkKey]
-  const missingToken = (path === routes.dispatch || path === routes.recover) && !token
   useEffect(() => {
     setError(undefined)
     if (isPortal && portalRef.current && !portalDirtyRef.current) {
@@ -79,12 +79,47 @@ export function App({ path, token, revision, navigate }) {
     if (!loaded || portalDirtyRef.current || (loaded.draw_ready && !loaded.participants.length))
       api.prime?.(routes.home)
   }
-  const showRecovery =
-    !isPortal && (Boolean(link) || Boolean(error?.renewable) || (missingToken && Boolean(event)))
-  const pending = isPortal ? !portal && !error : !showRecovery && !error
+  function viewOf(page) {
+    if (page.path === routes.home || page.path === routes.register) {
+      if (!portal) return null
+      return page.path === routes.home ? (
+        <Participant key={page.revision} page={portal} navigate={navigate} />
+      ) : (
+        <Registration
+          key={page.revision}
+          page={portal}
+          onRegistered={() => {
+            portalDirtyRef.current = true
+          }}
+        />
+      )
+    }
+    const pageLink = links[`${page.path}:${page.token}`]
+    const needsToken =
+      (page.path === routes.dispatch || page.path === routes.recover) && !page.token
+    if (!pageLink && !error?.renewable && !(needsToken && event)) return null
+    return (
+      <Recovery
+        key={`${page.path}:${page.revision}`}
+        path={page.path}
+        token={page.token}
+        page={pageLink}
+        renewable={error?.renewable}
+      />
+    )
+  }
+  const view = viewOf({ path, token, revision })
+  const ready = Boolean(view)
+  useEffect(() => {
+    if (ready) setShown({ path, token, revision })
+  }, [ready, path, token, revision])
+  const pending = !view && !error
+  // Keep the last page on screen, inert, until the next one has its data.
+  const stale = pending && shown ? viewOf(shown) : null
   return (
     <main className="public min-h-dvh px-4 pt-8 pb-20 text-center sm:pt-14">
       <Snowfall />
+      {stale && <div role="progressbar" aria-label="Loading page" className="page-progress" />}
       <header className="mx-auto max-w-3xl text-cream">
         <div className="ribbon flex items-center justify-center gap-5 text-3xl text-[#ffe1a0]">
           <Present aria-hidden="true" />
@@ -111,33 +146,14 @@ export function App({ path, token, revision, navigate }) {
       </header>
       <div className="sheet mx-auto max-w-[30rem] bg-paper px-5 py-6 sm:p-8">
         {error && <p role="alert">{error.message}</p>}
-        {pending && (
+        {pending && !stale && (
           <p role="status" className="loading-state">
             Loading...
           </p>
         )}
-        {isPortal &&
-          portal &&
-          (path === routes.home ? (
-            <Participant key={revision} page={portal} navigate={navigate} />
-          ) : (
-            <Registration
-              key={revision}
-              page={portal}
-              onRegistered={() => {
-                portalDirtyRef.current = true
-              }}
-            />
-          ))}
-        {showRecovery && (
-          <Recovery
-            key={`${path}:${revision}`}
-            path={path}
-            token={token}
-            page={link}
-            renewable={error?.renewable}
-          />
-        )}
+        <div className="contents" inert={stale ? true : undefined}>
+          {stale ?? view}
+        </div>
         {path !== routes.home && (
           <button
             className="link justify-self-center"

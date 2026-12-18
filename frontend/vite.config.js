@@ -8,13 +8,34 @@ const root = process.env.ADMIN_SECRET_PATH?.replace(/\/+$/, '')
 const privatePaths = new Set(root ? Object.values(pages).map((suffix) => root + suffix) : [])
 const upstream = { target, changeOrigin: false }
 const proxy = { '/api/': upstream }
+const PRELOADED_FONTS = /^assets\/(dm-sans|fraunces)-latin-wght-normal-[\w-]+\.woff2$/
 if (root)
   for (const suffix of ['/api', ...Object.values(exportsByKind)]) proxy[root + suffix] = upstream
 export default defineConfig({
   appType: 'mpa',
+  build: { manifest: true },
   plugins: [
     react(),
     tailwindcss(),
+    {
+      name: 'preload-fonts',
+      transformIndexHtml(_html, { bundle }) {
+        if (!bundle) return
+        return Object.keys(bundle)
+          .filter((file) => PRELOADED_FONTS.test(file))
+          .map((file) => ({
+            tag: 'link',
+            attrs: {
+              rel: 'preload',
+              href: `/${file}`,
+              as: 'font',
+              type: 'font/woff2',
+              crossorigin: '',
+            },
+            injectTo: 'head',
+          }))
+      },
+    },
     {
       name: 'portal-pages',
       transformIndexHtml(html, context) {

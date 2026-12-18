@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useDeferredValue, useState } from 'react'
 import { Copy, Download, ExternalLink, Upload } from 'lucide-react'
 import { routes } from '../../app/router'
 import { StatusPill } from '../../shared/ui/status-pill'
@@ -6,6 +6,7 @@ import { actions, exportsByKind } from './routes'
 export function Setup({ data, download, submit, busy }) {
   const [copied, setCopied] = useState('')
   const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query)
   const link = new URL(routes.register, location.origin).href
   const hasSignups = data.registrations.length > 0
   const rosterSource = hasSignups
@@ -13,7 +14,7 @@ export function Setup({ data, download, submit, busy }) {
     : data.entries.map((entry) => entry.giver_name)
   const filtered = rosterSource
     .map((name, index) => ({ name, number: index + 1 }))
-    .filter((item) => item.name.toLowerCase().includes(query.trim().toLowerCase()))
+    .filter((item) => item.name.toLowerCase().includes(deferredQuery.trim().toLowerCase()))
   const force = data.draw_id && (
     <label className="flex items-center gap-2 text-sm">
       <input type="checkbox" name="force_reinitialize" value="true" />

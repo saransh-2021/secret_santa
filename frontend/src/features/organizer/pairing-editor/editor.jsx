@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useDeferredValue, useState } from 'react'
 import { useApi, useTask } from '../../../app/providers'
 import { ApiError, UNAUTHORIZED } from '../../../shared/api/client'
 import { StatusPill } from '../../../shared/ui/status-pill'
@@ -9,6 +9,8 @@ export function Editor({ data, signIn, complete }) {
   const [giver, setGiver] = useState('')
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('')
+  const deferredSearch = useDeferredValue(search)
+  const deferredFilter = useDeferredValue(filter)
   const [restricted, setRestricted] = useState(false)
   const [shortlist, setShortlist] = useState([])
   const [preview, setPreview] = useState()
@@ -169,7 +171,7 @@ export function Editor({ data, signIn, complete }) {
                           row.giver_id !== chosen?.giver_id &&
                           `${row.giver} ${row.giver_id}`
                             .toLowerCase()
-                            .includes(search.toLowerCase()),
+                            .includes(deferredSearch.toLowerCase()),
                       )
                       .map((row) => (
                         <label
@@ -222,7 +224,9 @@ export function Editor({ data, signIn, complete }) {
                 <tbody>
                   {data.rows
                     .filter((row) =>
-                      `${row.giver} ${row.recipient}`.toLowerCase().includes(filter.toLowerCase()),
+                      `${row.giver} ${row.recipient}`
+                        .toLowerCase()
+                        .includes(deferredFilter.toLowerCase()),
                     )
                     .map((row) => (
                       <tr key={row.giver_id}>

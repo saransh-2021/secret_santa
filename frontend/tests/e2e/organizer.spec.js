@@ -307,3 +307,23 @@ test('formats UTC timestamps and shows active draw roster on Setup when form sig
   await expect(page.getByText('Member 0')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Initialize from registrations' })).toBeDisabled()
 })
+test('back navigation restores the scroll position and new pages start at the top', async ({
+  page,
+}) => {
+  await setup(page)
+  await page.setViewportSize({ width: 375, height: 420 })
+  await page.goto(root)
+  await expect(page.getByText('Draw integrity')).toBeVisible()
+  // Late font swaps change heights, so measure only once fonts have loaded.
+  await page.evaluate(() => document.fonts.ready)
+  await page.evaluate(() => window.scrollTo(0, 150))
+  const before = await page.evaluate(() => window.scrollY)
+  expect(before).toBeGreaterThan(0)
+  // A dispatched click avoids Playwright scrolling the tab into view first.
+  await page.getByRole('button', { name: 'Setup', exact: true }).dispatchEvent('click')
+  await expect(page.getByRole('heading', { name: 'Participant setup' })).toBeVisible()
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  await page.goBack()
+  await expect(page.getByText('Draw integrity')).toBeVisible()
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(before)
+})

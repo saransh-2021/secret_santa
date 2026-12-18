@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from email import policy
@@ -158,6 +159,11 @@ def _write_container_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     (tmp_path / "nginx.conf.template").write_text(template, encoding="utf-8")
     (tmp_path / "routes.json").write_text('{"public":["/"],"organizer":[""]}', encoding="utf-8")
     (tmp_path / "index.html").write_text("<head></head><body></body>", encoding="utf-8")
+    (tmp_path / ".vite").mkdir()
+    (tmp_path / ".vite" / "manifest.json").write_text(
+        json.dumps({"src/features/organizer/organizer.jsx": {"file": "assets/organizer-abc.js"}}),
+        encoding="utf-8",
+    )
     monkeypatch.setattr(container, "_CONFIG_DIR", tmp_path)
     monkeypatch.setattr(container, "_STATIC_DIR", tmp_path)
     monkeypatch.setattr(sys, "argv", ["container", str(tmp_path), "8090", "8001"])
@@ -173,6 +179,33 @@ def test_container_refuses_to_start_without_database_plugin(
     with pytest.raises(SystemExit, match="DATABASE_PLUGIN"):
         container.main()
     assert not (tmp_path / "nginx.conf").exists()
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [{}, {"src/features/organizer/organizer.jsx": {"file": "../outside.js"}}],
+)
+@pytest.mark.usefixtures("fake_postgres")
+def test_container_rejects_unexpected_organizer_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manifest: dict[str, object]
+) -> None:
+    """A missing or unsafe organizer bundle path stops setup before any page is written."""
+    _write_container_inputs(tmp_path, monkeypatch)
+    (tmp_path / ".vite" / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(
+        container,
+        "get_settings",
+        lambda: AppSettings(
+            app_env=AppEnv.TEST,
+            admin_secret_path="/private-organizer",
+            database_plugin=DatabasePluginName.POSTGRES,
+            database_url=SecretStr(MEMORY_DATABASE_URL),
+        ),
+    )
+
+    with pytest.raises(SystemExit, match="React page routes"):
+        container.main()
+    assert not (tmp_path / "organizer.html").exists()
 
 
 @pytest.mark.usefixtures("fake_postgres")
@@ -200,7 +233,10 @@ def test_container_generates_react_only_routes(
     assert "proxy_pass http://127.0.0.1:8001" in config
     assert "__SPA_ROUTES__" not in config
     assert "organizer-root" not in (tmp_path / "public.html").read_text(encoding="utf-8")
-    assert "%2Fprivate-organizer" in (tmp_path / "organizer.html").read_text(encoding="utf-8")
+    organizer_page = (tmp_path / "organizer.html").read_text(encoding="utf-8")
+    assert "%2Fprivate-organizer" in organizer_page
+    assert '<link rel="modulepreload" href="/assets/organizer-abc.js">' in organizer_page
+    assert "modulepreload" not in (tmp_path / "public.html").read_text(encoding="utf-8")
 
     assert "map $uri $backend_route {" in config
     assert 'if ($portal_shell = "") { return 404; }' in config

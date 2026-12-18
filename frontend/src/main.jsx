@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client'
+import { flushSync } from 'react-dom'
 import '@fontsource-variable/dm-sans/index.css'
 import '@fontsource-variable/fraunces/index.css'
 import './style.css'
@@ -40,7 +41,10 @@ function ensureSession() {
 }
 const navigate = (path, replace = false) => {
   if (replace) history.replaceState(null, '', path)
-  else history.pushState(null, '', path)
+  else {
+    history.replaceState({ scrollY: window.scrollY }, '')
+    history.pushState(null, '', path)
+  }
   render()
 }
 function render(login = false, initialPage) {
@@ -92,7 +96,11 @@ if (privateRoot) {
 } else if (!(bootPage.path === routes.dispatch && bootPage.token)) {
   activeApi.prime(bootPage.path)
 }
-window.addEventListener('popstate', () => render())
+history.scrollRestoration = 'manual'
+window.addEventListener('popstate', (event) => {
+  flushSync(() => render())
+  window.scrollTo(0, event.state?.scrollY ?? 0)
+})
 window.addEventListener('pagehide', () => root.unmount())
 window.addEventListener('pageshow', (event) => {
   if (event.persisted) location.reload()

@@ -6,10 +6,10 @@ import { participantStatus } from './status'
 
 const statTone = {
   revealed_count: 'text-pine',
-  dispatched_count: 'text-pine',
+  dispatched_yes_count: 'text-pine',
   pending_count: 'text-[#9a5b13]',
-  fallback_sent_count: 'text-[#1e468a]',
-  undispatched_count: 'text-wine',
+  fallback_count: 'text-[#1e468a]',
+  not_dispatched_count: 'text-wine',
 }
 
 function statusTone(status) {
