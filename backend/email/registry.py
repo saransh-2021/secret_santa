@@ -87,6 +87,33 @@ def email_worker_active(settings: AppSettings, *, now: datetime | None = None) -
     return (observed - checked_at).total_seconds() <= active_window
 
 
+def _resolve_worker_email_state(settings: AppSettings) -> PortalEmailState:
+    """Resolve registered worker activity without changing queue availability."""
+    registered_plugin = settings.email_worker_plugin
+    if registered_plugin is None:
+        return PortalEmailState(
+            plugin=None,
+            provider="local_worker",
+            delivery_mode=EmailDeliveryMode.QUEUE,
+            provider_label=EMAIL_WORKER_INACTIVE_LABEL,
+            provider_ready=False,
+            provider_note=EMAIL_WORKER_INACTIVE_NOTE,
+        )
+    active = email_worker_active(settings)
+    return PortalEmailState(
+        plugin=None,
+        provider="local_worker",
+        delivery_mode=EmailDeliveryMode.QUEUE,
+        provider_label=(
+            EMAIL_WORKER_QUEUE_LABELS[registered_plugin]
+            if active
+            else EMAIL_WORKER_OFFLINE_LABELS[registered_plugin]
+        ),
+        provider_ready=True,
+        provider_note=None if active else EMAIL_WORKER_OFFLINE_NOTE,
+    )
+
+
 def resolve_portal_email_state(
     settings: AppSettings,
     *,
@@ -124,26 +151,4 @@ def resolve_portal_email_state(
             provider_ready=True,
         )
 
-    registered_plugin = settings.email_worker_plugin
-    if registered_plugin is not None:
-        active = email_worker_active(settings)
-        return PortalEmailState(
-            plugin=None,
-            provider="local_worker",
-            delivery_mode=EmailDeliveryMode.QUEUE,
-            provider_label=(
-                EMAIL_WORKER_QUEUE_LABELS[registered_plugin]
-                if active
-                else EMAIL_WORKER_OFFLINE_LABELS[registered_plugin]
-            ),
-            provider_ready=True,
-            provider_note=None if active else EMAIL_WORKER_OFFLINE_NOTE,
-        )
-    return PortalEmailState(
-        plugin=None,
-        provider="local_worker",
-        delivery_mode=EmailDeliveryMode.QUEUE,
-        provider_label=EMAIL_WORKER_INACTIVE_LABEL,
-        provider_ready=False,
-        provider_note=EMAIL_WORKER_INACTIVE_NOTE,
-    )
+    return _resolve_worker_email_state(settings)
