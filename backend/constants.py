@@ -492,10 +492,17 @@ EMAIL_WORKER_QUEUE_LABELS = {
     EmailWorkerPlugin.SMTP: "Queue for active worker (SMTP)",
     EmailWorkerPlugin.OUTLOOK: "Queue for active worker (Outlook)",
 }
+EMAIL_WORKER_OFFLINE_LABELS = {
+    EmailWorkerPlugin.SMTP: "Queue for SMTP worker (offline)",
+    EmailWorkerPlugin.OUTLOOK: "Queue for Outlook worker (offline)",
+}
 EMAIL_WORKER_INACTIVE_LABEL = "Queue for CLI worker (inactive)"
 EMAIL_WORKER_INACTIVE_NOTE = (
     "Start 'python cli.py watch-email-requests --smtp-send' (or '--outlook-send') "
     "or configure Apps Script."
+)
+EMAIL_WORKER_OFFLINE_NOTE = (
+    "Email requests will remain queued until the configured local worker comes online."
 )
 RECOVERY_BATCH_SIZE = 50
 DEFAULT_RECOVERY_IP_MAX_REQUESTS = 10

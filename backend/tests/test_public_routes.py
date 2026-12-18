@@ -218,11 +218,19 @@ async def test_forgot_pin_uses_injected_email_plugin(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("route", [ROUTE_FORGOT_PIN, ROUTE_RESEND_DISPATCH])
-async def test_recovery_queues_only_for_active_worker(tmp_path: Path, route: str) -> None:
-    """Participant mail queues with a fresh worker heartbeat and otherwise returns 503."""
+async def test_recovery_queues_for_active_or_offline_registered_worker(
+    tmp_path: Path, route: str
+) -> None:
+    """Participant mail queues while a registered worker is active or offline."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     settings.google_script_webhook_url = ""
     settings.google_script_secret = SecretStr("")
+    if route == ROUTE_RESEND_DISPATCH:
+        await repo.mark_dispatch_requested(
+            draw_id=bundle.manifest.draw_id,
+            giver_ids=("p_001", "p_002"),
+            arrival_date_label=settings.target_arrival(),
+        )
     database = _database(repo)
     row = EnvironmentSettings.from_app_settings(settings).model_copy(
         update={
@@ -253,11 +261,13 @@ async def test_recovery_queues_only_for_active_worker(tmp_path: Path, route: str
         base_url="http://testserver",
         headers=API_HEADERS,
     ) as client:
-        unavailable = await client.post(
+        offline_queued = await client.post(
             API_PREFIX + route,
-            data={"email": bundle.manifest.entries[0].giver_email},
+            data={"email": bundle.manifest.entries[1].giver_email},
         )
-    assert unavailable.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+    assert offline_queued.status_code == HTTPStatus.ACCEPTED
+    jobs = await database.recovery_queue.ready_jobs(bundle.manifest, retry_failed=False)
+    assert {job.giver_id for job in jobs} == {"p_001", "p_002"}
 
 
 async def test_partial_apps_script_never_falls_through_to_worker_queue(tmp_path: Path) -> None:

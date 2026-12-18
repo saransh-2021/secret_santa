@@ -533,6 +533,38 @@ async def test_admin_queue_refuses_inactive_worker_but_keeps_zip_available(
     assert zip_response.headers["content-type"].startswith("application/zip")
 
 
+async def test_admin_queue_accepts_registered_offline_worker(tmp_path: Path) -> None:
+    """A registered worker accepts durable campaigns without a current heartbeat."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings.google_script_webhook_url = ""
+    settings.google_script_secret = SecretStr("")
+    database = _database(repo)
+    worker_row = EnvironmentSettings.from_app_settings(settings).model_copy(
+        update={"email_worker_plugin": EmailWorkerPlugin.SMTP, "email_worker_checked_at": None}
+    )
+    await database.environment_settings.write_environment_settings(worker_row)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=database,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        response = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.INVITES,
+                "delivery_mode": EmailDeliveryMode.QUEUE,
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+    assert response.status_code == HTTPStatus.OK
+    jobs = await database.recovery_queue.ready_jobs(bundle.manifest, retry_failed=False)
+    assert {job.giver_id for job in jobs} == {entry.giver_id for entry in bundle.manifest.entries}
+
+
 async def test_admin_partial_campaign_and_manual_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

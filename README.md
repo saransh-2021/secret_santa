@@ -428,9 +428,9 @@ Set `REDIS_URL` in `.env` to turn it on:
 
 Free cloud hosts block outbound SMTP, so [Code.gs](Code.gs) lets the hosted app send email over **HTTPS (`port 443`)** for free. Setup steps are next to `GOOGLE_SCRIPT_WEBHOOK_URL` in `.env.example`.
 
-### 4. Participant recovery with an active worker
+### 4. Participant recovery with a registered worker
 
-Without Apps Script, every portal mail becomes an intent row in `emails` and is allowed only while `watch-email-requests` has an active SMTP or Outlook heartbeat. Configure `SMTP_*` on the sender machine, run `python cli.py watch-email-requests --smtp-send` (Windows/macOS/Linux), or use `--outlook-send` with Classic Outlook on Windows. Docker can run the same SMTP worker with `docker compose --profile email-worker up`. See [active worker setup and retries](DEPLOY.md#17-participant-email-recovery).
+Without Apps Script, configure `SMTP_*` on the sender machine and run `python cli.py watch-email-requests --smtp-send` (Windows/macOS/Linux), or use `--outlook-send` with Classic Outlook on Windows. The command registers its transport in shared storage. After that first check-in, every portal mail becomes an intent row in `emails`, even while the worker is offline. The one-shot `process-email-requests` command registers the transport the same way and then checks out. Docker can run the SMTP worker with `docker compose --profile email-worker up`. The dashboard shows whether the registered worker is active or offline. See [worker setup and retries](DEPLOY.md#17-participant-email-recovery).
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 

@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Final
 from backend.constants import (
     EMAIL_WORKER_INACTIVE_LABEL,
     EMAIL_WORKER_INACTIVE_NOTE,
+    EMAIL_WORKER_OFFLINE_LABELS,
+    EMAIL_WORKER_OFFLINE_NOTE,
     EMAIL_WORKER_QUEUE_LABELS,
     WORKER_MIN_ACTIVE_WINDOW_SECONDS,
     WORKER_STALE_MULTIPLIER,
@@ -122,14 +124,20 @@ def resolve_portal_email_state(
             provider_ready=True,
         )
 
-    worker_plugin = settings.email_worker_plugin
-    if email_worker_active(settings) and worker_plugin is not None:
+    registered_plugin = settings.email_worker_plugin
+    if registered_plugin is not None:
+        active = email_worker_active(settings)
         return PortalEmailState(
             plugin=None,
             provider="local_worker",
             delivery_mode=EmailDeliveryMode.QUEUE,
-            provider_label=EMAIL_WORKER_QUEUE_LABELS[worker_plugin],
+            provider_label=(
+                EMAIL_WORKER_QUEUE_LABELS[registered_plugin]
+                if active
+                else EMAIL_WORKER_OFFLINE_LABELS[registered_plugin]
+            ),
             provider_ready=True,
+            provider_note=None if active else EMAIL_WORKER_OFFLINE_NOTE,
         )
     return PortalEmailState(
         plugin=None,

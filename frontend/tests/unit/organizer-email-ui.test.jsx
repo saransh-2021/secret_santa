@@ -58,6 +58,27 @@ describe('dynamic organizer email UI', () => {
     expect(screen.getByRole('button', { name: /Queue campaign/ })).toBeTruthy()
   })
 
+  test('offline registered provider stays enabled with its queue note', () => {
+    const note = 'Email requests will remain queued until the worker comes online.'
+    render(
+      <Actions
+        data={{
+          ...base,
+          provider_label: 'Queue for SMTP worker (offline)',
+          provider_ready: true,
+          provider_note: note,
+        }}
+        submit={vi.fn()}
+        download={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByRole('option', { name: 'Queue for SMTP worker (offline)' }).disabled).toBe(
+      false,
+    )
+    expect(screen.getByText(note)).toBeTruthy()
+  })
+
   test('inactive provider stays visible but disabled with its note', () => {
     render(
       <Actions

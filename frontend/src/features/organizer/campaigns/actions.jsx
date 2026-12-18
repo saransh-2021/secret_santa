@@ -53,7 +53,7 @@ export function Actions({ data, submit, download }) {
           <div className="space-y-1">
             <h2>Campaigns</h2>
             <p className="text-sm text-(--organizer-muted)">
-              Prepare <code>.eml</code> archives or deliver through the configured provider.
+              Prepare <code>.eml</code> archives or deliver through the available provider.
             </p>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -85,7 +85,7 @@ export function Actions({ data, submit, download }) {
               </select>
             </label>
           </div>
-          {!data.provider_ready && data.provider_note && (
+          {data.provider_note && (
             <p className="text-sm text-wine" role="note">
               {data.provider_note}
             </p>

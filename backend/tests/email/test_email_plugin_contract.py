@@ -124,7 +124,7 @@ def test_registry_fails_closed_for_partial_apps_script_configuration(
 
 
 def test_portal_state_routes_apps_script_then_active_or_inactive_worker() -> None:
-    """Fresh runtime settings select immediate relay, queue, or a disabled queue fail-closed."""
+    """Runtime settings select immediate relay or durable active/offline queue routing."""
     active = _settings(google_script_webhook_url="", google_script_secret="")
     active.apply_environment_settings(
         EnvironmentSettings.from_app_settings(active).model_copy(
@@ -151,8 +151,15 @@ def test_portal_state_routes_apps_script_then_active_or_inactive_worker() -> Non
     )
     inactive = resolve_portal_email_state(active)
     assert inactive.delivery_mode == EmailDeliveryMode.QUEUE
-    assert inactive.provider_ready is False
-    assert "watch-email-requests" in (inactive.provider_note or "")
+    assert inactive.provider_ready is True
+    assert inactive.provider_label == "Queue for SMTP worker (offline)"
+    assert "remain queued" in (inactive.provider_note or "").lower()
+
+    unregistered = _settings(google_script_webhook_url="", google_script_secret="")
+    unavailable = resolve_portal_email_state(unregistered)
+    assert unavailable.delivery_mode == EmailDeliveryMode.QUEUE
+    assert unavailable.provider_ready is False
+    assert "watch-email-requests" in (unavailable.provider_note or "")
 
     partial = _settings(google_script_secret="")
     failed = resolve_portal_email_state(partial)

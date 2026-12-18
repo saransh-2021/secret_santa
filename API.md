@@ -31,7 +31,7 @@ Keep original email fragment URLs. Capture and remove the fragment before render
 | `/setup`, `/actions` | GET | registration state, draw, delivery history, `email_provider`, `delivery_mode`, `provider_label`, `provider_ready`, `provider_note`, worker heartbeat/stale state, feature permissions and `submissions: Record<suffix,string>` |
 | `/toggle-registration` | POST action=open/close | refreshed setup |
 | `/init-draw-from-registrations`, `/init-draw` | POST optional force_reinitialize; latter requires excel_file and optional sheet_name | verified draw; CSV/XLSX at most 5 MiB, 500 participants, XLSX 128 entries and 25 MiB expanded |
-| `/email-action` | POST email_kind, delivery_mode=zip/webhook/queue, optional arrival_date, include_revealed, draw_id, retry_at | ZIP of drafts, immediate Apps Script delivery, or zero-decryption intent enqueue for the active worker. Queue retries require the latest campaign retry token. Acknowledged is not inbox delivery. |
+| `/email-action` | POST email_kind, delivery_mode=zip/webhook/queue, optional arrival_date, include_revealed, draw_id, retry_at | ZIP of drafts, immediate Apps Script delivery, or zero-decryption intent enqueue for a registered worker. Queue retries require the latest campaign retry token. Acknowledged is not inbox delivery. |
 | `/confirm-fallback` | POST draw_id, giver_id, confirmed | record external delivery without sending |
 | `/reset-status` | POST reset_scope=single/all/fallback_only; giver_id only for single | refreshed actions |
 | `/pairings` | GET | independently gated, read-only verified giver/recipient names |

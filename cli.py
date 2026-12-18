@@ -1034,15 +1034,14 @@ def _run_command(args: argparse.Namespace, settings: AppSettings) -> int:
         OrganizerCommand.PROCESS_EMAIL_REQUESTS,
         OrganizerCommand.WATCH_EMAIL_REQUESTS,
     ):
+        selected_protocol = EmailWorkerPlugin.SMTP if args.smtp_send else EmailWorkerPlugin.OUTLOOK
         try:
             return asyncio.run(
                 _run_email_requests(
                     settings,
                     watch=args.command == OrganizerCommand.WATCH_EMAIL_REQUESTS,
                     retry_failed=getattr(args, "retry_failed", False),
-                    worker_plugin=(
-                        EmailWorkerPlugin.SMTP if args.smtp_send else EmailWorkerPlugin.OUTLOOK
-                    ),
+                    worker_plugin=selected_protocol,
                 )
             )
         except KeyboardInterrupt:

@@ -228,13 +228,13 @@ Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS` (default seven days
 
 **Forgot PIN?** sends a one-use link to the registered address, never the PIN itself. Open the link in a browser with JavaScript and select **Recover PIN**. The default 15-minute lifetime starts when the sender prepares the email, not when the participant requests it. Recovery does not count as a reveal, change dispatch status or regenerate the draw. Older draws without an encrypted PIN require organizer help.
 
-Both recovery actions use a configured Google Apps Script relay when both relay settings are present. A partial relay configuration fails closed and never falls through to another provider. With no relay settings, the portal queues mail only while a `watch-email-requests` worker has a fresh environment heartbeat.
+Both recovery actions use a configured Google Apps Script relay when both relay settings are present. A partial relay configuration fails closed and never falls through to another provider. With no relay settings, the portal accepts durable mail requests after a local SMTP or Outlook worker has checked in at least once. The worker command itself records the selected transport.
 
-**Active local worker setup**
+**Registered local worker setup**
 
-1. Keep the same `DATABASE_PLUGIN`, `DATABASE_URL`, active environment, encryption and signing settings, `PORTAL_BASE_URL` and link lifetimes on the portal and sender. The queue uses the shared `emails` table/collection; it stores only draw, giver, kind, state and timing/options, never PINs, addresses or pairings. Runtime heartbeat state lives on the `environments` row.
+1. Keep the same `DATABASE_PLUGIN`, `DATABASE_URL`, active environment, encryption and signing settings, `PORTAL_BASE_URL` and link lifetimes on the portal and sender. The queue uses the shared `emails` table/collection; it stores only draw, giver, kind, state and timing/options, never PINs, addresses or pairings. Runtime heartbeat and last registered provider state live on the `environments` row.
 2. For SMTP on Windows, macOS or Linux, set `SMTP_HOST`, `SMTP_PORT` (`587` STARTTLS or `465` implicit TLS), `SMTP_SENDER_EMAIL` and `SMTP_APP_PASSWORD` only on the machine/container that sends mail. Keep these values blank on Render. For Classic Outlook on Windows, sign in to Outlook and use `--outlook-send` instead.
-3. Start one worker. It checks in immediately, including before a draw exists, refreshes on each poll and settled job, and clears the heartbeat on graceful shutdown.
+3. Start one `process-email-requests` or `watch-email-requests` command with `--smtp-send` or `--outlook-send`. It registers the chosen transport immediately, including before a draw exists, refreshes on each poll and settled job, and clears only the heartbeat on graceful shutdown. The next one-shot or watch command can switch transports by checking in with the other flag.
 
 ```powershell
 # One batch of up to 50 requests
@@ -251,11 +251,11 @@ python cli.py watch-email-requests --outlook-send
 docker compose --profile email-worker up
 ```
 
-Requests wait only while the active heartbeat is fresh; otherwise the portal disables queueing and `/forgot-pin` returns unavailable. Recovery rows expire after seven days. A worker processes recovery jobs before campaigns, with at most 50 ready jobs per pass. A successful count means the selected transport accepted the message, not that it reached the inbox.
+Requests remain queued while the registered worker is offline and are processed after it starts. A fresh heartbeat only changes the provider label from offline to active. Recovery rows expire after seven days. A worker processes recovery jobs before campaigns, with at most 50 ready jobs per pass. A successful count means the selected transport accepted the message, not that it reached the inbox.
 
-The dashboard shows the resolved provider, SMTP or Outlook worker label, queued/sending/sent/failed/skipped counts, and last worker heartbeat. Failed sends are not retried automatically. Check Sent Items or the SMTP provider logs before using an explicit retry. For recovery rows, use `--retry-failed`; for organizer campaigns, use **Retry failed** on Actions. An abandoned five-minute claim expires to failed and is never silently resent.
+The dashboard shows the resolved provider, active or offline SMTP/Outlook worker label, queued/sending/sent/failed/skipped counts, and last worker heartbeat. Failed sends are not retried automatically. Check Sent Items or the SMTP provider logs before using an explicit retry. For recovery rows, use `--retry-failed`; for organizer campaigns, use **Retry failed** on Actions. An abandoned five-minute claim expires to failed and is never silently resent.
 
-Use one web process and one active worker for this deployment. Stopping the worker clears its heartbeat, but one-time PIN links already issued by the queue remain consumable from persistent queue state.
+Use one web process and one active worker for this deployment. Stopping the worker clears its heartbeat, but new queue requests remain accepted because its transport remains registered. One-time PIN links already issued by the queue remain consumable from persistent queue state.
 
 Use **one web worker and one running instance**. Client limits are process-local (default ten requests per five minutes across both actions). Apps Script PIN links are also process-local and expire on restart. Outlook PIN links survive restarts while the same queue and draw remain active. The default participant cooldown is five minutes per action.
 
