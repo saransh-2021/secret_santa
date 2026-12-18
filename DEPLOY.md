@@ -159,7 +159,7 @@ In TEST, email links default to `http://127.0.0.1:8000`, which has no pages; set
 
 ### 1.5 Send Reminders or Direct Matches to Unrevealed Participants
 
-1. **Individualistic Reminders (`send-reminders`)**:
+1. **Reveal / Ordering Reminders (`send-reminders`)** *(the first invitation/PIN email is already created by `init-draw`)*:
    ```powershell
    python cli.py send-reminders --arrival-date "20th Dec" --outlook-send
    ```
@@ -234,7 +234,7 @@ Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS`, and receipt links 
 
 **Forgot PIN?** sends a one-use link to the registered address, never the PIN itself. Open the link in a browser with JavaScript and select **Recover PIN**. The default 15-minute lifetime starts when the sender prepares the email, not when the participant requests it. Recovery does not count as a reveal, change dispatch status or regenerate the draw. Older draws without an encrypted PIN require organizer help.
 
-The portal exposes one participant action, **Resend check-in email**, with a scope dropdown: all open updates, dispatch, or receipt. It sends one combined PIN-free email containing only selected stages whose answer is `False` or unanswered. A confirmed `True` stage is omitted; if every selected stage is complete, the request still returns a neutral response but no participant email is delivered. The combined confirmation page requires an explicit stage and Yes/Not yet action. Phase-specific resend URLs remain available for older direct links. Recovery actions prefer a configured Google Apps Script relay. A relay failure does not silently switch providers. Without a relay or an enabled queue the portal directs participants to the organizer.
+The portal exposes one participant action, **Resend check-in email**. The participant supplies only a registered email; the server selects the message. If one stage is `False` or unanswered, it sends the existing purpose-specific dispatch or receipt email with its direct Yes/Not yet buttons and confirmation page. If both stages are open, it sends one combined PIN-free email whose page has a stage dropdown. Confirmed `True` stages are omitted; if both are complete, the request still returns a neutral response but no participant email is delivered. Phase-specific resend URLs remain available for older direct links. Recovery actions prefer a configured Google Apps Script relay. A relay failure does not silently switch providers. Without a relay or an enabled queue the portal directs participants to the organizer.
 
 **Outlook-only setup**
 

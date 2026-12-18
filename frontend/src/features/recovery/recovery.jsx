@@ -110,7 +110,7 @@ export function Recovery({ path, token, page, renewable }) {
       ? 'Request a fresh link for the unresolved gift updates in this email.'
       : !checkIn
         ? unifiedResend
-          ? 'Enter your registered email to receive one combined gift status link.'
+          ? 'Enter your registered email. We will send the check-in that needs your response.'
           : (resendCheckIn?.resendHint ??
             'Enter your registered email to receive a one-time PIN recovery link.')
         : ''
@@ -157,16 +157,6 @@ export function Recovery({ path, token, page, renewable }) {
               required
             />
           </label>
-          {unifiedResend && (
-            <label>
-              Gift update
-              <select name="check_in_scope" defaultValue="open">
-                <option value="open">All open gift updates</option>
-                <option value="dispatch">Gift dispatch</option>
-                <option value="receipt">Gift receipt</option>
-              </select>
-            </label>
-          )}
         </>
       )}
       {error && <p role="alert">{error.message}</p>}

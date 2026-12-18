@@ -20,8 +20,8 @@ Page data includes `event` with saved title, budget, dispatch and reveal labels.
 | `/receipt-confirm` | GET or POST receipt_token; optional confirm=1 or resend=1 | preview, explicit receipt choice or renewal; no PIN required; never answer on renewal |
 | `/receipt-status` | POST giver_id, pin or receipt_token, received=yes/no | saved recipient-side receipt state, independent from dispatch |
 | `/check-in-confirm` | GET or POST check_in_token; optional check_in_purpose, answer, confirm=1 or resend=1 | preview the still-unresolved signed token purposes; `confirm=1` saves one explicit stage; `resend=1` renews only an expired link and preserves its original scope |
-| `/forgot-pin`, `/resend-dispatch`, `/resend-receipt` | GET or POST email | neutral acceptance for eligible relay or queued requests, provider availability and limits |
-| `/resend-check-in` | GET or POST email, optional check_in_scope=open/dispatch/receipt | neutral request for one PIN-free combined email containing only selected stages whose answer is not true; a fully completed scope produces no participant email |
+| `/forgot-pin`, `/resend-dispatch`, `/resend-receipt` | GET or POST email | neutral acceptance for eligible relay or queued requests, provider availability and limits; the purpose-specific routes remain compatible with older links |
+| `/resend-check-in` | GET or POST email | server selects a purpose-specific direct email when one stage is unresolved, or one combined PIN-free email when both are unresolved; a fully complete participant receives no email |
 | `/recover-pin` | GET or POST token | explicitly redeem once; relay tokens expire on restart, queue tokens follow persistent SQL state |
 
 Keep original email fragment URLs. Capture and remove the fragment before rendering; send it only in the POST body. Opening a link cannot redeem a PIN or submit a dispatch or receipt answer. Never persist private state, including in history, caches, logs or analytics.

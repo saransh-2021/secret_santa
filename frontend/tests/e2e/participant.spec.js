@@ -27,8 +27,9 @@ test('participant login offers one phase-aware resend action', async ({ page }) 
   await expect(page.getByRole('button', { name: /resend dispatch email/i })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /resend receipt email/i })).toHaveCount(0)
   await page.getByRole('button', { name: 'Resend check-in email' }).click()
-  await expect(page.getByLabel('Gift update')).toBeVisible()
-  await expect(page.getByLabel('Gift update')).toHaveValue('open')
+  await expect(page.getByLabel('Registered email')).toBeVisible()
+  await expect(page.getByLabel('Gift update')).toHaveCount(0)
+  await expect(page.getByText(/we will send the check-in that needs your response/i)).toBeVisible()
 })
 
 test('background snow falls without blocking controls and respects reduced motion', async ({

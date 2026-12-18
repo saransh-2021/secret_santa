@@ -370,7 +370,9 @@ async def test_expired_combined_link_renews_only_its_original_scope(
         assert renewed.status_code == HTTPStatus.ACCEPTED
         assert relay.await_args is not None
         message = relay.await_args.args[0][0]
-        assert "Gift receipt" in message.plain_body
+        assert message.html_body.count(f"{ROUTE_RECEIPT_EMAIL}#") == 2
+        assert ROUTE_CHECK_IN_EMAIL not in message.html_body
+        assert "Received!" in message.plain_body
         assert "Gift dispatch" not in message.plain_body
 
 
@@ -398,7 +400,10 @@ async def test_unified_resend_sends_one_link_for_only_unanswered_check_ins(
         headers=API_HEADERS,
     ) as client:
         route = API_PREFIX + ROUTE_RESEND_CHECK_IN
-        dispatch = await client.post(route, data={"email": entry.giver_email})
+        dispatch = await client.post(
+            route,
+            data={"email": entry.giver_email, "check_in_scope": "receipt"},
+        )
         assert dispatch.status_code == HTTPStatus.ACCEPTED
         assert relay.await_args is not None
         message = relay.await_args.args[0][0]
@@ -421,12 +426,35 @@ async def test_unified_resend_sends_one_link_for_only_unanswered_check_ins(
         assert receipt.status_code == HTTPStatus.ACCEPTED
         assert relay.await_args is not None
         message = relay.await_args.args[0][0]
-        assert message.html_body.count(f"{ROUTE_CHECK_IN_EMAIL}#") == 1
-        assert "Gift receipt" in message.plain_body
+        assert message.html_body.count(f"{ROUTE_RECEIPT_EMAIL}#") == 2
+        assert ROUTE_CHECK_IN_EMAIL not in message.html_body
+        assert "Received!" in message.plain_body
         assert "Gift dispatch" not in message.plain_body
 
     relay.reset_mock()
     await repo.record_receipt_status(entry.giver_id, received=True, updated_at_iso="receipt-yes")
+    await repo.record_dispatch_status(
+        entry.giver_id, dispatched=False, updated_at_iso="dispatch-no"
+    )
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        dispatch_only = await client.post(route, data={"email": entry.giver_email})
+        assert dispatch_only.status_code == HTTPStatus.ACCEPTED
+        assert relay.await_args is not None
+        message = relay.await_args.args[0][0]
+        assert message.html_body.count(f"{ROUTE_DISPATCH_EMAIL}#") == 2
+        assert ROUTE_CHECK_IN_EMAIL not in message.html_body
+        assert "Dispatched!" in message.plain_body
+        assert "Gift receipt" not in message.plain_body
+
+    relay.reset_mock()
+    await repo.record_dispatch_status(
+        entry.giver_id, dispatched=True, updated_at_iso="dispatch-yes-again"
+    )
     app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),

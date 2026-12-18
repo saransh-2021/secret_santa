@@ -57,7 +57,7 @@ class RecoveryKind(StrEnum):
 
 
 class CheckInScope(StrEnum):
-    """Participant-selected recovery scope for one or all open check-ins."""
+    """Internal recovery scope for one or all unresolved check-ins."""
 
     OPEN = "open"
     DISPATCH = "dispatch"

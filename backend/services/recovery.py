@@ -64,6 +64,16 @@ def open_check_in_purposes(entry: EncryptedEntry) -> tuple[CheckInPurpose, ...]:
     )
 
 
+def open_check_in_recovery_kind(entry: EncryptedEntry) -> RecoveryKind | None:
+    """Choose one direct mail or one combined mail from the participant's open updates."""
+    purposes = open_check_in_purposes(entry)
+    if not purposes:
+        return None
+    if len(purposes) == 1:
+        return CHECK_IN_SPECS[purposes[0]].recovery_kind
+    return RecoveryKind.CHECK_IN
+
+
 def combined_check_in_purposes(
     entry: EncryptedEntry, kind: RecoveryKind
 ) -> tuple[CheckInPurpose, ...]:
@@ -128,12 +138,14 @@ def prepare_recovery_message(
         purposes = combined_check_in_purposes(entry, kind)
         if not purposes:
             raise ValueError("No unresolved check-ins are open for this participant.")
-        return mailer.prepare_check_in_update_email(
-            entry=entry,
-            draw_id=manifest.draw_id,
-            settings=event,
-            purposes=purposes,
-        )
+        if len(purposes) > 1:
+            return mailer.prepare_check_in_update_email(
+                entry=entry,
+                draw_id=manifest.draw_id,
+                settings=event,
+                purposes=purposes,
+            )
+        kind = CHECK_IN_SPECS[purposes[0]].recovery_kind
     purpose = check_in_purpose_for_recovery(kind)
     if purpose is None:
         raise ValueError(f"Unsupported recovery kind: '{kind}'.")

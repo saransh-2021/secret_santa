@@ -430,7 +430,7 @@ Free cloud hosts block outbound SMTP, so [Code.gs](Code.gs) lets the hosted app 
 
 ### 4. Participant recovery with local Outlook
 
-Without Apps Script, the portal can queue **Forgot PIN?** and **Resend check-in email** requests for Classic Outlook on Windows. The combined resend accepts `open`, `dispatch`, or `receipt` scope and creates a PIN-free `/check-in-confirm#...` link only for unresolved stages. Set `OUTLOOK_RECOVERY_ENABLED=true` and use the same `DATABASE_PLUGIN` and `DATABASE_URL` on the portal and sender. The request queue lives in the same database as the draw. See [Outlook setup and retries](DEPLOY.md#17-participant-email-recovery).
+Without Apps Script, the portal can queue **Forgot PIN?** and **Resend check-in email** requests for Classic Outlook on Windows. The application selects the email from the participant's current unresolved status: an existing purpose-specific check-in when only one stage is open, or one PIN-free `/check-in-confirm#...` link when both stages are open. Set `OUTLOOK_RECOVERY_ENABLED=true` and use the same `DATABASE_PLUGIN` and `DATABASE_URL` on the portal and sender. The request queue lives in the same database as the draw. See [Outlook setup and retries](DEPLOY.md#17-participant-email-recovery).
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -459,18 +459,37 @@ The React portal serves the pages; FastAPI returns JSON only. In the container, 
 | `GET`, `POST` | `/api/forgot-pin` | Request a single-use PIN link through Apps Script or the Outlook queue. |
 | `GET`, `POST` | `/api/recover-pin` | Show the existing PIN only after explicit confirmation of a valid one-time link. |
 
-The React pages for these live at the same paths without `/api` (`/`, `/register`, `/dispatch-confirm`, `/receipt-confirm`, `/check-in-confirm`, `/resend-check-in`, `/resend-dispatch`, `/resend-receipt`, `/forgot-pin`, `/recover-pin`). The portal shows one current panel: receipt when opened, otherwise dispatch. **Resend check-in email** lets the participant choose all open updates, dispatch only, or receipt only. The email contains one PIN-free `/check-in-confirm#...` link; the page offers a stage dropdown and explicit Yes / Not yet actions. `False` and unanswered stages are included; confirmed `True` stages are skipped. If every selected stage is complete, the neutral success response does not produce a participant email.
+The React pages for these live at the same paths without `/api` (`/`, `/register`, `/dispatch-confirm`, `/receipt-confirm`, `/check-in-confirm`, `/resend-check-in`, `/resend-dispatch`, `/resend-receipt`, `/forgot-pin`, `/recover-pin`). The portal shows one current panel: receipt when opened, otherwise dispatch. **Resend check-in email** accepts only the registered email; the application selects the message. One unresolved stage uses its existing dispatch or receipt email and direct Yes/Not yet buttons with the confirmation page. Two unresolved stages use one PIN-free `/check-in-confirm#...` link with a stage dropdown. Confirmed `True` stages are skipped, and a fully complete participant receives no email.
 
-### Gift receipt campaigns
+### Organizer mail sequence and CLI
 
-Receipt links use `RECEIPT_EMAIL_MAX_AGE_SECONDS` (default seven days). The first receipt request or reminder is gated until `RECEIPT_MIN_DISPATCHED_PERCENT` of participants have confirmed dispatch (default 30% in this branch). Use `--force` or the organizer's **Send early anyway** option only for an explicitly approved early send.
+The first email after a draw is the invitation. It contains the participant's private PIN and match-reveal entry point:
 
 ```powershell
+python cli.py init-draw --excel "team_participants.xlsx" --draft-only
+python cli.py init-draw --excel "team_participants.xlsx" --outlook-drafts
+python cli.py init-draw --excel "team_participants.xlsx" --outlook-send
+```
+
+Choose one delivery mode. Use `send-reminders` for later reveal/order reminders to unrevealed participants; add `--include-revealed` when the ordering message should also reach people who already revealed:
+
+```powershell
+python cli.py send-reminders --arrival-date "24th Dec" --draft-only
+python cli.py send-reminders --arrival-date "24th Dec" --outlook-send --include-revealed
+```
+
+Dispatch and receipt check-ins are separate campaigns:
+
+```powershell
+python cli.py send-dispatch-request --draft-only
+python cli.py send-dispatch-reminders --draft-only
 python cli.py send-receipt-request --draft-only
 python cli.py send-receipt-reminders --draft-only
-python cli.py send-receipt-request --arrival-date "24th Dec" --outlook-send --force
 python cli.py retry-campaign --kind receipt_request --outlook-send
 ```
+
+Replace `--draft-only` with `--outlook-drafts` to populate Classic Outlook drafts or `--outlook-send` to send immediately. Receipt links use `RECEIPT_EMAIL_MAX_AGE_SECONDS` (default seven days). The first receipt request or reminder is gated until `RECEIPT_MIN_DISPATCHED_PERCENT` of participants have confirmed dispatch (default 30% in this branch). Use `--force` or the organizer's **Send early anyway** option only for an explicitly approved early send.
+
 
 Receipt reminders target only recipients whose `received` answer is `No` or unanswered. Draft, ZIP and manual sends do not open the portal receipt panel; a confirmed relay or Outlook send records the request. See [DEPLOY.md](DEPLOY.md#15-send-reminders-or-direct-matches-to-unrevealed-participants) for gate and retry details.
 
