@@ -16,17 +16,20 @@ _GROUP = "Invitations and participants"
 
 
 async def _draw_ready(context: SeedContext) -> None:
+    """Seed a verified draw with every participant pending."""
     set_event_dates(context, dispatch_after=7, reveal_after=14)
     await initialize_draw(context)
 
 
 async def _ready_to_unwrap(context: SeedContext) -> None:
+    """Seed an open dispatch check-in with every participant pending."""
     set_event_dates(context, dispatch_after=7, reveal_after=14)
     manifest = await initialize_draw(context)
     await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
 
 
 async def _return_visit(context: SeedContext) -> None:
+    """Seed a draw after one participant has unwrapped their match."""
     set_event_dates(context, dispatch_after=7, reveal_after=14)
     manifest = await initialize_draw(context)
     await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
@@ -34,6 +37,7 @@ async def _return_visit(context: SeedContext) -> None:
 
 
 async def _adjust_pairings(context: SeedContext) -> None:
+    """Enable pairing edits and seed a verified draw."""
     set_event_dates(context, dispatch_after=7, reveal_after=14)
     context.settings.pairing_swaps_enabled = True
     await initialize_draw(context)

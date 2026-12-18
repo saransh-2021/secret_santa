@@ -19,6 +19,7 @@ from demo.settings import build_demo_settings
 
 
 def _manifest(draw_id: str) -> DrawManifest:
+    """Build a five-entry draw manifest for encrypted-store tests."""
     entries = [
         EncryptedEntry(
             giver_id=f"p_{index:03d}",

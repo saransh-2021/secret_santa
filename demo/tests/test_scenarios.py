@@ -168,6 +168,7 @@ _EXPECTED = {
 
 
 def _write_portal(root: Path) -> None:
+    """Write the minimal portal fixture for scenario API tests."""
     (root / ".vite").mkdir(parents=True)
     (root / "assets").mkdir()
     (root / "index.html").write_text(
@@ -295,7 +296,8 @@ async def test_runtime_scenario_registration_appears_in_demo_api(tmp_path: Path)
     _write_portal(portal)
 
     async def seed(_context: SeedContext) -> None:
-        return None
+        """Provide a no-op seed for runtime registration testing."""
+        return
 
     extension = ScenarioSpec(
         scenario_id="third-party-receipt",

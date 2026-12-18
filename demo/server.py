@@ -71,6 +71,7 @@ def create_demo_app(
     iterations = pbkdf2_iterations or PBKDF2_ITERATIONS
 
     def make_session(selected_id: str) -> DemoSession:
+        """Build one demo session for the selected scenario."""
         return build_demo_session(
             port=port,
             portal_root=portal_root,
@@ -84,6 +85,7 @@ def create_demo_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        """Run the session controller for the application lifetime."""
         await controller.start()
         try:
             yield
@@ -105,6 +107,7 @@ def create_demo_app(
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
+        """Protect demo controls and serve portal shells from the active session."""
         current = controller.current
         path = request.url.path
         if path == _DEMO_PATH_PREFIX or path.startswith(_DEMO_PATH_PREFIX + "/"):

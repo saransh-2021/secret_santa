@@ -13,6 +13,7 @@ from demo.server import create_demo_app
 
 
 def _write_portal(root: Path) -> None:
+    """Write the minimal complete portal fixture for server tests."""
     (root / ".vite").mkdir(parents=True)
     (root / "assets").mkdir()
     (root / "index.html").write_text(

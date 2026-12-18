@@ -86,7 +86,7 @@ def _dependency_name(specification: str) -> str:
 
 
 def slim_project_text(original: str) -> str:
-    """Remove only unused cloud and OS drivers from a staged pyproject dependency list."""
+    """Trim staged dependencies and include the hidden Vite manifest in package data."""
     parsed = tomllib.loads(original)
     dependencies = parsed["project"]["dependencies"]
     if not isinstance(dependencies, list) or not all(
@@ -301,6 +301,7 @@ def _read_launch_url(stream: IO[str], process: subprocess.Popen[str]) -> str:
     captured: deque[str] = deque(maxlen=_CAPTURABLE_OUTPUT_LINES)
 
     def reader() -> None:
+        """Capture bounded launcher output and queue the first demo URL."""
         marker = "Secret Santa demo: "
         url_found = False
         for line in stream:
@@ -495,7 +496,7 @@ def build_release_artifacts(
     build_standalone: bool = True,
     smoke: bool = True,
 ) -> ReleaseArtifacts:
-    """Build requested visitor artifacts and optionally smoke both in clean processes."""
+    """Build requested release artifacts and optionally smoke both in clean processes."""
     if not build_wheel and not build_standalone:
         raise ReleaseBuildError("At least one release artifact must be selected.")
     output = _prepare_output_directory(out_dir)

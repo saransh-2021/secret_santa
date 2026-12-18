@@ -17,6 +17,7 @@ _GROUP = "Event close"
 
 
 async def _sent(context: SeedContext) -> None:
+    """Seed a draw where every participant has dispatched their gift."""
     set_event_dates(context, dispatch_after=0, reveal_after=7)
     manifest = await initialize_draw(context)
     await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
@@ -25,6 +26,7 @@ async def _sent(context: SeedContext) -> None:
 
 
 async def _reveal_day(context: SeedContext) -> None:
+    """Seed the completed Reveal Day board for today."""
     set_event_dates(context, dispatch_after=-7, reveal_after=0)
     context.settings.reveal_day_pairings_enabled = True
     manifest = await initialize_draw(context)

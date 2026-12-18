@@ -12,6 +12,7 @@ from demo.portal import PortalAssets, discover_portal_root, load_portal_assets
 
 
 def _write_portal(root: Path, *, organizer_bundle: str = "assets/organizer-a1.js") -> None:
+    """Write the minimal portal fixture with a configurable organizer bundle."""
     (root / ".vite").mkdir(parents=True)
     (root / "assets").mkdir()
     page = "<!doctype html><html><head><title>Demo</title></head><body></body></html>"

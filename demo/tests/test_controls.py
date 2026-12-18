@@ -20,6 +20,7 @@ from demo.session import DemoHelperCard, SessionHooks
 
 
 def _write_portal(root: Path) -> None:
+    """Write the minimal complete portal used by control tests."""
     (root / ".vite").mkdir(parents=True)
     (root / "assets").mkdir()
     page = "<!doctype html><html><head><title>Portal</title></head><body>Portal</body></html>"
@@ -53,6 +54,7 @@ def _demo_app(
     *,
     scenario_id: str = "ready-to-unwrap",
 ) -> FastAPI:
+    """Build a control-test app with optional hooks and a selected scenario."""
     portal = tmp_path / "dist"
     _write_portal(portal)
     return create_demo_app(
@@ -70,6 +72,7 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
 
     @router.get("/inbox")
     async def inbox() -> dict[str, str]:
+        """Return an empty inbox payload for the extension hook contract."""
         return {"status": "empty"}
 
     hooks = SessionHooks(
@@ -216,6 +219,7 @@ def test_reset_rejects_bad_origin_csrf_and_failed_preparation(tmp_path: Path) ->
     base = "http://127.0.0.1:54321"
 
     async def fail(_context: SeedContext) -> None:
+        """Raise a deterministic scenario preparation error."""
         raise RuntimeError("setup failed")
 
     failing = ScenarioSpec(

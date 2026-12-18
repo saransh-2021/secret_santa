@@ -19,6 +19,7 @@ class _Timer:
         callback: Callable[..., object],
         args: Sequence[object],
     ) -> None:
+        """Store timer configuration without starting a thread."""
         self.interval = interval
         self.callback = callback
         self.args = tuple(args)
@@ -37,10 +38,12 @@ def test_no_browser_launcher_uses_one_loopback_worker(monkeypatch: pytest.Monkey
     scheduled: list[_Timer] = []
 
     def fake_create_demo_app(*, port: int) -> FastAPI:
+        """Record the allocated port and return a minimal FastAPI app."""
         created["port"] = port
         return FastAPI()
 
     def fake_run(app: FastAPI, **kwargs: object) -> None:
+        """Record the app and Uvicorn arguments passed by the launcher."""
         run["app"] = app
         run.update(kwargs)
 
@@ -49,6 +52,7 @@ def test_no_browser_launcher_uses_one_loopback_worker(monkeypatch: pytest.Monkey
         callback: Callable[..., object],
         args: Sequence[object],
     ) -> _Timer:
+        """Create a timer and record it for assertions."""
         timer = _Timer(interval, callback, args)
         scheduled.append(timer)
         return timer
@@ -78,11 +82,13 @@ def test_default_launcher_opens_demo_controls(monkeypatch: pytest.MonkeyPatch) -
         callback: Callable[..., object],
         args: Sequence[object],
     ) -> _Timer:
+        """Create a timer and record it for assertions."""
         timer = _Timer(interval, callback, args)
         scheduled.append(timer)
         return timer
 
     def fake_open(url: str) -> bool:
+        """Record a browser URL and report a successful open."""
         opened.append(url)
         return True
 

@@ -77,9 +77,11 @@ def test_readiness_does_not_retry_definite_http_failures(monkeypatch: pytest.Mon
         """Report one long-running smoke process."""
 
         def poll(self) -> int | None:
+            """Report that the fake smoke process remains running."""
             return None
 
     def fail(_base_url: str, _path: str) -> dict[str, object]:
+        """Raise a definite HTTP error from the readiness probe."""
         raise HTTPError("http://127.0.0.1/health", 404, "Not Found", Message(), None)
 
     clock = iter((0.0, 0.0, 181.0))

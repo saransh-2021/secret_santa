@@ -107,6 +107,7 @@ class SeedContext:
         master_key = self.settings.master_encryption_key.get_secret_value()
 
         async def decrypt(entry_index: int) -> ParticipantPass:
+            """Decrypt one participant PIN entry for the pass list."""
             entry = manifest.entries[entry_index]
             if entry.pin_encrypted_blob is None:
                 raise RuntimeError("The demo participant PIN vault is unavailable.")

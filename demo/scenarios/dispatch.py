@@ -17,12 +17,14 @@ _GROUP = "Gift dispatch"
 
 
 async def _first_request(context: SeedContext) -> None:
+    """Seed one reveal with no dispatch request yet."""
     set_event_dates(context, dispatch_after=4, reveal_after=11)
     await initialize_draw(context)
     await reveal_participants(context, 1)
 
 
 async def _progress(context: SeedContext) -> None:
+    """Seed mixed dispatch answers after every participant unwraps."""
     set_event_dates(context, dispatch_after=4, reveal_after=11)
     manifest = await initialize_draw(context)
     await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
