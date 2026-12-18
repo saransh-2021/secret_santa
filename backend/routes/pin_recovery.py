@@ -10,6 +10,7 @@ from fastapi import APIRouter, BackgroundTasks, Form, Request, Response
 from backend.api import failure
 from backend.api.participant import Event, Link
 from backend.constants import (
+    CHECK_IN_RECOVERY_KIND_BY_SCOPE,
     CHECK_IN_SPECS,
     MAX_RECOVERY_EMAIL_LENGTH,
     ROUTE_FORGOT_PIN,
@@ -96,15 +97,9 @@ def build_pin_recovery_router(
         unified_resend = request.url.path.endswith(ROUTE_RESEND_CHECK_IN)
         if unified_resend:
             try:
-                scope = CheckInScope(check_in_scope)
+                kind = CHECK_IN_RECOVERY_KIND_BY_SCOPE[CheckInScope(check_in_scope)]
             except ValueError:
                 return respond(HTTPStatus.BAD_REQUEST, "Choose a valid gift update.")
-            if scope == CheckInScope.DISPATCH:
-                kind = RecoveryKind.CHECK_IN_DISPATCH
-            elif scope == CheckInScope.RECEIPT:
-                kind = RecoveryKind.CHECK_IN_RECEIPT
-            else:
-                kind = RecoveryKind.CHECK_IN
             check_in_spec = None
         else:
             kind = check_in_spec.recovery_kind if check_in_spec else RecoveryKind.PIN

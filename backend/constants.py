@@ -64,6 +64,13 @@ class CheckInScope(StrEnum):
     RECEIPT = "receipt"
 
 
+CHECK_IN_RECOVERY_KIND_BY_SCOPE: dict[CheckInScope, RecoveryKind] = {
+    CheckInScope.OPEN: RecoveryKind.CHECK_IN,
+    CheckInScope.DISPATCH: RecoveryKind.CHECK_IN_DISPATCH,
+    CheckInScope.RECEIPT: RecoveryKind.CHECK_IN_RECEIPT,
+}
+
+
 class RecoveryState(StrEnum):
     """Durable Outlook request lifecycle."""
 

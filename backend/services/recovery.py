@@ -13,6 +13,7 @@ from fastapi import Request
 from jinja2 import TemplateError
 
 from backend.constants import (
+    CHECK_IN_RECOVERY_KIND_BY_SCOPE,
     CHECK_IN_SPECS,
     MAX_PARTICIPANTS,
     MAX_SIGNED_TOKEN_LENGTH,
@@ -20,6 +21,7 @@ from backend.constants import (
     ROUTE_CHECK_IN_EMAIL,
     ROUTE_FORGOT_PIN,
     CheckInPurpose,
+    CheckInScope,
     RecoveryKind,
 )
 from backend.database import RecoveryQueueRepository
@@ -62,29 +64,24 @@ def open_check_in_purposes(entry: EncryptedEntry) -> tuple[CheckInPurpose, ...]:
     )
 
 
-COMBINED_CHECK_IN_KINDS: dict[CheckInPurpose, RecoveryKind] = {
-    CheckInPurpose.DISPATCH: RecoveryKind.CHECK_IN_DISPATCH,
-    CheckInPurpose.RECEIPT: RecoveryKind.CHECK_IN_RECEIPT,
-}
-
-
 def combined_check_in_purposes(
     entry: EncryptedEntry, kind: RecoveryKind
 ) -> tuple[CheckInPurpose, ...]:
     """Resolve the unresolved purposes represented by a combined queue request."""
     if kind == RecoveryKind.CHECK_IN:
         return open_check_in_purposes(entry)
-    requested = next(
+    scope = next(
         (
-            purpose
-            for purpose, combined_kind in COMBINED_CHECK_IN_KINDS.items()
-            if combined_kind == kind
+            scope
+            for scope, recovery_kind in CHECK_IN_RECOVERY_KIND_BY_SCOPE.items()
+            if recovery_kind == kind
         ),
         None,
     )
-    if requested is None:
+    if scope is None or scope == CheckInScope.OPEN:
         return ()
-    return (requested,) if requested in open_check_in_purposes(entry) else ()
+    purpose = CheckInPurpose(scope.value)
+    return (purpose,) if purpose in open_check_in_purposes(entry) else ()
 
 
 def combined_check_in_recovery_kind(
@@ -95,17 +92,13 @@ def combined_check_in_recovery_kind(
     if not unique_purposes:
         raise ValueError("At least one check-in purpose is required.")
     if len(unique_purposes) == 1:
-        return COMBINED_CHECK_IN_KINDS[unique_purposes[0]]
+        return CHECK_IN_RECOVERY_KIND_BY_SCOPE[CheckInScope(unique_purposes[0].value)]
     return RecoveryKind.CHECK_IN
 
 
 def eligible_for_recovery(entry: EncryptedEntry, kind: RecoveryKind) -> bool:
     """Do not open a check-in panel or create a PIN through a resend request."""
-    if kind in {
-        RecoveryKind.CHECK_IN,
-        RecoveryKind.CHECK_IN_DISPATCH,
-        RecoveryKind.CHECK_IN_RECEIPT,
-    }:
+    if kind in CHECK_IN_RECOVERY_KIND_BY_SCOPE.values():
         return bool(combined_check_in_purposes(entry, kind))
     purpose = check_in_purpose_for_recovery(kind)
     if purpose is not None:
@@ -131,11 +124,7 @@ def prepare_recovery_message(
         if not token:
             raise ValueError("Missing recovery token.")
         return mailer.prepare_pin_recovery_email(entry=entry, token=token, settings=event)
-    if kind in {
-        RecoveryKind.CHECK_IN,
-        RecoveryKind.CHECK_IN_DISPATCH,
-        RecoveryKind.CHECK_IN_RECEIPT,
-    }:
+    if kind in CHECK_IN_RECOVERY_KIND_BY_SCOPE.values():
         purposes = combined_check_in_purposes(entry, kind)
         if not purposes:
             raise ValueError("No unresolved check-ins are open for this participant.")

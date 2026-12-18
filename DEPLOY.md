@@ -163,11 +163,17 @@ In TEST, email links default to `http://127.0.0.1:8000`, which has no pages; set
    ```powershell
    python cli.py send-reminders --arrival-date "20th Dec" --outlook-send
    ```
-2. **Urgent Gift Dispatch Reminders (`send-dispatch-reminders`)** *(emails only participants who answered **No** or haven't confirmed gift dispatch yet)*:
+2. **Gift Dispatch Reminders (`send-dispatch-reminders`)** *(emails only participants who answered **No** or haven't confirmed gift dispatch yet)*:
    ```powershell
    python cli.py send-dispatch-reminders --arrival-date "18th Dec" --outlook-send
    ```
-3. **Deadline Direct Reveal Fallback (`send-unrevealed`)**:
+3. **Gift Receipt Requests and Reminders** *(requests go to everyone; reminders target `No` or unanswered receipts)*:
+   ```powershell
+   python cli.py send-receipt-request --arrival-date "24th Dec" --draft-only
+   python cli.py send-receipt-reminders --arrival-date "24th Dec" --outlook-send
+   ```
+   The first receipt request or reminder is blocked until the configured `RECEIPT_MIN_DISPATCHED_PERCENT` has confirmed dispatch. Add `--force` only when the organizer has explicitly approved an early send. Once a receipt campaign has recorded successful delivery, later reminders and retries remain unlocked.
+4. **Deadline Direct Reveal Fallback (`send-unrevealed`)**:
    ```powershell
    # Populate Desktop Outlook Drafts + write .eml files ONLY for still-PENDING participants:
    python cli.py send-unrevealed --unrevealed-file "$HOME\Downloads\unrevealed_<draw_id>.xlsx" --outlook-drafts
@@ -199,9 +205,9 @@ Kinds: `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `receip
 
 ---
 
-### 1.6 Preview the dispatch emails before sending
+### 1.6 Preview check-in emails before sending
 
-The email center and CLI share two campaigns: **Dispatch requests** (`send-dispatch-request`, email heading **Gift Dispatch Check-in**) for everyone and **Dispatch reminders** (`send-dispatch-reminders`, heading **Urgent Gift Dispatch Reminder**) for participants who have not confirmed dispatch. Both produce signed response links and a portal fallback, without including PINs. Use the ZIP or local draft option to review them before delivery.
+The email center and CLI share two dispatch campaigns: **Dispatch requests** (`send-dispatch-request`, heading **Gift Dispatch Check-in**) for everyone and **Dispatch reminders** (`send-dispatch-reminders`, heading **Urgent Gift Dispatch Reminder**) for participants who have not confirmed dispatch. They also share **Receipt requests** (`send-receipt-request`) and **Receipt reminders** (`send-receipt-reminders`). Requests cover the roster; reminders target only `False` or unanswered answers. Every campaign produces signed purpose-specific response links and a portal fallback without including PINs. Use the ZIP or local draft option to review them before delivery.
 
 The dispatch panel appears above the gift after PIN entry only for people included in a successful dispatch check-in or reminder send through the Google relay or `--outlook-send`. ZIP downloads and drafts do not confirm sending. The portal cannot detect messages sent manually outside the application. After a separate CLI send, allow the web server's manifest cache to refresh and reopen the match. Older draws without a recorded send start with the panel hidden.
 
@@ -220,7 +226,7 @@ python cli.py send-dispatch-request --draft-only --output-dir drafts/check-in-pr
 
 Check the actual delivery path with a designated test inbox before a live campaign. The browser needs JavaScript, and any mail link rewriting must preserve the part after `#`. Do not forward personalized links or paste them into logs.
 
-Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS` (default seven days). After a recorded send to that participant, use **Resend dispatch email** on the portal or **Renew link** on an expired link. Neither action records an answer. Drafts, ZIP exports and manual sends outside the app do not enable resends. Changing a confirmed **Yes** to **No** requires the portal PIN.
+Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS`, and receipt links after `RECEIPT_EMAIL_MAX_AGE_SECONDS` (both default seven days). A combined update link uses the shortest lifetime among its included purposes. After a recorded send, **Resend check-in email** can request all unresolved stages or one selected stage; an expired combined link exposes **Renew link** and preserves that token's original unresolved scope. None of these actions records an answer. Drafts, ZIP exports and manual sends outside the app do not enable resends. Changing a confirmed **Yes** to **No** requires the portal PIN.
 
 ---
 
@@ -228,7 +234,7 @@ Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS` (default seven days
 
 **Forgot PIN?** sends a one-use link to the registered address, never the PIN itself. Open the link in a browser with JavaScript and select **Recover PIN**. The default 15-minute lifetime starts when the sender prepares the email, not when the participant requests it. Recovery does not count as a reveal, change dispatch status or regenerate the draw. Older draws without an encrypted PIN require organizer help.
 
-The portal exposes one participant action, **Resend check-in email**, with a scope dropdown: all open updates, dispatch, or receipt. It sends one combined PIN-free email containing only selected stages whose answer is `False` or unanswered. A confirmed `True` stage is omitted; if every selected stage is complete, no email is queued or sent. The combined confirmation page still requires an explicit stage and Yes/Not yet action. Phase-specific resend URLs remain available for older direct links. Recovery actions prefer a configured Google Apps Script relay. A relay failure does not silently switch providers. Without a relay or an enabled queue the portal directs participants to the organizer.
+The portal exposes one participant action, **Resend check-in email**, with a scope dropdown: all open updates, dispatch, or receipt. It sends one combined PIN-free email containing only selected stages whose answer is `False` or unanswered. A confirmed `True` stage is omitted; if every selected stage is complete, the request still returns a neutral response but no participant email is delivered. The combined confirmation page requires an explicit stage and Yes/Not yet action. Phase-specific resend URLs remain available for older direct links. Recovery actions prefer a configured Google Apps Script relay. A relay failure does not silently switch providers. Without a relay or an enabled queue the portal directs participants to the organizer.
 
 **Outlook-only setup**
 
