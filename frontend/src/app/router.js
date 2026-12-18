@@ -3,12 +3,15 @@ export const routes = {
   register: '/register',
   forgot: '/forgot-pin',
   resend: '/resend-dispatch',
+  resendReceipt: '/resend-receipt',
   dispatch: '/dispatch-confirm',
+  receipt: '/receipt-confirm',
   recover: '/recover-pin',
 }
 export const actions = {
   reveal: '/reveal',
   dispatchStatus: '/dispatch-status',
+  receiptStatus: '/receipt-status',
 }
 export const checkIns = {
   dispatch: {
@@ -35,6 +38,31 @@ export const checkIns = {
     renewAction: 'Renew link',
     resendAction: 'Resend dispatch email',
     resendHint: 'Enter your registered email to receive fresh dispatch check-in links.',
+  },
+  receipt: {
+    key: 'receipt',
+    path: routes.receipt,
+    resendPath: routes.resendReceipt,
+    action: actions.receiptStatus,
+    tokenField: 'receipt_token',
+    answerField: 'received',
+    responseField: 'received',
+    visibleField: 'receipt_visible',
+    requestField: 'receipt_request',
+    statusField: 'received',
+    heading: 'Gift receipt check-in',
+    dateLabel: 'Expected by',
+    positiveButton: 'Received!',
+    positiveStatus: 'Received',
+    negativeStatus: 'Not yet',
+    pendingStatus: 'Awaiting update',
+    confirmPositive: 'Confirm receipt',
+    confirmNegative: 'Confirm not yet',
+    markingPositive: 'Marking as received',
+    markingNegative: 'Marking as not received yet',
+    renewAction: 'Renew link',
+    resendAction: 'Resend receipt email',
+    resendHint: 'Enter your registered email to receive fresh receipt check-in links.',
   },
 }
 export const paths = Object.values(routes)

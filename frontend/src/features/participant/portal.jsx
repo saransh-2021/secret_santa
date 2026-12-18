@@ -15,6 +15,7 @@ export function Participant({ page, navigate }) {
     return (
       <>
         <CheckIn {...result} />
+        <CheckIn {...result} purpose="receipt" />
         <Gift recipient={match.recipient} />
         <small>
           Draw {match.draw_id} · Commitment {match.commitment_prefix} · Unwrapped{' '}
@@ -93,6 +94,13 @@ export function Participant({ page, navigate }) {
           onClick={() => navigate(routes.resend)}
         >
           Resend dispatch email
+        </button>
+        <button
+          className="link"
+          {...prefetchOn(() => api.prime?.(routes.resendReceipt))}
+          onClick={() => navigate(routes.resendReceipt)}
+        >
+          Resend receipt email
         </button>
       </nav>
     </>

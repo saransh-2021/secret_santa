@@ -89,6 +89,54 @@ for (const visible of [false, true]) {
     await expect(page.getByLabel('Private PIN')).toHaveValue('')
   })
 }
+test('receipt panel stays hidden until a confirmed request and submits independently', async ({
+  page,
+}) => {
+  const submissions = []
+  await page.route('**' + API_PREFIX + actions.reveal, (route) =>
+    route.fulfill({
+      json: {
+        event,
+        recipient: { name: 'Recipient', address: 'Address' },
+        dispatch_visible: false,
+        dispatch_request: null,
+        received: null,
+        receipt_visible: true,
+        receipt_request: { arrival_date_label: 'Dec 24' },
+        reveal_count: 1,
+      },
+    }),
+  )
+  await page.route('**' + API_PREFIX + actions.receiptStatus, (route) => {
+    submissions.push(route.request().postData() ?? '')
+    return route.fulfill({ json: { received: true, received_at: 'now' } })
+  })
+  await page.goto(routes.home)
+  await page.getByRole('combobox').selectOption('giver')
+  await page.getByLabel('Private PIN').fill('test-only')
+  await page.getByLabel('Private PIN').press('Enter')
+  await expect(page.getByRole('heading', { name: 'Gift receipt check-in' })).toBeVisible()
+  await expect(page.getByText('Dec 24', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Received!' }).click()
+  await expect.poll(() => submissions.length).toBe(1)
+  expect(submissions[0]).toContain('received=yes')
+  await expect(page.getByText('Received', { exact: true })).toBeVisible()
+})
+
+test('receipt email preview requires confirmation and clears the fragment', async ({ page }) => {
+  const submissions = []
+  await page.route('**' + API_PREFIX + routes.receipt, (route) => {
+    submissions.push(route.request().postData() ?? '')
+    return route.fulfill({ json: { event, choice: false, message: 'Check your answer' } })
+  })
+  await page.goto(routes.receipt + '#test-receipt-link')
+  await expect(page.getByRole('button', { name: /confirm not yet/i })).toBeVisible()
+  expect(page.url()).not.toContain('#')
+  expect(submissions).toHaveLength(1)
+  expect(submissions[0]).toContain('receipt_token=test-receipt-link')
+  expect(submissions[0]).not.toContain('confirm=')
+})
+
 test('link preview requires confirmation and clears the fragment', async ({ page }) => {
   const submissions = []
   await page.route('**' + API_PREFIX + routes.dispatch, (route) => {
@@ -121,7 +169,7 @@ test('PIN link is not consumed on load', async ({ page }) => {
   expect(posts).toBe(1)
 })
 test('deep links reload, back navigation and failure states', async ({ page }) => {
-  for (const path of [routes.register, routes.forgot, routes.resend]) {
+  for (const path of [routes.register, routes.forgot, routes.resend, routes.resendReceipt]) {
     await page.goto(path)
     await page.reload()
     await expect(page.getByLabel(/email/i).first()).toBeVisible()
