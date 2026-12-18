@@ -32,6 +32,7 @@ Keep original email fragment URLs. Capture and remove the fragment before render
 | `/toggle-registration` | POST action=open/close | refreshed setup |
 | `/init-draw-from-registrations`, `/init-draw` | POST optional force_reinitialize; latter requires excel_file and optional sheet_name | verified draw; CSV/XLSX at most 5 MiB, 500 participants, XLSX 128 entries and 25 MiB expanded |
 | `/email-action` | POST email_kind, delivery_mode=zip/queue, optional arrival_date, include_revealed, draw_id, retry_at | ZIP of drafts or zero-decryption intent enqueue. Queue retries require the latest campaign retry token. Acknowledged is not inbox delivery. |
+| `/email-review` | POST giver_id, email_kind, draw_id, review_action=mark_sent/retry | atomically resolve an uncertain claim. Mark sent applies post-send side effects; retry returns it to pending. |
 | `/confirm-fallback` | POST draw_id, giver_id, confirmed | record external delivery without sending |
 | `/reset-status` | POST reset_scope=single/all/fallback_only; giver_id only for single | refreshed actions |
 | `/pairings` | GET | independently gated, read-only verified giver/recipient names |
@@ -39,7 +40,7 @@ Keep original email fragment URLs. Capture and remove the fragment before render
 
 Send `submission_id` for setup and action mutations, including sends, separately from origin protection. IDs are session-bound, consumed once for the exact action. ZIP and XLSX responses preserve attachment name and type. The private editor uses its own bound, single-use confirmation. Assignment rules, shortlist selection and proof verification stay server-side.
 
-Organizer delivery records include `queued_count`, `sending_count`, `sent`, `failed`, `skipped_count`, `recorded_at`, `arrival_date_label` and `include_revealed`. `worker_stale=true` means email work is pending or sending while no fresh queue-consumer heartbeat is active. Apps Script, SMTP and Outlook consumers claim and settle the same durable queue. The legacy `relay` field is retained for injected transports.
+Organizer delivery records include `queued_count`, `sending_count`, `sent`, `failed`, `needs_review`, `skipped_count`, `recorded_at`, `arrival_date_label` and `include_revealed`. Queue payloads also include `reviews` with server-authoritative giver, kind and draw identifiers. `needs_review` means the five-minute claim expired or settlement could not be confirmed. The organizer must inspect provider evidence and choose mark sent or retry; the worker never silently reclaims it. `worker_stale=true` means email work is pending or sending while no fresh queue-consumer heartbeat is active. Apps Script, SMTP and Outlook consumers claim and settle the same durable queue. The legacy `relay` field is retained for injected transports.
 
 ## Email Consumer
 

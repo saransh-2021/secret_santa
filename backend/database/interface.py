@@ -15,6 +15,7 @@ from backend.constants import (
     AppEnv,
     DatabasePluginName,
     EmailCampaignKind,
+    EmailReviewAction,
     EmailWorkerPlugin,
     RecoveryKind,
     RecoveryState,
@@ -38,6 +39,7 @@ class QueueSummary:
     counts: dict[RecoveryKind, dict[RecoveryState, int]]
     oldest_pending: timedelta | None
     checked_at: str | None
+    review_jobs: tuple[EmailRequest, ...] = ()
 
     def total(self, state: RecoveryState) -> int:
         """Return the backlog across both request types."""
@@ -373,10 +375,9 @@ class RecoveryQueueRepository(abc.ABC):
             "claim": None,
             "ready_at": now + self.cooldown_seconds,
             "expires_at": now + self.retention_seconds,
+            "pin_digest": pin_digest(token) if sent and token else None,
+            "pin_until": pin_until if sent and token else None,
         }
-        if sent and token:
-            values["pin_digest"] = pin_digest(token)
-            values["pin_until"] = pin_until
         return values
 
     @abc.abstractmethod
@@ -395,7 +396,7 @@ class RecoveryQueueRepository(abc.ABC):
 
     @abc.abstractmethod
     async def pending(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
-        """List ready recovery requests; only manual retries include failed or abandoned sends."""
+        """List ready recovery requests; manual retries include only confirmed failures."""
 
     @abc.abstractmethod
     async def enqueue_campaign(
@@ -423,7 +424,7 @@ class RecoveryQueueRepository(abc.ABC):
     async def failed_campaign_targets(
         self, manifest: DrawManifest, kind: EmailCampaignKind
     ) -> tuple[str, ...]:
-        """Return failed or expired-lease giver IDs in stable order."""
+        """Return confirmed failed giver IDs in stable order."""
 
     @abc.abstractmethod
     async def has_active_campaign(self, manifest: DrawManifest, kind: EmailCampaignKind) -> bool:
@@ -444,7 +445,7 @@ class RecoveryQueueRepository(abc.ABC):
         giver_ids: Sequence[str],
         retry_at: datetime,
     ) -> int:
-        """Requeue unchanged failed or expired-lease rows and return the matched count."""
+        """Requeue unchanged confirmed-failure rows and return the matched count."""
 
     @abc.abstractmethod
     async def claim(self, job: EmailRequest, *, retry_failed: bool) -> str | None:
@@ -461,6 +462,22 @@ class RecoveryQueueRepository(abc.ABC):
         pin_until: int = 0,
     ) -> None:
         """Release a claim with sent, failed or skipped state and safe token data."""
+
+    @abc.abstractmethod
+    async def store_claim_token(self, claim: str, token: str, pin_until: int) -> None:
+        """Persist a one-time token digest on an owned pending send claim."""
+
+    @abc.abstractmethod
+    async def review_jobs(self, manifest: DrawManifest) -> list[EmailRequest]:
+        """Return unexpired jobs whose send outcome requires organizer review."""
+
+    @abc.abstractmethod
+    async def claim_review(self, job: EmailRequest) -> str | None:
+        """Reserve one expired or review-state job for an organizer decision."""
+
+    @abc.abstractmethod
+    async def finish_review(self, claim: str, action: EmailReviewAction) -> None:
+        """Settle an owned review claim as acknowledged sent or explicitly retried."""
 
     @abc.abstractmethod
     async def consume(self, manifest: DrawManifest, token: str) -> str | None:

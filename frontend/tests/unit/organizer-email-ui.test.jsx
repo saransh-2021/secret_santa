@@ -99,6 +99,36 @@ describe('dynamic organizer email UI', () => {
     expect(screen.getByText('Start watch-email-requests before queueing.')).toBeTruthy()
   })
 
+  test('uncertain email can be marked sent or queued for retry', () => {
+    const submit = vi.fn()
+    render(
+      <Actions
+        data={{
+          ...base,
+          queue: {
+            counts: {},
+            reviews: [
+              {
+                giver_id: 'p_001',
+                kind: 'dispatch_request',
+                draw_id: 'draw-1',
+              },
+            ],
+          },
+        }}
+        submit={submit}
+        download={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText('Email outcomes need review')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Mark sent' }))
+    expect(submit).toHaveBeenCalledOnce()
+    expect(submit.mock.calls[0][0]).toBe('/email-review')
+    expect(submit.mock.calls[0][1].get('review_action')).toBe('mark_sent')
+    expect(submit.mock.calls[0][1].get('giver_id')).toBe('p_001')
+  })
+
   test('overview uses dynamic queue label and stale alert', () => {
     render(
       <Dashboard

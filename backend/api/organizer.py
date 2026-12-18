@@ -6,6 +6,7 @@ from backend.api.participant import Event, Page
 from backend.constants import (
     ADMIN_SUBROUTE_CONFIRM_FALLBACK,
     ADMIN_SUBROUTE_EMAIL_ACTION,
+    ADMIN_SUBROUTE_EMAIL_REVIEW,
     ADMIN_SUBROUTE_INIT_DRAW,
     ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
     ADMIN_SUBROUTE_RESET_STATUS,
@@ -36,12 +37,21 @@ class StatusRow(BaseModel):
     dispatched_at: str | None
 
 
+class EmailReview(BaseModel):
+    """UI-safe identity of one uncertain queued email job."""
+
+    giver_id: str
+    kind: str
+    draw_id: str | None = None
+
+
 class Backlog(BaseModel):
-    """Summary of waiting email requests in the recovery queue."""
+    """Summary of waiting and review-required email requests."""
 
     counts: dict[RecoveryKind, dict[RecoveryState, int]]
     oldest_seconds: float | None
     checked_at: str | None
+    reviews: list[EmailReview] = Field(default_factory=list)
 
 
 class DeliveryStatus(BaseModel):
@@ -52,6 +62,7 @@ class DeliveryStatus(BaseModel):
     sending_count: int = 0
     sent: list[str] = Field(default_factory=list)
     failed: list[str] = Field(default_factory=list)
+    needs_review: list[str] = Field(default_factory=list)
     skipped_count: int = 0
     arrival_date_label: str = ""
     include_revealed: bool = False
@@ -114,6 +125,7 @@ def dashboard(
             ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
             ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
             ADMIN_SUBROUTE_EMAIL_ACTION,
+            ADMIN_SUBROUTE_EMAIL_REVIEW,
             ADMIN_SUBROUTE_RESET_STATUS,
             ADMIN_SUBROUTE_CONFIRM_FALLBACK,
         )
@@ -163,6 +175,14 @@ def dashboard(
             oldest_seconds=summary.oldest_pending.total_seconds()
             if summary.oldest_pending is not None
             else None,
+            reviews=[
+                EmailReview(
+                    giver_id=job.giver_id,
+                    kind=job.kind.value,
+                    draw_id=job.draw_id,
+                )
+                for job in summary.review_jobs
+            ],
         )
         if summary
         else None,

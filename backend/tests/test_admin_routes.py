@@ -31,6 +31,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED,
     ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
     ADMIN_SUBROUTE_EMAIL_ACTION,
+    ADMIN_SUBROUTE_EMAIL_REVIEW,
     ADMIN_SUBROUTE_INIT_DRAW,
     ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
     ADMIN_SUBROUTE_LOGOUT,
@@ -57,6 +58,7 @@ from backend.constants import (
     DispatchExportLabel,
     EmailCampaignKind,
     EmailDeliveryMode,
+    EmailReviewAction,
     EmailWorkerPlugin,
     ParticipantStatus,
     RecoveryKind,
@@ -278,6 +280,7 @@ async def test_dashboard_reports_outlook_backlog_and_worker(tmp_path: Path) -> N
             RecoveryState.SENDING: 0,
             RecoveryState.SENT: 0,
             RecoveryState.FAILED: 0,
+            RecoveryState.NEEDS_REVIEW: 0,
             RecoveryState.SKIPPED: 0,
         }
         assert initial_data["queue"]["counts"][RecoveryKind.DISPATCH] == {
@@ -285,6 +288,7 @@ async def test_dashboard_reports_outlook_backlog_and_worker(tmp_path: Path) -> N
             RecoveryState.SENDING: 0,
             RecoveryState.SENT: 0,
             RecoveryState.FAILED: 0,
+            RecoveryState.NEEDS_REVIEW: 0,
             RecoveryState.SKIPPED: 0,
         }
         await queue.check_in(draw)
@@ -303,6 +307,7 @@ async def test_dashboard_reports_outlook_backlog_and_worker(tmp_path: Path) -> N
             RecoveryState.SENDING: 0,
             RecoveryState.SENT: 0,
             RecoveryState.FAILED: 0,
+            RecoveryState.NEEDS_REVIEW: 0,
             RecoveryState.SKIPPED: 0,
         }
         assert after_data["queue"]["counts"][RecoveryKind.DISPATCH] == {
@@ -310,6 +315,7 @@ async def test_dashboard_reports_outlook_backlog_and_worker(tmp_path: Path) -> N
             RecoveryState.SENDING: 0,
             RecoveryState.SENT: 1,
             RecoveryState.FAILED: 1,
+            RecoveryState.NEEDS_REVIEW: 0,
             RecoveryState.SKIPPED: 0,
         }
 
@@ -640,6 +646,61 @@ async def test_apps_script_consumer_persists_one_time_pin_link(tmp_path: Path) -
     assert first.status_code == HTTPStatus.OK
     assert first.json()["pin"] == bundle.pins_by_giver_id[giver.giver_id]
     assert replay.status_code == HTTPStatus.FORBIDDEN
+
+
+async def test_admin_resolves_uncertain_campaign_as_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Organizer mark-sent applies the campaign side effect and removes review work."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    now = 100
+    monkeypatch.setattr("backend.tests.fakes.time.time", lambda: now)
+    database = _database(repo)
+    giver = bundle.manifest.entries[0]
+    assert (
+        await database.recovery_queue.enqueue_campaign(
+            bundle.manifest,
+            giver_ids=(giver.giver_id,),
+            kind=EmailCampaignKind.DISPATCH_REQUEST,
+        )
+        == 1
+    )
+    job = (await database.recovery_queue.ready_jobs(bundle.manifest, retry_failed=False))[0]
+    assert await database.recovery_queue.claim(job, retry_failed=False) is not None
+    now += 301
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=database,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        actions_page = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_ACTIONS_PAGE}")
+        assert actions_page.status_code == HTTPStatus.OK
+        assert actions_page.json()["queue"]["reviews"] == [
+            {
+                "giver_id": giver.giver_id,
+                "kind": EmailCampaignKind.DISPATCH_REQUEST,
+                "draw_id": bundle.manifest.draw_id,
+            }
+        ]
+        reviewed = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_REVIEW}",
+            data={
+                "giver_id": giver.giver_id,
+                "email_kind": EmailCampaignKind.DISPATCH_REQUEST,
+                "draw_id": bundle.manifest.draw_id,
+                "review_action": EmailReviewAction.MARK_SENT,
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_REVIEW),
+            },
+        )
+    assert reviewed.status_code == HTTPStatus.OK
+    assert await database.recovery_queue.review_jobs(bundle.manifest) == []
+    stored = await repo.fetch_manifest()
+    assert stored is not None
+    assert stored.entries[0].dispatch_request is not None
 
 
 async def test_admin_partial_campaign_and_manual_fallback(

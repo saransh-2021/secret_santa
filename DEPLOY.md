@@ -197,7 +197,7 @@ python cli.py retry-campaign --kind dispatch_request --outlook-send
 python cli.py retry-campaign --kind dispatch_request --smtp-send
 ```
 
-Kinds: `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `unrevealed_fallback`. The retry rebuilds messages for failed participants who are still eligible. It never initializes another draw. Use one consumer at a time. A provider acknowledgement means submission, not inbox delivery. If the process stops mid-send or settlement fails, check sent mail before taking further action.
+Kinds: `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `unrevealed_fallback`. The retry rebuilds messages for failed participants who are still eligible. It never initializes another draw. Use one consumer at a time. A provider acknowledgement means submission, not inbox delivery. If the process stops mid-send or settlement fails, the queue marks the ticket for organizer review after its lease expires. Check sent mail before choosing mark sent or retry.
 
 ---
 
@@ -261,7 +261,7 @@ docker compose --profile email-worker up
 
 Requests remain queued while every consumer is offline and are processed after one starts. Recovery jobs run before campaigns, with at most 50 ready jobs per pass. A fresh queue heartbeat changes the status from waiting/offline to active. Queue rows default to seven days and use `EMAIL_QUEUE_RETENTION_HOURS` for a configurable 1–720-hour window on newly queued or settled rows. A successful count means the selected transport accepted the message, not that it reached the inbox.
 
-The dashboard shows the resolved consumer, queued/sending/sent/failed/skipped counts and last queue heartbeat. Failed sends are not retried automatically. Check Sent Items or provider logs before using an explicit retry. For recovery rows, use `--retry-failed`; for organizer campaigns, use **Retry failed** on Actions. An abandoned five-minute claim expires to failed and is never silently resent.
+The dashboard shows the resolved consumer, queued/sending/sent/failed/skipped counts and last queue heartbeat. Confirmed failed sends are not retried automatically. Check Sent Items or provider logs before using an explicit retry. For recovery rows, use `--retry-failed`; for organizer campaigns, use **Retry failed** on Actions. A five-minute lease that expires without a confirmed finish appears as **Needs review** and is never silently resent. The organizer chooses **Mark sent** after checking the provider, or **Retry** after confirming no mail was accepted.
 
 Use one web process and one active consumer at a time for predictable operations. Atomic claims prevent simultaneous consumers from claiming the same row. Stopping every consumer does not stop new queue requests. One-time PIN links issued by any queue consumer remain consumable from persistent queue state.
 

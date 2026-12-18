@@ -188,7 +188,7 @@ async def ready_email_requests(
     """Return one bounded batch of normalized campaign rows, oldest first."""
     states = [RecoveryState.PENDING.value]
     if retry_failed:
-        states.extend((RecoveryState.FAILED.value, RecoveryState.SENDING.value))
+        states.append(RecoveryState.FAILED.value)
     cursor = (
         _collection(EmailDocument)
         .find(
@@ -218,7 +218,7 @@ async def claim_email_request(
     """Atomically lease one normalized campaign row."""
     states = [RecoveryState.PENDING.value]
     if retry_failed:
-        states.extend((RecoveryState.FAILED.value, RecoveryState.SENDING.value))
+        states.append(RecoveryState.FAILED.value)
     raw = await _collection(EmailDocument).find_one_and_update(
         {
             "_id": EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind).model_dump(),
@@ -242,6 +242,66 @@ async def finish_email_request(claim: str, values: dict[str, Any]) -> bool:
     """Release one owned normalized campaign claim."""
     result = await _collection(EmailDocument).update_one({"claim": claim}, {"$set": values})
     return result.matched_count == 1
+
+
+async def review_email_requests(draw_id: str, now: Any) -> list[EmailDocument]:
+    """Return unexpired campaign rows whose lease outcome needs review."""
+    cursor = _collection(EmailDocument).find(
+        {
+            "draw_id": draw_id,
+            "$or": [{"expires_at": None}, {"expires_at": {"$gt": now}}],
+            "$and": [
+                {
+                    "$or": [
+                        {"state": RecoveryState.NEEDS_REVIEW.value},
+                        {
+                            "state": RecoveryState.SENDING.value,
+                            "ready_at": {"$lte": now},
+                        },
+                    ]
+                }
+            ],
+        }
+    )
+    return [EmailDocument.model_validate(raw) async for raw in cursor]
+
+
+async def claim_review_email_request(
+    *,
+    draw_id: str,
+    giver_id: str,
+    kind: str,
+    claim: str,
+    now: Any,
+    lease_until: Any,
+) -> bool:
+    """Reserve one uncertain campaign row for an organizer decision."""
+    raw = await _collection(EmailDocument).find_one_and_update(
+        {
+            "_id": EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind).model_dump(),
+            "$or": [{"expires_at": None}, {"expires_at": {"$gt": now}}],
+            "$and": [
+                {
+                    "$or": [
+                        {"state": RecoveryState.NEEDS_REVIEW.value},
+                        {
+                            "state": RecoveryState.SENDING.value,
+                            "ready_at": {"$lte": now},
+                        },
+                    ]
+                }
+            ],
+        },
+        {
+            "$set": {
+                "state": RecoveryState.SENDING.value,
+                "claim": claim,
+                "ready_at": lease_until,
+                "updated_at": now,
+            }
+        },
+    )
+    return raw is not None
 
 
 async def campaign_retry_timestamp(draw_id: str, kind: str) -> Any | None:
@@ -285,18 +345,13 @@ async def has_active_campaign(draw_id: str, kind: str, now: Any) -> bool:
 
 
 async def failed_campaign_targets(draw_id: str, kind: str, now: Any) -> tuple[str, ...]:
-    """Return failed or expired-lease campaign IDs in stable order."""
+    """Return confirmed failed campaign IDs in stable order."""
     cursor = _collection(EmailDocument).find({"draw_id": draw_id, "kind": kind})
     targets: list[str] = []
     async for raw in cursor:
         document = EmailDocument.model_validate(raw)
-        expired_sending = (
-            document.state == RecoveryState.SENDING.value
-            and document.ready_at is not None
-            and document.ready_at <= now
-        )
         unexpired = document.expires_at is None or document.expires_at > now
-        if unexpired and (document.state == RecoveryState.FAILED.value or expired_sending):
+        if unexpired and document.state == RecoveryState.FAILED.value:
             targets.append(document.giver_id)
     return tuple(sorted(targets))
 
@@ -317,13 +372,8 @@ async def retry_email_requests(
         document = await read_email_request(draw_id, giver_id, kind)
         if document is None or document.updated_at > retry_at:
             continue
-        expired_sending = (
-            document.state == RecoveryState.SENDING.value
-            and document.ready_at is not None
-            and document.ready_at <= now
-        )
         unexpired = document.expires_at is None or document.expires_at > now
-        if not unexpired or (document.state != RecoveryState.FAILED.value and not expired_sending):
+        if not unexpired or document.state != RecoveryState.FAILED.value:
             continue
         result = await _collection(EmailDocument).update_one(
             {"_id": identity, "updated_at": document.updated_at},
@@ -346,7 +396,7 @@ def _ready(now: int, retry_failed: bool) -> dict[str, Any]:
     """Match unexpired requests that are due now, optionally including failed ones."""
     states = [RecoveryState.PENDING.value]
     if retry_failed:
-        states.extend((RecoveryState.FAILED.value, RecoveryState.SENDING.value))
+        states.append(RecoveryState.FAILED.value)
     return {"state": {"$in": states}, "ready_at": {"$lte": now}, "expires_at": {"$gt": now}}
 
 
@@ -424,6 +474,61 @@ async def finish_request(claim: str, values: dict[str, Any]) -> bool:
         {"claim": claim}, {"$set": values}
     )
     return result.matched_count == 1
+
+
+async def store_claim_token(claim: str, digest: str, pin_until: int) -> bool:
+    """Persist a one-time PIN digest on its owned recovery claim."""
+    result = await _collection(RecoveryRequestDocument).update_one(
+        {"claim": claim, "kind": RecoveryKind.PIN.value},
+        {"$set": {"pin_digest": digest, "pin_until": pin_until}},
+    )
+    return result.matched_count == 1
+
+
+async def review_recovery_requests(scope: str, now: int) -> list[RecoveryRequestDocument]:
+    """Return unexpired recovery rows whose sending lease has become uncertain."""
+    cursor = _collection(RecoveryRequestDocument).find(
+        {
+            "scope": scope,
+            "expires_at": {"$gt": now},
+            "$or": [
+                {"state": RecoveryState.NEEDS_REVIEW.value},
+                {"state": RecoveryState.SENDING.value, "ready_at": {"$lte": now}},
+            ],
+        }
+    )
+    return [RecoveryRequestDocument.model_validate(raw) async for raw in cursor]
+
+
+async def claim_review_request(
+    scope: str,
+    giver_id: str,
+    kind: str,
+    claim: str,
+    now: int,
+    lease_until: int,
+) -> bool:
+    """Reserve one uncertain recovery row for an organizer decision."""
+    raw = await _collection(RecoveryRequestDocument).find_one_and_update(
+        {
+            "scope": scope,
+            "giver_id": giver_id,
+            "kind": kind,
+            "expires_at": {"$gt": now},
+            "$or": [
+                {"state": RecoveryState.NEEDS_REVIEW.value},
+                {"state": RecoveryState.SENDING.value, "ready_at": {"$lte": now}},
+            ],
+        },
+        {
+            "$set": {
+                "state": RecoveryState.SENDING.value,
+                "claim": claim,
+                "ready_at": lease_until,
+            }
+        },
+    )
+    return raw is not None
 
 
 async def consume_pin_digest(scope: str, digest: str, now: int) -> str | None:

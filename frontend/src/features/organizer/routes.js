@@ -12,6 +12,7 @@ export const actions = {
   fromRoster: '/init-draw-from-registrations',
   upload: '/init-draw',
   email: '/email-action',
+  review: '/email-review',
   manual: '/confirm-fallback',
   reset: '/reset-status',
 }

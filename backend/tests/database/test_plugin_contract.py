@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+import importlib
+import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from backend.constants import (
+    RECOVERY_CLAIM_SECONDS,
     AppEnv,
     EmailCampaignKind,
+    EmailReviewAction,
     EmailWorkerPlugin,
     ParticipantStatus,
     RecoveryKind,
@@ -266,6 +270,135 @@ async def test_queue_claim_cooldown_and_single_use_consume(plugin: DatabasePlugi
     assert summary.counts[RecoveryKind.PIN][RecoveryState.SENT] == 1
     assert summary.total(RecoveryState.PENDING) == 0
     assert summary.checked_at is not None
+
+
+async def test_expired_claim_needs_review_and_cannot_be_auto_reclaimed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An expired lease is organizer review, not a failed worker retry."""
+    now = 100
+    monkeypatch.setattr("backend.tests.fakes.time.time", lambda: now)
+    queue = InMemoryRecoveryQueue(environment=AppEnv.TEST, cooldown_seconds=10)
+    manifest = sample_manifest()
+    assert await queue.enqueue(manifest, "p_001", RecoveryKind.PIN)
+    job = (await queue.pending(manifest, retry_failed=False))[0]
+    assert await queue.claim(job, retry_failed=False) is not None
+
+    now += RECOVERY_CLAIM_SECONDS + 1
+    summary = await queue.summary(manifest)
+    assert summary.counts[RecoveryKind.PIN][RecoveryState.NEEDS_REVIEW] == 1
+    assert await queue.pending(manifest, retry_failed=True) == []
+
+
+async def test_storage_plugin_preserves_uncertain_pin_review(
+    plugin: DatabasePlugin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every storage plugin can reveal and confirm an uncertain PIN send once."""
+    clock = datetime.now(UTC)
+    monkeypatch.setattr(time, "time", lambda: clock.timestamp())
+    queue = plugin.recovery_queue
+    repository_module = importlib.import_module(type(queue).__module__)
+    if hasattr(repository_module, "utc_now_milliseconds"):
+        monkeypatch.setattr(repository_module, "utc_now_milliseconds", lambda: clock)
+    manifest = sample_manifest()
+    assert await queue.enqueue(manifest, "p_001", RecoveryKind.PIN)
+    job = (await queue.pending(manifest, retry_failed=False))[0]
+    claim = await queue.claim(job, retry_failed=False)
+    assert claim is not None
+    await queue.store_claim_token(claim, "storage-review-token", int(clock.timestamp()) + 600)
+
+    clock += timedelta(seconds=RECOVERY_CLAIM_SECONDS + 1)
+    reviews = await queue.review_jobs(manifest)
+    assert len(reviews) == 1
+    review_claim = await queue.claim_review(reviews[0])
+    assert review_claim is not None
+    await queue.finish_review(review_claim, EmailReviewAction.MARK_SENT)
+    assert await queue.consume(manifest, "storage-review-token") == "p_001"
+
+    assert (
+        await queue.enqueue_campaign(
+            manifest,
+            giver_ids=("p_002",),
+            kind=EmailCampaignKind.DISPATCH_REQUEST,
+        )
+        == 1
+    )
+    campaign_job = next(
+        job
+        for job in await queue.ready_jobs(manifest, retry_failed=False)
+        if isinstance(job.kind, EmailCampaignKind)
+    )
+    campaign_claim = await queue.claim(campaign_job, retry_failed=False)
+    assert campaign_claim is not None
+    clock += timedelta(seconds=RECOVERY_CLAIM_SECONDS + 1)
+    reviews = await queue.review_jobs(manifest)
+    assert [(job.giver_id, job.kind) for job in reviews] == [
+        ("p_002", EmailCampaignKind.DISPATCH_REQUEST)
+    ]
+    assert await queue.failed_campaign_targets(manifest, EmailCampaignKind.DISPATCH_REQUEST) == ()
+    retry_at = await queue.campaign_retry_at(manifest, EmailCampaignKind.DISPATCH_REQUEST)
+    assert retry_at is not None
+    assert (
+        await queue.retry_campaign(
+            manifest,
+            kind=EmailCampaignKind.DISPATCH_REQUEST,
+            giver_ids=("p_002",),
+            retry_at=retry_at,
+        )
+        == 0
+    )
+    review_claim = await queue.claim_review(reviews[0])
+    assert review_claim is not None
+    await queue.finish_review(review_claim, EmailReviewAction.RETRY)
+    assert campaign_job in await queue.ready_jobs(manifest, retry_failed=False)
+
+
+async def test_organizer_review_resolves_uncertain_pin_and_campaign_jobs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Organizer review preserves a sent PIN link or explicitly requeues a campaign."""
+    now = 100
+    monkeypatch.setattr("backend.tests.fakes.time.time", lambda: now)
+    queue = InMemoryRecoveryQueue(environment=AppEnv.TEST, cooldown_seconds=10)
+    manifest = sample_manifest()
+    assert await queue.enqueue(manifest, "p_001", RecoveryKind.PIN)
+    pin_job = (await queue.pending(manifest, retry_failed=False))[0]
+    pin_claim = await queue.claim(pin_job, retry_failed=False)
+    assert pin_claim is not None
+    await queue.store_claim_token(pin_claim, "one-time-token", now + 600)
+
+    assert (
+        await queue.enqueue_campaign(
+            manifest,
+            giver_ids=("p_002",),
+            kind=EmailCampaignKind.DISPATCH_REQUEST,
+        )
+        == 1
+    )
+    campaign_job = next(
+        job
+        for job in await queue.ready_jobs(manifest, retry_failed=False)
+        if isinstance(job.kind, EmailCampaignKind)
+    )
+    campaign_claim = await queue.claim(campaign_job, retry_failed=False)
+    assert campaign_claim is not None
+
+    now += RECOVERY_CLAIM_SECONDS + 1
+    reviews = await queue.review_jobs(manifest)
+    assert {(job.giver_id, job.kind) for job in reviews} == {
+        ("p_001", RecoveryKind.PIN),
+        ("p_002", EmailCampaignKind.DISPATCH_REQUEST),
+    }
+
+    pin_review = await queue.claim_review(pin_job)
+    assert pin_review is not None
+    await queue.finish_review(pin_review, EmailReviewAction.MARK_SENT)
+    assert await queue.consume(manifest, "one-time-token") == "p_001"
+
+    campaign_review = await queue.claim_review(campaign_job)
+    assert campaign_review is not None
+    await queue.finish_review(campaign_review, EmailReviewAction.RETRY)
+    assert campaign_job in await queue.ready_jobs(manifest, retry_failed=False)
 
 
 async def test_queue_retention_provider_expires_recovery_and_campaign_jobs(

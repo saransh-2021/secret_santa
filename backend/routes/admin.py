@@ -25,6 +25,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED,
     ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
     ADMIN_SUBROUTE_EMAIL_ACTION,
+    ADMIN_SUBROUTE_EMAIL_REVIEW,
     ADMIN_SUBROUTE_INIT_DRAW,
     ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
     ADMIN_SUBROUTE_LOGOUT,
@@ -40,7 +41,9 @@ from backend.constants import (
     TRUTHY_FORM_VALUES,
     EmailCampaignKind,
     EmailDeliveryMode,
+    EmailReviewAction,
     ParticipantStatus,
+    RecoveryKind,
     RegistrationAction,
     ResetScope,
 )
@@ -74,6 +77,7 @@ from backend.services.campaigns import (
     decrypt_pairings_map,
     select_campaign_targets,
 )
+from backend.services.email_worker import resolve_email_review
 from backend.services.excel_io import (
     ExcelValidationError,
     export_pairings_excel_bytes,
@@ -174,6 +178,7 @@ def _build_admin_urls(base_path: str) -> dict[str, str]:
         "init_from_reg_url": f"{base_path}{ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS}",
         "toggle_registration_url": f"{base_path}{ADMIN_SUBROUTE_TOGGLE_REGISTRATION}",
         "email_action_url": f"{base_path}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+        "email_review_url": f"{base_path}{ADMIN_SUBROUTE_EMAIL_REVIEW}",
         "confirm_fallback_url": f"{base_path}{ADMIN_SUBROUTE_CONFIRM_FALLBACK}",
         "reset_status_url": f"{base_path}{ADMIN_SUBROUTE_RESET_STATUS}",
     }
@@ -202,6 +207,7 @@ def build_admin_routers(
     action_pages = {
         nav_urls["actions_page_url"],
         nav_urls["email_action_url"],
+        nav_urls["email_review_url"],
         nav_urls["confirm_fallback_url"],
         nav_urls["reset_status_url"],
     }
@@ -374,8 +380,7 @@ def build_admin_routers(
         }:
             try:
                 delivery_progress = await queue.campaign_progress(manifest)
-                if path == nav_urls["dashboard_url"]:
-                    summary = await queue.summary(manifest)
+                summary = await queue.summary(manifest)
             except QueueUnavailableError:
                 logger.exception("Unable to read email queue summary")
                 return failure(HTTPStatus.SERVICE_UNAVAILABLE)
@@ -895,6 +900,73 @@ def build_admin_routers(
             zip_bytes,
             filename=batch.zip_filename,
             media_type=_ZIP_MEDIA_TYPE,
+        )
+
+    @api_router.post(ADMIN_SUBROUTE_EMAIL_REVIEW, dependencies=[Depends(serialize_assignments)])
+    async def resolve_uncertain_email(
+        request: Request,
+        giver_id: str = Form(default=""),
+        email_kind: str = Form(default=""),
+        draw_id: str = Form(default=""),
+        review_action: str = Form(default=""),
+        submission_id: str = Form(default=""),
+    ) -> Response:
+        """Mark an uncertain send complete or explicitly return it to pending."""
+        if rejected := await _check_submission(request, submission_id):
+            return rejected
+        try:
+            action = EmailReviewAction(review_action.strip())
+        except ValueError:
+            return failure(HTTPStatus.BAD_REQUEST, "Unsupported email review action.")
+        try:
+            manifest = await _sync_and_get_live_manifest()
+            if manifest is None or manifest.draw_id != draw_id:
+                return failure(HTTPStatus.CONFLICT, "Campaign changed. Refresh before reviewing.")
+            jobs = await queue.review_jobs(manifest)
+        except (ManifestStorageError, QueueUnavailableError):
+            logger.exception("Unable to load uncertain email jobs")
+            return failure(HTTPStatus.SERVICE_UNAVAILABLE, "Email review is unavailable.")
+        try:
+            kind: RecoveryKind | EmailCampaignKind
+            try:
+                kind = RecoveryKind(email_kind.strip())
+            except ValueError:
+                kind = EmailCampaignKind(email_kind.strip())
+        except ValueError:
+            return failure(HTTPStatus.BAD_REQUEST, "Unsupported email kind.")
+        job = next(
+            (
+                candidate
+                for candidate in jobs
+                if candidate.giver_id == giver_id and candidate.kind == kind
+            ),
+            None,
+        )
+        if job is None:
+            return failure(HTTPStatus.CONFLICT, "Email review changed. Refresh and try again.")
+        try:
+            resolved = await resolve_email_review(
+                settings, repository, queue, manifest, job, action
+            )
+        except ManifestStorageError:
+            logger.exception("Failed to apply organizer review side effect")
+            return failure(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "Email review was claimed, but its portal update failed. Try again later.",
+            )
+        except QueueUnavailableError:
+            logger.exception("Failed to settle organizer email review")
+            return failure(HTTPStatus.CONFLICT, "Email review changed. Refresh and try again.")
+        if not resolved:
+            return failure(HTTPStatus.CONFLICT, "Email review changed. Refresh and try again.")
+        return _success(
+            request,
+            nav_urls["actions_page_url"],
+            (
+                f"Marked '{email_kind}' as sent for review."
+                if action == EmailReviewAction.MARK_SENT
+                else f"Queued '{email_kind}' again for retry."
+            ),
         )
 
     @api_router.post(

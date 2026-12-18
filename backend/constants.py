@@ -51,7 +51,15 @@ class RecoveryState(StrEnum):
     SENDING = "sending"
     SENT = "sent"
     FAILED = "failed"
+    NEEDS_REVIEW = "needs_review"
     SKIPPED = "skipped"
+
+
+class EmailReviewAction(StrEnum):
+    """Organizer decisions for an uncertain email outcome."""
+
+    MARK_SENT = "mark_sent"
+    RETRY = "retry"
 
 
 class EmailWorkerPlugin(StrEnum):
@@ -441,6 +449,7 @@ ADMIN_SUBROUTE_INIT_DRAW = "/init-draw"
 ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS = "/init-draw-from-registrations"
 ADMIN_SUBROUTE_TOGGLE_REGISTRATION = "/toggle-registration"
 ADMIN_SUBROUTE_EMAIL_ACTION = "/email-action"
+ADMIN_SUBROUTE_EMAIL_REVIEW = "/email-review"
 ADMIN_SUBROUTE_CONFIRM_FALLBACK = "/confirm-fallback"
 ADMIN_SUBROUTE_RESET_STATUS = "/reset-status"
 

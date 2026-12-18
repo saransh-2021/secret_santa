@@ -21,6 +21,7 @@ from backend.constants import (
     RECOVERY_QUEUE_TTL_SECONDS,
     AppEnv,
     EmailCampaignKind,
+    EmailReviewAction,
     EmailWorkerPlugin,
     RecoveryKind,
     RecoveryState,
@@ -197,7 +198,7 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
         rows = [
             (
                 request.kind,
-                RecoveryState.FAILED.value
+                RecoveryState.NEEDS_REVIEW.value
                 if request.state == RecoveryState.SENDING and request.ready_at <= now
                 else request.state,
                 1,
@@ -205,7 +206,13 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
             )
             for request in requests
         ]
-        return QueueSummary.from_rows(rows, now=now, checked_at=checked_at)
+        summary = QueueSummary.from_rows(rows, now=now, checked_at=checked_at)
+        return QueueSummary(
+            counts=summary.counts,
+            oldest_pending=summary.oldest_pending,
+            checked_at=summary.checked_at,
+            review_jobs=tuple(await self.review_jobs(manifest)),
+        )
 
     async def enqueue(
         self, manifest: DrawManifest, giver_id: str | None, kind: RecoveryKind
@@ -329,7 +336,7 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
     async def failed_campaign_targets(
         self, manifest: DrawManifest, kind: EmailCampaignKind
     ) -> tuple[str, ...]:
-        """Return failed or expired-lease campaign targets in stable order."""
+        """Return confirmed failed campaign targets in stable order."""
         async with _queue_errors():
             return await operations.failed_campaign_targets(
                 manifest.draw_id, kind.value, utc_now_milliseconds()
@@ -346,11 +353,11 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
         self, manifest: DrawManifest
     ) -> dict[EmailCampaignKind, dict[str, object]]:
         """Group normalized campaign documents into UI-safe progress counts."""
+        now = utc_now_milliseconds()
         async with _queue_errors():
-            rows = await operations.campaign_progress_documents(
-                manifest.draw_id, utc_now_milliseconds()
-            )
+            rows = await operations.campaign_progress_documents(manifest.draw_id, now)
         progress: dict[EmailCampaignKind, dict[str, object]] = {}
+        review_jobs = await self.review_jobs(manifest)
         for row in rows:
             try:
                 kind = EmailCampaignKind(row.kind)
@@ -368,6 +375,8 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
                 },
             )
             state = RecoveryState(row.state)
+            if state == RecoveryState.SENDING and row.ready_at is not None and row.ready_at <= now:
+                state = RecoveryState.NEEDS_REVIEW
             if state == RecoveryState.PENDING:
                 item["queued_count"] = cast(int, item["queued_count"]) + 1
             elif state == RecoveryState.SENDING:
@@ -376,6 +385,13 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
                 item["skipped_count"] = cast(int, item["skipped_count"]) + 1
             if row.updated_at.isoformat() > str(item["recorded_at"]):
                 item["recorded_at"] = row.updated_at.isoformat()
+        for kind in progress:
+            progress[kind]["needs_review"] = [
+                job.giver_id
+                for job in review_jobs
+                if job.kind == kind and job.draw_id == manifest.draw_id
+            ]
+            progress[kind]["failed"] = list(await self.failed_campaign_targets(manifest, kind))
         return progress
 
     async def retry_campaign(
@@ -462,6 +478,98 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
                         "updated_at": now,
                     },
                 )
+            if finished:
+                await operations.refresh_email_worker(self.environment.value, now)
+        if not finished:
+            raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
+
+    async def store_claim_token(self, claim: str, token: str, pin_until: int) -> None:
+        """Persist a one-time PIN digest before returning an external claim."""
+        async with _queue_errors():
+            stored = await operations.store_claim_token(claim, pin_digest(token), pin_until)
+        if not stored:
+            raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
+
+    async def review_jobs(self, manifest: DrawManifest) -> list[EmailRequest]:
+        """Return unexpired recovery and campaign jobs with uncertain outcomes."""
+        now = utc_now_milliseconds()
+        async with _queue_errors():
+            recovery = await operations.review_recovery_requests(
+                self.scope(manifest), int(now.timestamp())
+            )
+            campaigns = await operations.review_email_requests(manifest.draw_id, now)
+        return [
+            *(
+                EmailRequest(self.scope(manifest), row.giver_id, RecoveryKind(row.kind))
+                for row in recovery
+            ),
+            *(
+                EmailRequest(
+                    self.scope(manifest),
+                    row.giver_id,
+                    EmailCampaignKind(row.kind),
+                    draw_id=manifest.draw_id,
+                    arrival_date_label=row.arrival_date_label or "",
+                    include_revealed=row.include_revealed,
+                )
+                for row in campaigns
+            ),
+        ]
+
+    async def claim_review(self, job: EmailRequest) -> str | None:
+        """Reserve one review job for an organizer decision."""
+        now = utc_now_milliseconds()
+        claim = uuid4().hex
+        async with _queue_errors():
+            if isinstance(job.kind, EmailCampaignKind):
+                if job.draw_id is None:
+                    return None
+                claimed = await operations.claim_review_email_request(
+                    draw_id=job.draw_id,
+                    giver_id=job.giver_id,
+                    kind=job.kind.value,
+                    claim=claim,
+                    now=now,
+                    lease_until=now + timedelta(seconds=RECOVERY_CLAIM_SECONDS),
+                )
+            else:
+                claimed = await operations.claim_review_request(
+                    job.scope,
+                    job.giver_id,
+                    job.kind.value,
+                    claim,
+                    int(now.timestamp()),
+                    int(now.timestamp()) + RECOVERY_CLAIM_SECONDS,
+                )
+        return claim if claimed else None
+
+    async def finish_review(self, claim: str, action: EmailReviewAction) -> None:
+        """Settle an organizer review as explicitly sent or pending retry."""
+        now = utc_now_milliseconds()
+        sent = action == EmailReviewAction.MARK_SENT
+        campaign_values: dict[str, Any] = {
+            "state": (RecoveryState.SENT if sent else RecoveryState.PENDING).value,
+            "claim": None,
+            "ready_at": now,
+            "expires_at": now + timedelta(seconds=self.retention_seconds),
+            "sent_at": now if sent else None,
+            "updated_at": now,
+        }
+        recovery_values: dict[str, Any] = {
+            "state": (RecoveryState.SENT if sent else RecoveryState.PENDING).value,
+            "claim": None,
+            "ready_at": int(now.timestamp()) + (self.cooldown_seconds if sent else 0),
+            "expires_at": int(now.timestamp()) + self.retention_seconds,
+        }
+        if not sent:
+            campaign_values["token_digest"] = None
+            campaign_values["token_until"] = None
+            recovery_values["pin_digest"] = None
+            recovery_values["pin_until"] = None
+        async with _queue_errors():
+            finished = await operations.finish_email_request(claim, campaign_values)
+            if not finished:
+                finished = await operations.finish_request(claim, recovery_values)
             if finished:
                 await operations.refresh_email_worker(self.environment.value, now)
         if not finished:

@@ -24,6 +24,7 @@ from backend.constants import (
     DatabasePluginName,
     EmailCampaignKind,
     EmailDeliveryMode,
+    EmailReviewAction,
     EmailWorkerPlugin,
     RecoveryKind,
     RecoveryState,
@@ -105,6 +106,10 @@ def _mongo_matches(document: dict[str, Any], query: dict[str, Any]) -> bool:
     for field, condition in query.items():
         if field == "$or":
             if not any(_mongo_matches(document, branch) for branch in condition):
+                return False
+            continue
+        if field == "$and":
+            if not all(_mongo_matches(document, branch) for branch in condition):
                 return False
             continue
         value = document.get(field)
@@ -679,7 +684,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         """Tell whether a request can be picked up now, given the retry setting."""
         states = {RecoveryState.PENDING}
         if retry_failed:
-            states |= {RecoveryState.FAILED, RecoveryState.SENDING}
+            states.add(RecoveryState.FAILED)
         unexpired = row.expires_at is None or now < row.expires_at
         return row.state in states and row.ready_at <= now and unexpired
 
@@ -703,9 +708,15 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
                 continue
             state = row.state
             if state == RecoveryState.SENDING and row.ready_at <= now:
-                state = RecoveryState.FAILED
+                state = RecoveryState.NEEDS_REVIEW
             rows.append((kind, state, 1, row.ready_at))
-        return QueueSummary.from_rows(rows, now=now, checked_at=self.checked.get(scope))
+        summary = QueueSummary.from_rows(rows, now=now, checked_at=self.checked.get(scope))
+        return QueueSummary(
+            counts=summary.counts,
+            oldest_pending=summary.oldest_pending,
+            checked_at=summary.checked_at,
+            review_jobs=tuple(await self.review_jobs(manifest)),
+        )
 
     async def enqueue(
         self, manifest: DrawManifest, giver_id: str | None, kind: RecoveryKind
@@ -828,7 +839,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
     async def failed_campaign_targets(
         self, manifest: DrawManifest, kind: EmailCampaignKind
     ) -> tuple[str, ...]:
-        """Return failed or expired-lease campaign targets in stable order."""
+        """Return confirmed failed campaign targets in stable order."""
         self._require_available()
         now = int(time.time())
         scope = self.scope(manifest)
@@ -837,10 +848,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
             if row_scope != scope or row_kind != kind:
                 continue
             unexpired = row.expires_at is None or row.expires_at > now
-            if unexpired and (
-                row.state == RecoveryState.FAILED
-                or (row.state == RecoveryState.SENDING and row.ready_at <= now)
-            ):
+            if unexpired and row.state == RecoveryState.FAILED:
                 targets.append(giver_id)
         return tuple(sorted(targets))
 
@@ -865,20 +873,12 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
     ) -> dict[EmailCampaignKind, dict[str, object]]:
         """Group in-memory campaign rows into UI-safe progress counts."""
         scope = self.scope(manifest)
+        now = int(time.time())
         progress: dict[EmailCampaignKind, dict[str, object]] = {}
         for (row_scope, _, row_kind), row in self.requests.items():
             if row_scope != scope or not isinstance(row_kind, EmailCampaignKind):
                 continue
-            expired_active = (
-                row.state
-                in {
-                    RecoveryState.PENDING,
-                    RecoveryState.SENDING,
-                }
-                and row.expires_at is not None
-                and row.expires_at <= int(time.time())
-            )
-            if expired_active:
+            if row.expires_at is not None and row.expires_at <= now:
                 continue
             item = progress.setdefault(
                 row_kind,
@@ -891,12 +891,23 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
                     "recorded_at": datetime.fromtimestamp(row.updated_at, UTC).isoformat(),
                 },
             )
-            if row.state == RecoveryState.PENDING:
+            state = row.state
+            if state == RecoveryState.SENDING and row.ready_at <= now:
+                state = RecoveryState.NEEDS_REVIEW
+            if state == RecoveryState.PENDING:
                 item["queued_count"] = cast(int, item["queued_count"]) + 1
-            elif row.state == RecoveryState.SENDING:
+            elif state == RecoveryState.SENDING:
                 item["sending_count"] = cast(int, item["sending_count"]) + 1
-            elif row.state == RecoveryState.SKIPPED:
+            elif state == RecoveryState.SKIPPED:
                 item["skipped_count"] = cast(int, item["skipped_count"]) + 1
+        review_jobs = await self.review_jobs(manifest)
+        for kind in progress:
+            progress[kind]["needs_review"] = [
+                job.giver_id
+                for job in review_jobs
+                if job.kind == kind and job.draw_id == manifest.draw_id
+            ]
+            progress[kind]["failed"] = list(await self.failed_campaign_targets(manifest, kind))
         return progress
 
     async def retry_campaign(
@@ -917,9 +928,8 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
             row = self.requests.get((scope, giver_id, kind))
             if row is None or row.updated_at > retry_timestamp:
                 continue
-            expired_sending = row.state == RecoveryState.SENDING and row.ready_at <= now
             unexpired = row.expires_at is None or row.expires_at > now
-            if not unexpired or (row.state not in {RecoveryState.FAILED} and not expired_sending):
+            if not unexpired or row.state != RecoveryState.FAILED:
                 continue
             row.state = RecoveryState.PENDING
             row.claim = None
@@ -962,9 +972,8 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
                 row.sent_at = now if row.state == RecoveryState.SENT else None
                 if row.expires_at is not None:
                     row.expires_at = now + self.retention_seconds
-                if sent and token:
-                    row.pin_digest = pin_digest(token)
-                    row.pin_until = pin_until
+                row.pin_digest = pin_digest(token) if sent and token else None
+                row.pin_until = pin_until if sent and token else None
                 if self._store is not None and self._store.environment_settings is not None:
                     heartbeat = utc_now_milliseconds()
                     self._store.environment_settings = self._store.environment_settings.model_copy(
@@ -974,6 +983,80 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
                         }
                     )
                 return
+        raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
+
+    async def store_claim_token(self, claim: str, token: str, pin_until: int) -> None:
+        """Persist a one-time PIN digest on an owned pending send claim."""
+        self._require_available()
+        for row in self.requests.values():
+            if row.claim == claim:
+                row.pin_digest = pin_digest(token)
+                row.pin_until = pin_until
+                return
+        raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
+
+    async def review_jobs(self, manifest: DrawManifest) -> list[EmailRequest]:
+        """Return unexpired recovery and campaign jobs with uncertain outcomes."""
+        self._require_available()
+        now = int(time.time())
+        scope = self.scope(manifest)
+        return [
+            EmailRequest(
+                scope,
+                giver_id,
+                kind,
+                draw_id=manifest.draw_id if isinstance(kind, EmailCampaignKind) else None,
+                arrival_date_label=row.arrival_date_label,
+                include_revealed=row.include_revealed,
+            )
+            for (row_scope, giver_id, kind), row in self.requests.items()
+            if row_scope == scope
+            and (row.expires_at is None or row.expires_at > now)
+            and (
+                row.state == RecoveryState.NEEDS_REVIEW
+                or (row.state == RecoveryState.SENDING and row.ready_at <= now)
+            )
+        ]
+
+    async def claim_review(self, job: EmailRequest) -> str | None:
+        """Reserve one uncertain job for an organizer decision."""
+        self._require_available()
+        now = int(time.time())
+        row = self.requests.get((job.scope, job.giver_id, job.kind))
+        if row is None or (row.expires_at is not None and row.expires_at <= now):
+            return None
+        uncertain = row.state == RecoveryState.NEEDS_REVIEW or (
+            row.state == RecoveryState.SENDING and row.ready_at <= now
+        )
+        if not uncertain:
+            return None
+        row.state = RecoveryState.SENDING
+        row.claim = uuid4().hex
+        row.ready_at = now + RECOVERY_CLAIM_SECONDS
+        row.updated_at = now
+        return row.claim
+
+    async def finish_review(self, claim: str, action: EmailReviewAction) -> None:
+        """Settle an organizer review as sent or explicitly requeued."""
+        self._require_available()
+        now = int(time.time())
+        for row in self.requests.values():
+            if row.claim != claim:
+                continue
+            if action == EmailReviewAction.MARK_SENT:
+                row.state = RecoveryState.SENT
+                row.ready_at = now + self.cooldown_seconds
+                row.sent_at = now
+            else:
+                row.state = RecoveryState.PENDING
+                row.ready_at = now
+                row.sent_at = None
+                row.pin_digest = None
+                row.pin_until = None
+            row.claim = None
+            row.expires_at = now + self.retention_seconds
+            row.updated_at = now
+            return
         raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
 
     async def consume(self, manifest: DrawManifest, token: str) -> str | None:

@@ -115,7 +115,8 @@ export function Dashboard({ data, download }) {
                     className="rounded-lg border border-rule bg-cream/60 px-3 py-2 text-sm"
                   >
                     <strong className="capitalize">{kind}</strong> · {row.pending} pending ·{' '}
-                    {row.sending} sending · {row.sent} sent · {row.failed} failed
+                    {row.sending} sending · {row.sent} sent · {row.failed} failed ·{' '}
+                    {row.needs_review ?? 0} review
                   </p>
                 ))}
               </div>

@@ -15,6 +15,7 @@ from backend.constants import (
     PBKDF2_ITERATIONS,
     PIN_RECOVERY_TOKEN_BYTES,
     EmailCampaignKind,
+    EmailReviewAction,
     ParticipantStatus,
     RecoveryKind,
     RecoveryState,
@@ -22,8 +23,10 @@ from backend.constants import (
 from backend.database import (
     DatabasePlugin,
     EmailRequest,
+    ManifestRepository,
     ManifestStorageError,
     QueueUnavailableError,
+    RecoveryQueueRepository,
 )
 from backend.email import (
     EmailConfigurationError,
@@ -41,6 +44,44 @@ from backend.services.recovery import eligible_for_recovery, prepare_recovery_me
 from backend.settings import AppSettings
 
 logger = logging.getLogger(__name__)
+
+
+async def record_campaign_success(
+    settings: AppSettings,
+    manifests: ManifestRepository,
+    manifest: DrawManifest,
+    job: EmailRequest,
+) -> None:
+    """Apply acknowledged campaign side effects for a sent queue job."""
+    if not isinstance(job.kind, EmailCampaignKind):
+        return
+    if job.kind == EmailCampaignKind.DISPATCH_REQUEST:
+        await manifests.mark_dispatch_requested(
+            draw_id=manifest.draw_id,
+            giver_ids=(job.giver_id,),
+            arrival_date_label=job.arrival_date_label
+            or settings.for_draw(manifest).target_arrival(),
+        )
+    elif job.kind == EmailCampaignKind.UNREVEALED_FALLBACK:
+        await manifests.mark_fallback_sent((job.giver_id,), datetime.now(UTC).isoformat())
+
+
+async def resolve_email_review(
+    settings: AppSettings,
+    manifests: ManifestRepository,
+    queue: RecoveryQueueRepository,
+    manifest: DrawManifest,
+    job: EmailRequest,
+    action: EmailReviewAction,
+) -> bool:
+    """Resolve one uncertain job only after atomically claiming its review decision."""
+    claim = await queue.claim_review(job)
+    if claim is None:
+        return False
+    if action == EmailReviewAction.MARK_SENT:
+        await record_campaign_success(settings, manifests, manifest, job)
+    await queue.finish_review(claim, action)
+    return True
 
 
 @dataclass(frozen=True)
@@ -246,8 +287,34 @@ class EmailQueueWorker:
             if isinstance(prepared, RecoveryState):
                 await self._finish_claim(claim, job, prepared)
                 continue
+            if prepared.recovery_token:
+                try:
+                    await self._database.recovery_queue.store_claim_token(
+                        claim,
+                        prepared.recovery_token,
+                        prepared.pin_recovery_until,
+                    )
+                except QueueUnavailableError:
+                    await self._finish_claim(claim, job, RecoveryState.FAILED)
+                    raise
             prepared_claims.append(PreparedWorkerClaim(claim=claim, job=job, prepared=prepared))
         return prepared_claims
+
+    async def resolve_review(
+        self,
+        manifest: DrawManifest,
+        job: EmailRequest,
+        action: EmailReviewAction,
+    ) -> bool:
+        """Apply one organizer decision without allowing automatic uncertain retries."""
+        return await resolve_email_review(
+            self._settings,
+            self._database.manifests,
+            self._database.recovery_queue,
+            manifest,
+            job,
+            action,
+        )
 
     async def settle_prepared_claim(
         self,
@@ -296,6 +363,8 @@ class EmailQueueWorker:
             manifest = prepared.manifest
             token = prepared.recovery_token
             pin_until = prepared.pin_recovery_until
+            if token:
+                await self._database.recovery_queue.store_claim_token(claim, token, pin_until)
             if self._email is None:
                 raise EmailConfigurationError("A local email transport is required.")
             acknowledged = await self._email.send_messages([prepared.message])
@@ -343,16 +412,4 @@ class EmailQueueWorker:
 
     async def _record_campaign_success(self, manifest: DrawManifest, job: EmailRequest) -> None:
         """Apply acknowledged campaign side effects before releasing the queue claim."""
-        if not isinstance(job.kind, EmailCampaignKind):
-            return
-        if job.kind == EmailCampaignKind.DISPATCH_REQUEST:
-            await self._database.manifests.mark_dispatch_requested(
-                draw_id=manifest.draw_id,
-                giver_ids=(job.giver_id,),
-                arrival_date_label=job.arrival_date_label
-                or self._settings.for_draw(manifest).target_arrival(),
-            )
-        elif job.kind == EmailCampaignKind.UNREVEALED_FALLBACK:
-            await self._database.manifests.mark_fallback_sent(
-                (job.giver_id,), datetime.now(UTC).isoformat()
-            )
+        await record_campaign_success(self._settings, self._database.manifests, manifest, job)

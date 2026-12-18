@@ -271,7 +271,7 @@ async def ready_campaign_requests(
     """Return one bounded batch of campaign intent rows, oldest first."""
     states = [RecoveryState.PENDING]
     if retry_failed:
-        states.extend((RecoveryState.FAILED, RecoveryState.SENDING))
+        states.append(RecoveryState.FAILED)
     result = await conn.execute(
         select(
             _CAMPAIGNS.giver_id,
@@ -305,7 +305,7 @@ async def claim_campaign_request(
     """Atomically lease one still-ready campaign row."""
     states = [RecoveryState.PENDING]
     if retry_failed:
-        states.extend((RecoveryState.FAILED, RecoveryState.SENDING))
+        states.append(RecoveryState.FAILED)
     result = await conn.execute(
         update(_CAMPAIGNS)
         .where(
@@ -340,6 +340,84 @@ async def finish_campaign_request(
     return result.scalar_one_or_none() is not None
 
 
+async def review_campaign_requests(conn: AsyncConnection, draw_id: str, now: Any) -> list[Any]:
+    """Return unexpired campaign rows whose lease outcome needs review."""
+    result = await conn.execute(
+        select(
+            _CAMPAIGNS.giver_id,
+            _CAMPAIGNS.kind,
+            _CAMPAIGNS.arrival_date_label,
+            _CAMPAIGNS.include_revealed,
+        )
+        .where(
+            _CAMPAIGNS.draw_id == draw_id,
+            ((_CAMPAIGNS.expires_at.is_(None)) | (_CAMPAIGNS.expires_at > now)),
+            (_CAMPAIGNS.state == RecoveryState.NEEDS_REVIEW)
+            | ((_CAMPAIGNS.state == RecoveryState.SENDING) & (_CAMPAIGNS.ready_at <= now)),
+        )
+        .order_by(_CAMPAIGNS.updated_at, _CAMPAIGNS.giver_id)
+    )
+    return list(result.all())
+
+
+async def claim_review_campaign_request(
+    conn: AsyncConnection,
+    *,
+    draw_id: str,
+    giver_id: str,
+    kind: str,
+    claim: str,
+    now: Any,
+    lease_until: Any,
+) -> bool:
+    """Reserve one review campaign row with a new organizer claim."""
+    result = await conn.execute(
+        update(_CAMPAIGNS)
+        .where(
+            _CAMPAIGNS.draw_id == draw_id,
+            _CAMPAIGNS.giver_id == giver_id,
+            _CAMPAIGNS.kind == kind,
+            ((_CAMPAIGNS.expires_at.is_(None)) | (_CAMPAIGNS.expires_at > now)),
+            (_CAMPAIGNS.state == RecoveryState.NEEDS_REVIEW)
+            | ((_CAMPAIGNS.state == RecoveryState.SENDING) & (_CAMPAIGNS.ready_at <= now)),
+        )
+        .values(
+            state=RecoveryState.SENDING.value,
+            claim=claim,
+            ready_at=lease_until,
+            updated_at=now,
+        )
+        .returning(_CAMPAIGNS.claim)
+    )
+    return result.scalar_one_or_none() is not None
+
+
+async def finish_review_campaign_request(
+    conn: AsyncConnection, claim: str, values: dict[str, Any]
+) -> bool:
+    """Apply one organizer decision to an owned campaign review claim."""
+    result = await conn.execute(
+        update(_CAMPAIGNS)
+        .where(_CAMPAIGNS.claim == claim)
+        .values(**values)
+        .returning(_CAMPAIGNS.giver_id)
+    )
+    return result.scalar_one_or_none() is not None
+
+
+async def finish_review_recovery_request(
+    conn: AsyncConnection, claim: str, values: dict[str, Any]
+) -> bool:
+    """Apply one organizer decision to an owned recovery review claim."""
+    result = await conn.execute(
+        update(_REQUESTS)
+        .where(_REQUESTS.claim == claim)
+        .values(**values)
+        .returning(_REQUESTS.giver_id)
+    )
+    return result.scalar_one_or_none() is not None
+
+
 async def campaign_retry_timestamp(conn: AsyncConnection, draw_id: str, kind: str) -> Any | None:
     """Return the newest update timestamp for one campaign kind."""
     return await conn.scalar(
@@ -367,10 +445,17 @@ async def has_active_campaign(conn: AsyncConnection, draw_id: str, kind: str, no
 
 async def campaign_progress_rows(conn: AsyncConnection, draw_id: str, now: Any) -> list[Any]:
     """Return grouped campaign states, counts, and latest option snapshots."""
+    effective_state = case(
+        (
+            (_CAMPAIGNS.state == RecoveryState.SENDING) & (_CAMPAIGNS.ready_at <= now),
+            RecoveryState.NEEDS_REVIEW.value,
+        ),
+        else_=_CAMPAIGNS.state,
+    ).label("effective_state")
     result = await conn.execute(
         select(
             _CAMPAIGNS.kind,
-            _CAMPAIGNS.state,
+            effective_state,
             func.count(),
             func.max(_CAMPAIGNS.updated_at),
             func.max(_CAMPAIGNS.arrival_date_label),
@@ -382,7 +467,7 @@ async def campaign_progress_rows(conn: AsyncConnection, draw_id: str, now: Any) 
             | (_CAMPAIGNS.expires_at.is_(None))
             | (_CAMPAIGNS.expires_at > now),
         )
-        .group_by(_CAMPAIGNS.kind, _CAMPAIGNS.state)
+        .group_by(_CAMPAIGNS.kind, effective_state)
     )
     return list(result.all())
 
@@ -390,15 +475,14 @@ async def campaign_progress_rows(conn: AsyncConnection, draw_id: str, now: Any) 
 async def failed_campaign_targets(
     conn: AsyncConnection, draw_id: str, kind: str, now: Any
 ) -> list[str]:
-    """Return failed or expired-lease campaign recipient IDs in stable order."""
+    """Return confirmed failed campaign recipient IDs in stable order."""
     result = await conn.execute(
         select(_CAMPAIGNS.giver_id)
         .where(
             _CAMPAIGNS.draw_id == draw_id,
             _CAMPAIGNS.kind == kind,
             (_CAMPAIGNS.expires_at.is_(None)) | (_CAMPAIGNS.expires_at > now),
-            (_CAMPAIGNS.state == RecoveryState.FAILED)
-            | ((_CAMPAIGNS.state == RecoveryState.SENDING) & (_CAMPAIGNS.ready_at <= now)),
+            _CAMPAIGNS.state == RecoveryState.FAILED,
         )
         .order_by(_CAMPAIGNS.giver_id)
     )
@@ -415,7 +499,7 @@ async def retry_campaign_requests(
     now: Any,
     expires_at: Any,
 ) -> int:
-    """Requeue unchanged failed or expired-lease campaign rows only."""
+    """Requeue unchanged confirmed-failure campaign rows only."""
     result = await conn.execute(
         update(_CAMPAIGNS)
         .where(
@@ -424,8 +508,7 @@ async def retry_campaign_requests(
             _CAMPAIGNS.giver_id.in_(giver_ids),
             _CAMPAIGNS.updated_at <= retry_at,
             (_CAMPAIGNS.expires_at.is_(None)) | (_CAMPAIGNS.expires_at > now),
-            (_CAMPAIGNS.state == RecoveryState.FAILED)
-            | ((_CAMPAIGNS.state == RecoveryState.SENDING) & (_CAMPAIGNS.ready_at <= now)),
+            _CAMPAIGNS.state == RecoveryState.FAILED,
         )
         .values(
             state=RecoveryState.PENDING.value,
@@ -444,7 +527,7 @@ def _ready(now: int, retry_failed: bool) -> ColumnElement[bool]:
     """Match unexpired requests that are due now, optionally including failed ones."""
     states = [RecoveryState.PENDING]
     if retry_failed:
-        states.extend((RecoveryState.FAILED, RecoveryState.SENDING))
+        states.append(RecoveryState.FAILED)
     return _REQUESTS.state.in_(states) & (_REQUESTS.ready_at <= now) & (_REQUESTS.expires_at > now)
 
 
@@ -469,7 +552,7 @@ async def summary_rows(
     effective_state = case(
         (
             (_REQUESTS.state == RecoveryState.SENDING) & (_REQUESTS.ready_at <= now),
-            RecoveryState.FAILED.value,
+            RecoveryState.NEEDS_REVIEW.value,
         ),
         else_=_REQUESTS.state,
     ).label("effective_state")
@@ -518,6 +601,56 @@ async def ready_requests(
         .limit(RECOVERY_BATCH_SIZE)
     )
     return [(row.giver_id, RecoveryKind(row.kind)) for row in result]
+
+
+async def store_claim_token(conn: AsyncConnection, claim: str, digest: str, pin_until: int) -> bool:
+    """Persist a one-time PIN digest on its owned recovery claim."""
+    result = await conn.execute(
+        update(_REQUESTS)
+        .where(_REQUESTS.claim == claim, _REQUESTS.kind == RecoveryKind.PIN.value)
+        .values(pin_digest=digest, pin_until=pin_until)
+        .returning(_REQUESTS.giver_id)
+    )
+    return result.scalar_one_or_none() is not None
+
+
+async def review_recovery_requests(
+    conn: AsyncConnection, scope: str, now: int
+) -> list[tuple[str, RecoveryKind]]:
+    """Return unexpired recovery rows whose sending lease has become uncertain."""
+    result = await conn.execute(
+        select(_REQUESTS.giver_id, _REQUESTS.kind).where(
+            _REQUESTS.scope == scope,
+            _REQUESTS.expires_at > now,
+            (_REQUESTS.state == RecoveryState.NEEDS_REVIEW)
+            | ((_REQUESTS.state == RecoveryState.SENDING) & (_REQUESTS.ready_at <= now)),
+        )
+    )
+    return [(str(giver_id), RecoveryKind(kind)) for giver_id, kind in result.all()]
+
+
+async def claim_review_request(
+    conn: AsyncConnection,
+    key: dict[str, str],
+    claim: str,
+    now: int,
+    lease_until: int,
+) -> bool:
+    """Reserve one expired recovery lease for an organizer decision."""
+    result = await conn.execute(
+        update(_REQUESTS)
+        .where(
+            _REQUESTS.scope == key["scope"],
+            _REQUESTS.giver_id == key["giver_id"],
+            _REQUESTS.kind == key["kind"],
+            _REQUESTS.expires_at > now,
+            (_REQUESTS.state == RecoveryState.NEEDS_REVIEW)
+            | ((_REQUESTS.state == RecoveryState.SENDING) & (_REQUESTS.ready_at <= now)),
+        )
+        .values(state=RecoveryState.SENDING.value, claim=claim, ready_at=lease_until)
+        .returning(_REQUESTS.claim)
+    )
+    return result.scalar_one_or_none() is not None
 
 
 async def claim_request(
