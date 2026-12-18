@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import {
   actions,
+  activeCheckInPurpose,
   checkInByPath,
   checkIns,
   linkRouteRequiresToken,
@@ -16,6 +17,26 @@ describe('check-in route descriptors', () => {
     expect(dispatch.resendPath).toBe(routes.resend)
     expect(checkInByPath(routes.dispatch)).toBe(dispatch)
     expect(checkInByPath(routes.recover)).toBeUndefined()
+  })
+
+  test('receipt is the active portal check-in when its request is open', () => {
+    expect(
+      activeCheckInPurpose({
+        dispatch_visible: true,
+        dispatch_request: { arrival_date_label: 'Dec 21' },
+        receipt_visible: true,
+        receipt_request: { arrival_date_label: 'Dec 24' },
+      }),
+    ).toBe('receipt')
+    expect(
+      activeCheckInPurpose({
+        dispatch_visible: true,
+        dispatch_request: { arrival_date_label: 'Dec 21' },
+        receipt_visible: false,
+        receipt_request: null,
+      }),
+    ).toBe('dispatch')
+    expect(activeCheckInPurpose({ dispatch_visible: false, receipt_visible: false })).toBeNull()
   })
 
   test('receipt descriptor uses distinct routes, action, and form fields', () => {

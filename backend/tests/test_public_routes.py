@@ -31,6 +31,7 @@ from backend.constants import (
     ROUTE_FORGOT_PIN,
     ROUTE_RECEIPT_EMAIL,
     ROUTE_RECEIPT_STATUS,
+    ROUTE_RESEND_CHECK_IN,
     ROUTE_RESEND_DISPATCH,
     ROUTE_RESEND_RECEIPT,
     ROUTE_REVEAL,
@@ -270,6 +271,43 @@ async def test_dispatch_and_receipt_tokens_are_not_interchangeable(tmp_path: Pat
         )
         assert dispatch_on_receipt.status_code == HTTPStatus.FORBIDDEN
         assert receipt_on_dispatch.status_code == HTTPStatus.FORBIDDEN
+
+
+async def test_unified_resend_uses_latest_open_check_in_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One resend action selects receipt once opened, otherwise it uses dispatch."""
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    relay = _mock_relay(settings, monkeypatch)
+    entry = bundle.manifest.entries[0]
+    await repo.mark_dispatch_requested(
+        draw_id=bundle.manifest.draw_id,
+        giver_ids=[entry.giver_id],
+        arrival_date_label="Dec 21st",
+    )
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        route = API_PREFIX + ROUTE_RESEND_CHECK_IN
+        dispatch = await client.post(route, data={"email": entry.giver_email})
+        assert dispatch.status_code == HTTPStatus.ACCEPTED
+        assert relay.await_args is not None
+        assert ROUTE_DISPATCH_EMAIL in relay.await_args.args[0][0].html_body
+
+        relay.reset_mock()
+        await repo.mark_receipt_requested(
+            draw_id=bundle.manifest.draw_id,
+            giver_ids=[entry.giver_id],
+            arrival_date_label="Dec 24th",
+        )
+        receipt = await client.post(route, data={"email": entry.giver_email})
+        assert receipt.status_code == HTTPStatus.ACCEPTED
+        assert relay.await_args is not None
+        assert ROUTE_RECEIPT_EMAIL in relay.await_args.args[0][0].html_body
+        assert ROUTE_DISPATCH_EMAIL not in relay.await_args.args[0][0].html_body
 
 
 async def test_receipt_resend_requires_delivered_request_and_uses_generic_reply(

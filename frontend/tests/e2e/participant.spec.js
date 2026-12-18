@@ -21,6 +21,13 @@ test.beforeEach(async ({ page }) => {
     (route) => route.fulfill({ json: portal }),
   )
 })
+test('participant login offers one phase-aware resend action', async ({ page }) => {
+  await page.goto(routes.home)
+  await expect(page.getByRole('button', { name: 'Resend check-in email' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /resend dispatch email/i })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /resend receipt email/i })).toHaveCount(0)
+})
+
 test('background snow falls without blocking controls and respects reduced motion', async ({
   page,
 }) => {
@@ -63,6 +70,8 @@ for (const visible of [false, true]) {
           recipient: { name: 'Recipient', address: 'Address' },
           dispatch_visible: visible,
           dispatch_request: visible ? { arrival_date_label: 'Dec 21' } : null,
+          receipt_visible: false,
+          receipt_request: null,
           reveal_count: 2,
         },
       }),
@@ -116,6 +125,7 @@ test('receipt panel stays hidden until a confirmed request and submits independe
   await page.getByLabel('Private PIN').fill('test-only')
   await page.getByLabel('Private PIN').press('Enter')
   await expect(page.getByRole('heading', { name: 'Gift receipt check-in' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Gift dispatch check-in' })).toHaveCount(0)
   await expect(page.getByText('Dec 24', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Received!' }).click()
   await expect.poll(() => submissions.length).toBe(1)
@@ -169,7 +179,7 @@ test('PIN link is not consumed on load', async ({ page }) => {
   expect(posts).toBe(1)
 })
 test('deep links reload, back navigation and failure states', async ({ page }) => {
-  for (const path of [routes.register, routes.forgot, routes.resend, routes.resendReceipt]) {
+  for (const path of [routes.register, routes.forgot, routes.resendCheckIn]) {
     await page.goto(path)
     await page.reload()
     await expect(page.getByLabel(/email/i).first()).toBeVisible()

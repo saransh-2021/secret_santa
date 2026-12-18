@@ -434,6 +434,7 @@ ROUTE_DISPATCH_EMAIL = "/dispatch-confirm"
 ROUTE_RECEIPT_STATUS = "/receipt-status"
 ROUTE_RECEIPT_EMAIL = "/receipt-confirm"
 ROUTE_FORGOT_PIN = "/forgot-pin"
+ROUTE_RESEND_CHECK_IN = "/resend-check-in"
 ROUTE_RESEND_DISPATCH = "/resend-dispatch"
 ROUTE_RESEND_RECEIPT = "/resend-receipt"
 ROUTE_RECOVER_PIN = "/recover-pin"
@@ -473,6 +474,7 @@ FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
         ROUTE_RECEIPT_STATUS,
         ROUTE_RECEIPT_EMAIL,
         ROUTE_FORGOT_PIN,
+        ROUTE_RESEND_CHECK_IN,
         ROUTE_RESEND_DISPATCH,
         ROUTE_RESEND_RECEIPT,
         ROUTE_RECOVER_PIN,

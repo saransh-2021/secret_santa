@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ArrowRight, LockKeyhole } from 'lucide-react'
 import { useApi, useTask } from '../../app/providers'
-import { actions, routes } from '../../app/router'
+import { actions, activeCheckInPurpose, routes } from '../../app/router'
 import { prefetchOn } from '../../shared/ui/prefetch'
 import { SecretInput } from '../../shared/ui/secret-input'
 import { CheckIn } from '../dispatch/check-in'
@@ -12,10 +12,10 @@ export function Participant({ page, navigate }) {
   const [result, setResult] = useState()
   if (result) {
     const { match } = result
+    const checkInPurpose = activeCheckInPurpose(match)
     return (
       <>
-        <CheckIn {...result} />
-        <CheckIn {...result} purpose="receipt" />
+        {checkInPurpose && <CheckIn {...result} purpose={checkInPurpose} />}
         <Gift recipient={match.recipient} />
         <small>
           Draw {match.draw_id} · Commitment {match.commitment_prefix} · Unwrapped{' '}
@@ -90,17 +90,10 @@ export function Participant({ page, navigate }) {
         </button>
         <button
           className="link"
-          {...prefetchOn(() => api.prime?.(routes.resend))}
-          onClick={() => navigate(routes.resend)}
+          {...prefetchOn(() => api.prime?.(routes.resendCheckIn))}
+          onClick={() => navigate(routes.resendCheckIn)}
         >
-          Resend dispatch email
-        </button>
-        <button
-          className="link"
-          {...prefetchOn(() => api.prime?.(routes.resendReceipt))}
-          onClick={() => navigate(routes.resendReceipt)}
-        >
-          Resend receipt email
+          Resend check-in email
         </button>
       </nav>
     </>

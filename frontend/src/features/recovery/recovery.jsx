@@ -10,6 +10,7 @@ export function Recovery({ path, token, page, renewable }) {
   const redeem = path === routes.recover
   const checkIn = checkInByPath(path)
   const resendCheckIn = checkInByResendPath(path)
+  const unifiedResend = path === routes.resendCheckIn
   const renew = error?.renewable ?? renewable
   if ((redeem || checkIn) && !token)
     return (
@@ -42,16 +43,20 @@ export function Recovery({ path, token, page, renewable }) {
         : page?.choice
           ? checkIn.confirmPositive
           : checkIn.confirmNegative
-      : resendCheckIn
-        ? resendCheckIn.resendAction
-        : 'Send PIN recovery link'
+      : unifiedResend
+        ? 'Resend check-in email'
+        : resendCheckIn
+          ? resendCheckIn.resendAction
+          : 'Send PIN recovery link'
   const hint = redeem
     ? 'Only reveal your PIN on a private screen. This link works once.'
     : !checkIn
-      ? (resendCheckIn?.resendHint ??
-        'Enter your registered email to receive a one-time PIN recovery link.')
+      ? unifiedResend
+        ? 'Enter your registered email to receive fresh links for your latest check-in.'
+        : (resendCheckIn?.resendHint ??
+          'Enter your registered email to receive a one-time PIN recovery link.')
       : ''
-  const Icon = checkIn || resendCheckIn ? Truck : redeem ? KeyRound : Mail
+  const Icon = checkIn || resendCheckIn || unifiedResend ? Truck : redeem ? KeyRound : Mail
   return (
     <form
       aria-busy={busy || undefined}

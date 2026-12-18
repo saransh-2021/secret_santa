@@ -454,10 +454,11 @@ The React portal serves the pages; FastAPI returns JSON only. In the container, 
 | `GET`, `POST` | `/api/receipt-confirm` | Preview a signed receipt choice without a PIN. Only explicit confirmation records the answer. |
 | `GET`, `POST` | `/api/resend-dispatch` | Request fresh links after a recorded dispatch email to that participant. |
 | `GET`, `POST` | `/api/resend-receipt` | Request fresh receipt links after a recorded receipt email to that participant. |
+| `GET`, `POST` | `/api/resend-check-in` | Request the latest eligible check-in email; receipt is selected first, then dispatch. |
 | `GET`, `POST` | `/api/forgot-pin` | Request a single-use PIN link through Apps Script or the Outlook queue. |
 | `GET`, `POST` | `/api/recover-pin` | Show the existing PIN only after explicit confirmation of a valid one-time link. |
 
-The React pages for these live at the same paths without `/api` (`/`, `/register`, `/dispatch-confirm`, `/receipt-confirm`, `/resend-dispatch`, `/resend-receipt`, `/forgot-pin`, `/recover-pin`).
+The React pages for these live at the same paths without `/api` (`/`, `/register`, `/dispatch-confirm`, `/receipt-confirm`, `/resend-check-in`, `/resend-dispatch`, `/resend-receipt`, `/forgot-pin`, `/recover-pin`). The participant portal shows one current check-in panel: receipt when opened, otherwise dispatch. Its single resend action uses `/resend-check-in` and resolves the newest eligible phase server-side.
 
 ### Probes (no prefix)
 | Method | Endpoint | Description |

@@ -228,7 +228,7 @@ Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS` (default seven days
 
 **Forgot PIN?** sends a one-use link to the registered address, never the PIN itself. Open the link in a browser with JavaScript and select **Recover PIN**. The default 15-minute lifetime starts when the sender prepares the email, not when the participant requests it. Recovery does not count as a reveal, change dispatch status or regenerate the draw. Older draws without an encrypted PIN require organizer help.
 
-Both recovery actions prefer a configured Google Apps Script relay. A relay failure does not silently switch providers. Without a relay or an enabled queue the portal directs participants to the organizer.
+The portal exposes one participant action, **Resend check-in email**. The server chooses the newest eligible phase: receipt first, then dispatch. The phase-specific resend URLs remain available for compatibility with older links. Recovery actions prefer a configured Google Apps Script relay. A relay failure does not silently switch providers. Without a relay or an enabled queue the portal directs participants to the organizer.
 
 **Outlook-only setup**
 

@@ -14,6 +14,7 @@ from backend.constants import (
     MAX_RECOVERY_EMAIL_LENGTH,
     ROUTE_FORGOT_PIN,
     ROUTE_RECOVER_PIN,
+    ROUTE_RESEND_CHECK_IN,
     CheckInPurpose,
     RecoveryKind,
 )
@@ -52,6 +53,7 @@ def build_pin_recovery_router(
         ).response(status)
 
     @router.get(ROUTE_FORGOT_PIN)
+    @router.get(ROUTE_RESEND_CHECK_IN)
     @router.get(CHECK_IN_SPECS[CheckInPurpose.DISPATCH].resend_route)
     @router.get(CHECK_IN_SPECS[CheckInPurpose.RECEIPT].resend_route)
     async def request_form() -> Response:
@@ -61,6 +63,7 @@ def build_pin_recovery_router(
         return respond(HTTPStatus.OK)
 
     @router.post(ROUTE_FORGOT_PIN)
+    @router.post(ROUTE_RESEND_CHECK_IN)
     @router.post(CHECK_IN_SPECS[CheckInPurpose.DISPATCH].resend_route)
     @router.post(CHECK_IN_SPECS[CheckInPurpose.RECEIPT].resend_route)
     async def request_email(
@@ -86,10 +89,22 @@ def build_pin_recovery_router(
             (spec for route, spec in resend_specs.items() if request.url.path.endswith(route)),
             None,
         )
+        unified_resend = request.url.path.endswith(ROUTE_RESEND_CHECK_IN)
         kind = check_in_spec.recovery_kind if check_in_spec else RecoveryKind.PIN
         if manifest is not None:
             matches = [entry for entry in manifest.entries if entry.giver_email.lower() == address]
             entry = matches[0] if len(matches) == 1 else None
+            if entry is not None and unified_resend:
+                for candidate in (
+                    CHECK_IN_SPECS[CheckInPurpose.RECEIPT],
+                    CHECK_IN_SPECS[CheckInPurpose.DISPATCH],
+                ):
+                    if eligible_for_recovery(entry, candidate.recovery_kind):
+                        check_in_spec = candidate
+                        kind = candidate.recovery_kind
+                        break
+                else:
+                    entry = None
             if entry is not None and not eligible_for_recovery(entry, kind):
                 entry = None
             if recovery.queue is not None:
@@ -114,11 +129,11 @@ def build_pin_recovery_router(
                 "Eligible requests are queued for the next Outlook send by your organizer. "
                 "If no email arrives, contact your organizer.",
             )
-        if check_in_spec:
+        if check_in_spec or unified_resend:
             return respond(
                 HTTPStatus.ACCEPTED,
-                f"If your organizer has already sent you a {check_in_spec.purpose.value} email, "
-                "check your inbox for fresh links. If they don't arrive, contact your organizer.",
+                "If your organizer has already sent you a check-in email, check your inbox "
+                "for fresh links. If they don't arrive, contact your organizer.",
             )
         return respond(
             HTTPStatus.ACCEPTED,

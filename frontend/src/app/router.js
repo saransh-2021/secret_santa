@@ -2,6 +2,7 @@ export const routes = {
   home: '/',
   register: '/register',
   forgot: '/forgot-pin',
+  resendCheckIn: '/resend-check-in',
   resend: '/resend-dispatch',
   resendReceipt: '/resend-receipt',
   dispatch: '/dispatch-confirm',
@@ -66,6 +67,12 @@ export const checkIns = {
   },
 }
 export const paths = Object.values(routes)
+export function activeCheckInPurpose(match) {
+  if (match.receipt_visible && match.receipt_request) return 'receipt'
+  if (match.dispatch_visible && match.dispatch_request) return 'dispatch'
+  return null
+}
+
 export function checkInByPath(path) {
   return Object.values(checkIns).find((checkIn) => checkIn.path === path)
 }
