@@ -11,10 +11,10 @@ from itsdangerous import BadData, URLSafeTimedSerializer
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.constants import (
-    DISPATCH_EMAIL_SIGNER_SALT,
+    CHECK_IN_SPECS,
     MAX_CREDENTIAL_INPUT_LENGTH,
     MAX_SIGNED_TOKEN_LENGTH,
-    ROUTE_DISPATCH_EMAIL,
+    CheckInPurpose,
     DispatchAnswer,
 )
 from backend.settings import AppSettings
@@ -28,47 +28,77 @@ class DispatchEmailClaim(BaseModel, frozen=True, extra="forbid"):
     expires_at: int
 
 
-def _serializer(settings: AppSettings, draw_id: str) -> URLSafeTimedSerializer:
+def _serializer(
+    settings: AppSettings, draw_id: str, purpose: CheckInPurpose
+) -> URLSafeTimedSerializer:
+    spec = CHECK_IN_SPECS[purpose]
     secret = settings.admin_session_secret.get_secret_value()
     if not secret.strip() or not draw_id.strip():
-        raise ValueError("Dispatch email links require a signing key and an active draw.")
+        raise ValueError("Check-in email links require a signing key and an active draw.")
     return URLSafeTimedSerializer(
         secret,
-        salt=f"{DISPATCH_EMAIL_SIGNER_SALT}:{settings.app_env.value}:{draw_id}",
+        salt=f"{spec.email_signer_salt}:{settings.app_env.value}:{draw_id}",
         signer_kwargs={"digest_method": hashlib.sha256},
     )
+
+
+def create_check_in_email_link(
+    *,
+    settings: AppSettings,
+    draw_id: str,
+    giver_id: str,
+    answer: DispatchAnswer,
+    purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
+) -> str:
+    """Build a purpose-scoped link whose signed fragment stays out of the request."""
+    spec = CHECK_IN_SPECS[purpose]
+    link = settings.email_portal_url(spec.email_route)
+    max_age_seconds = int(getattr(settings, spec.email_max_age_setting))
+    claim = DispatchEmailClaim(
+        giver_id=giver_id,
+        answer=answer,
+        expires_at=int(time.time()) + max_age_seconds,
+    )
+    token = _serializer(settings, draw_id, purpose).dumps(claim.model_dump(mode="json"))
+    if len(token) > MAX_SIGNED_TOKEN_LENGTH:
+        raise ValueError("Check-in email link exceeds the allowed token length.")
+    return f"{link}#{token}"
 
 
 def create_dispatch_email_link(
     *, settings: AppSettings, draw_id: str, giver_id: str, answer: DispatchAnswer
 ) -> str:
-    """Build a link whose signed fragment stays out of the initial HTTP request."""
-    link = settings.email_portal_url(ROUTE_DISPATCH_EMAIL)
-    claim = DispatchEmailClaim(
+    """Build a dispatch link whose signed fragment stays out of the initial request."""
+    return create_check_in_email_link(
+        settings=settings,
+        draw_id=draw_id,
         giver_id=giver_id,
         answer=answer,
-        expires_at=int(time.time()) + settings.dispatch_email_max_age_seconds,
+        purpose=CheckInPurpose.DISPATCH,
     )
-    token = _serializer(settings, draw_id).dumps(claim.model_dump(mode="json"))
-    if len(token) > MAX_SIGNED_TOKEN_LENGTH:
-        raise ValueError("Dispatch email link exceeds the allowed token length.")
-    return f"{link}#{token}"
 
 
 @dataclass(frozen=True)
-class ExpiredDispatchLink:
+class ExpiredCheckInLink:
     """A verified destination for redelivery, without permission to submit an answer."""
 
     giver_id: str
 
 
-def read_dispatch_link(
-    token: str, *, settings: AppSettings, draw_id: str
-) -> DispatchEmailClaim | ExpiredDispatchLink | None:
-    """Verify the signature once and enforce both the issuer's and host's deadlines."""
+ExpiredDispatchLink = ExpiredCheckInLink
+
+
+def read_check_in_link(
+    token: str,
+    *,
+    settings: AppSettings,
+    draw_id: str,
+    purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
+) -> DispatchEmailClaim | ExpiredCheckInLink | None:
+    """Verify a purpose-scoped signature and enforce both signed and host deadlines."""
     if len(token) > MAX_SIGNED_TOKEN_LENGTH or not re.fullmatch(r"[A-Za-z0-9_.-]+", token):
         return None
-    serializer = _serializer(settings, draw_id)
+    serializer = _serializer(settings, draw_id, purpose)
     try:
         payload, issued_at = serializer.loads(token, return_timestamp=True)
         claim = DispatchEmailClaim.model_validate(payload)
@@ -78,14 +108,44 @@ def read_dispatch_link(
     age = now - int(issued_at.timestamp())
     if age < 0:
         return None
-    if age > settings.dispatch_email_max_age_seconds or now > claim.expires_at:
-        return ExpiredDispatchLink(claim.giver_id)
+    spec = CHECK_IN_SPECS[purpose]
+    max_age_seconds = int(getattr(settings, spec.email_max_age_setting))
+    if age > max_age_seconds or now > claim.expires_at:
+        return ExpiredCheckInLink(claim.giver_id)
     return claim
+
+
+def read_dispatch_link(
+    token: str, *, settings: AppSettings, draw_id: str
+) -> DispatchEmailClaim | ExpiredDispatchLink | None:
+    """Verify a dispatch signature and enforce both signed and host deadlines."""
+    return read_check_in_link(
+        token,
+        settings=settings,
+        draw_id=draw_id,
+        purpose=CheckInPurpose.DISPATCH,
+    )
+
+
+def verify_check_in_email_token(
+    token: str,
+    *,
+    settings: AppSettings,
+    draw_id: str,
+    purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
+) -> DispatchEmailClaim | None:
+    """Authorize a check-in answer only while both deadlines allow it."""
+    claim = read_check_in_link(token, settings=settings, draw_id=draw_id, purpose=purpose)
+    return claim if isinstance(claim, DispatchEmailClaim) else None
 
 
 def verify_dispatch_email_token(
     token: str, *, settings: AppSettings, draw_id: str
 ) -> DispatchEmailClaim | None:
-    """Authorize an answer only while both the issuer and server deadlines allow it."""
-    claim = read_dispatch_link(token, settings=settings, draw_id=draw_id)
-    return claim if isinstance(claim, DispatchEmailClaim) else None
+    """Authorize a dispatch answer only while both deadlines allow it."""
+    return verify_check_in_email_token(
+        token,
+        settings=settings,
+        draw_id=draw_id,
+        purpose=CheckInPurpose.DISPATCH,
+    )
