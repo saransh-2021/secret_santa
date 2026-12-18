@@ -402,7 +402,7 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
         giver_ids: Sequence[str],
         retry_at: datetime,
     ) -> int:
-        """Requeue unchanged failed or expired campaign rows only."""
+        """Requeue unchanged confirmed-failure campaign rows only."""
         unique_ids = self.campaign_targets(manifest, giver_ids)
         now = utc_now_milliseconds()
         async with _queue_errors():

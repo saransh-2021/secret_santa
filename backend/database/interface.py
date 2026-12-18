@@ -386,7 +386,7 @@ class RecoveryQueueRepository(abc.ABC):
 
     @abc.abstractmethod
     async def summary(self, manifest: DrawManifest) -> QueueSummary:
-        """Report current request states; expired claims count as failed."""
+        """Report current request states; expired claims count as needs-review."""
 
     @abc.abstractmethod
     async def enqueue(

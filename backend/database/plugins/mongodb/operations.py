@@ -365,7 +365,7 @@ async def retry_email_requests(
     now: Any,
     expires_at: Any,
 ) -> int:
-    """Requeue unchanged failed or expired campaign rows only."""
+    """Requeue unchanged confirmed-failure campaign rows only."""
     matched = 0
     for giver_id in giver_ids:
         identity = EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind).model_dump()
