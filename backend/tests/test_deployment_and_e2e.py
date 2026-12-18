@@ -263,6 +263,7 @@ def test_container_generates_react_only_routes(
         "/api/reveal",
         "/private-organizer/api/actions",
         *("/private-organizer" + suffix for suffix in downloads),
+        "/private-organizer/download-unreceived.xlsx",
     ):
         assert any(re.match(pattern, path) for pattern in proxy_patterns)
     for path in ("/reveal", "/register", "/private-organizer/setup", "/unknown"):

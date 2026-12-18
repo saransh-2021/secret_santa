@@ -641,6 +641,11 @@ def export_undispatched_excel_bytes(manifest: DrawManifest) -> bytes:
     return export_check_in_excel_bytes(manifest, CheckInPurpose.DISPATCH)
 
 
+def export_unreceived_excel_bytes(manifest: DrawManifest) -> bytes:
+    """Export participants who have not yet confirmed gift receipt (.xlsx, zero spoilers)."""
+    return export_check_in_excel_bytes(manifest, CheckInPurpose.RECEIPT)
+
+
 def export_pairings_excel_bytes(
     manifest: DrawManifest,
     pairings_by_giver_id: Mapping[str, str],

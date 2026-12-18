@@ -30,6 +30,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS,
     ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE,
     ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED,
+    ADMIN_SUBROUTE_DOWNLOAD_UNRECEIVED,
     ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
     ADMIN_SUBROUTE_EMAIL_ACTION,
     ADMIN_SUBROUTE_INIT_DRAW,
@@ -500,6 +501,69 @@ async def test_dispatch_delivery_storage_failure_reports_sent_without_opening_pa
     current = await repo.fetch_manifest()
     assert current is not None
     assert all(entry.dispatch_request is None for entry in current.entries)
+
+
+async def test_receipt_campaign_gate_dashboard_and_unreceived_export(tmp_path: Path) -> None:
+    """Receipt campaigns gate early sends, then report and export independent answers."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    authenticator = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=_database(repo),
+        admin_authenticator=authenticator,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, authenticator.sessions.create_session_token())
+        for kind in (EmailCampaignKind.RECEIPT_REQUEST, EmailCampaignKind.RECEIPT_REMINDERS):
+            blocked = await client.post(
+                f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+                data={
+                    "email_kind": kind,
+                    "delivery_mode": EmailDeliveryMode.ZIP,
+                    "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+                },
+            )
+            assert blocked.status_code == HTTPStatus.CONFLICT
+            assert "2 dispatched gifts" in blocked.json()["detail"]
+
+        forced = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.RECEIPT_REQUEST,
+                "delivery_mode": EmailDeliveryMode.ZIP,
+                "force_early": "true",
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+        assert forced.status_code == HTTPStatus.OK
+        unchanged = await repo.fetch_manifest()
+        assert unchanged is not None
+        assert all(entry.receipt_request is None for entry in unchanged.entries)
+
+        await repo.record_receipt_status("p_001", received=True, updated_at_iso="receipt-yes")
+        await repo.record_receipt_status("p_002", received=False, updated_at_iso="receipt-no")
+        dash = await client.get(ADMIN_API)
+        assert dash.status_code == HTTPStatus.OK
+        data = dash.json()
+        assert data["receipt_min_dispatched_percent"] == 50
+        assert data["receipt_required_dispatched"] == 2
+        assert data["counts"]["received_yes_count"] == 1
+        assert data["counts"]["received_no_count"] == 1
+        assert data["counts"]["not_received_count"] == 2
+        assert [entry["received"] for entry in data["entries"]] == [True, False, None]
+
+        export = await client.get(f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_DOWNLOAD_UNRECEIVED}")
+        assert export.status_code == HTTPStatus.OK
+        rows = _xlsx_rows(export.content)
+        assert rows[0][4] == "Gift Received"
+        assert [row[0] for row in rows[1:]] == ["p_002", "p_003"]
+        assert [row[4] for row in rows[1:]] == [
+            DispatchExportLabel.NO,
+            DispatchExportLabel.UNANSWERED,
+        ]
+
+    assert bundle.manifest.draw_id == unchanged.draw_id
 
 
 @pytest.mark.parametrize("from_email", [False, True])
@@ -1833,6 +1897,7 @@ async def test_admin_reads_fail_closed_without_leaking_storage_details(
         for subroute in (
             ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
             ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED,
+            ADMIN_SUBROUTE_DOWNLOAD_UNRECEIVED,
             ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS,
         )
     ]
@@ -1862,6 +1927,9 @@ async def test_admin_reads_fail_closed_without_leaking_storage_details(
             "dispatched_yes_count": 0,
             "dispatched_no_count": 0,
             "not_dispatched_count": 0,
+            "received_yes_count": 0,
+            "received_no_count": 0,
+            "not_received_count": 0,
         }
         board = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_PAIRINGS_PAGE}")
         assert board.status_code == HTTPStatus.OK

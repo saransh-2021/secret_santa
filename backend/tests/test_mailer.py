@@ -34,12 +34,19 @@ from backend.constants import (
     EmailCampaignKind,
     OutlookMode,
     ParticipantStatus,
+    ReceiptCampaign,
 )
 from backend.database.buffer.in_memory import InMemoryStagedRepository
-from backend.models.domain import DrawManifest, RecipientPayload
+from backend.models.domain import CampaignDelivery, DrawManifest, RecipientPayload
 from backend.security.dispatch_email import verify_dispatch_email_token
 from backend.services import mailer
-from backend.services.campaigns import CampaignBatch, build_campaign_batch
+from backend.services.campaigns import (
+    CampaignBatch,
+    ReceiptCampaignGateError,
+    build_campaign_batch,
+    enforce_receipt_campaign_gate,
+    required_receipt_dispatched_count,
+)
 from backend.services.excel_io import export_unrevealed_excel_bytes
 from backend.services.mailer import (
     build_direct_reveal_email,
@@ -58,9 +65,81 @@ from backend.tests.fakes import InMemoryDatabasePlugin, InMemoryDriver, sample_m
 from cli import (
     run_init_draw,
     run_send_dispatch_reminders,
+    run_send_receipt_reminders,
     run_send_reminders,
     run_send_unrevealed,
 )
+
+
+@pytest.mark.parametrize(
+    ("group_size", "percent", "expected"),
+    [(20, 50, 10), (10, 50, 5), (4, 50, 2), (3, 50, 2), (20, 0, 0)],
+)
+def test_receipt_required_dispatched_count(group_size: int, percent: int, expected: int) -> None:
+    """Receipt send gate rounds the percentage up without deadlocking small groups."""
+    manifest = sample_manifest().model_copy(
+        update={"entries": tuple(sample_manifest().entries[0] for _ in range(group_size))}
+    )
+
+    assert required_receipt_dispatched_count(manifest, percent) == expected
+
+
+def test_receipt_email_has_recipient_safe_copy_and_dates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Receipt mail says whether the recipient got a gift without exposing Santa or PIN data."""
+    manifest = sample_manifest("receipt-mail")
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        admin_session_secret=SecretStr("s" * 40),
+        portal_base_url="https://example.com/event/",
+        event_title="Secret Santa 2026",
+        dispatch_date_label="Dec 15th",
+        reveal_date_label="Dec 22nd",
+    )
+    monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: 100)
+
+    message = prepare_check_in_email(
+        entry=manifest.entries[0],
+        draw_id=manifest.draw_id,
+        settings=settings,
+        initial=True,
+        purpose=CheckInPurpose.RECEIPT,
+    )
+    content = message.subject + message.plain_body + message.html_body
+
+    assert "Have you received your gift?" in content
+    assert "Expected by:" in content
+    assert "Reveal:" in content
+    assert "Dispatch by:" not in content
+    assert all(entry.giver_name not in content for entry in manifest.entries[1:])
+    assert all(entry.giver_email not in content for entry in manifest.entries[1:])
+    assert "p_" not in message.html_body
+
+
+def test_confirmed_receipt_delivery_unlocks_later_reminders() -> None:
+    """A prior sent receipt campaign keeps follow-ups unlocked after dispatch changes."""
+    manifest = sample_manifest()
+    delivery = CampaignDelivery(
+        recorded_at="now",
+        sent=(manifest.entries[0].giver_id,),
+        failed=(),
+    )
+    opened = manifest.model_copy(
+        update={"deliveries": {EmailCampaignKind.RECEIPT_REQUEST: delivery}}
+    )
+
+    assert enforce_receipt_campaign_gate(opened, percent=100) == len(opened.entries)
+
+
+def test_receipt_cli_parser_exposes_force_and_both_campaigns() -> None:
+    """Both receipt campaign commands accept the explicit early-send override."""
+    parser = cli._build_parser()
+    for campaign in ReceiptCampaign:
+        args = parser.parse_args([campaign.value, "--force", "--draft-only"])
+        assert args.command == campaign.value
+        assert args.force is True
+        assert args.draft_only is True
 
 
 def test_purpose_mail_renderer_preserves_dispatch_output(
@@ -221,6 +300,35 @@ async def test_cancelled_pin_delivery_discards_recovery_link(
     (message,) = relay.await_args.args[0]
     link = next(word for word in message.plain_body.split() if word.startswith("https://"))
     assert recovery.redeem_pin(urlsplit(link).fragment, manifest) is None
+
+
+async def test_receipt_cli_gate_force_override_and_draft_visibility(tmp_path: Path) -> None:
+    """CLI uses the same gate, while a forced draft cannot open receipt panels."""
+    settings, repo, manifest = await _dispatch_draw(tmp_path)
+    output = tmp_path / "receipt-drafts"
+
+    with pytest.raises(ReceiptCampaignGateError, match="2 dispatched gifts"):
+        await run_send_receipt_reminders(
+            output_dir=output,
+            settings=settings,
+            campaign=ReceiptCampaign.REQUEST,
+            repository=repo,
+            draft_only=True,
+        )
+
+    result = await run_send_receipt_reminders(
+        output_dir=output,
+        settings=settings,
+        campaign=ReceiptCampaign.REQUEST,
+        force=True,
+        repository=repo,
+        draft_only=True,
+    )
+    assert result.drafted_count == len(manifest.entries)
+    assert list(output.rglob("*_receipt_request.eml"))
+    saved = await repo.fetch_manifest()
+    assert saved is not None
+    assert all(entry.receipt_request is None for entry in saved.entries)
 
 
 async def test_dispatch_and_recovery_render_outside_event_loop(

@@ -256,6 +256,7 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
             f"{GUARD_SECRET_PATH}/api/pairings",
             f"{GUARD_SECRET_PATH}/download-unrevealed.xlsx",
             f"{GUARD_SECRET_PATH}/download-undispatched.xlsx",
+            f"{GUARD_SECRET_PATH}/download-unreceived.xlsx",
             f"{GUARD_SECRET_PATH}/download-pairings.xlsx",
             f"{GUARD_SECRET_PATH}/download-registrations.xlsx",
         ):

@@ -13,6 +13,7 @@ from backend.constants import (
     CHECK_IN_SPECS,
     DRAFT_STEMS,
     PBKDF2_ITERATIONS,
+    RECEIPT_KINDS,
     CheckInPurpose,
     EmailCampaignKind,
     ParticipantStatus,
@@ -48,6 +49,34 @@ from backend.settings import AppSettings
 
 class MissingPinVaultError(ValueError):
     """Raised when an invite campaign is requested on a manifest without encrypted PIN blobs."""
+
+
+class ReceiptCampaignGateError(RuntimeError):
+    """The first receipt campaign is not yet unlocked by dispatch confirmations."""
+
+
+def required_receipt_dispatched_count(manifest: DrawManifest, percent: int) -> int:
+    """Round the configured dispatched percentage up for every group size."""
+    return (len(manifest.entries) * percent + 99) // 100
+
+
+def enforce_receipt_campaign_gate(
+    manifest: DrawManifest, *, percent: int, force: bool = False
+) -> int:
+    """Require enough dispatches until any receipt campaign has confirmed deliveries."""
+    required = required_receipt_dispatched_count(manifest, percent)
+    delivered = any(
+        kind in manifest.deliveries and manifest.deliveries[kind].sent for kind in RECEIPT_KINDS
+    )
+    if force or delivered:
+        return required
+    dispatched = sum(entry.dispatched is True for entry in manifest.entries)
+    if dispatched < required:
+        raise ReceiptCampaignGateError(
+            f"Receipt campaign needs {required} dispatched gifts ({percent}%); "
+            f"{dispatched} confirmed."
+        )
+    return required
 
 
 @dataclass(frozen=True)

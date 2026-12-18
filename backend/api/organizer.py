@@ -18,6 +18,7 @@ from backend.constants import (
 from backend.database import QueueSummary
 from backend.models.domain import CampaignDelivery, DrawManifest, ParticipantInput, ProofReport
 from backend.security.mfa import AdminSession
+from backend.services.campaigns import required_receipt_dispatched_count
 from backend.settings import AppSettings
 
 
@@ -30,10 +31,12 @@ class StatusRow(BaseModel):
     giver_email: str | None = None
     status: ParticipantStatus
     dispatched: bool | None
+    received: bool | None
     reveal_count: int
     first_revealed_at: str | None
     last_revealed_at: str | None
     dispatched_at: str | None
+    received_at: str | None
 
 
 class Backlog(BaseModel):
@@ -60,6 +63,8 @@ class Dashboard(Page):
     deliveries: dict[EmailCampaignKind, CampaignDelivery]
     queue_enabled: bool
     queue: Backlog | None
+    receipt_min_dispatched_percent: int
+    receipt_required_dispatched: int
     board: bool
     editor: bool
     relay: bool
@@ -110,6 +115,12 @@ def dashboard(
         submissions=submissions,
         deliveries=manifest.deliveries if manifest else {},
         queue_enabled=settings.outlook_recovery_enabled,
+        receipt_min_dispatched_percent=settings.receipt_min_dispatched_percent,
+        receipt_required_dispatched=(
+            required_receipt_dispatched_count(manifest, settings.receipt_min_dispatched_percent)
+            if manifest
+            else 0
+        ),
         queue=Backlog(
             counts=summary.counts,
             checked_at=summary.checked_at,

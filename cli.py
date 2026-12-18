@@ -30,6 +30,7 @@ from backend.constants import (
     EmailCampaignKind,
     OrganizerCommand,
     OutlookMode,
+    ReceiptCampaign,
 )
 from backend.database import (
     DatabaseConfigurationError,
@@ -45,8 +46,10 @@ from backend.models.domain import DrawManifest
 from backend.security.crypto import CryptoDecryptionError
 from backend.services.campaigns import (
     CampaignBatch,
+    ReceiptCampaignGateError,
     build_campaign_batch,
     build_retry_batch,
+    enforce_receipt_campaign_gate,
     validate_unrevealed_rows_for_manifest,
 )
 from backend.services.excel_io import (
@@ -103,6 +106,26 @@ class SendDispatchRemindersResult:
     draw_id: str
     drafted_count: int
     skipped_dispatched_count: int
+    outlook_count: int = 0
+
+
+@dataclass(frozen=True)
+class SendReceiptRemindersResult:
+    """Non-sensitive summary of a gift-receipt campaign execution."""
+
+    draw_id: str
+    drafted_count: int
+    skipped_received_count: int
+    outlook_count: int = 0
+
+
+@dataclass(frozen=True)
+class _SendCheckInCampaignResult:
+    """Internal result shared by dispatch and receipt command wrappers."""
+
+    draw_id: str
+    drafted_count: int
+    skipped_count: int
     outlook_count: int = 0
 
 
@@ -375,16 +398,23 @@ async def _run_send_check_in_campaign(
     campaign_name: str,
     purpose: CheckInPurpose,
     initial: bool,
+    force_early: bool = False,
     arrival_date_label: str | None = None,
     outlook_mode: OutlookMode | None = None,
     draft_only: bool = False,
     repository: ManifestRepository | None = None,
     outlook_app_factory: OutlookAppFactory | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
-) -> SendDispatchRemindersResult:
+) -> _SendCheckInCampaignResult:
     """Run one purpose-scoped organizer check-in campaign."""
     async with _managed_repository(settings, repository) as repo:
         manifest = await _require_manifest(repo)
+        if purpose == CheckInPurpose.RECEIPT:
+            enforce_receipt_campaign_gate(
+                manifest,
+                percent=settings.receipt_min_dispatched_percent,
+                force=force_early,
+            )
         batch = await build_campaign_batch(
             manifest=manifest,
             kind=campaign_kind,
@@ -404,16 +434,16 @@ async def _run_send_check_in_campaign(
             outlook_app_factory=outlook_app_factory,
         )
 
-    assert purpose == CheckInPurpose.DISPATCH
+    skipped_label = "dispatched" if purpose == CheckInPurpose.DISPATCH else "received"
     announce(
         f"Processed {campaign_name} for draw '{manifest.draw_id}': "
         f"drafted={drafted_count}, outlook_{effective_outlook.value}={outlook_count}, "
-        f"skipped_already_dispatched={batch.skipped_count}."
+        f"skipped_already_{skipped_label}={batch.skipped_count}."
     )
-    return SendDispatchRemindersResult(
+    return _SendCheckInCampaignResult(
         draw_id=manifest.draw_id,
         drafted_count=drafted_count,
-        skipped_dispatched_count=batch.skipped_count,
+        skipped_count=batch.skipped_count,
         outlook_count=outlook_count,
     )
 
@@ -433,7 +463,7 @@ async def run_send_dispatch_reminders(
 ) -> SendDispatchRemindersResult:
     """Draft dispatch requests or follow-ups. Legacy invites_dir is accepted but never read."""
     del invites_dir
-    return await _run_send_check_in_campaign(
+    result = await _run_send_check_in_campaign(
         output_dir=output_dir,
         settings=settings,
         campaign_kind=campaign.kind,
@@ -446,6 +476,49 @@ async def run_send_dispatch_reminders(
         repository=repository,
         outlook_app_factory=outlook_app_factory,
         pbkdf2_iterations=pbkdf2_iterations,
+    )
+    return SendDispatchRemindersResult(
+        draw_id=result.draw_id,
+        drafted_count=result.drafted_count,
+        skipped_dispatched_count=result.skipped_count,
+        outlook_count=result.outlook_count,
+    )
+
+
+async def run_send_receipt_reminders(
+    *,
+    output_dir: Path,
+    settings: AppSettings,
+    campaign: ReceiptCampaign = ReceiptCampaign.REMINDERS,
+    arrival_date_label: str | None = None,
+    force: bool = False,
+    outlook_mode: OutlookMode | None = None,
+    draft_only: bool = False,
+    repository: ManifestRepository | None = None,
+    outlook_app_factory: OutlookAppFactory | None = None,
+    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+) -> SendReceiptRemindersResult:
+    """Draft receipt requests or follow-ups after the shared percentage gate."""
+    result = await _run_send_check_in_campaign(
+        output_dir=output_dir,
+        settings=settings,
+        campaign_kind=campaign.kind,
+        campaign_name=campaign.value,
+        purpose=CheckInPurpose.RECEIPT,
+        initial=campaign == ReceiptCampaign.REQUEST,
+        force_early=force,
+        arrival_date_label=arrival_date_label,
+        outlook_mode=outlook_mode,
+        draft_only=draft_only,
+        repository=repository,
+        outlook_app_factory=outlook_app_factory,
+        pbkdf2_iterations=pbkdf2_iterations,
+    )
+    return SendReceiptRemindersResult(
+        draw_id=result.draw_id,
+        drafted_count=result.drafted_count,
+        skipped_received_count=result.skipped_count,
+        outlook_count=result.outlook_count,
     )
 
 
@@ -664,16 +737,20 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Write .eml files only without invoking Desktop Outlook",
     )
 
-    for campaign in DispatchCampaign:
-        initial = campaign == DispatchCampaign.REQUEST
-        audience = "everyone" if initial else "participants without a confirmed dispatch"
+    for campaign in (*DispatchCampaign, *ReceiptCampaign):
+        is_receipt = isinstance(campaign, ReceiptCampaign)
+        initial = campaign in {DispatchCampaign.REQUEST, ReceiptCampaign.REQUEST}
+        status = "receipt" if is_receipt else "dispatch"
+        audience = "everyone" if initial else f"participants without a confirmed {status}"
         folder = f"{DRAFT_STEMS[campaign.kind]}s"
-        dispatch = sub.add_parser(campaign.value, help=f"Prepare dispatch emails for {audience}")
+        check_in = sub.add_parser(campaign.value, help=f"Prepare {status} emails for {audience}")
         if not initial:
-            dispatch.add_argument("--invites-dir", type=Path, help=argparse.SUPPRESS)
-        dispatch.add_argument("--output-dir", type=Path, default=DRAFTS_DIR / folder)
-        dispatch.add_argument("--arrival-date")
-        delivery = dispatch.add_mutually_exclusive_group()
+            check_in.add_argument("--invites-dir", type=Path, help=argparse.SUPPRESS)
+        check_in.add_argument("--output-dir", type=Path, default=DRAFTS_DIR / folder)
+        check_in.add_argument("--arrival-date")
+        if is_receipt:
+            check_in.add_argument("--force", action="store_true")
+        delivery = check_in.add_mutually_exclusive_group()
         delivery.add_argument("--outlook-drafts", action="store_true")
         delivery.add_argument("--outlook-send", action="store_true")
         delivery.add_argument("--draft-only", action="store_true")
@@ -806,7 +883,12 @@ def main(argv: list[str] | None = None) -> int:
         report("Loading settings and draw")
         try:
             return _run_command(args, get_settings())
-        except (DatabaseConfigurationError, UnsafeTestSeedError, SeedBlocksMailError) as exc:
+        except (
+            DatabaseConfigurationError,
+            UnsafeTestSeedError,
+            SeedBlocksMailError,
+            ReceiptCampaignGateError,
+        ) as exc:
             announce(str(exc))
             return 1
         except PartialDeliveryError as partial:
@@ -877,6 +959,20 @@ def _run_command(args: argparse.Namespace, settings: AppSettings) -> int:
                 settings=settings,
                 campaign=DispatchCampaign(args.command),
                 arrival_date_label=args.arrival_date,
+                outlook_mode=cli_outlook_mode,
+                draft_only=bool(args.draft_only),
+            )
+        )
+        return 0
+
+    if args.command in ReceiptCampaign:
+        asyncio.run(
+            run_send_receipt_reminders(
+                output_dir=args.output_dir,
+                settings=settings,
+                campaign=ReceiptCampaign(args.command),
+                arrival_date_label=args.arrival_date,
+                force=bool(args.force),
                 outlook_mode=cli_outlook_mode,
                 draft_only=bool(args.draft_only),
             )

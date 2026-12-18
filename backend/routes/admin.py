@@ -23,6 +23,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS,
     ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE,
     ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED,
+    ADMIN_SUBROUTE_DOWNLOAD_UNRECEIVED,
     ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
     ADMIN_SUBROUTE_EMAIL_ACTION,
     ADMIN_SUBROUTE_INIT_DRAW,
@@ -37,6 +38,7 @@ from backend.constants import (
     MAX_EXCEL_FILE_BYTES,
     MAX_PAIRINGS_CACHE_ENTRIES,
     PBKDF2_ITERATIONS,
+    RECEIPT_KINDS,
     TRUTHY_FORM_VALUES,
     EmailCampaignKind,
     EmailDeliveryMode,
@@ -58,15 +60,18 @@ from backend.security.mfa import AdminAuthenticator, AdminSession
 from backend.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
 from backend.services.campaigns import (
     MissingPinVaultError,
+    ReceiptCampaignGateError,
     build_campaign_batch,
     build_retry_batch,
     decrypt_pairings_map,
+    enforce_receipt_campaign_gate,
 )
 from backend.services.excel_io import (
     ExcelValidationError,
     export_pairings_excel_bytes,
     export_registrations_excel_bytes,
     export_undispatched_excel_bytes,
+    export_unreceived_excel_bytes,
     export_unrevealed_excel_bytes,
     generate_sample_template_bytes,
     read_participants_tabular_bytes,
@@ -150,6 +155,9 @@ def _manifest_counts(manifest: DrawManifest | None) -> dict[str, int]:
         "dispatched_yes_count": sum(1 for entry in entries if entry.dispatched is True),
         "dispatched_no_count": sum(1 for entry in entries if entry.dispatched is False),
         "not_dispatched_count": sum(1 for entry in entries if entry.dispatched is not True),
+        "received_yes_count": sum(1 for entry in entries if entry.received is True),
+        "received_no_count": sum(1 for entry in entries if entry.received is False),
+        "not_received_count": sum(1 for entry in entries if entry.received is not True),
     }
 
 
@@ -482,6 +490,21 @@ def build_admin_routers(
             filename=f"undispatched_{safe_filename_slug(manifest.draw_id)}.xlsx",
         )
 
+    @downloads_router.get(ADMIN_SUBROUTE_DOWNLOAD_UNRECEIVED)
+    async def download_unreceived_xlsx(request: Request) -> Response:
+        """Download participants who have not confirmed gift receipt."""
+        if not _is_authenticated(request):
+            return _unauthorized_json()
+        manifest = await _live_manifest_for_export("unreceived")
+        if isinstance(manifest, Response):
+            return manifest
+
+        xlsx_bytes = await asyncio.to_thread(export_unreceived_excel_bytes, manifest)
+        return _attachment_response(
+            xlsx_bytes,
+            filename=f"unreceived_{safe_filename_slug(manifest.draw_id)}.xlsx",
+        )
+
     @downloads_router.get(ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS)
     async def download_pairings_xlsx(request: Request) -> Response:
         """Download a workbook of all giver and recipient pairs."""
@@ -639,6 +662,7 @@ def build_admin_routers(
         include_revealed: str = Form(default=""),
         retry_at: str | None = Form(default=None),
         draw_id: str = Form(default=""),
+        force_early: str = Form(default=""),
         submission_id: str = Form(default=""),
     ) -> Response:
         """Send or download an email campaign, or retry the failed recipients."""
@@ -667,6 +691,15 @@ def build_admin_routers(
             return failure(HTTPStatus.BAD_REQUEST, "Unsupported email_kind.")
 
         include_rev_flag = _form_flag(include_revealed)
+        if parsed_kind in RECEIPT_KINDS:
+            try:
+                enforce_receipt_campaign_gate(
+                    manifest,
+                    percent=settings.receipt_min_dispatched_percent,
+                    force=_form_flag(force_early),
+                )
+            except ReceiptCampaignGateError as exc:
+                return failure(HTTPStatus.CONFLICT, str(exc))
         try:
             if retry_at is not None:
                 previous = manifest.deliveries.get(parsed_kind)
