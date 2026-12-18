@@ -140,6 +140,45 @@ def test_purpose_status_mutation_preserves_dispatch_behavior() -> None:
     assert generic_duplicate[1].dispatched is True
 
 
+async def test_dispatch_and_receipt_statuses_are_independent_and_reset_safe(
+    plugin: StagedDatabase, driver: DatabaseDriver
+) -> None:
+    """Dispatch reset cannot clear a recipient's independent receipt confirmation."""
+    manifest = sample_manifest()
+    await plugin.manifests.initialize_manifest(manifest)
+    await plugin.manifests.mark_receipt_requested(
+        draw_id=manifest.draw_id,
+        giver_ids=["p_003"],
+        arrival_date_label="Dec 24th",
+    )
+    await plugin.manifests.record_dispatch_status(
+        "p_003", dispatched=True, updated_at_iso="dispatch-time"
+    )
+    await plugin.manifests.record_receipt_status(
+        "p_003", received=False, updated_at_iso="receipt-no-time"
+    )
+    assert await plugin.manifests.flush()
+
+    current = await driver.committed_store.read_committed_manifest()
+    assert current is not None
+    entry = current.entries[2]
+    assert entry.dispatch_request is None
+    assert entry.dispatched is True
+    assert entry.receipt_request is not None
+    assert entry.receipt_request.arrival_date_label == "Dec 24th"
+    assert entry.received is False
+    assert entry.received_at == "receipt-no-time"
+
+    await plugin.manifests.reset_status(giver_ids=["p_003"])
+    reset = await driver.committed_store.read_committed_manifest()
+    assert reset is not None
+    reset_entry = reset.entries[2]
+    assert reset_entry.dispatched is None
+    assert reset_entry.receipt_request == entry.receipt_request
+    assert reset_entry.received is False
+    assert reset_entry.received_at == "receipt-no-time"
+
+
 async def test_status_updates_commit_and_survive_restart(
     plugin: StagedDatabase, driver: DatabaseDriver
 ) -> None:

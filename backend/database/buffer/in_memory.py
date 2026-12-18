@@ -11,7 +11,6 @@ from typing import Any
 
 from backend.constants import (
     CHECK_IN_SPECS,
-    DISPATCH_KINDS,
     PAIRING_SWAP_SIZE,
     STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     STORAGE_MAX_RETRIES,
@@ -37,7 +36,7 @@ from backend.database.mutations import (
 )
 from backend.models.domain import (
     CampaignDelivery,
-    DispatchRequest,
+    CheckInRequest,
     DrawManifest,
     EncryptedEntry,
     ParticipantInput,
@@ -45,6 +44,14 @@ from backend.models.domain import (
 from backend.services.excel_io import validate_and_append_registration
 
 logger = logging.getLogger(__name__)
+
+
+def _check_in_purpose_for_campaign(kind: EmailCampaignKind) -> CheckInPurpose | None:
+    """Return the check-in owner for a campaign without importing services into storage."""
+    for purpose, spec in CHECK_IN_SPECS.items():
+        if kind in {spec.request_campaign_kind, spec.reminder_campaign_kind}:
+            return purpose
+    return None
 
 
 class InMemoryStagedRepository(ManifestRepository):
@@ -414,12 +421,39 @@ class InMemoryStagedRepository(ManifestRepository):
     async def mark_dispatch_requested(
         self, *, draw_id: str, giver_ids: Sequence[str], arrival_date_label: str
     ) -> None:
-        """Persist acknowledged check-ins without changing or resetting participant answers."""
+        """Persist acknowledged dispatch requests without changing participant answers."""
+        await self._mark_check_in_requested(
+            draw_id=draw_id,
+            giver_ids=giver_ids,
+            arrival_date_label=arrival_date_label,
+            purpose=CheckInPurpose.DISPATCH,
+        )
+
+    async def mark_receipt_requested(
+        self, *, draw_id: str, giver_ids: Sequence[str], arrival_date_label: str
+    ) -> None:
+        """Persist acknowledged receipt requests without changing participant answers."""
+        await self._mark_check_in_requested(
+            draw_id=draw_id,
+            giver_ids=giver_ids,
+            arrival_date_label=arrival_date_label,
+            purpose=CheckInPurpose.RECEIPT,
+        )
+
+    async def _mark_check_in_requested(
+        self,
+        *,
+        draw_id: str,
+        giver_ids: Sequence[str],
+        arrival_date_label: str,
+        purpose: CheckInPurpose,
+    ) -> None:
+        """Persist one acknowledged purpose request without changing its answer."""
         if not giver_ids:
             return
         await self.record_campaign(
             draw_id,
-            EmailCampaignKind.DISPATCH_REQUEST,
+            CHECK_IN_SPECS[purpose].request_campaign_kind,
             CampaignDelivery(
                 recorded_at=datetime.now(UTC).isoformat(),
                 sent=tuple(giver_ids),
@@ -456,13 +490,15 @@ class InMemoryStagedRepository(ManifestRepository):
                 updated = apply_fallback_sent_mutation(current, delivery.sent, delivery.recorded_at)
             else:
                 updated = current.model_copy(deep=True)
-            if kind in DISPATCH_KINDS:
-                receipt = DispatchRequest(
+            purpose = _check_in_purpose_for_campaign(kind)
+            if purpose is not None:
+                request = CheckInRequest(
                     sent_at=delivery.recorded_at, arrival_date_label=delivery.arrival_date_label
                 )
+                request_attr = CHECK_IN_SPECS[purpose].request_attr
                 for entry in updated.entries:
                     if entry.giver_id in targets:
-                        entry.dispatch_request = receipt
+                        setattr(entry, request_attr, request)
             if not manual:
                 if previous is not None:
                     delivery = delivery.model_copy(update={"sent": previous.sent + delivery.sent})
@@ -489,6 +525,24 @@ class InMemoryStagedRepository(ManifestRepository):
                 updated_at_iso=updated_at_iso,
                 email_draw_id=email_draw_id,
                 purpose=CheckInPurpose.DISPATCH,
+            )
+
+    async def record_receipt_status(
+        self,
+        giver_id: str,
+        *,
+        received: bool,
+        updated_at_iso: str,
+        email_draw_id: str | None = None,
+    ) -> EncryptedEntry:
+        """Stage a participant gift-receipt answer for the next grouped commit."""
+        async with self._lock:
+            return await self._record_check_in_status_unlocked(
+                giver_id,
+                answer=received,
+                updated_at_iso=updated_at_iso,
+                email_draw_id=email_draw_id,
+                purpose=CheckInPurpose.RECEIPT,
             )
 
     async def _record_check_in_status_unlocked(

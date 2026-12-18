@@ -37,6 +37,27 @@ def _assert_three_committed(store: InMemoryCommittedStore) -> None:
 
 
 @pytest.mark.parametrize("use_redis", [False, True])
+async def test_dispatch_and_receipt_stage_in_one_write(use_redis: bool) -> None:
+    """Independent dispatch and receipt answers share one grouped commit."""
+    store = InMemoryCommittedStore()
+    redis = InMemoryAsyncRedisClient() if use_redis else None
+    repo = make_staged_repository(store, redis_client=redis)
+    await repo.initialize_manifest(sample_manifest())
+    writes = store.manifest_writes
+
+    await repo.record_dispatch_status("p_002", dispatched=True, updated_at_iso="dispatch")
+    await repo.record_receipt_status("p_002", received=False, updated_at_iso="receipt")
+
+    assert store.manifest_writes == writes
+    assert repo.is_dirty
+    assert await repo.flush()
+    assert store.manifest_writes == writes + 1
+    assert store.manifest is not None
+    assert store.manifest.entries[1].dispatched is True
+    assert store.manifest.entries[1].received is False
+
+
+@pytest.mark.parametrize("use_redis", [False, True])
 async def test_three_staged_changes_commit_as_one_write(use_redis: bool) -> None:
     """Three staged changes reach the committed store as one write."""
     store = InMemoryCommittedStore()

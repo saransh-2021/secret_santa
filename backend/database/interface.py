@@ -175,6 +175,12 @@ class ManifestRepository(abc.ABC):
         """Persist acknowledged dispatch check-ins."""
 
     @abc.abstractmethod
+    async def mark_receipt_requested(
+        self, *, draw_id: str, giver_ids: Sequence[str], arrival_date_label: str
+    ) -> None:
+        """Persist acknowledged gift-receipt check-ins."""
+
+    @abc.abstractmethod
     async def record_campaign(
         self,
         draw_id: str,
@@ -196,6 +202,17 @@ class ManifestRepository(abc.ABC):
         email_draw_id: str | None = None,
     ) -> EncryptedEntry:
         """Stage a participant's gift dispatch answer."""
+
+    @abc.abstractmethod
+    async def record_receipt_status(
+        self,
+        giver_id: str,
+        *,
+        received: bool,
+        updated_at_iso: str,
+        email_draw_id: str | None = None,
+    ) -> EncryptedEntry:
+        """Stage a participant's gift-receipt answer."""
 
     @abc.abstractmethod
     async def mark_fallback_sent(self, giver_ids: Sequence[str], sent_at_iso: str) -> DrawManifest:
