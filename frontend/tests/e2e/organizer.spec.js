@@ -1,5 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { test, expect } from '@playwright/test'
+import { routes } from '../../src/app/router.js'
+import { actions, exportsByKind, pages } from '../../src/features/organizer/routes.js'
 
 const root = '/test-organizer'
 const api = root + '/api'
@@ -30,11 +32,11 @@ const overview = {
   queue: null,
   counts: { pending_count: 3 },
   submissions: {
-    '/toggle-registration': 'toggle',
-    '/init-draw': 'upload',
-    '/email-action': 'email',
-    '/reset-status': 'reset',
-    '/confirm-fallback': 'manual',
+    [actions.toggle]: 'toggle',
+    [actions.upload]: 'upload',
+    [actions.email]: 'email',
+    [actions.reset]: 'reset',
+    [actions.manual]: 'manual',
   },
   deliveries: { invites: { sent: ['id1'], failed: ['id0'], recorded_at: 'latest' } },
 }
@@ -49,8 +51,8 @@ async function setup(page) {
       if (request.method() === 'POST') {
         calls.push(suffix)
         expect(request.headers()['x-requested-with']).toBe('XMLHttpRequest')
-        if (suffix === '/toggle-registration') open = !open
-        if (suffix === '/pairing-editor' && !request.postData()?.includes('confirmation'))
+        if (suffix === actions.toggle) open = !open
+        if (suffix === pages.editor && !request.postData()?.includes('confirmation'))
           return route.fulfill({
             json: {
               changes: rows.map((row) => [row, 'New match']),
@@ -62,16 +64,16 @@ async function setup(page) {
           json: {
             destination:
               root +
-              (suffix === '/toggle-registration'
-                ? '/setup'
-                : suffix === '/email-action'
-                  ? '/actions'
-                  : ''),
+              (suffix === actions.toggle
+                ? pages.setup
+                : suffix === actions.email
+                  ? pages.actions
+                  : pages.overview),
           },
         })
       }
-      if (suffix === '/pairing-editor') return route.fulfill({ json: { rows, changes: [] } })
-      if (suffix === '/pairings') return route.fulfill({ json: { pairs: rows } })
+      if (suffix === pages.editor) return route.fulfill({ json: { rows, changes: [] } })
+      if (suffix === pages.board) return route.fulfill({ json: { pairs: rows } })
       return route.fulfill({ json: { ...overview, registration_open: open } })
     },
   )
@@ -79,16 +81,16 @@ async function setup(page) {
 }
 test('setup keeps preview separate and submissions refresh safely', async ({ page, context }) => {
   const calls = await setup(page)
-  await page.goto(root + '/setup')
+  await page.goto(root + pages.setup)
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await page.getByRole('button', { name: 'Copy registration link' }).click()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-    new URL('/register', page.url()).href,
+    new URL(routes.register, page.url()).href,
   )
   const preview = context.waitForEvent('page')
   await page.getByRole('link', { name: /preview registration/i }).click()
   await (await preview).close()
-  expect(page.url()).toContain('/setup')
+  expect(page.url()).toContain(pages.setup)
   expect(calls).toHaveLength(0)
   await page.getByRole('button', { name: 'Close registration' }).click()
   await expect(page.getByRole('button', { name: 'Open registration' })).toBeVisible()
@@ -101,23 +103,23 @@ test('setup keeps preview separate and submissions refresh safely', async ({ pag
     .setInputFiles({ name: 'sample.csv', mimeType: 'text/csv', buffer: Buffer.from('Name') })
   await page.getByRole('button', { name: 'Initialize from file' }).click()
   await expect(page.getByText('Draw integrity')).toBeVisible()
-  expect(calls.at(-1)).toBe('/init-draw')
+  expect(calls.at(-1)).toBe(actions.upload)
 })
 test('campaign failure stays on Actions and duplicate clicks send once', async ({ page }) => {
   await setup(page)
   let attempts = 0
-  await page.route('**/api/email-action', (route) => {
+  await page.route('**' + api + actions.email, (route) => {
     attempts++
     expect(route.request().postData()).toContain('retry_at')
     return route.fulfill({ status: 502, json: { detail: 'Check delivery before retrying.' } })
   })
-  await page.goto(root + '/actions')
+  await page.goto(root + pages.actions)
   await page.getByRole('button', { name: /retry failed/i }).evaluate((button) => {
     button.click()
     button.click()
   })
   await expect(page.getByRole('alert')).toContainText('Check delivery')
-  expect(page.url()).toContain('/actions')
+  expect(page.url()).toContain(pages.actions)
   expect(attempts).toBe(1)
   await page.reload()
   expect(attempts).toBe(1)
@@ -125,11 +127,11 @@ test('campaign failure stays on Actions and duplicate clicks send once', async (
 test('download expiry clears the view and login never repeats it', async ({ page }) => {
   const calls = await setup(page)
   let downloads = 0
-  await page.route('**/download-template.xlsx', (route) => {
+  await page.route('**' + root + exportsByKind.template, (route) => {
     downloads++
     return route.fulfill({ status: 401, json: { detail: 'Unauthorized' } })
   })
-  await page.goto(root + '/setup')
+  await page.goto(root + pages.setup)
   await page.getByRole('button', { name: /sample workbook/i }).click()
   await page.getByLabel('Organizer PIN').fill('test')
   await page.getByLabel('Authenticator code').fill('123456')
@@ -138,15 +140,15 @@ test('download expiry clears the view and login never repeats it', async ({ page
   expect(downloads).toBe(1)
   await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(page.getByLabel('Organizer PIN')).toBeVisible()
-  expect(calls).toEqual(['', '/logout'])
+  expect(calls).toEqual([pages.overview, actions.logout])
 })
 test('board reveals individually, editor previews, cancels and confirms once', async ({ page }) => {
   const calls = await setup(page)
-  await page.goto(root + '/pairings')
+  await page.goto(root + pages.board)
   await expect(page.getByText('Member 0')).not.toBeVisible()
   await page.getByRole('button', { name: 'Reveal Match 0' }).click()
   await expect(page.getByText('Member 0')).toBeVisible()
-  await page.goto(root + '/pairing-editor')
+  await page.goto(root + pages.editor)
   await page.getByLabel('Eligible giver').fill('Member 0')
   await page.getByRole('button', { name: 'Generate preview' }).click()
   await expect(page.getByText('New match')).toHaveCount(3)
@@ -195,8 +197,8 @@ test('workbook and draft downloads preserve names; manual and reset forms stay s
 }) => {
   await setup(page)
   for (const [path, filename, label] of [
-    ['/download-template.xlsx', 'sample_participants.xlsx', 'Sample workbook'],
-    ['/api/email-action', 'drafts.zip', 'Download drafts'],
+    [root + exportsByKind.template, 'sample_participants.xlsx', 'Sample workbook'],
+    [api + actions.email, 'drafts.zip', 'Download drafts'],
   ]) {
     await page.route('**' + path, (route) =>
       route.fulfill({
@@ -204,30 +206,30 @@ test('workbook and draft downloads preserve names; manual and reset forms stay s
         body: 'fixture',
       }),
     )
-    await page.goto(root + (filename.endsWith('zip') ? '/actions' : '/setup'))
+    await page.goto(root + (filename.endsWith('zip') ? pages.actions : pages.setup))
     const download = page.waitForEvent('download')
     await page.getByRole('button', { name: label }).click()
     expect((await download).suggestedFilename()).toBe(filename)
   }
   await page.getByRole('combobox', { name: 'Participant', exact: true }).selectOption('id1')
   await page.getByRole('checkbox', { name: /outside the app/ }).check()
-  const manual = page.waitForRequest('**/api/confirm-fallback')
+  const manual = page.waitForRequest('**' + api + actions.manual)
   await page.getByRole('button', { name: 'Record manual send' }).click()
   expect((await manual).postData()).toContain('confirmed')
   await expect(page.getByText('Draw integrity')).toBeVisible()
-  await page.goto(root + '/actions')
+  await page.goto(root + pages.actions)
   await page.getByLabel('Reset scope').selectOption('all')
-  const reset = page.waitForRequest('**/api/reset-status')
+  const reset = page.waitForRequest('**' + api + actions.reset)
   await page.getByRole('button', { name: 'Reset status' }).click()
   expect((await reset).postData()).not.toContain('giver_id')
 })
 test('stale pairing confirmation requires another preview', async ({ page }) => {
   await setup(page)
-  await page.goto(root + '/pairing-editor')
+  await page.goto(root + pages.editor)
   await page.getByLabel('Eligible giver').fill('id0')
   await page.getByRole('button', { name: 'Generate preview' }).click()
   await expect(page.getByRole('button', { name: 'Confirm swap' })).toBeVisible()
-  await page.route('**/api/pairing-editor', (route) =>
+  await page.route('**' + api + pages.editor, (route) =>
     route.fulfill({ status: 409, json: { detail: 'Draw changed. Preview again.' } }),
   )
   await page.getByRole('button', { name: 'Confirm swap' }).click()
@@ -241,7 +243,7 @@ test('switching tabs is instant without remounting, loading flashes or width shi
   await setup(page)
   await page.route(
     (url) =>
-      url.pathname === api || url.pathname === api + '/setup' || url.pathname === api + '/actions',
+      [pages.overview, pages.setup, pages.actions].some((suffix) => url.pathname === api + suffix),
     (route) => {
       if (route.request().method() === 'GET') overviewReads++
       return route.fallback()

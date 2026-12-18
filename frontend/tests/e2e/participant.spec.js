@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test'
+import { actions, routes } from '../../src/app/router.js'
 
+const api = '/api'
 const event = {
   event_title: 'Secret Santa',
   budget_label: 'INR 500',
@@ -15,14 +17,14 @@ const portal = {
 }
 test.beforeEach(async ({ page }) => {
   await page.route(
-    (url) => url.pathname.startsWith('/api/'),
+    (url) => url.pathname.startsWith(api + '/'),
     (route) => route.fulfill({ json: portal }),
   )
 })
 test('background snow falls without blocking controls and respects reduced motion', async ({
   page,
 }) => {
-  await page.goto('/')
+  await page.goto(routes.home)
   const snow = page.locator('.snow-layer')
   await expect(snow).toHaveAttribute('aria-hidden', 'true')
   await expect(snow).toHaveCSS('pointer-events', 'none')
@@ -54,7 +56,7 @@ test('background snow falls without blocking controls and respects reduced motio
 })
 for (const visible of [false, true]) {
   test(`reveal with recorded dispatch request: ${visible}`, async ({ page }) => {
-    await page.route('**/api/reveal', (route) =>
+    await page.route('**' + api + actions.reveal, (route) =>
       route.fulfill({
         json: {
           event,
@@ -65,7 +67,7 @@ for (const visible of [false, true]) {
         },
       }),
     )
-    await page.goto('/')
+    await page.goto(routes.home)
     await page.getByRole('combobox').selectOption('giver')
     await page.getByLabel('Private PIN').fill('test-only')
     await page.keyboard.press('Enter')
@@ -85,11 +87,11 @@ for (const visible of [false, true]) {
 }
 test('link preview requires confirmation and clears the fragment', async ({ page }) => {
   const submissions = []
-  await page.route('**/api/dispatch-confirm', (route) => {
+  await page.route('**' + api + routes.dispatch, (route) => {
     submissions.push(route.request().postData() ?? '')
     return route.fulfill({ json: { event, choice: true, message: 'Check your answer' } })
   })
-  await page.goto('/dispatch-confirm#test-link')
+  await page.goto(routes.dispatch + '#test-link')
   await expect(page.getByRole('button', { name: /confirm dispatch/i })).toBeVisible()
   expect(page.url()).not.toContain('#')
   expect(submissions).toHaveLength(1)
@@ -99,13 +101,13 @@ test('link preview requires confirmation and clears the fragment', async ({ page
 })
 test('PIN link is not consumed on load', async ({ page }) => {
   let posts = 0
-  await page.route('**/api/recover-pin', (route) => {
+  await page.route('**' + api + routes.recover, (route) => {
     if (route.request().method() === 'POST') posts++
     return route.fulfill(
       posts ? { status: 403, json: { detail: 'Link expired' } } : { json: { event } },
     )
   })
-  await page.goto('/recover-pin#test-link')
+  await page.goto(routes.recover + '#test-link')
   const redeem = page.getByRole('button', { name: /recover pin/i })
   await expect(redeem).toBeVisible()
   expect(posts).toBe(0)
@@ -115,19 +117,19 @@ test('PIN link is not consumed on load', async ({ page }) => {
   expect(posts).toBe(1)
 })
 test('deep links reload, back navigation and failure states', async ({ page }) => {
-  for (const path of ['/register', '/forgot-pin', '/resend-dispatch']) {
+  for (const path of [routes.register, routes.forgot, routes.resend]) {
     await page.goto(path)
     await page.reload()
     await expect(page.getByLabel(/email/i).first()).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   }
-  await page.goto('/')
+  await page.goto(routes.home)
   await page.goBack()
   await expect(page.getByLabel(/email/i).first()).toBeVisible()
-  await page.route('**/api/', (route) =>
+  await page.route('**' + api + routes.home, (route) =>
     route.fulfill({ status: 503, json: { detail: 'Storage unavailable' } }),
   )
-  await page.goto('/')
+  await page.goto(routes.home)
   await expect(page.getByRole('alert')).toHaveText(/Storage unavailable/)
 })
 test('client-side navigation reuses loaded portal state and prefetches links on hover', async ({
@@ -137,23 +139,23 @@ test('client-side navigation reuses loaded portal state and prefetches links on 
   let forgotReads = 0
   let drawReady = false
   await page.route(
-    (url) => url.pathname.startsWith('/api/'),
+    (url) => url.pathname.startsWith(api + '/'),
     (route) => {
       const pathname = new URL(route.request().url()).pathname
-      if (pathname === '/api/' || pathname === '/api/register') {
+      if (pathname === api + routes.home || pathname === api + routes.register) {
         portalReads++
         return route.fulfill({
           json: { ...portal, draw_ready: drawReady, registration_open: true },
         })
       }
-      if (pathname === '/api/forgot-pin') {
+      if (pathname === api + routes.forgot) {
         forgotReads++
         return route.fulfill({ json: { event, message: '' } })
       }
       return route.fulfill({ json: portal })
     },
   )
-  await page.goto('/')
+  await page.goto(routes.home)
   await expect(page.getByRole('button', { name: /join the exchange/i })).toBeVisible()
   expect(portalReads).toBe(1)
   await page.getByRole('button', { name: /join the exchange/i }).click()
@@ -172,12 +174,12 @@ test('client-side navigation reuses loaded portal state and prefetches links on 
   await expect(page.getByRole('heading', { name: 'Send PIN recovery link' })).toBeVisible()
   expect(forgotReads).toBe(1)
 
-  await page.route('**/api/register', (route) =>
+  await page.route('**' + api + routes.register, (route) =>
     route.fulfill({
       json: { ...portal, draw_ready: true, registration_open: false, registered_count: 5 },
     }),
   )
-  await page.goto('/register')
+  await page.goto(routes.register)
   await expect(page.getByRole('heading', { name: 'Registration is closed' })).toBeVisible()
   await expect(page.getByText('5 participants in the active draw.')).toBeVisible()
 })
@@ -186,11 +188,11 @@ test('the previous page stays visible with a progress bar until the next page lo
 }) => {
   let release
   const gate = new Promise((resolve) => (release = resolve))
-  await page.route('**/api/forgot-pin', async (route) => {
+  await page.route('**' + api + routes.forgot, async (route) => {
     await gate
     await route.fulfill({ json: { event, message: '' } })
   })
-  await page.goto('/')
+  await page.goto(routes.home)
   const previous = page.getByText('Your secret match')
   await expect(previous).toBeVisible()
   await page.getByRole('button', { name: 'Forgot PIN?' }).click()

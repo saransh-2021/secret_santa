@@ -22,7 +22,14 @@ from backend.main import create_app, get_asgi_app
 from backend.security.mfa import AdminAuthenticator
 from backend.services.matcher import verify_pairing_invariants
 from backend.settings import AppSettings, get_settings
-from backend.tests import APP_DIR, PROJECT_ROOT, web_sources
+from backend.tests import (
+    APP_DIR,
+    ORGANIZER_ROUTES_JS,
+    PROJECT_ROOT,
+    PUBLIC_ROUTES_JS,
+    browser_route_table,
+    web_sources,
+)
 from backend.tests.fakes import MEMORY_DATABASE_URL, InMemoryDatabasePlugin, InMemoryDriver
 from cli import run_init_draw, run_send_unrevealed
 
@@ -214,6 +221,11 @@ def test_container_generates_react_only_routes(
 ) -> None:
     """Container setup writes the proxy config and page files for the React app only."""
     _write_container_inputs(tmp_path, monkeypatch)
+    public_pages = list(browser_route_table(PUBLIC_ROUTES_JS, "routes").values())
+    organizer_pages = list(browser_route_table(ORGANIZER_ROUTES_JS, "pages").values())
+    (tmp_path / "routes.json").write_text(
+        json.dumps({"public": public_pages, "organizer": organizer_pages}), encoding="utf-8"
+    )
     monkeypatch.setattr(
         container,
         "get_settings",
@@ -241,16 +253,20 @@ def test_container_generates_react_only_routes(
     assert "map $uri $backend_route {" in config
     assert 'if ($portal_shell = "") { return 404; }' in config
     proxy_patterns = re.findall(r"^\s+~(.+) 1;$", config, re.MULTILINE)
+    downloads = browser_route_table(ORGANIZER_ROUTES_JS, "exportsByKind").values()
     for path in (
         "/health",
         "/ping",
         "/api/reveal",
         "/private-organizer/api/actions",
-        "/private-organizer/download-pairings.xlsx",
+        *("/private-organizer" + suffix for suffix in downloads),
     ):
         assert any(re.match(pattern, path) for pattern in proxy_patterns)
     for path in ("/reveal", "/register", "/private-organizer/setup", "/unknown"):
         assert not any(re.match(pattern, path) for pattern in proxy_patterns)
+    page_patterns = re.findall(r"^\s+~\^\(\?:GET\|HEAD\):(.+) /\w+\.html;$", config, re.MULTILINE)
+    for path in (*public_pages, *("/private-organizer" + suffix for suffix in organizer_pages)):
+        assert any(re.fullmatch(pattern, path) for pattern in page_patterns), path
 
 
 @pytest.mark.usefixtures("fake_postgres")

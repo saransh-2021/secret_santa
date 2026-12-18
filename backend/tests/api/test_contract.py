@@ -1,7 +1,7 @@
 """Exercise the JSON interface against the same synthetic draw as the HTML routes."""
 
 from collections.abc import AsyncIterator
-from http import HTTPStatus
+from http import HTTPMethod, HTTPStatus
 from pathlib import Path
 
 import httpx
@@ -9,9 +9,10 @@ import pyotp
 import pytest
 from pydantic import ValidationError
 
-from backend.constants import DispatchAnswer
+from backend.constants import API_PREFIX, DispatchAnswer
 from backend.main import create_app
 from backend.settings import AppSettings
+from backend.tests import ORGANIZER_ROUTES_JS, PUBLIC_ROUTES_JS, browser_route_table
 from backend.tests.test_admin_routes import (
     TEST_ADMIN_PIN,
     TEST_MFA_SECRET,
@@ -21,7 +22,7 @@ from backend.tests.test_admin_routes import (
 )
 from backend.tests.test_public_routes import _email_token
 
-ADMIN = TEST_SECRET_PATH + "/api"
+ADMIN = TEST_SECRET_PATH + API_PREFIX
 ORIGIN = "https://testserver"
 HEADERS = {"Origin": ORIGIN, "X-Requested-With": "XMLHttpRequest"}
 
@@ -146,3 +147,31 @@ async def test_private_views(tmp_path: Path) -> None:
         assert (await client.post(editor, data=form)).status_code == HTTPStatus.OK
         assert (await client.post(editor, data=form)).status_code == HTTPStatus.CONFLICT
     await repo.close()
+
+
+async def test_browser_route_tables_have_handlers(tmp_path: Path) -> None:
+    """Every page, action and download the browser calls has a backend handler."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    settings.pairing_swaps_enabled = True
+    settings.reveal_day_pairings_enabled = True
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    await repo.close()
+    handlers = {
+        (method.upper(), path)
+        for path, operations in app.openapi()["paths"].items()
+        for method in operations
+    }
+    tables = (
+        (HTTPMethod.GET, API_PREFIX, PUBLIC_ROUTES_JS, "routes"),
+        (HTTPMethod.POST, API_PREFIX, PUBLIC_ROUTES_JS, "actions"),
+        (HTTPMethod.GET, ADMIN, ORGANIZER_ROUTES_JS, "pages"),
+        (HTTPMethod.POST, ADMIN, ORGANIZER_ROUTES_JS, "actions"),
+        (HTTPMethod.GET, TEST_SECRET_PATH, ORGANIZER_ROUTES_JS, "exportsByKind"),
+    )
+    expected = [
+        (method, prefix + path)
+        for method, prefix, module, name in tables
+        for path in browser_route_table(module, name).values()
+    ]
+
+    assert [call for call in expected if call not in handlers] == []
