@@ -4,7 +4,7 @@ Same origin only. Public operations prepend `/api` to the existing path. Private
 
 Use URL-encoded form fields (strings unless noted), or multipart for a file. Send `X-Requested-With: XMLHttpRequest` and a matching browser Origin on every API POST. No cross-origin grants. Trust forwarding only from a configured, sanitizing proxy. Use the signed HttpOnly, SameSite=Strict cookie scoped to the organizer root, Secure in live mode. No public request or polling extends it. Idle expiry defaults to 15 minutes, absolute expiry is one hour. Logout revokes the session. Enforce constant-time PIN/TOTP, replay, IP and cooldown checks on the server.
 
-Responses are no-store JSON except binary downloads. A failure has `detail: string`; validation 400/422, unauthorized 401, forbidden or expired link 403, absent/disabled 404, stale/duplicate 409, too large 413 or form validation 400, throttled 429, delivery failure 502, unavailable 503. Expired dispatch links may return `renewable: true`. A missing response or failed persistence after a send means outcome unknown: reconcile before submitting again. No automatic write retries. Successful organizer writes return a destination for a fresh GET, not a repeatable mutation. On 401 clear private state and return to login without resuming the action. Use a fresh GET after errors for new action IDs, keeping the error on its source screen. `X-Session-Seconds` reports the earlier of idle and absolute expiry.
+Responses are no-store JSON except binary downloads. A failure has `detail: string`; validation 400/422, unauthorized 401, forbidden or expired link 403, absent/disabled 404, stale/duplicate 409, too large 413 or form validation 400, throttled 429, delivery failure 502, unavailable 503. Expired dispatch or receipt links may return `renewable: true`. A missing response or failed persistence after a send means outcome unknown: reconcile before submitting again. No automatic write retries. Successful organizer writes return a destination for a fresh GET, not a repeatable mutation. On 401 clear private state and return to login without resuming the action. Use a fresh GET after errors for new action IDs, keeping the error on its source screen. `X-Session-Seconds` reports the earlier of idle and absolute expiry.
 
 ## Public
 
@@ -14,13 +14,15 @@ Page data includes `event` with saved title, budget, dispatch and reveal labels.
 | --- | --- | --- |
 | `/` | GET | registration and draw state; participants: list of giver_id and name |
 | `/register` | GET or POST name, email, address, phone, interests, please_avoid | availability and confirmation; preview is GET only |
-| `/reveal` | POST giver_id, pin | authorized recipient, repeat state, dispatch_visible, answer and arrival label from recorded request; no drafts |
+| `/reveal` | POST giver_id, pin | authorized recipient, repeat state, independent dispatch and receipt visibility/answers from recorded requests; no drafts |
 | `/dispatch-status` | POST giver_id, pin, dispatched=yes/no | saved answer; changing Yes to No requires PIN |
-| `/dispatch-confirm` | GET or POST dispatch_token; optional confirm=1 or resend=1 | preview, explicit choice or renewal; never answer on renewal |
-| `/forgot-pin`, `/resend-dispatch` | GET or POST email | neutral acceptance for eligible relay or queued requests, provider availability and limits |
+| `/dispatch-confirm` | GET or POST dispatch_token; optional confirm=1 or resend=1 | preview, explicit dispatch choice or renewal; never answer on renewal |
+| `/receipt-confirm` | GET or POST receipt_token; optional confirm=1 or resend=1 | preview, explicit receipt choice or renewal; no PIN required; never answer on renewal |
+| `/receipt-status` | POST giver_id, pin or receipt_token, received=yes/no | saved recipient-side receipt state, independent from dispatch |
+| `/forgot-pin`, `/resend-dispatch`, `/resend-receipt` | GET or POST email | neutral acceptance for eligible relay or queued requests, provider availability and limits |
 | `/recover-pin` | GET or POST token | explicitly redeem once; relay tokens expire on restart, queue tokens follow persistent SQL state |
 
-Keep original email fragment URLs. Capture and remove the fragment before rendering; send it only in the POST body. Opening a link cannot redeem a PIN or submit a dispatch answer. Never persist private state, including in history, caches, logs or analytics.
+Keep original email fragment URLs. Capture and remove the fragment before rendering; send it only in the POST body. Opening a link cannot redeem a PIN or submit a dispatch or receipt answer. Never persist private state, including in history, caches, logs or analytics.
 
 ## Organizer
 
@@ -28,10 +30,10 @@ Keep original email fragment URLs. Capture and remove the fragment before render
 | --- | --- | --- |
 | empty | POST admin_pin, totp_code; GET | login or authenticated event, roster progress, integrity and queue summary by kind/state, oldest age and worker heartbeat (unavailable is not zero) |
 | `/logout` | POST | clear cookie and private state |
-| `/setup`, `/actions` | GET | registration state, draw, delivery history, feature permissions and `submissions: Record<suffix,string>` |
+| `/activity`, `/setup`, `/actions` | GET | registration state, draw, delivery history, feature permissions and `submissions: Record<suffix,string>`; Activity is the detailed participant/export view |
 | `/toggle-registration` | POST action=open/close | refreshed setup |
 | `/init-draw-from-registrations`, `/init-draw` | POST optional force_reinitialize; latter requires excel_file and optional sheet_name | verified draw; CSV/XLSX at most 5 MiB, 500 participants, XLSX 128 entries and 25 MiB expanded |
-| `/email-action` | POST email_kind, delivery_mode=zip/webhook, optional arrival_date, include_revealed, draw_id, retry_at | ZIP of drafts or updated results by recipient. Only known eligible failures can be retried. Acknowledged is not inbox delivery. |
+| `/email-action` | POST email_kind, delivery_mode=zip/webhook, optional arrival_date, include_revealed, force_early, draw_id, retry_at | ZIP of drafts or updated results by recipient. Receipt requests/reminders are gated by confirmed dispatch percentage until the first delivered receipt campaign; `force_early` bypasses that gate. Only known eligible failures can be retried. Acknowledged is not inbox delivery. |
 | `/confirm-fallback` | POST draw_id, giver_id, confirmed | record external delivery without sending |
 | `/reset-status` | POST reset_scope=single/all/fallback_only; giver_id only for single | refreshed actions |
 | `/pairings` | GET | independently gated, read-only verified giver/recipient names |
@@ -41,7 +43,7 @@ Send `submission_id` for setup and action mutations, including sends, separately
 
 ## Integration
 
-The React frontend uses JavaScript, JSX and Tailwind CSS. Inject the same-origin client at startup. Screens take page data and navigation callbacks. The client provides reads, form submissions and binary downloads with timeouts. FastAPI owns the typed response models. Keep hidden routing runtime-only. The application factory supplies shared repositories, session, rate limit, campaign and recovery services.
+The React frontend uses JavaScript, JSX and Tailwind CSS. Inject the same-origin client at startup. Screens take page data and navigation callbacks. The client provides reads, form submissions and binary downloads with timeouts. FastAPI owns the typed response models. Keep hidden routing runtime-only. The application factory supplies shared repositories, session, rate limit, campaign and recovery services. Activity's split export control derives its primary action and newest-first menu from confirmed deliveries: Unrevealed, then Undispatched, then Unreceived. Draft downloads do not advance the phase.
 
 From `frontend/`, use `npm ci`, `npm run format:check`, `npm run lint`, `npm test`, `npm run e2e` and `npm run build`. Install Chromium once with `npx playwright install chromium --only-shell`. For development, run `npm run dev` with `BACKEND_URL` pointing to the local Uvicorn process (default `http://127.0.0.1:8000`) and the same server-side `ADMIN_SECRET_PATH` as the backend, set in the shell environment. Do not use a `VITE_` prefix for these settings. The dev server supplies the organizer root only on matching private pages. Public pages and the production bundle contain no configured organizer path.
 

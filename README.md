@@ -439,7 +439,7 @@ Without Apps Script, the portal can queue **Forgot PIN?** and **Resend dispatch 
 <a id="api-reference"></a>
 ## 🔌 API & Route Reference
 
-The React portal serves the pages; FastAPI returns JSON only. In the container, Nginx serves built `/assets/` files and React pages only for exact known `GET`/`HEAD` page paths, and returns `404` for anything else. It proxies `/api/...`, `<ADMIN_SECRET_PATH>/api/...`, the five organizer `.xlsx` downloads, `/health` and `/ping` to Uvicorn. API `POST` requests need a matching `Origin` and `X-Requested-With: XMLHttpRequest`. Full contract: [API.md](API.md).
+The React portal serves the pages; FastAPI returns JSON only. In the container, Nginx serves built `/assets/` files and React pages only for exact known `GET`/`HEAD` page paths, and returns `404` for anything else. It proxies `/api/...`, `<ADMIN_SECRET_PATH>/api/...`, the six organizer `.xlsx` downloads, `/health` and `/ping` to Uvicorn. API `POST` requests need a matching `Origin` and `X-Requested-With: XMLHttpRequest`. Full contract: [API.md](API.md).
 
 ### Public Participant API (prefix `/api`)
 | Method | Endpoint | Description |
@@ -447,14 +447,17 @@ The React portal serves the pages; FastAPI returns JSON only. In the container, 
 | `GET` | `/api/` | Event, registration and draw state; participant name list once a draw exists |
 | `GET` | `/api/register` | Registration availability and count |
 | `POST` | `/api/register` | Validates, sanitizes, and encrypts a participant signup into the active database (PostgreSQL or MongoDB), staged in Redis when enabled |
-| `POST` | `/api/reveal` | Checks the Base62 PIN, verifies `match_commitment_hash`, records the reveal, and returns the match card and dispatch check-in state |
+| `POST` | `/api/reveal` | Checks the Base62 PIN, verifies `match_commitment_hash`, records the reveal, and returns the match card plus independent dispatch and receipt check-in state |
 | `POST` | `/api/dispatch-status` | Records a `yes` / `no` gift dispatch answer, authenticated by the participant's PIN |
-| `GET`, `POST` | `/api/dispatch-confirm` | Preview a signed email choice. Only explicit confirmation updates the active draw. |
+| `POST` | `/api/receipt-status` | Records a recipient's independent gift-received answer, authenticated by PIN or receipt token |
+| `GET`, `POST` | `/api/dispatch-confirm` | Preview a signed dispatch email choice. Only explicit confirmation updates the active draw. |
+| `GET`, `POST` | `/api/receipt-confirm` | Preview a signed receipt choice without a PIN. Only explicit confirmation records the answer. |
 | `GET`, `POST` | `/api/resend-dispatch` | Request fresh links after a recorded dispatch email to that participant. |
+| `GET`, `POST` | `/api/resend-receipt` | Request fresh receipt links after a recorded receipt email to that participant. |
 | `GET`, `POST` | `/api/forgot-pin` | Request a single-use PIN link through Apps Script or the Outlook queue. |
 | `GET`, `POST` | `/api/recover-pin` | Show the existing PIN only after explicit confirmation of a valid one-time link. |
 
-The React pages for these live at the same paths without `/api` (`/`, `/register`, `/dispatch-confirm`, `/resend-dispatch`, `/forgot-pin`, `/recover-pin`).
+The React pages for these live at the same paths without `/api` (`/`, `/register`, `/dispatch-confirm`, `/receipt-confirm`, `/resend-dispatch`, `/resend-receipt`, `/forgot-pin`, `/recover-pin`).
 
 ### Probes (no prefix)
 | Method | Endpoint | Description |
@@ -463,18 +466,18 @@ The React pages for these live at the same paths without `/api` (`/`, `/register
 | `GET` | `/ping` | Returns `pong`. When `APP_URL` or `RENDER_EXTERNAL_URL` is set, the app pings itself here every 10 minutes |
 
 ### Stealth Organizer API (prefix `<ADMIN_SECRET_PATH>/api`)
-React pages: `<ADMIN_SECRET_PATH>`, `/setup`, `/actions`, `/pairings`, `/pairing-editor`. Each page reads the matching API path below.
+React pages: `<ADMIN_SECRET_PATH>`, `/activity`, `/setup`, `/actions`, `/pairings`, `/pairing-editor`. Overview keeps four progress summaries plus integrity and urgent queue state. Activity holds participant rows, exports, queue details and verification evidence. Each page reads the matching API path below.
 
 | Method | Endpoint (after the prefix) | Description |
 |---|---|---|
 | `GET` | *(empty)* | Overview data, or `401` without a session |
 | `POST` | *(empty)* | Verifies Admin PIN + 6-digit TOTP with anti-replay and sets the signed session cookie |
 | `POST` | `/logout` | Ends the session and clears the cookie |
-| `GET` | `/setup`, `/actions` | Setup and campaign/status data |
+| `GET` | `/activity`, `/setup`, `/actions` | Detailed activity, setup and campaign/status data |
 | `POST` | `/toggle-registration` | Opens or closes self-service signups (`/register`) |
 | `POST` | `/init-draw` | Accepts an uploaded `.xlsx` or `.csv` file, runs the matcher + ZK self-test, saves the encrypted manifest and closes registration |
 | `POST` | `/init-draw-from-registrations` | Generates a verified single-loop draw from the `/register` roster and closes registration |
-| `POST` | `/email-action` | Builds `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, or `unrevealed_fallback` emails; sends via Google Apps Script or returns a `.zip` |
+| `POST` | `/email-action` | Builds invite, reminder, dispatch, receipt, or unrevealed-fallback campaigns; sends via Apps Script or returns a `.zip`. Receipt campaigns require the configured dispatched percentage unless forced. |
 | `POST` | `/confirm-fallback` | Records an externally sent direct reveal for one pending participant without sending another email |
 | `POST` | `/reset-status` | Resets one participant, everyone, or only `FALLBACK_SENT` participants back to `PENDING` (`reveal_count = 0`) |
 | `GET` | `/pairings` | Reveal Day board data (requires `REVEAL_DAY_PAIRINGS_ENABLED=true`) |
@@ -486,6 +489,7 @@ React pages: `<ADMIN_SECRET_PATH>`, `/setup`, `/actions`, `/pairings`, `/pairing
 | `GET` | `/download-registrations.xlsx` | All collected `/register` signups |
 | `GET` | `/download-unrevealed.xlsx` | Currently `PENDING` participants |
 | `GET` | `/download-undispatched.xlsx` | Participants who have not confirmed gift dispatch (`NO` / `UNANSWERED`) |
+| `GET` | `/download-unreceived.xlsx` | Participants who have not confirmed gift receipt (`NO` / `UNANSWERED`) |
 | `GET` | `/download-pairings.xlsx` | Full Secret Santa and recipient list (requires `REVEAL_DAY_PAIRINGS_ENABLED=true`) |
 | `GET` | `/download-template.xlsx` | Sample workbook with the required headers |
 

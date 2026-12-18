@@ -195,7 +195,7 @@ After checking Sent Items and Outbox, use **Retry failed** under **Latest result
 python cli.py retry-campaign --kind dispatch_request --outlook-send
 ```
 
-Kinds: `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `unrevealed_fallback`. The retry rebuilds messages for failed participants who are still eligible. It never initializes another draw. Use one sender at a time. A provider acknowledgement means submission, not inbox delivery. If the process stops mid-send, storage fails or the relay response is missing, check sent mail before taking further action. Unconfirmed results cannot be retried reliably from a count alone.
+Kinds: `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `receipt_request`, `receipt_reminders`, `unrevealed_fallback`. The retry rebuilds messages for failed participants who are still eligible. It never initializes another draw. Use one sender at a time. A provider acknowledgement means submission, not inbox delivery. If the process stops mid-send, storage fails or the relay response is missing, check sent mail before taking further action. Unconfirmed results cannot be retried reliably from a count alone.
 
 ---
 
@@ -246,7 +246,9 @@ python cli.py watch-email-requests --outlook-send
 
 Requests wait while the worker is offline. Pending requests expire after seven days. Duplicate requests are combined by environment, draw, participant and action. The queue stores identifiers and PIN link digests, not email addresses, raw links or PINs. A successful count means Outlook accepted the message, not that it reached the inbox.
 
-The dashboard's **Email requests** section shows current counts by request type, oldest pending age and last worker check-in (UTC). Counts describe the latest unexpired request per participant and type, not lifetime totals. The CLI reports current-pass results separately from `pending` and `awaiting_retry`.
+The organizer **Overview** shows only actionable email-request status. Open **Activity** for current counts by request type, oldest pending age and last worker check-in (UTC), plus participant dispatch/receipt state and exports. Counts describe the latest unexpired request per participant and type, not lifetime totals. The CLI reports current-pass results separately from `pending` and `awaiting_retry`.
+
+The Activity export control follows the campaign phase. Before confirmed sends it downloads **Unrevealed**. After dispatch campaign delivery it promotes **Undispatched** and keeps Unrevealed available. After receipt campaign delivery it promotes **Unreceived** and keeps Undispatched and Unrevealed in newest-first order. Draft ZIPs do not advance this phase.
 
 Failed sends are not retried by the watcher. Check Outbox and Sent Items before retrying, especially after an interruption. After the recovery cooldown (default five minutes), run `python cli.py process-email-requests --outlook-send --retry-failed`. This includes pending requests and abandoned claims older than five minutes. To disable the queue, stop the watcher and turn off the setting on both sides. This leaves both tables intact.
 
