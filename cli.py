@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
+import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -37,6 +39,7 @@ from backend.database import (
     QueueUnavailableError,
     build_database,
 )
+from backend.env_report import ENV_FILE, settings_report
 from backend.models.domain import DrawManifest
 from backend.security.crypto import CryptoDecryptionError
 from backend.services.campaigns import (
@@ -701,6 +704,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     mfa_cmd.add_argument("--account", type=str, default="organizer", help="TOTP account label")
 
+    sub.add_parser(
+        OrganizerCommand.CHECK_ENV,
+        help="List which settings are set; secrets and URLs show only present or absent",
+    )
+
     tpl_cmd = sub.add_parser(
         OrganizerCommand.GENERATE_TEMPLATE, help="Generate a blank sample .xlsx workbook"
     )
@@ -712,6 +720,26 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     return parser
+
+
+def _print_settings_report() -> int:
+    """Print the settings report and return 1 when any setting is invalid."""
+    found = settings_report()
+    output: list[str] = []
+    for title, lines in found.sections.items():
+        output += [title, *(f"  {line}" for line in lines), ""]
+    if found.unused_keys:
+        output += [f"Not used by the app (left unchanged in {ENV_FILE}):"]
+        output += [f"  - {key}" for key in found.unused_keys] + [""]
+    if found.problems:
+        output += ["Problems:", *(f"  - {item}" for item in found.problems)]
+    else:
+        output.append("Settings are valid.")
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        # Redirected Windows output may lack symbols such as the rupee sign in BUDGET_LABEL.
+        sys.stdout.reconfigure(errors="replace")
+    print("\n".join(output))
+    return 1 if found.problems else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -735,6 +763,9 @@ def main(argv: list[str] | None = None) -> int:
         out_path.write_bytes(generate_sample_template_bytes())
         print(f"Wrote sample Excel template to '{out_path}'.")
         return 0
+
+    if args.command == OrganizerCommand.CHECK_ENV:
+        return _print_settings_report()
 
     with cli_progress():
         report("Loading settings and draw")

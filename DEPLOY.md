@@ -41,6 +41,7 @@ This guide has two parts:
    - `MASTER_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, and `ADMIN_PIN_HASH` from Step 4 (**save `MASTER_ENCRYPTION_KEY` — Render needs the exact same value** to decrypt the outer envelope; leave `ADMIN_PIN=` blank when using `ADMIN_PIN_HASH`).
    - `ADMIN_SECRET_PATH` and `PORTAL_BASE_URL`.
    - Optional during `APP_ENV=test`: set `TEST_SAFE_RECIPIENT_OVERRIDE=johndoe@example.com` so every test email is routed only to your own inbox.
+6. Check the result with `python cli.py check-env`. It lists every setting as set or not set and prints modes, flags, numbers and dates. Secrets, URLs, paths and email addresses show only `present` or `absent`. It ends with any problems by setting name, and exits with code 1 if there are any.
 
 ### 1.1.1 Preparing a PostgreSQL `DATABASE_URL`
 

@@ -85,6 +85,7 @@ class OrganizerCommand(StrEnum):
     RETRY_CAMPAIGN = "retry-campaign"
     PAIRINGS = "pairings"
     WATCH_EMAIL_REQUESTS = "watch-email-requests"
+    CHECK_ENV = "check-env"
 
 
 DRAFTS_DIR = Path("drafts")

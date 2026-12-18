@@ -360,53 +360,19 @@ pip install -r requirements.txt
 
 ---
 
-### 3. Generate Your Cryptographic Keys & TOTP Secret
-
-Run these commands inside your activated virtual environment to generate your TOTP MFA secret and 256-bit keys:
+### 3. Configure `.env`
 
 ```bash
-# 1. Generate your 32-char Base32 Authenticator secret (scan/enter into Google/Microsoft Authenticator)
-python cli.py setup-mfa --account organizer
-
-# 2. Generate MASTER_ENCRYPTION_KEY, ADMIN_SESSION_SECRET, and ADMIN_PIN_HASH
-python -c "import secrets, hashlib, getpass; pin = getpass.getpass('Admin PIN: ').strip(); print('MASTER_ENCRYPTION_KEY=' + secrets.token_urlsafe(32)); print('ADMIN_SESSION_SECRET=' + secrets.token_urlsafe(32)); print('ADMIN_PIN_HASH=' + hashlib.sha256(pin.encode()).hexdigest())"
+cp .env.example .env              # Windows PowerShell: Copy-Item .env.example .env
+# fill in .env; each section's comments say what to put and how to generate it
+python cli.py check-env           # lists set/missing settings, never prints secret values
 ```
+
+You need a reachable PostgreSQL or MongoDB database (local or a free hosted tier such as Neon or MongoDB Atlas). Use your own `ADMIN_SECRET_PATH`; the example value is the public built-in default.
 
 ---
 
-### 4. Configure Environment Variables (`.env`)
-
-Copy `.env.example` to `.env`:
-
-```bash
-# Linux / macOS
-cp .env.example .env
-
-# Windows (PowerShell)
-Copy-Item .env.example .env
-```
-
-Fill in your `.env`. Running the app or CLI directly on your machine needs a reachable PostgreSQL or MongoDB database (a local install or a free hosted tier such as Neon or MongoDB Atlas), set with `DATABASE_PLUGIN` and `DATABASE_URL`. See [Choosing Your Primary Database](#cloud-setup).
-
-```ini
-APP_ENV=test
-DATABASE_PLUGIN=postgres
-DATABASE_URL=postgresql://user:pass@db.example.com:5432/appdb?ssl=require
-
-MASTER_ENCRYPTION_KEY=your_generated_key_at_least_32_chars
-ADMIN_SECRET_PATH=/reveal_yourself/admin/superuser
-ADMIN_PIN_HASH=your_generated_64_char_sha256_pin_hash
-ADMIN_MFA_SECRET=your_generated_base32_totp_secret
-ADMIN_SESSION_SECRET=your_generated_secret_at_least_32_chars
-REVEAL_DAY_PAIRINGS_ENABLED=false
-PAIRING_SWAPS_ENABLED=false
-```
-
-Use your own `ADMIN_SECRET_PATH`; the example value is the public built-in default.
-
----
-
-### 5. Launch the API and the React Portal
+### 4. Launch the API and the React Portal
 
 Uvicorn serves only the JSON API (`/api/...` and `<ADMIN_SECRET_PATH>/api/...`), organizer downloads, `/health` and `/ping`. The pages come from the Vite dev server, which proxies `/api` and organizer API/download paths to `BACKEND_URL` (default `http://127.0.0.1:8000`).
 
@@ -443,29 +409,26 @@ In TEST, email links default to `http://127.0.0.1:8000`, which has no pages. Set
 
 | Plugin | `.env` Configuration | Ideal Use Case |
 |---|---|---|
-| **PostgreSQL** | `DATABASE_PLUGIN=postgres`<br/>`DATABASE_URL=postgresql://user:pass@db.example.com:5432/appdb?ssl=require` | **Neon**, **Supabase**, Render Postgres, or a local PostgreSQL server. The URL must start with `postgres://` or `postgresql://` and include a host and database name. `ssl` is the only allowed option: change `sslmode=` to `ssl=` and remove `channel_binding`. Use a direct connection or session pooler, not a transaction pooler. See [Preparing a PostgreSQL `DATABASE_URL`](DEPLOY.md#111-preparing-a-postgresql-database_url) |
-| **MongoDB** | `DATABASE_PLUGIN=mongodb`<br/>`DATABASE_URL=mongodb+srv://user:pass@cluster0.example.mongodb.net/secret_santa` | **MongoDB Atlas** or a local MongoDB server. The URL must start with `mongodb://` or `mongodb+srv://` and include a host; the database name comes from the URL path and defaults to `secret_santa` |
+| **PostgreSQL** | `DATABASE_PLUGIN=postgres` | **Neon**, **Supabase**, Render Postgres, or a local PostgreSQL server |
+| **MongoDB** | `DATABASE_PLUGIN=mongodb` | **MongoDB Atlas** or a local MongoDB server |
 
-- `DATABASE_PLUGIN` has no default, and each deployment uses exactly one primary database. The web app, the organizer CLI and the container entrypoint refuse to start if `DATABASE_PLUGIN` is missing or unknown, or if `DATABASE_URL` is empty or not valid for that plugin. `APP_ENV=live` settings also require both. Error messages never print the URL.
+The `DATABASE_URL` format for each plugin is in `.env.example`.
+
+- `DATABASE_PLUGIN` has no default, and each deployment uses exactly one primary database. The web app, the organizer CLI and the container entrypoint refuse to start if `DATABASE_PLUGIN` is missing or unknown, or if `DATABASE_URL` is empty or not valid for that plugin. Error messages never print the URL.
 - Everything lives in the selected database: the encrypted draw manifest (`secret_santa_manifests`), encrypted participant signups (`participant_registrations`, with the open/closed flag inside the encrypted envelope) and the Outlook email request queue (`participant_email_requests`, `participant_email_worker`). Draw and signup data is AES-256-GCM encrypted with `MASTER_ENCRYPTION_KEY`; the queue stores only IDs, a per-draw scope hash and a SHA-256 digest of one-time links.
 - Missing tables or collections and queue indexes are created on startup. Existing ones are never altered or dropped.
 - **Older signup rows are not read**: signups stored as `"{env}:reg"` rows by the previous SQL/MongoDB layout are ignored. Finish or export an in-progress event before switching, then initialize the draw in the new database.
 
 ### 2. Enabling the Optional Redis Stage Buffer (`REDIS_URL`)
 
-Set `REDIS_URL=redis://localhost:6379/0` (or Upstash / Render Redis URL) in `.env`:
+Set `REDIS_URL` in `.env` to turn it on:
 - Bursts of participant updates (reveals, dispatch answers) are staged encrypted in Redis (`secret_santa:{env}:tx_queue`) next to the encrypted cached manifest. The app runs exactly one Uvicorn worker.
 - Staged updates are committed as one conditional (compare-and-set) write to the active database every `STORAGE_FLUSH_INTERVAL_SECONDS` (default `30`), on explicit flush, before organizer actions that need fresh data, and on graceful shutdown. Staged changes survive a restart and are committed once.
 - Without `REDIS_URL` the same batching happens in process memory, and a forced stop can lose unflushed changes.
 
-### 3. Setting Up the Free Google Apps Script Email Relay (`2 Minutes`)
+### 3. Free Google Apps Script Email Relay
 
-Because free cloud hosts block outbound SMTP ports, the project includes [Code.gs](Code.gs) so your hosted Render app can send emails over **HTTPS (`port 443`)** for free:
-
-1. Open [script.google.com](https://script.google.com) $\rightarrow$ **New Project** $\rightarrow$ paste [Code.gs](Code.gs).
-2. Open **Project Settings (⚙️)** $\rightarrow$ **Script Properties** $\rightarrow$ add `WEBHOOK_SECRET` with a strong random secret (LIVE requires at least 16 characters; 32 or more is better).
-3. Click **Deploy** $\rightarrow$ **New deployment** $\rightarrow$ **Web app** (*Execute as: Me*, *Who has access: Anyone*).
-4. Paste the Web App URL into `GOOGLE_SCRIPT_WEBHOOK_URL` and the secret into `GOOGLE_SCRIPT_SECRET` in your `.env`.
+Free cloud hosts block outbound SMTP, so [Code.gs](Code.gs) lets the hosted app send email over **HTTPS (`port 443`)** for free. Setup steps are next to `GOOGLE_SCRIPT_WEBHOOK_URL` in `.env.example`.
 
 ### 4. Participant recovery with local Outlook
 
