@@ -126,6 +126,22 @@ class CommittedManifestStore(abc.ABC):
         """Conditionally publish one verified pairing rotation."""
 
     @abc.abstractmethod
+    async def mark_fallback_sent(
+        self, draw_id: str, giver_ids: Sequence[str], sent_at_iso: str
+    ) -> None:
+        """Mark only still-pending fallback participants as sent."""
+
+    @abc.abstractmethod
+    async def reset_participant_status(
+        self,
+        draw_id: str,
+        *,
+        giver_ids: Sequence[str] | None,
+        only_fallback_sent: bool,
+    ) -> None:
+        """Reset selected participant status fields without changing pairings."""
+
+    @abc.abstractmethod
     async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
         """Read signup rows and the persisted registration-open flag."""
 
@@ -140,17 +156,17 @@ class CommittedManifestStore(abc.ABC):
         """Read runtime event and feature settings for the configured environment."""
 
     @abc.abstractmethod
-    async def write_environment_settings(self, settings: EnvironmentSettings) -> None:
-        """Persist runtime event and feature settings for the configured environment."""
+    async def write_environment_settings(
+        self,
+        settings: EnvironmentSettings,
+        *,
+        expected_updated_at: datetime | None = None,
+    ) -> None:
+        """Persist runtime settings, conditionally refusing an older version."""
 
 
 class LegacyCommittedManifestStore(abc.ABC):
-    """Compatibility boundary for envelope plugins until their focused migrations land."""
-
-    @property
-    def targeted_writes_enabled(self) -> bool:
-        """Return True when focused row operations are available for migrated data."""
-        return False
+    """Compatibility boundary used only to read and remove migrated envelope rows."""
 
     async def read_active_draw(self) -> DrawManifest | None:
         """Assemble the active relational draw, or raise when target rows are unavailable."""
@@ -369,8 +385,8 @@ class RecoveryQueueRepository(abc.ABC):
         self.cooldown_seconds = cooldown_seconds
 
     def scope(self, manifest: DrawManifest) -> str:
-        """Separate active draws and environments even in a shared database."""
-        key = f"{self.environment}:{manifest.draw_id}:{manifest.recovery_scope}"
+        """Separate active draws without storing deployment mode in queue identity."""
+        key = f"{manifest.draw_id}:{manifest.recovery_scope}"
         return hashlib.sha256(key.encode()).hexdigest()
 
     def finish_values(
@@ -424,8 +440,8 @@ class DatabaseDriver(abc.ABC):
 
     @property
     @abc.abstractmethod
-    def committed_store(self) -> LegacyCommittedManifestStore:
-        """Return the legacy envelope store while plugins migrate to focused operations."""
+    def committed_store(self) -> CommittedManifestStore:
+        """Return the focused relational store used by the application."""
 
     @property
     @abc.abstractmethod
@@ -451,8 +467,8 @@ class DatabasePlugin(abc.ABC):
 
     @property
     @abc.abstractmethod
-    def environment_settings(self) -> LegacyCommittedManifestStore:
-        """Return the durable environment settings store."""
+    def environment_settings(self) -> CommittedManifestStore:
+        """Return the durable runtime settings store."""
 
     @property
     @abc.abstractmethod

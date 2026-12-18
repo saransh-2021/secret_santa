@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Sequence
 from dataclasses import asdict
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 from uuid import uuid4
@@ -57,16 +58,28 @@ from backend.database.plugins.mongodb.models import (
     ParticipantDocumentId,
     RecoveryRequestDocument,
     RegistrationDocument,
+    RelationalRegistrationDocument,
     request_id,
 )
-from backend.database.relational import assemble_manifest, draw_row, participant_row
+from backend.database.relational import (
+    assemble_entry,
+    assemble_manifest,
+    assemble_settings,
+    canonical_settings_write,
+    draw_row,
+    participant_row,
+    require_open_blob,
+    settings_row,
+)
 from backend.models.domain import (
     CampaignDelivery,
     DrawManifest,
     EncryptedEntry,
     EnvironmentSettings,
+    ParticipantInput,
     canonical_storage_datetime,
 )
+from backend.security.crypto import decrypt_registration_contact, encrypt_registration_contact
 
 _TRANSIENT_ERRORS = (PyMongoError, OSError, TimeoutError)
 _storage_errors = partial(
@@ -88,23 +101,23 @@ def _manifest_document(values: ManifestValues) -> ManifestDocument:
 class MongoCommittedStore(EnvelopeManifestStore):
     """Stores only AES-256-GCM envelopes; writes are conditional where the buffer asks."""
 
-    @property
-    def targeted_writes_enabled(self) -> bool:
-        """Report that relational participant and campaign writes are available."""
-        return True
-
     async def read_active_draw(self) -> DrawManifest | None:
         """Assemble the active target draw from readable MongoDB documents."""
         async with _storage_errors():
-            active_draw_id = await operations.read_active_draw_id(self._environment)
+            active_draw_id = await operations.read_active_draw_id()
             if active_draw_id is None:
-                raise TargetedWriteUnavailableError("No active relational draw exists yet.")
+                return None
             stored_draw = await operations.read_draw_document(active_draw_id)
             if stored_draw is None:
                 raise ManifestImmutabilityError("Active relational draw document is missing.")
             participants = await operations.read_participant_documents(active_draw_id)
             emails = await operations.read_campaign_documents(active_draw_id)
-        manifest = assemble_manifest(stored_draw, participants, emails)
+        manifest = assemble_manifest(
+            stored_draw,
+            participants,
+            emails,
+            environment=AppEnv(self._environment),
+        )
         if not manifest.verify_integrity():
             raise ManifestImmutabilityError("Stored relational draw failed integrity verification.")
         return manifest
@@ -114,10 +127,7 @@ class MongoCommittedStore(EnvelopeManifestStore):
     ) -> None:
         """Insert inactive draw documents, then activate them in one final update."""
         settings = EnvironmentSettings.defaults(AppEnv(self._environment))
-        environment_values = settings.model_dump()
-        environment_document = EnvironmentDocument(
-            id=environment_values.pop("environment"), **environment_values
-        )
+        environment_document = EnvironmentDocument(**settings_row(settings))
         draw_values = draw_row(manifest)
         draw_document = DrawDocument(id=draw_values.pop("draw_id"), **draw_values)
         participants = []
@@ -133,7 +143,7 @@ class MongoCommittedStore(EnvelopeManifestStore):
             )
         async with _storage_errors():
             await operations.ensure_environment_document(environment_document)
-            expected_active_draw_id = await operations.read_active_draw_id(self._environment)
+            expected_active_draw_id = await operations.read_active_draw_id()
             if expected_active_draw_id is not None and not force_reinitialize:
                 raise ManifestOverwriteError("Active DrawManifest already exists.")
             await operations.insert_draw_documents(draw_document, participants)
@@ -143,7 +153,6 @@ class MongoCommittedStore(EnvelopeManifestStore):
         """Conditionally publish one fully inserted draw as the environment's active draw."""
         async with _storage_errors():
             activated = await operations.activate_draw(
-                self._environment,
                 draw_id,
                 expected_active_draw_id=expected_active_draw_id,
             )
@@ -181,16 +190,7 @@ class MongoCommittedStore(EnvelopeManifestStore):
         draw_updates = {
             "manifest_hash": draw["manifest_hash"],
             "initial_manifest_hash": draw["initial_manifest_hash"],
-            "proof_participant_count": draw["proof_participant_count"],
-            "proof_cycle_length": draw["proof_cycle_length"],
-            "proof_bijection": draw["proof_bijection"],
-            "proof_no_self_match": draw["proof_no_self_match"],
-            "proof_no_mutual_swap": draw["proof_no_mutual_swap"],
-            "proof_single_cycle": draw["proof_single_cycle"],
-            "proof_pin_locks_open": draw["proof_pin_locks_open"],
-            "proof_master_locks_open": draw["proof_master_locks_open"],
-            "proof_commitments_match": draw["proof_commitments_match"],
-            "proof_verified_at": draw["proof_verified_at"],
+            "proof": draw["proof"],
         }
         async with _storage_errors():
             await operations.swap_pairings_transactional(
@@ -200,9 +200,41 @@ class MongoCommittedStore(EnvelopeManifestStore):
                 draw_updates=draw_updates,
             )
 
+    async def mark_fallback_sent(
+        self, draw_id: str, giver_ids: Sequence[str], sent_at_iso: str
+    ) -> None:
+        """Mark only still-pending selected participants as fallback sent."""
+        async with _storage_errors():
+            selected = list(giver_ids)
+            if not await operations.participant_ids_exist(draw_id, selected):
+                raise TargetedWriteUnavailableError("Relational participant rows are unavailable.")
+            await operations.mark_fallback_participants_sent(
+                draw_id, selected, datetime.fromisoformat(sent_at_iso)
+            )
+
+    async def reset_participant_status(
+        self,
+        draw_id: str,
+        *,
+        giver_ids: Sequence[str] | None,
+        only_fallback_sent: bool,
+    ) -> None:
+        """Reset selected participant status fields without changing pairings."""
+        async with _storage_errors():
+            selected = list(giver_ids) if giver_ids is not None else None
+            if selected is not None and not await operations.participant_ids_exist(
+                draw_id, selected
+            ):
+                raise TargetedWriteUnavailableError("Relational participant rows are unavailable.")
+            await operations.reset_participant_status(
+                draw_id,
+                giver_ids=selected,
+                only_fallback_sent=only_fallback_sent,
+            )
+
     async def record_reveal(
         self, draw_id: str, giver_id: str, revealed_at_iso: str
-    ) -> EncryptedEntry | None:
+    ) -> EncryptedEntry:
         """Atomically persist one reveal on the relational participant document."""
         async with _storage_errors():
             if not await operations.participant_ids_exist(draw_id, [giver_id]):
@@ -214,7 +246,11 @@ class MongoCommittedStore(EnvelopeManifestStore):
             )
         if not written:
             raise TargetedWriteUnavailableError("Relational participant document is unavailable.")
-        return None
+        async with _storage_errors():
+            row = await operations.read_participant_document(draw_id, giver_id)
+        if row is None:
+            raise TargetedWriteUnavailableError("Relational participant document is unavailable.")
+        return assemble_entry(row)
 
     async def record_dispatch(
         self,
@@ -223,7 +259,7 @@ class MongoCommittedStore(EnvelopeManifestStore):
         *,
         dispatched: bool,
         updated_at_iso: str,
-    ) -> EncryptedEntry | None:
+    ) -> EncryptedEntry:
         """Atomically persist one participant dispatch answer."""
         async with _storage_errors():
             if not await operations.participant_ids_exist(draw_id, [giver_id]):
@@ -238,7 +274,11 @@ class MongoCommittedStore(EnvelopeManifestStore):
             )
         if not written:
             raise TargetedWriteUnavailableError("Relational participant document is unavailable.")
-        return None
+        async with _storage_errors():
+            row = await operations.read_participant_document(draw_id, giver_id)
+        if row is None:
+            raise TargetedWriteUnavailableError("Relational participant document is unavailable.")
+        return assemble_entry(row)
 
     async def record_campaign_result(
         self,
@@ -326,17 +366,101 @@ class MongoCommittedStore(EnvelopeManifestStore):
                     draw_id, list(delivery.sent), recorded_at
                 )
 
+    async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
+        """Read and decrypt relational signup documents plus the persisted open flag."""
+        async with _storage_errors():
+            rows = await operations.read_relational_registrations()
+            settings_document = await operations.read_environment_settings()
+        contacts = await asyncio.gather(
+            *(
+                asyncio.to_thread(
+                    decrypt_registration_contact,
+                    require_open_blob(row["sealed_contact"]),
+                    self._codec._master_key,
+                    environment=AppEnv(self._environment),
+                    giver_id=str(row["_id"]),
+                    iterations=self._codec._iterations,
+                )
+                for row in rows
+            )
+        )
+        participants = [
+            ParticipantInput(
+                giver_id=str(row["_id"]),
+                name=str(row["name"]),
+                email=str(row["email"]),
+                **contact.model_dump(),
+            )
+            for row, contact in zip(rows, contacts, strict=True)
+        ]
+        is_open = (
+            bool(settings_document.values.get("registration_open"))
+            if settings_document is not None
+            else None
+        )
+        return participants, is_open
+
+    async def write_registrations(
+        self, participants: Sequence[ParticipantInput], *, registration_open: bool
+    ) -> None:
+        """Replace relational signup documents and persist the open flag."""
+        blobs = await asyncio.gather(
+            *(
+                asyncio.to_thread(
+                    encrypt_registration_contact,
+                    participant,
+                    self._codec._master_key,
+                    environment=AppEnv(self._environment),
+                    iterations=self._codec._iterations,
+                )
+                for participant in participants
+            )
+        )
+        now = canonical_storage_datetime(datetime.now(UTC))
+        async with _storage_errors():
+            existing = await operations.read_relational_registrations()
+            registered_at = {str(row["_id"]): row["registered_at"] for row in existing}
+            documents = [
+                RelationalRegistrationDocument(
+                    id=participant.giver_id,
+                    name=participant.name,
+                    email=participant.email,
+                    sealed_contact=bytes.fromhex(
+                        blob.salt_hex + blob.nonce_hex + blob.ciphertext_hex
+                    ),
+                    registered_at=registered_at.get(participant.giver_id, now),
+                )
+                for participant, blob in zip(participants, blobs, strict=True)
+            ]
+            await operations.replace_relational_registrations(
+                documents, {participant.giver_id for participant in participants}
+            )
+            current_document = await operations.read_environment_settings()
+            current = (
+                assemble_settings(
+                    current_document.model_dump(), environment=AppEnv(self._environment)
+                )
+                if current_document
+                else EnvironmentSettings.defaults(AppEnv(self._environment))
+            )
+            desired = EnvironmentSettings.model_validate(
+                current.model_dump() | {"registration_open": registration_open, "updated_at": now}
+            )
+            document = EnvironmentDocument(**settings_row(desired))
+            written = await operations.write_environment_settings(
+                document,
+                expected_updated_at=current.updated_at if current_document else None,
+            )
+            if not written:
+                raise ManifestOverwriteError("Environment settings changed concurrently.")
+
     async def read_environment_settings(self) -> EnvironmentSettings | None:
         """Read and validate the stored runtime settings for this environment."""
         async with _storage_errors():
-            document = await operations.read_environment_settings(self._environment)
+            document = await operations.read_environment_settings()
         if document is None:
             return None
-        values = document.model_dump()
-        values["environment"] = document.id
-        values["event_budget"] = document.event_budget
-        values.pop("id", None)
-        return EnvironmentSettings.model_validate(values)
+        return assemble_settings(document.model_dump(), environment=AppEnv(self._environment))
 
     async def write_environment_settings(
         self,
@@ -345,9 +469,8 @@ class MongoCommittedStore(EnvelopeManifestStore):
         expected_updated_at: datetime | None = None,
     ) -> None:
         """Insert or conditionally replace runtime settings without racing newer values."""
-        canonical = EnvironmentSettings.model_validate(settings.model_dump())
-        values = canonical.model_dump()
-        document = EnvironmentDocument(id=values.pop("environment"), **values)
+        canonical = canonical_settings_write(settings, expected_updated_at)
+        document = EnvironmentDocument(**settings_row(canonical))
         expected_version = (
             canonical_storage_datetime(expected_updated_at)
             if expected_updated_at is not None

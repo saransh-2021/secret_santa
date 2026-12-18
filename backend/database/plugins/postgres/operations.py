@@ -14,6 +14,7 @@ from sqlalchemy.sql import ColumnElement
 
 from backend.constants import (
     RECOVERY_BATCH_SIZE,
+    SETTINGS_DOCUMENT_ID,
     EmailCampaignKind,
     ParticipantStatus,
     RecoveryKind,
@@ -28,6 +29,7 @@ from backend.database.plugins.postgres.models import (
     RecoveryRequestRecord,
     RecoveryWorkerRecord,
     RegistrationRecord,
+    RelationalRegistrationRecord,
 )
 from backend.models.domain import CampaignDelivery
 
@@ -43,12 +45,10 @@ def _insert(conn: AsyncConnection, model: type[Any]) -> Any:
 # Runtime environment settings
 
 
-async def read_environment_settings(
-    conn: AsyncConnection, environment: str
-) -> dict[str, Any] | None:
-    """Return the stored environment settings row mapping, or None."""
+async def read_environment_settings(conn: AsyncConnection) -> dict[str, Any] | None:
+    """Return the singleton runtime value map and version, or None."""
     result = await conn.execute(
-        select(EnvironmentRecord.__table__).where(EnvironmentRecord.environment == environment)
+        select(EnvironmentRecord.__table__).where(EnvironmentRecord.id == SETTINGS_DOCUMENT_ID)
     )
     row = result.mappings().one_or_none()
     return dict(row) if row is not None else None
@@ -60,37 +60,37 @@ async def write_environment_settings(
     *,
     expected_updated_at: object,
 ) -> bool:
-    """Insert or conditionally update one environment settings row."""
+    """Insert or conditionally replace the singleton runtime value map."""
     statement = _insert(conn, EnvironmentRecord).values(**values)
     if expected_updated_at is None:
-        statement = statement.on_conflict_do_nothing(index_elements=[EnvironmentRecord.environment])
+        statement = statement.on_conflict_do_nothing(index_elements=[EnvironmentRecord.id])
     else:
-        changes = {key: value for key, value in values.items() if key != "environment"}
         statement = statement.on_conflict_do_update(
-            index_elements=[EnvironmentRecord.environment],
-            set_=changes,
+            index_elements=[EnvironmentRecord.id],
+            set_={"values": values["values"], "updated_at": values["updated_at"]},
             where=EnvironmentRecord.updated_at == expected_updated_at,
         )
-    result = await conn.execute(statement.returning(EnvironmentRecord.environment))
+    result = await conn.execute(statement.returning(EnvironmentRecord.id))
     return result.scalar_one_or_none() is not None
 
 
 # Relational draw creation and activation
 
 
-async def read_active_draw_id(conn: AsyncConnection, environment: str) -> str | None:
-    """Return the active relational draw id for one environment."""
-    return await conn.scalar(
-        select(EnvironmentRecord.active_draw_id).where(EnvironmentRecord.environment == environment)
-    )
+async def read_active_draw_id(conn: AsyncConnection) -> str | None:
+    """Return the active draw id from the singleton runtime value map."""
+    row = await read_environment_settings(conn)
+    if not row or not row["values"].get("active_draw_id"):
+        return None
+    return str(row["values"]["active_draw_id"])
 
 
 async def ensure_environment_row(conn: AsyncConnection, values: dict[str, Any]) -> None:
-    """Create one environment row when settings have not initialized it yet."""
+    """Create the singleton runtime value map when settings have not initialized it yet."""
     await conn.execute(
         _insert(conn, EnvironmentRecord)
         .values(**values)
-        .on_conflict_do_nothing(index_elements=[EnvironmentRecord.environment])
+        .on_conflict_do_nothing(index_elements=[EnvironmentRecord.id])
     )
 
 
@@ -114,22 +114,25 @@ def _storage_now() -> datetime:
 
 async def activate_draw(
     conn: AsyncConnection,
-    environment: str,
     draw_id: str,
     *,
     expected_active_draw_id: str | None,
 ) -> bool:
-    """Conditionally publish one fully inserted draw as active."""
-    condition = EnvironmentRecord.environment == environment
-    if expected_active_draw_id is None:
-        condition &= EnvironmentRecord.active_draw_id.is_(None)
-    else:
-        condition &= EnvironmentRecord.active_draw_id == expected_active_draw_id
+    """Conditionally publish one fully inserted draw through the singleton settings version."""
+    row = await read_environment_settings(conn)
+    if row is None or row["values"].get("active_draw_id") != expected_active_draw_id:
+        return False
+    values = dict(row["values"])
+    values["active_draw_id"] = draw_id
+    values["registration_open"] = False
     result = await conn.execute(
         update(EnvironmentRecord)
-        .where(condition)
-        .values(active_draw_id=draw_id, registration_open=False, updated_at=_storage_now())
-        .returning(EnvironmentRecord.environment)
+        .where(
+            EnvironmentRecord.id == SETTINGS_DOCUMENT_ID,
+            EnvironmentRecord.updated_at == row["updated_at"],
+        )
+        .values(values=values, updated_at=_storage_now())
+        .returning(EnvironmentRecord.id)
     )
     return result.scalar_one_or_none() is not None
 
@@ -137,6 +140,39 @@ async def activate_draw(
 async def read_draw_row(conn: AsyncConnection, draw_id: str) -> dict[str, Any] | None:
     """Read one target draw row by id."""
     result = await conn.execute(select(DrawRecord.__table__).where(DrawRecord.draw_id == draw_id))
+    row = result.mappings().one_or_none()
+    return dict(row) if row is not None else None
+
+
+async def read_relational_registrations(conn: AsyncConnection) -> list[dict[str, Any]]:
+    """Read all signup rows in stable organizer order."""
+    result = await conn.execute(
+        select(RelationalRegistrationRecord.__table__).order_by(
+            RelationalRegistrationRecord.giver_id
+        )
+    )
+    return [dict(row) for row in result.mappings()]
+
+
+async def replace_relational_registrations(
+    conn: AsyncConnection, rows: Sequence[dict[str, Any]]
+) -> None:
+    """Replace the complete pre-draw signup set in one transaction."""
+    await conn.execute(delete(RelationalRegistrationRecord))
+    if rows:
+        await conn.execute(_insert(conn, RelationalRegistrationRecord).values(list(rows)))
+
+
+async def read_participant_row(
+    conn: AsyncConnection, draw_id: str, giver_id: str
+) -> dict[str, Any] | None:
+    """Read one participant row by its focused relational key."""
+    result = await conn.execute(
+        select(ParticipantRecord.__table__).where(
+            ParticipantRecord.draw_id == draw_id,
+            ParticipantRecord.giver_id == giver_id,
+        )
+    )
     row = result.mappings().one_or_none()
     return dict(row) if row is not None else None
 
@@ -236,6 +272,58 @@ async def record_participant_reveal(
         .returning(ParticipantRecord.giver_id)
     )
     return result.scalar_one_or_none() is not None
+
+
+async def mark_fallback_participants_sent(
+    conn: AsyncConnection,
+    draw_id: str,
+    giver_ids: Sequence[str],
+    sent_at: datetime,
+) -> None:
+    """Mark only still-pending selected participants as fallback sent."""
+    await conn.execute(
+        update(ParticipantRecord)
+        .where(
+            ParticipantRecord.draw_id == draw_id,
+            ParticipantRecord.giver_id.in_(set(giver_ids)),
+            ParticipantRecord.status == ParticipantStatus.PENDING.value,
+        )
+        .values(status=ParticipantStatus.FALLBACK_SENT.value, last_revealed_at=sent_at)
+    )
+
+
+async def reset_participant_status(
+    conn: AsyncConnection,
+    draw_id: str,
+    *,
+    giver_ids: Sequence[str] | None,
+    only_fallback_sent: bool,
+) -> None:
+    """Reset selected status fields while preserving immutable pairing fields."""
+    condition = ParticipantRecord.draw_id == draw_id
+    if giver_ids is not None:
+        condition &= ParticipantRecord.giver_id.in_(set(giver_ids))
+    if only_fallback_sent:
+        condition &= ParticipantRecord.status == ParticipantStatus.FALLBACK_SENT.value
+    values: dict[str, Any] = {
+        "previously_disclosed": case(
+            (
+                (ParticipantRecord.status != ParticipantStatus.PENDING.value)
+                | (ParticipantRecord.reveal_count > 0)
+                | (ParticipantRecord.dispatched.is_(True)),
+                True,
+            ),
+            else_=ParticipantRecord.previously_disclosed,
+        ),
+        "status": ParticipantStatus.PENDING.value,
+        "first_revealed_at": None,
+        "last_revealed_at": None,
+        "reveal_count": 0,
+    }
+    if not only_fallback_sent:
+        values["dispatched"] = None
+        values["dispatched_at"] = None
+    await conn.execute(update(ParticipantRecord).where(condition).values(**values))
 
 
 async def record_participant_dispatch(

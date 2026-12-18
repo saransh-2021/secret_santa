@@ -12,6 +12,7 @@ from pymongo.errors import DuplicateKeyError
 
 from backend.constants import (
     RECOVERY_BATCH_SIZE,
+    SETTINGS_DOCUMENT_ID,
     EmailCampaignKind,
     ParticipantStatus,
     RecoveryKind,
@@ -28,6 +29,7 @@ from backend.database.plugins.mongodb.models import (
     RecoveryRequestDocument,
     RecoveryWorkerDocument,
     RegistrationDocument,
+    RelationalRegistrationDocument,
     request_id,
 )
 from backend.models.domain import CampaignDelivery
@@ -45,9 +47,9 @@ def _collection(model: type[Any]) -> Collection:
 # Runtime environment settings
 
 
-async def read_environment_settings(environment: str) -> EnvironmentDocument | None:
-    """Return the stored environment settings document, or None."""
-    raw = await _collection(EnvironmentDocument).find_one({_ID: environment})
+async def read_environment_settings() -> EnvironmentDocument | None:
+    """Return the singleton runtime value-map document, or None."""
+    raw = await _collection(EnvironmentDocument).find_one({_ID: SETTINGS_DOCUMENT_ID})
     return EnvironmentDocument.model_validate(raw) if raw else None
 
 
@@ -72,10 +74,11 @@ async def write_environment_settings(
 # Relational draw creation and activation
 
 
-async def read_active_draw_id(environment: str) -> str | None:
-    """Return the active relational draw id for one environment."""
-    raw = await _collection(EnvironmentDocument).find_one({_ID: environment})
-    return str(raw["active_draw_id"]) if raw and raw.get("active_draw_id") else None
+async def read_active_draw_id() -> str | None:
+    """Return the active draw id from the singleton runtime value map."""
+    raw = await _collection(EnvironmentDocument).find_one({_ID: SETTINGS_DOCUMENT_ID})
+    active_draw_id = raw.get("values", {}).get("active_draw_id") if raw else None
+    return str(active_draw_id) if active_draw_id else None
 
 
 async def ensure_environment_document(document: EnvironmentDocument) -> None:
@@ -96,19 +99,24 @@ async def insert_draw_documents(
 
 
 async def activate_draw(
-    environment: str,
     draw_id: str,
     *,
     expected_active_draw_id: str | None,
 ) -> bool:
     """Conditionally publish one fully inserted draw as active."""
-    condition: dict[str, Any] = {_ID: environment, "active_draw_id": expected_active_draw_id}
+    document = await read_environment_settings()
+    if document is None or document.values.get("active_draw_id") != expected_active_draw_id:
+        return False
+    condition: dict[str, Any] = {
+        _ID: SETTINGS_DOCUMENT_ID,
+        "updated_at": document.updated_at,
+    }
     result = await _collection(EnvironmentDocument).update_one(
         condition,
         {
             "$set": {
-                "active_draw_id": draw_id,
-                "registration_open": False,
+                "values.active_draw_id": draw_id,
+                "values.registration_open": False,
                 "updated_at": bson_datetime(datetime.now(UTC)),
             }
         },
@@ -119,6 +127,33 @@ async def activate_draw(
 async def read_draw_document(draw_id: str) -> dict[str, Any] | None:
     """Read one target draw document by id."""
     return await _collection(DrawDocument).find_one({_ID: draw_id})
+
+
+async def read_relational_registrations() -> list[dict[str, Any]]:
+    """Read all signup documents in stable organizer order."""
+    cursor = _collection(RelationalRegistrationDocument).find({}).sort([("_id", ASCENDING)])
+    return [raw async for raw in cursor]
+
+
+async def replace_relational_registrations(
+    documents: list[RelationalRegistrationDocument], giver_ids: set[str]
+) -> None:
+    """Upsert the reviewed signup set and remove rows no longer present."""
+    collection = _collection(RelationalRegistrationDocument)
+    for document in documents:
+        raw = document.model_dump(by_alias=True)
+        await collection.replace_one({_ID: document.id}, raw, upsert=True)
+    if giver_ids:
+        await collection.delete_many({_ID: {"$nin": list(giver_ids)}})
+    else:
+        await collection.delete_many({})
+
+
+async def read_participant_document(draw_id: str, giver_id: str) -> dict[str, Any] | None:
+    """Read one participant document by its focused compound key."""
+    return await _collection(ParticipantDocument).find_one(
+        {_ID: _participant_id(draw_id, giver_id)}
+    )
 
 
 async def read_participant_documents(draw_id: str) -> list[dict[str, Any]]:
@@ -236,6 +271,60 @@ async def record_participant_reveal(draw_id: str, giver_id: str, revealed_at: da
         ],
     )
     return result.matched_count == 1
+
+
+async def mark_fallback_participants_sent(
+    draw_id: str, giver_ids: list[str], sent_at: datetime
+) -> None:
+    """Mark only still-pending selected participants as fallback sent."""
+    selected = set(giver_ids)
+    for raw in await read_participant_documents(draw_id):
+        if raw["giver_id"] not in selected or raw["status"] != ParticipantStatus.PENDING.value:
+            continue
+        await _collection(ParticipantDocument).update_one(
+            {_ID: raw[_ID]},
+            {
+                "$set": {
+                    "status": ParticipantStatus.FALLBACK_SENT.value,
+                    "last_revealed_at": sent_at,
+                }
+            },
+        )
+
+
+async def reset_participant_status(
+    draw_id: str,
+    *,
+    giver_ids: list[str] | None,
+    only_fallback_sent: bool,
+) -> None:
+    """Reset selected status fields while preserving immutable pairing fields."""
+    query: dict[str, Any] = {"draw_id": draw_id}
+    if giver_ids is not None:
+        query["giver_id"] = {"$in": giver_ids}
+    if only_fallback_sent:
+        query["status"] = ParticipantStatus.FALLBACK_SENT.value
+    for raw in await read_participant_documents(draw_id):
+        if giver_ids is not None and raw["giver_id"] not in giver_ids:
+            continue
+        if only_fallback_sent and raw["status"] != ParticipantStatus.FALLBACK_SENT.value:
+            continue
+        values: dict[str, Any] = {
+            "status": ParticipantStatus.PENDING.value,
+            "first_revealed_at": None,
+            "last_revealed_at": None,
+            "reveal_count": 0,
+        }
+        if (
+            raw["status"] != ParticipantStatus.PENDING.value
+            or int(raw["reveal_count"]) > 0
+            or raw.get("dispatched") is True
+        ):
+            values["previously_disclosed"] = True
+        if not only_fallback_sent:
+            values["dispatched"] = None
+            values["dispatched_at"] = None
+        await _collection(ParticipantDocument).update_one({_ID: raw[_ID]}, {"$set": values})
 
 
 async def record_participant_dispatch(

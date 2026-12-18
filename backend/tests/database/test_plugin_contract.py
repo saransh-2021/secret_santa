@@ -71,22 +71,15 @@ async def test_tampered_manifest_is_rejected(
     tampered.entries[0].match_commitment_hash = "f" * 64
     with pytest.raises(ManifestImmutabilityError):
         await plugin.manifests.initialize_manifest(tampered)
-    assert await driver.committed_store.read_committed_manifest() is None
+    assert await driver.committed_store.read_active_draw() is None
 
 
-async def test_stale_flush_is_refused_by_compare_and_set(
-    plugin: StagedDatabase, driver: DatabaseDriver
-) -> None:
-    """A flush is refused when the stored draw changed after it was read."""
-    await plugin.manifests.initialize_manifest(sample_manifest("draw-cas-001"))
+async def test_status_mutations_commit_without_staging(plugin: StagedDatabase) -> None:
+    """Focused mutations are durable immediately and never leave a whole draw dirty."""
+    await plugin.manifests.initialize_manifest(sample_manifest("draw-direct-001"))
     await plugin.manifests.record_reveal("p_001", "2026-12-10T10:00:00+00:00")
-    await driver.committed_store.write_committed_manifest(sample_manifest("draw-cas-002"))
-    assert not await plugin.manifests.flush()
     assert not plugin.manifests.is_dirty
-    current = await plugin.manifests.fetch_manifest()
-    assert current is not None
-    assert current.draw_id == "draw-cas-001"
-    assert current.entries[0].reveal_count == 1
+    assert not await plugin.manifests.flush()
 
 
 async def test_status_updates_commit_and_survive_restart(
@@ -154,13 +147,16 @@ async def test_environment_settings_canonicalize_high_precision_versions(
     updated = stored.model_copy(
         update={
             "pairing_swaps_enabled": True,
-            "updated_at": stored.updated_at + timedelta(milliseconds=1),
+            "updated_at": stored.updated_at,
         }
     )
     await driver.committed_store.write_environment_settings(
         updated, expected_updated_at=precise.updated_at
     )
-    assert await driver.committed_store.read_environment_settings() == updated
+    saved = await driver.committed_store.read_environment_settings()
+    assert saved is not None
+    assert saved.pairing_swaps_enabled is True
+    assert saved.updated_at > stored.updated_at
 
 
 async def test_environment_settings_can_change_after_relational_draw_activation(
@@ -209,7 +205,7 @@ async def test_registration_defaults_closed_when_draw_exists_without_state(
     driver: DatabaseDriver,
 ) -> None:
     """A stored draw with no saved registration state counts as closed."""
-    await driver.committed_store.write_committed_manifest(sample_manifest())
+    await driver.committed_store.create_draw(sample_manifest())
     assert not await _make_plugin("in_memory", driver).manifests.is_registration_open()
 
 

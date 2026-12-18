@@ -11,7 +11,7 @@ from typing import Any, get_args
 import pytest
 from beanie import Document
 from pydantic import BaseModel
-from sqlalchemy import UniqueConstraint
+from sqlalchemy import JSON, UniqueConstraint
 
 from backend.database.plugins.mongodb import models as mongo
 from backend.database.plugins.postgres import models as postgres
@@ -30,7 +30,6 @@ PAIRS = [
 MONGO_KEY = "id"
 TARGET_COMPOSITE_ID_DOCUMENTS = {
     mongo.ParticipantDocument,
-    mongo.RelationalRegistrationDocument,
     mongo.EmailDocument,
 }
 # Beanie's own optimistic-locking field; this app does not use it.
@@ -44,7 +43,13 @@ IndexShape = set[tuple[tuple[str, ...], bool]]
 def _postgres_shape(record: type[Any]) -> tuple[Shape, tuple[str, ...], IndexShape]:
     """Read the fields, primary key and indexes of a postgres record."""
     table = record.__table__
-    fields = {c.name: (c.type.python_type, bool(c.nullable)) for c in table.columns}
+    fields = {
+        c.name: (
+            dict[str, object] if isinstance(c.type, JSON) else c.type.python_type,
+            bool(c.nullable),
+        )
+        for c in table.columns
+    }
     key = tuple(c.name for c in table.primary_key.columns)
     indexes: IndexShape = {
         (tuple(c.name for c in index.columns), bool(index.unique)) for index in table.indexes

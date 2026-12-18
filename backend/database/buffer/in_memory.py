@@ -7,15 +7,11 @@ import contextlib
 import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any
 
 from backend.constants import (
     DISPATCH_KINDS,
     PAIRING_SWAP_SIZE,
     STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
-    STORAGE_MAX_RETRIES,
-    STORAGE_RETRY_BASE_DELAY_SECONDS,
-    BufferTxOp,
     EmailCampaignKind,
 )
 from backend.database.exceptions import (
@@ -24,9 +20,8 @@ from backend.database.exceptions import (
     ManifestOverwriteError,
     ManifestStorageError,
     RegistrationClosedError,
-    TargetedWriteUnavailableError,
 )
-from backend.database.interface import LegacyCommittedManifestStore, ManifestRepository
+from backend.database.interface import CommittedManifestStore, ManifestRepository
 from backend.database.mutations import (
     apply_dispatch_status_mutation,
     apply_fallback_sent_mutation,
@@ -51,17 +46,13 @@ class InMemoryStagedRepository(ManifestRepository):
 
     def __init__(
         self,
-        store: LegacyCommittedManifestStore,
+        store: CommittedManifestStore,
         *,
-        max_retries: int = STORAGE_MAX_RETRIES,
-        retry_base_delay: float = STORAGE_RETRY_BASE_DELAY_SECONDS,
         flush_interval_seconds: float = STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     ) -> None:
-        """Set up an empty cache over the committed store with retry and flush settings."""
+        """Set up an empty cache over the focused committed store."""
         self._store = store
         self._lock = asyncio.Lock()
-        self._max_retries = max_retries
-        self._retry_base_delay = retry_base_delay
         self._flush_interval_seconds = flush_interval_seconds
         self._cached_manifest: DrawManifest | None = None
         self._cache_loaded = False
@@ -79,48 +70,18 @@ class InMemoryStagedRepository(ManifestRepository):
     # Storage hooks; the Redis buffer overrides these to keep its staging area in step.
 
     async def _read_manifest(self) -> DrawManifest | None:
-        """Read the active target draw, falling back to the unmigrated envelope."""
-        if self._store.targeted_writes_enabled:
-            try:
-                return await self._store.read_active_draw()
-            except TargetedWriteUnavailableError:
-                pass
-        return await self._store.read_committed_manifest()
-
-    async def _write_manifest(
-        self,
-        manifest: DrawManifest,
-        *,
-        expected_draw_id: str | None = None,
-        expected_manifest_hash: str | None = None,
-        allow_overwrite: bool = True,
-    ) -> None:
-        """Write the draw straight to the committed store, passing on the CAS values."""
-        await self._store.write_committed_manifest(
-            manifest,
-            expected_draw_id=expected_draw_id,
-            expected_manifest_hash=expected_manifest_hash,
-            allow_overwrite=allow_overwrite,
-        )
+        """Read and verify the active relational draw."""
+        return await self._store.read_active_draw()
 
     async def _read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
-        """Read signups and the open flag from the committed store."""
-        return await self._store.read_committed_registrations()
+        """Read signup rows and the open flag from relational storage."""
+        return await self._store.read_registrations()
 
     async def _write_registrations(
         self, participants: Sequence[ParticipantInput], *, registration_open: bool
     ) -> None:
-        """Write signups and the open flag straight to the committed store."""
-        await self._store.write_committed_registrations(
-            participants, registration_open=registration_open
-        )
-
-    async def _stage_unlocked(self, updated: DrawManifest, change: dict[str, Any]) -> None:
-        """Hold a verified change until the next commit."""
-        _ = change
-        self._cached_manifest = updated
-        self._cache_loaded = True
-        self._dirty = True
+        """Write signup rows and the open flag to relational storage."""
+        await self._store.write_registrations(participants, registration_open=registration_open)
 
     async def _clear_stage_unlocked(self) -> None:
         """Forget staged changes outside process memory (nothing to do here)."""
@@ -131,17 +92,6 @@ class InMemoryStagedRepository(ManifestRepository):
         self._cache_loaded = True
         self._dirty = False
         await self._clear_stage_unlocked()
-
-    async def _publish_rotation(
-        self, original: DrawManifest, updated: DrawManifest, selected: Sequence[str]
-    ) -> None:
-        """Write the rotated draw with a compare-and-set against the original draw."""
-        _ = selected
-        await self._write_manifest(
-            updated,
-            expected_draw_id=original.draw_id,
-            expected_manifest_hash=original.manifest_hash,
-        )
 
     # Registrations
 
@@ -232,55 +182,11 @@ class InMemoryStagedRepository(ManifestRepository):
             raise ManifestNotFoundError(msg)
         return self._cached_manifest
 
-    async def _write_with_retries_unlocked(
-        self,
-        manifest: DrawManifest,
-        *,
-        expected_draw_id: str | None = None,
-        expected_manifest_hash: str | None = None,
-        allow_overwrite: bool = True,
-    ) -> None:
-        """Write the draw, retrying temporary storage failures with growing delays."""
-        last_error: ManifestStorageError | None = None
-        for attempt in range(self._max_retries):
-            try:
-                await self._write_manifest(
-                    manifest,
-                    expected_draw_id=expected_draw_id,
-                    expected_manifest_hash=expected_manifest_hash,
-                    allow_overwrite=allow_overwrite,
-                )
-                return
-            except ManifestStorageError as exc:
-                if not exc.retryable:
-                    raise
-                last_error = exc
-                if attempt + 1 < self._max_retries:
-                    await asyncio.sleep(self._retry_base_delay * (2**attempt))
-        msg = "Failed to persist DrawManifest after bounded retries."
-        raise ManifestStorageError(msg, retryable=False) from last_error
-
     async def _flush_unlocked(self) -> bool:
-        """Verify and commit the staged draw; the caller holds the lock."""
-        if not self._dirty or self._cached_manifest is None:
+        """Relational mutations commit immediately; a dirty whole draw is an invalid state."""
+        if not self._dirty:
             return False
-        if not self._cached_manifest.verify_integrity():
-            msg = "Cached DrawManifest failed cryptographic integrity check prior to flush."
-            raise ManifestImmutabilityError(msg)
-        try:
-            await self._write_with_retries_unlocked(
-                self._cached_manifest,
-                expected_draw_id=self._cached_manifest.draw_id,
-                expected_manifest_hash=self._cached_manifest.manifest_hash,
-            )
-        except ManifestOverwriteError:
-            self._cached_manifest = None
-            self._cache_loaded = False
-            self._dirty = False
-            await self._clear_stage_unlocked()
-            raise
-        self._dirty = False
-        return True
+        raise ManifestStorageError("Unexpected staged whole-draw state.", retryable=False)
 
     async def flush(self) -> bool:
         """Commit staged changes to the active plugin in a single grouped write."""
@@ -331,17 +237,7 @@ class InMemoryStagedRepository(ManifestRepository):
                     "Pass force_reinitialize=True to replace it intentionally."
                 )
                 raise ManifestOverwriteError(msg)
-            if self._store.targeted_writes_enabled:
-                try:
-                    await self._store.create_draw(manifest, force_reinitialize=force_reinitialize)
-                except TargetedWriteUnavailableError:
-                    await self._write_with_retries_unlocked(
-                        manifest, allow_overwrite=force_reinitialize
-                    )
-            else:
-                await self._write_with_retries_unlocked(
-                    manifest, allow_overwrite=force_reinitialize
-                )
+            await self._store.create_draw(manifest, force_reinitialize=force_reinitialize)
             await self._clear_stage_unlocked()
             self._cached_manifest = manifest.model_copy(deep=True)
             self._cache_loaded = True
@@ -395,21 +291,8 @@ class InMemoryStagedRepository(ManifestRepository):
             current = await self._read_manifest()
             if current != original:
                 raise ManifestOverwriteError("The draw changed. Preview again.")
-            targeted = False
-            if self._store.targeted_writes_enabled:
-                try:
-                    await self._store.swap_pairings(original, updated, selected)
-                except TargetedWriteUnavailableError:
-                    await self._publish_rotation(original, updated, selected)
-                else:
-                    targeted = True
-            else:
-                await self._publish_rotation(original, updated, selected)
-            if targeted:
-                await self._complete_targeted_write_unlocked(updated)
-            else:
-                self._cached_manifest = updated.model_copy(deep=True)
-                self._cache_loaded = True
+            await self._store.swap_pairings(original, updated, selected)
+            await self._complete_targeted_write_unlocked(updated)
 
     # Status changes
 
@@ -441,15 +324,8 @@ class InMemoryStagedRepository(ManifestRepository):
         """Stage a reveal for this giver; the caller holds the lock."""
         current = await self._require_manifest_unlocked()
         updated, matched_entry = apply_reveal_mutation(current, giver_id, revealed_at_iso)
-        if self._store.targeted_writes_enabled:
-            try:
-                await self._store.record_reveal(current.draw_id, giver_id, revealed_at_iso)
-            except TargetedWriteUnavailableError:
-                pass
-            else:
-                await self._complete_targeted_write_unlocked(updated)
-                return matched_entry
-        await self._stage_unlocked(updated, {"op": BufferTxOp.REVEAL.value, "giver_id": giver_id})
+        await self._store.record_reveal(current.draw_id, giver_id, revealed_at_iso)
+        await self._complete_targeted_write_unlocked(updated)
         return matched_entry
 
     async def mark_dispatch_requested(
@@ -509,24 +385,14 @@ class InMemoryStagedRepository(ManifestRepository):
                     delivery = delivery.model_copy(update={"sent": previous.sent + delivery.sent})
                 updated.deliveries[kind] = delivery
             validate_update_preserves_immutability(current, updated)
-            if self._store.targeted_writes_enabled:
-                try:
-                    await self._store.record_campaign_result(
-                        draw_id,
-                        kind,
-                        delivery,
-                        previous=previous,
-                        manual=manual,
-                    )
-                except TargetedWriteUnavailableError:
-                    pass
-                else:
-                    await self._complete_targeted_write_unlocked(updated)
-                    return
-            await self._write_with_retries_unlocked(
-                updated, expected_draw_id=draw_id, expected_manifest_hash=current.manifest_hash
+            await self._store.record_campaign_result(
+                draw_id,
+                kind,
+                delivery,
+                previous=previous,
+                manual=manual,
             )
-            self._cached_manifest = updated
+            await self._complete_targeted_write_unlocked(updated)
 
     async def record_dispatch_status(
         self,
@@ -548,27 +414,13 @@ class InMemoryStagedRepository(ManifestRepository):
             )
             if updated is current:
                 return matched_entry
-            if self._store.targeted_writes_enabled:
-                try:
-                    await self._store.record_dispatch(
-                        current.draw_id,
-                        giver_id,
-                        dispatched=dispatched,
-                        updated_at_iso=updated_at_iso,
-                    )
-                except TargetedWriteUnavailableError:
-                    pass
-                else:
-                    await self._complete_targeted_write_unlocked(updated)
-                    return matched_entry
-            await self._stage_unlocked(
-                updated,
-                {
-                    "op": BufferTxOp.DISPATCH_STATUS.value,
-                    "giver_id": giver_id,
-                    "dispatched": dispatched,
-                },
+            await self._store.record_dispatch(
+                current.draw_id,
+                giver_id,
+                dispatched=dispatched,
+                updated_at_iso=updated_at_iso,
             )
+            await self._complete_targeted_write_unlocked(updated)
             return matched_entry
 
     async def mark_fallback_sent(
@@ -580,10 +432,8 @@ class InMemoryStagedRepository(ManifestRepository):
         async with self._lock:
             current = await self._require_manifest_unlocked()
             updated = apply_fallback_sent_mutation(current, giver_ids, sent_at_iso)
-            await self._stage_unlocked(
-                updated, {"op": BufferTxOp.FALLBACK_SENT.value, "giver_ids": list(giver_ids)}
-            )
-            await self._flush_unlocked()
+            await self._store.mark_fallback_sent(current.draw_id, giver_ids, sent_at_iso)
+            await self._complete_targeted_write_unlocked(updated)
             return updated.model_copy(deep=True)
 
     async def reset_status(
@@ -598,15 +448,12 @@ class InMemoryStagedRepository(ManifestRepository):
             updated = apply_reset_status_mutation(
                 current, giver_ids=giver_ids, only_fallback_sent=only_fallback_sent
             )
-            await self._stage_unlocked(
-                updated,
-                {
-                    "op": BufferTxOp.RESET_STATUS.value,
-                    "giver_ids": list(giver_ids) if giver_ids is not None else None,
-                    "only_fallback_sent": only_fallback_sent,
-                },
+            await self._store.reset_participant_status(
+                current.draw_id,
+                giver_ids=giver_ids,
+                only_fallback_sent=only_fallback_sent,
             )
-            await self._flush_unlocked()
+            await self._complete_targeted_write_unlocked(updated)
             return updated.model_copy(deep=True)
 
     # Background commit worker

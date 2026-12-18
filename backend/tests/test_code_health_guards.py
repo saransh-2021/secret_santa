@@ -170,8 +170,12 @@ class _OutageStore(InMemoryCommittedStore):
 
     INTERNAL_LEAK_TOKEN = "postgres://db_admin:SuperSecretDbPass99@internal-pg.corp.local:5432"
 
+    async def read_active_draw(self) -> DrawManifest | None:
+        """Fail the focused draw read with sensitive internal text."""
+        raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
+
     async def read_committed_manifest(self) -> DrawManifest | None:
-        """Fail with the sensitive outage text."""
+        """Fail legacy migration reads with the same sensitive text."""
         raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
 
     async def write_committed_manifest(
@@ -186,8 +190,12 @@ class _OutageStore(InMemoryCommittedStore):
         _ = (manifest, expected_draw_id, expected_manifest_hash, allow_overwrite)
         raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
 
+    async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
+        """Fail the focused signup read with sensitive internal text."""
+        raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
+
     async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
-        """Fail with the sensitive outage text."""
+        """Fail legacy migration reads with the same sensitive text."""
         raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
 
     async def write_committed_registrations(
@@ -211,7 +219,7 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
     )
     fixed_ts = 1_765_500_000.0
     auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
-    outage_repo = InMemoryStagedRepository(_OutageStore(), max_retries=1)
+    outage_repo = InMemoryStagedRepository(_OutageStore())
     app = create_app(
         settings=settings,
         database=InMemoryDatabasePlugin(manifests=outage_repo),
@@ -436,7 +444,7 @@ async def test_zero_pii_written_to_logs_across_end_to_end_flows(
                 raise ManifestStorageError(msg)
             return await super().record_reveal(giver_id, revealed_at_iso)
 
-    repo = TransientWriteErrorRepo(InMemoryDriver().store, max_retries=1)
+    repo = TransientWriteErrorRepo(InMemoryDriver().store)
     fixed_ts = 1_765_510_000.0
     auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
     app = create_app(

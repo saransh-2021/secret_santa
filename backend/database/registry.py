@@ -9,10 +9,10 @@ from backend.constants import DATABASE_PLUGIN_CHOICES, DatabasePluginName
 from backend.database.buffer.in_memory import InMemoryStagedRepository
 from backend.database.exceptions import DatabaseConfigurationError
 from backend.database.interface import (
+    CommittedManifestStore,
     DatabaseDriver,
     DatabasePlugin,
     DatabasePluginSpec,
-    LegacyCommittedManifestStore,
     ManifestRepository,
     RecoveryQueueRepository,
 )
@@ -41,7 +41,7 @@ class StagedDatabase(DatabasePlugin):
         return self._manifests
 
     @property
-    def environment_settings(self) -> LegacyCommittedManifestStore:
+    def environment_settings(self) -> CommittedManifestStore:
         """Return the durable environment settings store."""
         return self._driver.committed_store
 

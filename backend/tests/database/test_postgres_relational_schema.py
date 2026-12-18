@@ -13,9 +13,9 @@ from sqlalchemy.engine import Connection
 from backend.constants import (
     DRAWS_TABLE,
     EMAILS_TABLE,
-    ENVIRONMENTS_TABLE,
     PARTICIPANTS_TABLE,
     RELATIONAL_REGISTRATIONS_TABLE,
+    SETTINGS_TABLE,
 )
 from backend.database.plugins.postgres.models import (
     Base,
@@ -28,7 +28,7 @@ from backend.database.plugins.postgres.models import (
 from backend.tests.database.conftest import TEST_POSTGRES_URL_ENV, _live_postgres_driver
 
 TARGET_MODELS = {
-    ENVIRONMENTS_TABLE: EnvironmentRecord,
+    SETTINGS_TABLE: EnvironmentRecord,
     DRAWS_TABLE: DrawRecord,
     PARTICIPANTS_TABLE: ParticipantRecord,
     RELATIONAL_REGISTRATIONS_TABLE: RelationalRegistrationRecord,
@@ -115,25 +115,25 @@ def test_target_schema_contains_exactly_the_five_readable_tables() -> None:
 def test_target_schema_primary_keys_and_unique_rules_match_the_plan() -> None:
     """Each row has the planned identity and email uniqueness rules."""
     expected_keys = {
-        ENVIRONMENTS_TABLE: ("environment",),
+        SETTINGS_TABLE: ("id",),
         DRAWS_TABLE: ("draw_id",),
         PARTICIPANTS_TABLE: ("draw_id", "giver_id"),
-        RELATIONAL_REGISTRATIONS_TABLE: ("environment", "giver_id"),
+        RELATIONAL_REGISTRATIONS_TABLE: ("giver_id",),
         EMAILS_TABLE: ("draw_id", "giver_id", "kind"),
     }
     assert {name: _primary_key(model) for name, model in TARGET_MODELS.items()} == expected_keys
     assert _unique_sets(ParticipantRecord) == {("draw_id", "email")}
-    assert _unique_sets(RelationalRegistrationRecord) == {("environment", "email")}
+    assert _unique_sets(RelationalRegistrationRecord) == {("email",)}
     for model in (EnvironmentRecord, DrawRecord, EmailRecord):
         assert _unique_sets(model) == set()
 
 
 def test_target_schema_has_planned_foreign_keys_and_indexes() -> None:
-    """Rows point to their owning environment, draw and participant."""
-    assert _foreign_keys(EnvironmentRecord) == {(("active_draw_id",), DRAWS_TABLE)}
-    assert _foreign_keys(DrawRecord) == {(("environment",), ENVIRONMENTS_TABLE)}
+    """Rows point only to draws and participants; deployment mode is not stored."""
+    assert _foreign_keys(EnvironmentRecord) == set()
+    assert _foreign_keys(DrawRecord) == set()
     assert _foreign_keys(ParticipantRecord) == {(("draw_id",), DRAWS_TABLE)}
-    assert _foreign_keys(RelationalRegistrationRecord) == {(("environment",), ENVIRONMENTS_TABLE)}
+    assert _foreign_keys(RelationalRegistrationRecord) == set()
     assert _foreign_keys(EmailRecord) == {
         (("draw_id", "giver_id"), PARTICIPANTS_TABLE),
         (("draw_id",), DRAWS_TABLE),
@@ -148,46 +148,14 @@ def test_target_schema_has_planned_foreign_keys_and_indexes() -> None:
 def test_target_schema_has_exact_fields_and_storage_types() -> None:
     """All readable fields and sealed byte values exist under their planned names."""
     expected_columns: dict[str, tuple[str, ...]] = {
-        ENVIRONMENTS_TABLE: (
-            "environment",
-            "active_draw_id",
-            "registration_open",
-            "reveal_day_pairings_enabled",
-            "pairing_swaps_enabled",
-            "outlook_recovery_enabled",
-            "event_name",
-            "event_budget",
-            "event_currency",
-            "dispatch_date",
-            "reveal_date",
-            "dispatch_email_max_age_seconds",
-            "pin_recovery_minutes",
-            "recovery_email_cooldown_seconds",
-            "recovery_ip_max_requests",
-            "email_worker_checked_at",
-            "updated_at",
-        ),
+        SETTINGS_TABLE: ("id", "values", "updated_at"),
         DRAWS_TABLE: (
             "draw_id",
-            "environment",
             "created_at",
-            "schema_version",
-            "event_title",
-            "budget_label",
-            "dispatch_date_label",
-            "reveal_date_label",
             "manifest_hash",
             "initial_manifest_hash",
-            "proof_participant_count",
-            "proof_cycle_length",
-            "proof_bijection",
-            "proof_no_self_match",
-            "proof_no_mutual_swap",
-            "proof_single_cycle",
-            "proof_pin_locks_open",
-            "proof_master_locks_open",
-            "proof_commitments_match",
-            "proof_verified_at",
+            "details",
+            "proof",
         ),
         PARTICIPANTS_TABLE: (
             "draw_id",
@@ -210,7 +178,6 @@ def test_target_schema_has_exact_fields_and_storage_types() -> None:
             "dispatched_at",
         ),
         RELATIONAL_REGISTRATIONS_TABLE: (
-            "environment",
             "giver_id",
             "name",
             "email",
@@ -250,33 +217,13 @@ def test_target_schema_checks_domain_enums_and_numeric_bounds() -> None:
     assert any("PENDING" in check and "REVEALED" in check for check in _checks(ParticipantRecord))
     assert any("pin" in check and "dispatch" in check for check in _checks(EmailRecord))
     assert any("pending" in check and "sending" in check for check in _checks(EmailRecord))
-    environment_checks = _checks(EnvironmentRecord)
-    assert "event_budget>0" in environment_checks
-    assert "dispatch_email_max_age_seconds>0" in environment_checks
-    assert any(
-        "pin_recovery_minutes>0" in check and "pin_recovery_minutes<=60" in check
-        for check in environment_checks
-    )
-    assert any(
-        "recovery_email_cooldown_seconds>0" in check
-        and "recovery_email_cooldown_seconds<=3600" in check
-        for check in environment_checks
-    )
-    assert any(
-        "recovery_ip_max_requests>0" in check and "recovery_ip_max_requests<=100" in check
-        for check in environment_checks
-    )
+    assert _checks(EnvironmentRecord) == set()
 
 
 def test_target_schema_preserves_nullable_legacy_fields_only_where_planned() -> None:
     """Optional values are constrained to the explicitly nullable plan fields."""
     nullable: dict[str, set[str]] = {
-        ENVIRONMENTS_TABLE: {
-            "active_draw_id",
-            "dispatch_date",
-            "reveal_date",
-            "email_worker_checked_at",
-        },
+        SETTINGS_TABLE: set(),
         DRAWS_TABLE: {"initial_manifest_hash"},
         PARTICIPANTS_TABLE: {
             "sealed_pin",

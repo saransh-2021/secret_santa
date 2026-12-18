@@ -188,15 +188,6 @@ class ResetScope(StrEnum):
     FALLBACK_ONLY = "fallback_only"
 
 
-class BufferTxOp(StrEnum):
-    """Kinds of change recorded in the Redis staged-change queue."""
-
-    REVEAL = "reveal"
-    DISPATCH_STATUS = "dispatch_status"
-    FALLBACK_SENT = "fallback_sent"
-    RESET_STATUS = "reset_status"
-
-
 OUTLOOK_OL_MAIL_ITEM = 0
 TRUTHY_FORM_VALUES: frozenset[str] = frozenset({"1", "true", "on", "yes"})
 TRUTHY_ENV_VALUES: frozenset[str] = frozenset({"1", "true", "yes"})
@@ -332,7 +323,8 @@ PIN_VAULT_AAD_SUFFIX = ":pin"
 
 # Database plugin storage names and Redis stage-buffer keys
 DEFAULT_DATABASE_NAME = "secret_santa"
-ENVIRONMENTS_TABLE = "environments"
+SETTINGS_TABLE = "settings"
+SETTINGS_DOCUMENT_ID = "runtime"
 DRAWS_TABLE = "draws"
 PARTICIPANTS_TABLE = "participants"
 RELATIONAL_REGISTRATIONS_TABLE = "registrations"
@@ -369,8 +361,6 @@ HTTP_POOL_TIMEOUT = 5.0
 DATABASE_CONNECT_TIMEOUT_SECONDS = HTTP_CONNECT_TIMEOUT
 DATABASE_COMMAND_TIMEOUT_SECONDS = HTTP_READ_TIMEOUT
 
-STORAGE_MAX_RETRIES = 3
-STORAGE_RETRY_BASE_DELAY_SECONDS = 0.15
 STORAGE_BATCH_FLUSH_INTERVAL_SECONDS = 30.0
 SELF_PING_INTERVAL_SECONDS = 600.0
 RENDER_PLATFORM_ENV = "RENDER"
