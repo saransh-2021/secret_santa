@@ -340,6 +340,51 @@ async def test_admin_campaign_uses_injected_email_plugin(tmp_path: Path) -> None
     assert len(email.sent_batches[0]) == len(bundle.manifest.entries)
 
 
+async def test_dashboard_exposes_dynamic_worker_provider_contract(tmp_path: Path) -> None:
+    """Overview and Actions expose provider routing plus per-campaign queue progress."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings.google_script_webhook_url = ""
+    settings.google_script_secret = SecretStr("")
+    settings.apply_environment_settings(
+        EnvironmentSettings.from_app_settings(settings).model_copy(
+            update={
+                "email_worker_plugin": EmailWorkerPlugin.SMTP,
+                "email_worker_checked_at": datetime.now(UTC),
+            }
+        )
+    )
+    database = _database(repo)
+    await database.recovery_queue.enqueue_campaign(
+        bundle.manifest,
+        giver_ids=(bundle.manifest.entries[0].giver_id,),
+        kind=EmailCampaignKind.INVITES,
+    )
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=database,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        for route in (ADMIN_API, f"{ADMIN_API}{ADMIN_SUBROUTE_ACTIONS_PAGE}"):
+            response = await client.get(route)
+            assert response.status_code == HTTPStatus.OK
+            payload = response.json()
+            assert payload["email_provider"] == "local_worker"
+            assert payload["delivery_mode"] == EmailDeliveryMode.QUEUE
+            assert payload["provider_label"] == "Queue for active worker (SMTP)"
+            assert payload["provider_ready"] is True
+            assert payload["provider_note"] is None
+            assert payload["worker_checked_at"] is not None
+            assert payload["worker_stale"] is False
+            progress = payload["deliveries"][EmailCampaignKind.INVITES]["queued_count"]
+            assert progress == 1
+            assert payload["deliveries"][EmailCampaignKind.INVITES]["sending_count"] == 0
+            assert payload["deliveries"][EmailCampaignKind.INVITES]["skipped_count"] == 0
+
+
 async def test_admin_campaign_queues_intent_without_decryption_when_worker_active(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

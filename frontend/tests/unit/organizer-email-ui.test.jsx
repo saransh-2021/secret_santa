@@ -1,0 +1,96 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, test, vi } from 'vitest'
+import { Actions } from '../../src/features/organizer/campaigns/actions'
+import { Dashboard } from '../../src/features/organizer/dashboard'
+
+const base = {
+  draw_id: 'draw-1',
+  event: { event_title: 'Secret Santa' },
+  entries: [{ giver_id: 'p_001', giver_name: 'John Doe', status: 'PENDING' }],
+  counts: {},
+  registrations: [],
+  registration_open: true,
+  board: false,
+  editor: false,
+  relay: false,
+  queue_enabled: true,
+  queue: null,
+  proof: null,
+  integrity_ok: true,
+  manifest_hash: 'a'.repeat(64),
+  submissions: {},
+  deliveries: {},
+  email_provider: 'local_worker',
+  delivery_mode: 'queue',
+  provider_label: 'Queue for active worker (SMTP)',
+  provider_ready: true,
+  provider_note: null,
+  worker_checked_at: '2026-12-18T12:00:00+00:00',
+  worker_stale: false,
+}
+
+describe('dynamic organizer email UI', () => {
+  test('actions submit the server-provided queue mode and show progress', () => {
+    const data = {
+      ...base,
+      deliveries: {
+        invites: {
+          recorded_at: '2026-12-18T12:00:00+00:00',
+          queued_count: 2,
+          sending_count: 1,
+          sent: [],
+          failed: ['p_003'],
+          skipped_count: 1,
+        },
+      },
+    }
+    render(<Actions data={data} submit={vi.fn()} download={vi.fn()} />)
+
+    expect(screen.getByRole('option', { name: 'Queue for active worker (SMTP)' }).disabled).toBe(
+      false,
+    )
+    expect(screen.getByText(/Sending · 1 sending · 2 pending/)).toBeTruthy()
+    expect(screen.getByText(/1 skipped/)).toBeTruthy()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Delivery' }), {
+      target: { value: 'queue' },
+    })
+    expect(screen.getByRole('button', { name: /Queue campaign/ })).toBeTruthy()
+  })
+
+  test('inactive provider stays visible but disabled with its note', () => {
+    render(
+      <Actions
+        data={{
+          ...base,
+          provider_label: 'Queue for CLI worker (inactive)',
+          provider_ready: false,
+          provider_note: 'Start watch-email-requests before queueing.',
+        }}
+        submit={vi.fn()}
+        download={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByRole('option', { name: 'Queue for CLI worker (inactive)' }).disabled).toBe(
+      true,
+    )
+    expect(screen.getByText('Start watch-email-requests before queueing.')).toBeTruthy()
+  })
+
+  test('overview uses dynamic queue label and stale alert', () => {
+    render(
+      <Dashboard
+        data={{
+          ...base,
+          provider_label: 'Queue for active worker (Outlook)',
+          worker_stale: true,
+        }}
+        download={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText('Email queue · Local worker (Outlook)')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toContain('waiting for watch-email-requests')
+  })
+})

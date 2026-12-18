@@ -1,6 +1,6 @@
 """Authorized organizer views, separate from the encrypted storage representation."""
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.participant import Event, Page
 from backend.constants import (
@@ -16,7 +16,7 @@ from backend.constants import (
     RecoveryState,
 )
 from backend.database import QueueSummary
-from backend.models.domain import CampaignDelivery, DrawManifest, ParticipantInput, ProofReport
+from backend.models.domain import DrawManifest, ParticipantInput, ProofReport
 from backend.security.mfa import AdminSession
 from backend.settings import AppSettings
 
@@ -44,6 +44,19 @@ class Backlog(BaseModel):
     checked_at: str | None
 
 
+class DeliveryStatus(BaseModel):
+    """UI-safe campaign delivery progress combining queue and historical results."""
+
+    recorded_at: str | None = None
+    queued_count: int = 0
+    sending_count: int = 0
+    sent: list[str] = Field(default_factory=list)
+    failed: list[str] = Field(default_factory=list)
+    skipped_count: int = 0
+    arrival_date_label: str = ""
+    include_revealed: bool = False
+
+
 class Dashboard(Page):
     """Everything the organizer dashboard shows."""
 
@@ -57,7 +70,14 @@ class Dashboard(Page):
     manifest_hash: str | None
     counts: dict[str, int]
     submissions: dict[str, str]
-    deliveries: dict[EmailCampaignKind, CampaignDelivery]
+    deliveries: dict[EmailCampaignKind, DeliveryStatus]
+    email_provider: str
+    delivery_mode: str
+    provider_label: str
+    provider_ready: bool
+    provider_note: str | None
+    worker_checked_at: str | None
+    worker_stale: bool
     queue_enabled: bool
     queue: Backlog | None
     board: bool
@@ -75,6 +95,14 @@ def dashboard(
     summary: QueueSummary | None,
     notice: str | None,
     *,
+    email_provider: str,
+    delivery_mode: str,
+    provider_label: str,
+    provider_ready: bool,
+    provider_note: str | None,
+    worker_checked_at: str | None,
+    worker_stale: bool,
+    delivery_progress: dict[EmailCampaignKind, dict[str, object]] | None = None,
     setup: bool,
     actions: bool,
 ) -> Dashboard:
@@ -95,6 +123,18 @@ def dashboard(
     if setup or actions:
         for row in entries:
             row.giver_email = None
+    historical = manifest.deliveries if manifest is not None else {}
+    deliveries = {
+        kind: DeliveryStatus.model_validate(
+            {
+                **(delivery.model_dump() if (delivery := historical.get(kind)) else {}),
+                **((delivery_progress or {}).get(kind, {})),
+            }
+        )
+        for kind in EmailCampaignKind
+        if (manifest and kind in manifest.deliveries)
+        or (delivery_progress and kind in delivery_progress)
+    }
     return Dashboard(
         event=Event.model_validate(event_settings),
         proof=manifest.proof_report if manifest else None,
@@ -108,7 +148,14 @@ def dashboard(
         manifest_hash=manifest.manifest_hash if manifest else None,
         counts=counts,
         submissions=submissions,
-        deliveries=manifest.deliveries if manifest else {},
+        deliveries=deliveries,
+        email_provider=email_provider,
+        delivery_mode=delivery_mode,
+        provider_label=provider_label,
+        provider_ready=provider_ready,
+        provider_note=provider_note,
+        worker_checked_at=worker_checked_at,
+        worker_stale=worker_stale,
         queue_enabled=settings.email_worker_plugin is not None,
         queue=Backlog(
             counts=summary.counts,
@@ -121,7 +168,5 @@ def dashboard(
         else None,
         board=settings.reveal_day_pairings_enabled,
         editor=settings.pairing_swaps_enabled,
-        relay=bool(
-            settings.google_script_webhook_url and settings.google_script_secret.get_secret_value()
-        ),
+        relay=delivery_mode == "webhook" and provider_ready,
     )

@@ -29,7 +29,14 @@ const overview = {
   board: true,
   editor: true,
   relay: true,
-  queue_enabled: true,
+  email_provider: 'apps_script',
+  delivery_mode: 'webhook',
+  provider_label: 'Send via Apps Script',
+  provider_ready: true,
+  provider_note: null,
+  worker_checked_at: null,
+  worker_stale: false,
+  queue_enabled: false,
   queue: null,
   counts: { pending_count: 3 },
   submissions: {
@@ -39,7 +46,16 @@ const overview = {
     [actions.reset]: 'reset',
     [actions.manual]: 'manual',
   },
-  deliveries: { invites: { sent: ['id1'], failed: ['id0'], recorded_at: 'latest' } },
+  deliveries: {
+    invites: {
+      sent: ['id1'],
+      failed: ['id0'],
+      recorded_at: 'latest',
+      queued_count: 0,
+      sending_count: 0,
+      skipped_count: 0,
+    },
+  },
 }
 async function setup(page) {
   const calls = []
@@ -125,6 +141,41 @@ test('campaign failure stays on Actions and duplicate clicks send once', async (
   await page.reload()
   expect(attempts).toBe(1)
 })
+test('active worker queue and stale warning use server-provided state', async ({ page }) => {
+  await page.route(
+    (url) => url.pathname.startsWith(api),
+    (route) =>
+      route.fulfill({
+        json: {
+          ...overview,
+          email_provider: 'local_worker',
+          delivery_mode: 'queue',
+          provider_label: 'Queue for active worker (SMTP)',
+          provider_ready: true,
+          worker_stale: true,
+          queue_enabled: true,
+          deliveries: {
+            invites: {
+              sent: [],
+              failed: [],
+              recorded_at: 'latest',
+              queued_count: 2,
+              sending_count: 1,
+              skipped_count: 1,
+            },
+          },
+        },
+      }),
+  )
+  await page.goto(root + pages.actions)
+  await page.getByLabel('Delivery').selectOption('queue')
+  await expect(page.getByRole('button', { name: 'Queue campaign' })).toBeVisible()
+  await expect(page.getByText(/Sending · 1 sending · 2 pending/)).toBeVisible()
+  await expect(page.getByRole('alert')).toContainText('waiting for watch-email-requests')
+  await page.goto(root)
+  await expect(page.getByText('Email queue · Local worker (SMTP)')).toBeVisible()
+})
+
 test('download expiry clears the view and login never repeats it', async ({ page }) => {
   const calls = await setup(page)
   let downloads = 0
@@ -203,7 +254,7 @@ test('server deadlines expire without polling and disabled features are absent',
   await page.goto(root)
   await expect(page.getByRole('button', { name: 'Pairing editor' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Reveal day' })).toHaveCount(0)
-  await expect(page.getByText('Request data unavailable')).toBeVisible()
+  await expect(page.getByText(/Email queue ·/)).toHaveCount(0)
   await page.clock.fastForward(61000)
   await expect(page.getByText('Draw integrity')).toHaveCount(0)
   await page.getByLabel('Organizer PIN').fill('test')

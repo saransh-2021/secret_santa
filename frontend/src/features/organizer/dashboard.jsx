@@ -95,9 +95,16 @@ export function Dashboard({ data, download }) {
           </details>
         )}
       </section>
-      {data.queue_enabled && (
+      {data.delivery_mode === 'queue' && (
         <section className="organizer-card space-y-2">
-          <h3>Email requests · Outlook</h3>
+          <h3>
+            Email queue ·{' '}
+            {data.provider_label.includes('Outlook')
+              ? 'Local worker (Outlook)'
+              : data.provider_label.includes('SMTP')
+                ? 'Local worker (SMTP)'
+                : 'Local worker (inactive)'}
+          </h3>
           {queue ? (
             <>
               <p className="text-sm text-(--organizer-muted)">
@@ -124,6 +131,11 @@ export function Dashboard({ data, download }) {
             <p className="text-sm text-(--organizer-muted)">Request data unavailable</p>
           )}
         </section>
+      )}
+      {data.worker_stale && (
+        <div role="alert" className="organizer-card border-[#ebbbbb] bg-[#fff5f5] text-wine">
+          Queued emails are waiting for watch-email-requests. Start the active mail worker.
+        </div>
       )}
       <section className="organizer-card space-y-4">
         <div className="row">

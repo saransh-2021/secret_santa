@@ -299,6 +299,37 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
                 conn, manifest.draw_id, kind.value, utc_now_milliseconds()
             )
 
+    async def campaign_progress(
+        self, manifest: DrawManifest
+    ) -> dict[EmailCampaignKind, dict[str, object]]:
+        """Group normalized campaign rows into UI-safe progress counts."""
+        progress: dict[EmailCampaignKind, dict[str, object]] = {}
+        async with self._transaction() as conn:
+            rows = await operations.campaign_progress_rows(
+                conn, manifest.draw_id, utc_now_milliseconds()
+            )
+        for kind_value, state_value, count, updated_at, arrival, include_revealed in rows:
+            kind = EmailCampaignKind(str(kind_value))
+            item = progress.setdefault(
+                kind,
+                {
+                    "queued_count": 0,
+                    "sending_count": 0,
+                    "skipped_count": 0,
+                    "arrival_date_label": str(arrival or ""),
+                    "include_revealed": bool(include_revealed),
+                    "recorded_at": updated_at.isoformat() if updated_at is not None else None,
+                },
+            )
+            state = RecoveryState(str(state_value))
+            if state == RecoveryState.PENDING:
+                item["queued_count"] = int(count)
+            elif state == RecoveryState.SENDING:
+                item["sending_count"] = int(count)
+            elif state == RecoveryState.SKIPPED:
+                item["skipped_count"] = int(count)
+        return progress
+
     async def retry_campaign(
         self,
         manifest: DrawManifest,

@@ -250,6 +250,12 @@ async def campaign_retry_timestamp(draw_id: str, kind: str) -> Any | None:
     return max(updates) if updates else None
 
 
+async def campaign_progress_documents(draw_id: str) -> list[EmailDocument]:
+    """Return all normalized campaign rows for one draw."""
+    cursor = _collection(EmailDocument).find({"draw_id": draw_id})
+    return [EmailDocument.model_validate(raw) async for raw in cursor]
+
+
 async def has_active_campaign(draw_id: str, kind: str, now: Any) -> bool:
     """Return whether one campaign has pending or active leased rows."""
     cursor = _collection(EmailDocument).find({"draw_id": draw_id, "kind": kind})

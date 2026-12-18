@@ -61,7 +61,7 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
 | **Reveal Consistency** | **Cryptographic Commitment (`SHA-256` + `AAD`)** — Verified via `hmac.compare_digest` on every reveal | Stateless or mutable rows that can drift if re-run |
 | **Database Flexibility** | **Database Plugins** — **PostgreSQL** (Neon / Supabase) or **MongoDB Atlas**, one per deployment, chosen with `DATABASE_PLUGIN` | Hardcoded to a single vendor or local CSV file |
 | **Write Scalability** | **Stage-and-Commit Buffer** — in-memory (or optional Redis) staged updates committed as one conditional write to PostgreSQL or MongoDB | Synchronous whole-file rewrites or unpooled DB connections |
-| **Cloud Email Delivery** | **Free HTTPS (`port 443`) Google Apps Script Relay** + `.zip` `.eml` bundler + Desktop Outlook COM | Blocked on free cloud hosts due to SMTP port (`25/465/587`) restrictions |
+| **Email Delivery** | **Apps Script HTTPS**, direct **TLS SMTP**, Classic Outlook, or a shared active-worker queue + `.zip` `.eml` drafts | Free hosts can relay over Apps Script while local/Docker SMTP credentials remain off the hosted portal |
 | **Admin Security** | **Stealth Route (`404` on `/admin`)** + Constant-Time PIN + **6-Digit TOTP MFA** with Anti-Replay | Basic password prompt on predictable `/admin` or `/login` URLs |
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
@@ -253,7 +253,7 @@ flowchart LR
 │   │   ├── matcher.py                   # Single-cycle Hamiltonian matcher & pre-flight ZK verifier
 │   │   ├── campaigns.py                 # Shared web/CLI campaign builder and retries
 │   │   ├── mailer.py                    # Jinja2 email builder, .eml/.zip, Outlook COM & Apps Script relay
-│   │   ├── recovery.py, outlook_recovery.py # PIN recovery / dispatch resend delivery and Outlook worker
+│   │   ├── recovery.py, email_worker.py     # Recovery mail and active mixed email queue worker
 │   │   ├── pairing_swaps.py             # Private pairing editor previews and rotations
 │   │   ├── progress.py                  # CLI progress display
 │   │   └── keep_alive.py                # Background self-ping for the Render free tier
@@ -413,7 +413,7 @@ In TEST, email links default to `http://127.0.0.1:8000`, which has no pages. Set
 The `DATABASE_URL` format for each plugin is in `.env.example`. Run `python cli.py check-env` to see which settings are required, and whether the web portal, the organizer CLI or both read them.
 
 - `DATABASE_PLUGIN` has no default, and each deployment uses exactly one primary database. The web app, the organizer CLI and the container entrypoint refuse to start if `DATABASE_PLUGIN` is missing or unknown, or if `DATABASE_URL` is empty or not valid for that plugin. Error messages never print the URL.
-- Everything lives in the selected database: the encrypted draw manifest (`secret_santa_manifests`), encrypted participant signups (`participant_registrations`, with the open/closed flag inside the encrypted envelope) and the Outlook email request queue (`participant_email_requests`, `participant_email_worker`). Draw and signup data is AES-256-GCM encrypted with `MASTER_ENCRYPTION_KEY`; the queue stores only IDs, a per-draw scope hash and a SHA-256 digest of one-time links.
+- The relational layout keeps five durable business collections/tables, including `environments` and `emails`. Draw and signup secrets remain encrypted with `MASTER_ENCRYPTION_KEY`; email rows store only draw/giver/kind, queue state and timing/options, plus a SHA-256 digest for issued PIN links. Runtime worker heartbeat and provider state live on `environments`.
 - Missing tables or collections and queue indexes are created on startup. Existing ones are never altered or dropped.
 - **Older signup rows are not read**: signups stored as `"{env}:reg"` rows by the previous SQL/MongoDB layout are ignored. Finish or export an in-progress event before switching, then initialize the draw in the new database.
 
@@ -428,9 +428,9 @@ Set `REDIS_URL` in `.env` to turn it on:
 
 Free cloud hosts block outbound SMTP, so [Code.gs](Code.gs) lets the hosted app send email over **HTTPS (`port 443`)** for free. Setup steps are next to `GOOGLE_SCRIPT_WEBHOOK_URL` in `.env.example`.
 
-### 4. Participant recovery with local Outlook
+### 4. Participant recovery with an active worker
 
-Without Apps Script, the portal can queue **Forgot PIN?** and **Resend dispatch email** requests for Classic Outlook on Windows. Set `OUTLOOK_RECOVERY_ENABLED=true` and use the same `DATABASE_PLUGIN` and `DATABASE_URL` on the portal and sender. The request queue lives in the same database as the draw. See [Outlook setup and retries](DEPLOY.md#17-participant-email-recovery).
+Without Apps Script, every portal mail becomes an intent row in `emails` and is allowed only while `watch-email-requests` has an active SMTP or Outlook heartbeat. Configure `SMTP_*` on the sender machine, run `python cli.py watch-email-requests --smtp-send` (Windows/macOS/Linux), or use `--outlook-send` with Classic Outlook on Windows. Docker can run the same SMTP worker with `docker compose --profile email-worker up`. See [active worker setup and retries](DEPLOY.md#17-participant-email-recovery).
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -451,7 +451,7 @@ The React portal serves the pages; FastAPI returns JSON only. In the container, 
 | `POST` | `/api/dispatch-status` | Records a `yes` / `no` gift dispatch answer, authenticated by the participant's PIN |
 | `GET`, `POST` | `/api/dispatch-confirm` | Preview a signed email choice. Only explicit confirmation updates the active draw. |
 | `GET`, `POST` | `/api/resend-dispatch` | Request fresh links after a recorded dispatch email to that participant. |
-| `GET`, `POST` | `/api/forgot-pin` | Request a single-use PIN link through Apps Script or the Outlook queue. |
+| `GET`, `POST` | `/api/forgot-pin` | Request a single-use PIN link through Apps Script or an active SMTP/Outlook worker queue. |
 | `GET`, `POST` | `/api/recover-pin` | Show the existing PIN only after explicit confirmation of a valid one-time link. |
 
 The React pages for these live at the same paths without `/api` (`/`, `/register`, `/dispatch-confirm`, `/resend-dispatch`, `/forgot-pin`, `/recover-pin`).
@@ -474,7 +474,7 @@ React pages: `<ADMIN_SECRET_PATH>`, `/setup`, `/actions`, `/pairings`, `/pairing
 | `POST` | `/toggle-registration` | Opens or closes self-service signups (`/register`) |
 | `POST` | `/init-draw` | Accepts an uploaded `.xlsx` or `.csv` file, runs the matcher + ZK self-test, saves the encrypted manifest and closes registration |
 | `POST` | `/init-draw-from-registrations` | Generates a verified single-loop draw from the `/register` roster and closes registration |
-| `POST` | `/email-action` | Builds `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, or `unrevealed_fallback` emails; sends via Google Apps Script or returns a `.zip` |
+| `POST` | `/email-action` | Builds `.zip` drafts, sends through Apps Script, or queues `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, or `unrevealed_fallback` for an active SMTP/Outlook worker |
 | `POST` | `/confirm-fallback` | Records an externally sent direct reveal for one pending participant without sending another email |
 | `POST` | `/reset-status` | Resets one participant, everyone, or only `FALLBACK_SENT` participants back to `PENDING` (`reveal_count = 0`) |
 | `GET` | `/pairings` | Reveal Day board data (requires `REVEAL_DAY_PAIRINGS_ENABLED=true`) |

@@ -8,7 +8,7 @@ import time
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from pymongo import ReturnDocument
@@ -842,6 +842,34 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
             )
             for (row_scope, _, row_kind), row in self.requests.items()
         )
+
+    async def campaign_progress(
+        self, manifest: DrawManifest
+    ) -> dict[EmailCampaignKind, dict[str, object]]:
+        """Group in-memory campaign rows into UI-safe progress counts."""
+        scope = self.scope(manifest)
+        progress: dict[EmailCampaignKind, dict[str, object]] = {}
+        for (row_scope, _, row_kind), row in self.requests.items():
+            if row_scope != scope or not isinstance(row_kind, EmailCampaignKind):
+                continue
+            item = progress.setdefault(
+                row_kind,
+                {
+                    "queued_count": 0,
+                    "sending_count": 0,
+                    "skipped_count": 0,
+                    "arrival_date_label": row.arrival_date_label,
+                    "include_revealed": row.include_revealed,
+                    "recorded_at": datetime.fromtimestamp(row.updated_at, UTC).isoformat(),
+                },
+            )
+            if row.state == RecoveryState.PENDING:
+                item["queued_count"] = cast(int, item["queued_count"]) + 1
+            elif row.state == RecoveryState.SENDING:
+                item["sending_count"] = cast(int, item["sending_count"]) + 1
+            elif row.state == RecoveryState.SKIPPED:
+                item["skipped_count"] = cast(int, item["skipped_count"]) + 1
+        return progress
 
     async def retry_campaign(
         self,

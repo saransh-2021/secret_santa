@@ -416,6 +416,12 @@ class RecoveryQueueRepository(abc.ABC):
         """Return whether any pending or actively leased row blocks paired writes."""
 
     @abc.abstractmethod
+    async def campaign_progress(
+        self, manifest: DrawManifest
+    ) -> dict[EmailCampaignKind, dict[str, object]]:
+        """Return queue counts and option snapshots grouped by campaign kind."""
+
+    @abc.abstractmethod
     async def retry_campaign(
         self,
         manifest: DrawManifest,

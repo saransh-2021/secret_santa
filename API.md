@@ -17,7 +17,7 @@ Page data includes `event` with saved title, budget, dispatch and reveal labels.
 | `/reveal` | POST giver_id, pin | authorized recipient, repeat state, dispatch_visible, answer and arrival label from recorded request; no drafts |
 | `/dispatch-status` | POST giver_id, pin, dispatched=yes/no | saved answer; changing Yes to No requires PIN |
 | `/dispatch-confirm` | GET or POST dispatch_token; optional confirm=1 or resend=1 | preview, explicit choice or renewal; never answer on renewal |
-| `/forgot-pin`, `/resend-dispatch` | GET or POST email | neutral acceptance for eligible relay or queued requests, provider availability and limits |
+| `/forgot-pin`, `/resend-dispatch` | GET or POST email | neutral acceptance for Apps Script or an active SMTP/Outlook worker queue; inactive or stale workers return 503 |
 | `/recover-pin` | GET or POST token | explicitly redeem once; relay tokens expire on restart, queue tokens follow persistent SQL state |
 
 Keep original email fragment URLs. Capture and remove the fragment before rendering; send it only in the POST body. Opening a link cannot redeem a PIN or submit a dispatch answer. Never persist private state, including in history, caches, logs or analytics.
@@ -28,16 +28,18 @@ Keep original email fragment URLs. Capture and remove the fragment before render
 | --- | --- | --- |
 | empty | POST admin_pin, totp_code; GET | login or authenticated event, roster progress, integrity and queue summary by kind/state, oldest age and worker heartbeat (unavailable is not zero) |
 | `/logout` | POST | clear cookie and private state |
-| `/setup`, `/actions` | GET | registration state, draw, delivery history, feature permissions and `submissions: Record<suffix,string>` |
+| `/setup`, `/actions` | GET | registration state, draw, delivery history, `email_provider`, `delivery_mode`, `provider_label`, `provider_ready`, `provider_note`, worker heartbeat/stale state, feature permissions and `submissions: Record<suffix,string>` |
 | `/toggle-registration` | POST action=open/close | refreshed setup |
 | `/init-draw-from-registrations`, `/init-draw` | POST optional force_reinitialize; latter requires excel_file and optional sheet_name | verified draw; CSV/XLSX at most 5 MiB, 500 participants, XLSX 128 entries and 25 MiB expanded |
-| `/email-action` | POST email_kind, delivery_mode=zip/webhook, optional arrival_date, include_revealed, draw_id, retry_at | ZIP of drafts or updated results by recipient. Only known eligible failures can be retried. Acknowledged is not inbox delivery. |
+| `/email-action` | POST email_kind, delivery_mode=zip/webhook/queue, optional arrival_date, include_revealed, draw_id, retry_at | ZIP of drafts, immediate Apps Script delivery, or zero-decryption intent enqueue for the active worker. Queue retries require the latest campaign retry token. Acknowledged is not inbox delivery. |
 | `/confirm-fallback` | POST draw_id, giver_id, confirmed | record external delivery without sending |
 | `/reset-status` | POST reset_scope=single/all/fallback_only; giver_id only for single | refreshed actions |
 | `/pairings` | GET | independently gated, read-only verified giver/recipient names |
 | `/pairing-editor` | GET or POST giver_id, preference=any/shortlist, repeated recipients, optional previous or confirmation | eligible options, exact three-row preview and opaque confirmation; cancel locally, stale requires new preview |
 
 Send `submission_id` for setup and action mutations, including sends, separately from origin protection. IDs are session-bound, consumed once for the exact action. ZIP and XLSX responses preserve attachment name and type. The private editor uses its own bound, single-use confirmation. Assignment rules, shortlist selection and proof verification stay server-side.
+
+Organizer delivery records include `queued_count`, `sending_count`, `sent`, `failed`, `skipped_count`, `recorded_at`, `arrival_date_label` and `include_revealed`. `worker_stale=true` means email work is pending or sending while no fresh worker heartbeat is active. The legacy `relay` field is retained as `delivery_mode == "webhook" && provider_ready`; React must use the provider fields for controls and labels.
 
 ## Integration
 

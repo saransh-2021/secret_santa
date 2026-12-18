@@ -358,6 +358,23 @@ async def has_active_campaign(conn: AsyncConnection, draw_id: str, kind: str, no
     return value is not None
 
 
+async def campaign_progress_rows(conn: AsyncConnection, draw_id: str, now: Any) -> list[Any]:
+    """Return grouped campaign states, counts, and latest option snapshots."""
+    result = await conn.execute(
+        select(
+            _CAMPAIGNS.kind,
+            _CAMPAIGNS.state,
+            func.count(),
+            func.max(_CAMPAIGNS.updated_at),
+            func.max(_CAMPAIGNS.arrival_date_label),
+            func.bool_or(_CAMPAIGNS.include_revealed),
+        )
+        .where(_CAMPAIGNS.draw_id == draw_id)
+        .group_by(_CAMPAIGNS.kind, _CAMPAIGNS.state)
+    )
+    return list(result.all())
+
+
 async def failed_campaign_targets(
     conn: AsyncConnection, draw_id: str, kind: str, now: Any
 ) -> list[str]:

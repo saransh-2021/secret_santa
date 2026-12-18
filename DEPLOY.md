@@ -228,27 +228,34 @@ Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS` (default seven days
 
 **Forgot PIN?** sends a one-use link to the registered address, never the PIN itself. Open the link in a browser with JavaScript and select **Recover PIN**. The default 15-minute lifetime starts when the sender prepares the email, not when the participant requests it. Recovery does not count as a reveal, change dispatch status or regenerate the draw. Older draws without an encrypted PIN require organizer help.
 
-Both recovery actions prefer a configured Google Apps Script relay. A relay failure does not silently switch providers. Without a relay or an enabled queue the portal directs participants to the organizer.
+Both recovery actions use a configured Google Apps Script relay when both relay settings are present. A partial relay configuration fails closed and never falls through to another provider. With no relay settings, the portal queues mail only while a `watch-email-requests` worker has a fresh environment heartbeat.
 
-**Outlook-only setup**
+**Active local worker setup**
 
-1. On the portal and local CLI, set `OUTLOOK_RECOVERY_ENABLED=true` and the same `DATABASE_PLUGIN` and `DATABASE_URL`. The queue lives in the same database as the draw; there is no separate queue database. `participant_email_requests` and `participant_email_worker` and their indexes are created on startup if missing. Grant permission to create them or provision them in advance. The second table or collection keeps one worker timestamp per draw and environment, including idle polls. It does not change existing request rows.
-2. Keep the same active draw, environment, encryption and signing settings, `PORTAL_BASE_URL` and link lifetimes on both sides. Leave the relay unconfigured on the portal. In TEST use a synthetic draw and set `TEST_SAFE_RECIPIENT_OVERRIDE` on the sender to a designated test inbox.
-3. Open signed-in Classic Outlook on Windows. From the app directory run **one** of these commands. Neither command creates `.eml` drafts or starts Outlook on the hosted server. `OUTLOOK_MODE` does not authorize queue sends.
+1. Keep the same `DATABASE_PLUGIN`, `DATABASE_URL`, active environment, encryption and signing settings, `PORTAL_BASE_URL` and link lifetimes on the portal and sender. The queue uses the shared `emails` table/collection; it stores only draw, giver, kind, state and timing/options, never PINs, addresses or pairings. Runtime heartbeat state lives on the `environments` row.
+2. For SMTP on Windows, macOS or Linux, set `SMTP_HOST`, `SMTP_PORT` (`587` STARTTLS or `465` implicit TLS), `SMTP_SENDER_EMAIL` and `SMTP_APP_PASSWORD` only on the machine/container that sends mail. Keep these values blank on Render. For Classic Outlook on Windows, sign in to Outlook and use `--outlook-send` instead.
+3. Start one worker. It checks in immediately, including before a draw exists, refreshes on each poll and settled job, and clears the heartbeat on graceful shutdown.
 
 ```powershell
 # One batch of up to 50 requests
+python cli.py process-email-requests --smtp-send
+# Windows Classic Outlook alternative:
 python cli.py process-email-requests --outlook-send
 
-# Check immediately and every 60 seconds until Ctrl+C
+# Continuous worker until Ctrl+C
+python cli.py watch-email-requests --smtp-send
+# Windows Classic Outlook alternative:
 python cli.py watch-email-requests --outlook-send
+
+# Self-hosted Docker profile (same image, SMTP credentials from .env)
+docker compose --profile email-worker up
 ```
 
-Requests wait while the worker is offline. Pending requests expire after seven days. Duplicate requests are combined by environment, draw, participant and action. The queue stores identifiers and PIN link digests, not email addresses, raw links or PINs. A successful count means Outlook accepted the message, not that it reached the inbox.
+Requests wait only while the active heartbeat is fresh; otherwise the portal disables queueing and `/forgot-pin` returns unavailable. Recovery rows expire after seven days. A worker processes recovery jobs before campaigns, with at most 50 ready jobs per pass. A successful count means the selected transport accepted the message, not that it reached the inbox.
 
-The dashboard's **Email requests** section shows current counts by request type, oldest pending age and last worker check-in (UTC). Counts describe the latest unexpired request per participant and type, not lifetime totals. The CLI reports current-pass results separately from `pending` and `awaiting_retry`.
+The dashboard shows the resolved provider, SMTP or Outlook worker label, queued/sending/sent/failed/skipped counts, and last worker heartbeat. Failed sends are not retried automatically. Check Sent Items or the SMTP provider logs before using an explicit retry. For recovery rows, use `--retry-failed`; for organizer campaigns, use **Retry failed** on Actions. An abandoned five-minute claim expires to failed and is never silently resent.
 
-Failed sends are not retried by the watcher. Check Outbox and Sent Items before retrying, especially after an interruption. After the recovery cooldown (default five minutes), run `python cli.py process-email-requests --outlook-send --retry-failed`. This includes pending requests and abandoned claims older than five minutes. To disable the queue, stop the watcher and turn off the setting on both sides. This leaves both tables intact.
+Use one web process and one active worker for this deployment. Stopping the worker clears its heartbeat, but one-time PIN links already issued by the queue remain consumable from persistent queue state.
 
 Use **one web worker and one running instance**. Client limits are process-local (default ten requests per five minutes across both actions). Apps Script PIN links are also process-local and expire on restart. Outlook PIN links survive restarts while the same queue and draw remain active. The default participant cooldown is five minutes per action.
 

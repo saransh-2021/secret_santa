@@ -58,6 +58,7 @@ from backend.email import (
     EmailTransportError,
     PartialDeliveryError,
     SeedBlocksMailError,
+    email_worker_active,
     resolve_portal_email_state,
 )
 from backend.models.domain import CampaignDelivery, DrawManifest, ParticipantInput
@@ -308,16 +309,28 @@ def build_admin_routers(
             return _storage_unavailable_json()
 
         summary = None
-        if (
-            settings.email_worker_plugin is not None
-            and manifest is not None
-            and path == nav_urls["dashboard_url"]
-        ):
+        delivery_progress = None
+        if manifest is not None and path in {
+            nav_urls["dashboard_url"],
+            nav_urls["actions_page_url"],
+        }:
             try:
-                summary = await queue.summary(manifest)
+                delivery_progress = await queue.campaign_progress(manifest)
+                if path == nav_urls["dashboard_url"] and settings.email_worker_plugin is not None:
+                    summary = await queue.summary(manifest)
             except QueueUnavailableError:
-                logger.exception("Unable to read recovery queue summary")
+                logger.exception("Unable to read email queue summary")
                 return failure(HTTPStatus.SERVICE_UNAVAILABLE)
+        email_state = resolve_portal_email_state(settings, injected=email)
+        has_pending_email = bool(delivery_progress) and any(
+            item.get("queued_count", 0) or item.get("sending_count", 0)
+            for item in (delivery_progress or {}).values()
+        )
+        worker_stale = (
+            not settings.google_script_webhook_url.strip()
+            and bool(has_pending_email)
+            and not email_worker_active(settings)
+        )
 
         return dashboard(
             settings,
@@ -328,6 +341,18 @@ def build_admin_routers(
             _manifest_counts(manifest),
             summary,
             notice,
+            email_provider=email_state.provider,
+            delivery_mode=email_state.delivery_mode.value,
+            provider_label=email_state.provider_label,
+            provider_ready=email_state.provider_ready,
+            provider_note=email_state.provider_note,
+            worker_checked_at=(
+                settings.email_worker_checked_at.isoformat()
+                if settings.email_worker_checked_at is not None
+                else None
+            ),
+            worker_stale=worker_stale,
+            delivery_progress=delivery_progress,
             setup=path in setup_pages,
             actions=path in action_pages,
         ).response()

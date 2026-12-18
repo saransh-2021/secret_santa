@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from beanie import init_beanie
@@ -335,6 +335,40 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
             return await operations.has_active_campaign(
                 manifest.draw_id, kind.value, utc_now_milliseconds()
             )
+
+    async def campaign_progress(
+        self, manifest: DrawManifest
+    ) -> dict[EmailCampaignKind, dict[str, object]]:
+        """Group normalized campaign documents into UI-safe progress counts."""
+        async with _queue_errors():
+            rows = await operations.campaign_progress_documents(manifest.draw_id)
+        progress: dict[EmailCampaignKind, dict[str, object]] = {}
+        for row in rows:
+            try:
+                kind = EmailCampaignKind(row.kind)
+            except ValueError:
+                continue
+            item = progress.setdefault(
+                kind,
+                {
+                    "queued_count": 0,
+                    "sending_count": 0,
+                    "skipped_count": 0,
+                    "arrival_date_label": row.arrival_date_label or "",
+                    "include_revealed": row.include_revealed,
+                    "recorded_at": row.updated_at.isoformat(),
+                },
+            )
+            state = RecoveryState(row.state)
+            if state == RecoveryState.PENDING:
+                item["queued_count"] = cast(int, item["queued_count"]) + 1
+            elif state == RecoveryState.SENDING:
+                item["sending_count"] = cast(int, item["sending_count"]) + 1
+            elif state == RecoveryState.SKIPPED:
+                item["skipped_count"] = cast(int, item["skipped_count"]) + 1
+            if row.updated_at.isoformat() > str(item["recorded_at"]):
+                item["recorded_at"] = row.updated_at.isoformat()
+        return progress
 
     async def retry_campaign(
         self,
