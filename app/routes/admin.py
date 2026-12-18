@@ -184,8 +184,19 @@ def build_admin_router(
         manifest = await _sync_and_get_live_manifest()
         total_count = len(manifest.entries) if manifest else 0
         pairings_by_giver_id: dict[str, str] = {}
+        reveal_pairs: list[dict[str, str]] = []
         if manifest is not None:
             pairings_by_giver_id = await _resolve_pairings(manifest)
+            reveal_pairs = [
+                {
+                    "recipient_name": pairings_by_giver_id[entry.giver_id],
+                    "santa_name": entry.giver_name,
+                    "santa_email": entry.giver_email,
+                    "santa_id": entry.giver_id,
+                }
+                for entry in manifest.entries
+            ]
+            reveal_pairs.sort(key=lambda pairing: pairing["recipient_name"].casefold())
 
         return templates.TemplateResponse(
             request=request,
@@ -195,7 +206,7 @@ def build_admin_router(
                 "settings": settings,
                 "manifest": manifest,
                 "total_count": total_count,
-                "pairings_by_giver_id": pairings_by_giver_id,
+                "reveal_pairs": reveal_pairs,
                 "dashboard_url": settings.admin_secret_path,
                 "pairings_download_url": pairings_download_url,
                 "logout_url": logout_url,

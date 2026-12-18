@@ -22,9 +22,13 @@
     background: #ffffff;
     border-radius: 12px;
     border: 1px solid #e4d4b7;
+    width: 100%;
+    max-width: 1000px;
+    margin: 0 auto;
   }
   table.status-table {
     width: 100%;
+    min-width: 720px;
     table-layout: fixed;
     border-collapse: collapse;
     font-size: 14px;
@@ -32,7 +36,7 @@
   table.status-table th, table.status-table td {
     padding: 10px 14px;
     height: 54px;
-    text-align: left;
+    text-align: center;
     border-bottom: 1px solid #f1e6d0;
     vertical-align: middle;
     white-space: nowrap;
@@ -47,21 +51,9 @@
     letter-spacing: 0.5px;
     color: #5c463b;
   }
-  .col-id { width: 9%; }
-  .col-santa { width: 23%; }
-  .col-email { width: 30%; }
-  .col-recipient { width: 25%; }
-  .col-status { width: 13%; }
-  .pill {
-    display: inline-block;
-    padding: 3px 9px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 800;
-  }
-  .pill-revealed { background: #dcfce7; color: #166534; }
-  .pill-pending { background: #fef3c7; color: #92400e; }
-  .pill-fallback { background: #dbeafe; color: #1e40af; }
+  .col-id { width: 16%; }
+  .col-recipient { width: 36%; }
+  .col-santa { width: 48%; }
   .masked-pairing-btn {
     display: inline-flex;
     align-items: center;
@@ -108,7 +100,7 @@
   <div class="festive-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;text-align:left;">
     <div>
       <h1 style="margin:0;font-size:24px;">&#127881; {{ settings.event_title }} — Reveal Day Pairings</h1>
-      <p style="margin:4px 0 0 0;">Click Reveal on any row to uncover that Secret Santa match, or use Reveal All</p>
+      <p style="margin:4px 0 0 0;">Ask each recipient to guess their Secret Santa, then reveal that recipient's row</p>
     </div>
     <div style="display:flex;gap:10px;align-items:center;">
       <a href="{{ dashboard_url }}" class="btn-secondary">&larr; Back to Dashboard</a>
@@ -128,7 +120,7 @@
       <div>
         <strong style="color:#92400e;">&#127873; Interactive Reveal Day Board ({{ total_count }} Participants)</strong>
         <div style="font-size:13px;color:#78350f;margin-top:2px;">
-          Click <strong>Reveal</strong> in the <strong>Gifted To (Recipient)</strong> column to uncover only that person, or click <strong>Reveal All</strong>.
+          Click <strong>Reveal</strong> on a recipient's row to uncover their Secret Santa, or click <strong>Reveal All</strong>.
         </div>
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;">
@@ -145,39 +137,33 @@
       <table class="status-table">
         <thead>
           <tr>
-            <th class="col-id">ID</th>
-            <th class="col-santa">Secret Santa (Giver)</th>
-            <th class="col-email">Email-id</th>
-            <th class="col-recipient">Gifted To (Recipient)</th>
-            <th class="col-status">Portal Status</th>
+            <th class="col-id">Santa ID</th>
+            <th class="col-recipient">Recipient</th>
+            <th class="col-santa">Secret Santa</th>
           </tr>
         </thead>
         <tbody>
-          {% for entry in manifest.entries %}
-          {% set recipient_name = pairings_by_giver_id.get(entry.giver_id, "—") %}
-          <tr>
-            <td class="col-id"><code>{{ entry.giver_id }}</code></td>
-            <td class="col-santa"><strong>{{ entry.giver_name }}</strong></td>
-            <td class="col-email">{{ entry.giver_email }}</td>
-            <td class="col-recipient">
+          {% for pair in reveal_pairs %}
+          <tr
+            data-recipient="{{ pair.recipient_name }}"
+            data-santa="{{ pair.santa_name }}"
+            data-santa-email="{{ pair.santa_email }}"
+            data-santa-id="{{ pair.santa_id }}"
+          >
+            <td class="col-id"><code>{{ pair.santa_id }}</code></td>
+            <td class="col-recipient"><strong>{{ pair.recipient_name }}</strong></td>
+            <td class="col-santa">
               <button
                 type="button"
                 class="masked-pairing-btn"
-                data-recipient="{{ recipient_name }}"
+                data-santa="{{ pair.santa_name }}"
+                data-santa-email="{{ pair.santa_email }}"
+                data-recipient="{{ pair.recipient_name }}"
                 data-revealed="false"
-                title="Click to reveal or hide this recipient"
+                title="Reveal {{ pair.recipient_name }}'s Secret Santa"
               >
                 <span class="pairing-cell-text">Reveal</span>
               </button>
-            </td>
-            <td class="col-status">
-              {% if entry.status.value == "REVEALED" %}
-              <span class="pill pill-revealed">REVEALED</span>
-              {% elif entry.status.value == "FALLBACK_SENT" %}
-              <span class="pill pill-fallback">FALLBACK_SENT</span>
-              {% else %}
-              <span class="pill pill-pending">PENDING</span>
-              {% endif %}
             </td>
           </tr>
           {% endfor %}
@@ -200,14 +186,18 @@
     function setCellState(btn, show) {
       var textSpan = btn.querySelector(".pairing-cell-text");
       if (!textSpan) return;
-      var recipient = btn.getAttribute("data-recipient") || "—";
+      var santa = btn.getAttribute("data-santa") || "—";
+      var santaEmail = btn.getAttribute("data-santa-email") || "";
+      var recipient = btn.getAttribute("data-recipient") || "recipient";
       if (show) {
         btn.setAttribute("data-revealed", "true");
         btn.classList.add("is-revealed");
-        textSpan.textContent = "\uD83C\uDF81 " + recipient;
+        btn.title = santaEmail;
+        textSpan.textContent = "\uD83C\uDF81 " + santa;
       } else {
         btn.setAttribute("data-revealed", "false");
         btn.classList.remove("is-revealed");
+        btn.title = "Reveal " + recipient + "'s Secret Santa";
         textSpan.textContent = "Reveal";
       }
     }

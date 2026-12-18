@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from email import policy
 from email.parser import BytesParser
 from http import HTTPStatus
@@ -27,6 +28,7 @@ from app.main import create_app
 from app.models.domain import ParticipantInput
 from app.repositories.gist_store import GitHubGistRepository
 from app.routes.templating import format_activity_utc
+from app.security.crypto import build_entry_aad, decrypt_recipient_payload
 from app.security.mfa import AdminAuthenticator, AdminSessionManager
 from app.services.excel_io import read_unrevealed_excel
 from app.services.mailer import draft_dispatch_eml_files
@@ -551,7 +553,7 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
     from app.constants import PAIRINGS_EXPORT_HEADERS
     from app.services.matcher import verify_pairing_invariants
 
-    settings_off, repo, _ = await _build_admin_env(tmp_path)
+    settings_off, repo, bundle = await _build_admin_env(tmp_path)
     assert settings_off.reveal_day_pairings_enabled is False
 
     fixed_ts = 1_765_450_000.0
@@ -625,9 +627,35 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
         # Visit the dedicated pairings page
         pairings_page = await client_on.get(pairings_page_url)
         assert pairings_page.status_code == 200
+        expected_pairings = {
+            (
+                decrypt_recipient_payload(
+                    entry.user_encrypted_blob,
+                    bundle.pins_by_giver_id[entry.giver_id],
+                    iterations=1_000,
+                    associated_data=build_entry_aad(bundle.manifest.draw_id, entry.giver_id),
+                ).name,
+                entry.giver_name,
+                entry.giver_email,
+                entry.giver_id,
+            )
+            for entry in bundle.manifest.entries
+        }
+        actual_pairings = set(
+            re.findall(
+                r'<tr\s+data-recipient="([^"]+)"\s+data-santa="([^"]+)"\s+'
+                r'data-santa-email="([^"]+)"\s+data-santa-id="([^"]+)"\s*>',
+                pairings_page.text,
+            )
+        )
+        assert actual_pairings == expected_pairings
         assert "max-width: 1120px" in pairings_page.text
+        assert "max-width: 1000px" in pairings_page.text
         assert "table-layout: fixed" in pairings_page.text
-        assert "Gifted To (Recipient)" in pairings_page.text
+        assert '<th class="col-id">Santa ID</th>' in pairings_page.text
+        assert '<th class="col-recipient">Recipient</th>' in pairings_page.text
+        assert '<th class="col-santa">Secret Santa</th>' in pairings_page.text
+        assert "Santa Portal Status" not in pairings_page.text
         assert '<span class="pairing-cell-text">Reveal</span>' in pairings_page.text
         assert "******" not in pairings_page.text
         assert "****" not in pairings_page.text
