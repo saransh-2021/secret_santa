@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime
@@ -136,6 +136,56 @@ class PostgresCommittedStore(EnvelopeManifestStore):
             )
         if not activated:
             raise ManifestOverwriteError("The active draw changed before activation.")
+
+    async def swap_pairings(
+        self,
+        original: DrawManifest,
+        updated: DrawManifest,
+        selected: Sequence[str],
+    ) -> None:
+        """Atomically update three participant rows and the draw seal in one transaction."""
+        original_entries = {entry.giver_id: entry for entry in original.entries}
+        updated_entries = {entry.giver_id: entry for entry in updated.entries}
+        async with _transaction(self._engine, _storage_errors) as conn:
+            for giver_id in selected:
+                before = participant_row(original.draw_id, original_entries[giver_id])
+                after = participant_row(updated.draw_id, updated_entries[giver_id])
+                mutable_fields = {
+                    "pairing_for_giver": after["pairing_for_giver"],
+                    "pairing_for_organizer": after["pairing_for_organizer"],
+                    "commitment_salt": after["commitment_salt"],
+                    "commitment_hash": after["commitment_hash"],
+                }
+                if not await operations.compare_and_swap_pairing(
+                    conn,
+                    draw_id=original.draw_id,
+                    giver_id=giver_id,
+                    expected=before,
+                    updated=mutable_fields,
+                ):
+                    raise ManifestOverwriteError("The draw changed. Preview again.")
+            current = draw_row(updated)
+            seal_fields = {
+                "manifest_hash": current["manifest_hash"],
+                "initial_manifest_hash": current["initial_manifest_hash"],
+                "proof_participant_count": current["proof_participant_count"],
+                "proof_cycle_length": current["proof_cycle_length"],
+                "proof_bijection": current["proof_bijection"],
+                "proof_no_self_match": current["proof_no_self_match"],
+                "proof_no_mutual_swap": current["proof_no_mutual_swap"],
+                "proof_single_cycle": current["proof_single_cycle"],
+                "proof_pin_locks_open": current["proof_pin_locks_open"],
+                "proof_master_locks_open": current["proof_master_locks_open"],
+                "proof_commitments_match": current["proof_commitments_match"],
+                "proof_verified_at": current["proof_verified_at"],
+            }
+            if not await operations.compare_and_swap_draw_seal(
+                conn,
+                draw_id=original.draw_id,
+                expected_manifest_hash=original.manifest_hash,
+                updated=seal_fields,
+            ):
+                raise ManifestOverwriteError("The draw changed. Preview again.")
 
     async def record_reveal(
         self, draw_id: str, giver_id: str, revealed_at_iso: str

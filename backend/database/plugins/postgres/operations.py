@@ -172,6 +172,48 @@ async def participant_ids_exist(
     return int(result or 0) == len(unique_ids)
 
 
+async def compare_and_swap_pairing(
+    conn: AsyncConnection,
+    *,
+    draw_id: str,
+    giver_id: str,
+    expected: dict[str, Any],
+    updated: dict[str, Any],
+) -> bool:
+    """Replace only pairing fields if the selected participant row is still unchanged."""
+    result = await conn.execute(
+        update(ParticipantRecord)
+        .where(
+            ParticipantRecord.draw_id == draw_id,
+            ParticipantRecord.giver_id == giver_id,
+            *(getattr(ParticipantRecord, field) == value for field, value in expected.items()),
+        )
+        .values(**updated)
+        .returning(ParticipantRecord.giver_id)
+    )
+    return result.scalar_one_or_none() is not None
+
+
+async def compare_and_swap_draw_seal(
+    conn: AsyncConnection,
+    *,
+    draw_id: str,
+    expected_manifest_hash: str,
+    updated: dict[str, Any],
+) -> bool:
+    """Replace proof and seal fields only if the old manifest hash still matches."""
+    result = await conn.execute(
+        update(DrawRecord)
+        .where(
+            DrawRecord.draw_id == draw_id,
+            DrawRecord.manifest_hash == expected_manifest_hash,
+        )
+        .values(**updated)
+        .returning(DrawRecord.draw_id)
+    )
+    return result.scalar_one_or_none() is not None
+
+
 async def record_participant_reveal(
     conn: AsyncConnection, draw_id: str, giver_id: str, revealed_at: datetime
 ) -> bool:

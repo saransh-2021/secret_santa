@@ -312,13 +312,19 @@ def run_preflight_zk_self_test(
         user_pin_decrypt_verified=True,
         fallback_key_decrypt_verified=True,
         commitment_hashes_verified=True,
-        verified_at=datetime.now(UTC).isoformat(),
+        verified_at=_storage_now_iso(),
     )
     if not report.all_passed:
         msg = f"Pre-flight Zero-Knowledge self-test failed invariants: {report.model_dump()}"
         raise ZeroKnowledgeProofError(msg)
 
     return report
+
+
+def _storage_now_iso() -> str:
+    """Return a UTC timestamp that round-trips through Postgres and BSON dates."""
+    now = datetime.now(UTC)
+    return now.replace(microsecond=(now.microsecond // 1000) * 1000).isoformat()
 
 
 def generate_verified_draw(
@@ -335,7 +341,7 @@ def generate_verified_draw(
         is_live=settings.is_live,
     )
 
-    now_iso = datetime.now(UTC).isoformat()
+    now_iso = _storage_now_iso()
     draw_id = f"ss-{datetime.now(UTC).strftime('%Y%m%d')}-{secrets.token_hex(6)}"
     master_key = settings.master_encryption_key.get_secret_value()
 

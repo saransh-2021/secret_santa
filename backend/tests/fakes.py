@@ -130,6 +130,7 @@ class FakeAsyncMongoCollection:
 
     def __init__(self) -> None:
         """Start with no documents and no recorded index requests."""
+        self.database: FakeAsyncMongoDatabase
         self.documents: dict[str, dict[str, Any]] = {}
         self.created_indexes: list[Any] = []
 
@@ -182,6 +183,7 @@ class FakeAsyncMongoCollection:
         update: dict[str, Any] | list[dict[str, Any]],
         *,
         upsert: bool = False,
+        session: object | None = None,
     ) -> _FakeUpdateResult:
         """Imitate focused $set/$inc and pipeline updates atomically."""
         found = self._matching(query)
@@ -255,7 +257,9 @@ class FakeAsyncMongoDatabase:
 
     def __getitem__(self, name: str) -> FakeAsyncMongoCollection:
         """Return the named collection, creating an empty one on first use."""
-        return self.collections.setdefault(name, FakeAsyncMongoCollection())
+        collection = self.collections.setdefault(name, FakeAsyncMongoCollection())
+        collection.database = self
+        return collection
 
     async def command(self, command: dict[str, Any]) -> dict[str, Any]:
         """Imitate db.command: ignore the command and report a fixed server version."""
@@ -527,13 +531,13 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
         updated: DrawManifest,
         selected: Sequence[str],
     ) -> None:
-        """Conditionally publish one verified pairing rotation."""
-        del selected
-        await self.write_committed_manifest(
-            updated,
-            expected_draw_id=original.draw_id,
-            expected_manifest_hash=original.manifest_hash,
-        )
+        """Atomically publish a verified rotation only from the exact reviewed state."""
+        async with self._row_lock:
+            current = await self.read_active_draw()
+            if current != original:
+                raise ManifestOverwriteError("The draw changed. Preview again.")
+            self.relational_draws[original.draw_id] = updated.model_copy(deep=True)
+            self.manifest = updated.model_copy(deep=True)
 
     async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
         """Return independent copies of signup rows and the open flag."""

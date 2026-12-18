@@ -171,8 +171,6 @@ async def test_registration_defaults_closed_when_draw_exists_without_state(
 
 async def test_pairing_rotation_is_conditional(buffer: str, driver: DatabaseDriver) -> None:
     """New pairings are written only if nothing changed since they were planned."""
-    if not isinstance(driver, InMemoryDriver):
-        pytest.skip("Target pairing swaps are verified in Stage 2.3.")
     settings = AppSettings(deterministic_seed=55, pairing_swaps_enabled=True)
     bundle = generate_verified_draw(_make_participants(9), settings, pbkdf2_iterations=ITERATIONS)
     plugin = _make_plugin(buffer, driver)

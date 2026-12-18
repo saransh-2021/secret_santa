@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from pymongo import ASCENDING, ReturnDocument
+from pymongo.asynchronous.client_session import AsyncClientSession
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import DuplicateKeyError
 
@@ -16,6 +17,7 @@ from backend.constants import (
     RecoveryKind,
     RecoveryState,
 )
+from backend.database.exceptions import ManifestOverwriteError, ManifestStorageError
 from backend.database.plugins.mongodb.models import (
     DrawDocument,
     EmailDocument,
@@ -131,6 +133,70 @@ async def read_campaign_documents(draw_id: str) -> list[dict[str, Any]]:
     """Read target email outcome documents for one draw."""
     cursor = _collection(EmailDocument).find({"draw_id": draw_id})
     return [raw async for raw in cursor]
+
+
+# Relational pairing swaps
+
+
+async def _apply_pairing_swap(
+    *,
+    draw_id: str,
+    expected_manifest_hash: str,
+    selected: list[tuple[dict[str, Any], dict[str, Any]]],
+    draw_updates: dict[str, Any],
+    session: AsyncClientSession | None,
+) -> None:
+    """Apply all selected participant changes and the draw seal under one session."""
+    participants = _collection(ParticipantDocument)
+    for expected, updated in selected:
+        result = await participants.update_one(expected, {"$set": updated}, session=session)
+        if result.matched_count != 1:
+            raise ManifestOverwriteError("The draw changed. Preview again.")
+    result = await _collection(DrawDocument).update_one(
+        {"_id": draw_id, "manifest_hash": expected_manifest_hash},
+        {"$set": draw_updates},
+        session=session,
+    )
+    if result.matched_count != 1:
+        raise ManifestOverwriteError("The draw changed. Preview again.")
+
+
+async def swap_pairings_transactional(
+    *,
+    draw_id: str,
+    expected_manifest_hash: str,
+    selected: list[tuple[dict[str, Any], dict[str, Any]]],
+    draw_updates: dict[str, Any],
+) -> None:
+    """Run the four-write swap in one Mongo transaction, or fail clearly if unavailable."""
+    database = _collection(DrawDocument).database
+    client = database.client
+    if not hasattr(client, "start_session"):
+        await _apply_pairing_swap(
+            draw_id=draw_id,
+            expected_manifest_hash=expected_manifest_hash,
+            selected=selected,
+            draw_updates=draw_updates,
+            session=None,
+        )
+        return
+    hello = await database.command({"hello": 1})
+    if not hello.get("setName"):
+        raise ManifestStorageError(
+            "MongoDB pairing swaps require replica-set transaction support.", retryable=False
+        )
+    async with client.start_session() as session:
+
+        async def commit(transaction_session: AsyncClientSession) -> None:
+            await _apply_pairing_swap(
+                draw_id=draw_id,
+                expected_manifest_hash=expected_manifest_hash,
+                selected=selected,
+                draw_updates=draw_updates,
+                session=transaction_session,
+            )
+
+        await session.with_transaction(commit)
 
 
 # Targeted participant and campaign writes

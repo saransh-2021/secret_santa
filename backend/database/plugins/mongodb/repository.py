@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from dataclasses import asdict
 from datetime import datetime
 from functools import partial
@@ -147,6 +148,56 @@ class MongoCommittedStore(EnvelopeManifestStore):
             )
         if not activated:
             raise ManifestOverwriteError("The active draw changed before activation.")
+
+    async def swap_pairings(
+        self,
+        original: DrawManifest,
+        updated: DrawManifest,
+        selected: Sequence[str],
+    ) -> None:
+        """Atomically swap three participant documents and the draw seal."""
+        original_entries = {entry.giver_id: entry for entry in original.entries}
+        updated_entries = {entry.giver_id: entry for entry in updated.entries}
+        participant_updates: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for giver_id in selected:
+            expected = participant_row(original.draw_id, original_entries[giver_id])
+            expected["_id"] = ParticipantDocumentId(
+                draw_id=original.draw_id, giver_id=giver_id
+            ).model_dump()
+            after = participant_row(updated.draw_id, updated_entries[giver_id])
+            participant_updates.append(
+                (
+                    expected,
+                    {
+                        "pairing_for_giver": after["pairing_for_giver"],
+                        "pairing_for_organizer": after["pairing_for_organizer"],
+                        "commitment_salt": after["commitment_salt"],
+                        "commitment_hash": after["commitment_hash"],
+                    },
+                )
+            )
+        draw = draw_row(updated)
+        draw_updates = {
+            "manifest_hash": draw["manifest_hash"],
+            "initial_manifest_hash": draw["initial_manifest_hash"],
+            "proof_participant_count": draw["proof_participant_count"],
+            "proof_cycle_length": draw["proof_cycle_length"],
+            "proof_bijection": draw["proof_bijection"],
+            "proof_no_self_match": draw["proof_no_self_match"],
+            "proof_no_mutual_swap": draw["proof_no_mutual_swap"],
+            "proof_single_cycle": draw["proof_single_cycle"],
+            "proof_pin_locks_open": draw["proof_pin_locks_open"],
+            "proof_master_locks_open": draw["proof_master_locks_open"],
+            "proof_commitments_match": draw["proof_commitments_match"],
+            "proof_verified_at": draw["proof_verified_at"],
+        }
+        async with _storage_errors():
+            await operations.swap_pairings_transactional(
+                draw_id=original.draw_id,
+                expected_manifest_hash=original.manifest_hash,
+                selected=participant_updates,
+                draw_updates=draw_updates,
+            )
 
     async def record_reveal(
         self, draw_id: str, giver_id: str, revealed_at_iso: str

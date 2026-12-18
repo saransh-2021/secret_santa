@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 from datetime import datetime
 from typing import Any
 
 import pytest
-from sqlalchemy import func, insert, select
+from sqlalchemy import func, insert, select, update
 
 from backend.constants import (
     EMAILS_TABLE,
@@ -16,7 +17,12 @@ from backend.constants import (
     ParticipantStatus,
     RecoveryState,
 )
-from backend.database import DatabaseDriver, ManifestOverwriteError, ManifestStorageError
+from backend.database import (
+    DatabaseDriver,
+    ManifestImmutabilityError,
+    ManifestOverwriteError,
+    ManifestStorageError,
+)
 from backend.database.plugins.mongodb.models import (
     DrawDocument,
     EnvironmentDocument,
@@ -32,6 +38,8 @@ from backend.database.plugins.postgres.models import (
 )
 from backend.database.plugins.postgres.repository import PostgresDriver
 from backend.models.domain import CampaignDelivery, DrawManifest, EncryptedBlob, EnvironmentSettings
+from backend.services.matcher import generate_verified_draw
+from backend.services.pairing_swaps import plan_reroll, prepare_swap
 from backend.settings import AppSettings
 from backend.tests.fakes import (
     InMemoryCommittedStore,
@@ -39,6 +47,8 @@ from backend.tests.fakes import (
     make_staged_repository,
     sample_manifest,
 )
+from backend.tests.test_matcher_and_proof import _make_participants
+from backend.tests.test_pairing_swaps import ITERATIONS, _cycle
 
 
 def _sealed(blob: EncryptedBlob) -> bytes:
@@ -318,6 +328,138 @@ async def test_concurrent_targeted_writes_update_only_independent_columns(
     assert row["status"] in (ParticipantStatus.REVEALED, ParticipantStatus.REVEALED.value)
     assert row["reveal_count"] == (1 if use_dispatch else 2)
     assert row["dispatched"] is (True if use_dispatch else None)
+
+
+async def test_pairing_swap_updates_three_rows_and_draw_seal_atomically(
+    driver: DatabaseDriver,
+) -> None:
+    """A valid reviewed swap changes only the selected assignments and draw seal."""
+    settings = AppSettings(deterministic_seed=55, pairing_swaps_enabled=True)
+    bundle = generate_verified_draw(_make_participants(9), settings, pbkdf2_iterations=ITERATIONS)
+    store = driver.committed_store
+    original = bundle.manifest
+    await store.create_draw(original)
+    order = _cycle(bundle, original)
+    plan = await plan_reroll(original, order[0], settings, pbkdf2_iterations=ITERATIONS)
+    updated = await prepare_swap(original, plan, settings, pbkdf2_iterations=ITERATIONS)
+
+    if isinstance(driver, MongoDriver) and hasattr(driver._database.client, "start_session"):
+        hello = await driver._database.command({"hello": 1})
+        if not hello.get("setName"):
+            with pytest.raises(ManifestStorageError, match="replica-set transaction support"):
+                await store.swap_pairings(original, updated, plan.order)
+            assert await store.read_active_draw() == original
+            return
+
+    await store.swap_pairings(original, updated, plan.order)
+    assert await store.read_active_draw() == updated
+
+
+async def test_pairing_swap_rolls_back_all_rows_on_mid_transaction_failure(
+    driver: DatabaseDriver, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure before the fourth write rolls all three participant changes back."""
+    if not isinstance(driver, (PostgresDriver, MongoDriver)):
+        pytest.skip("The in-memory store serializes this operation without a transaction driver.")
+    if isinstance(driver, MongoDriver):
+        if not hasattr(driver._database.client, "start_session"):
+            pytest.skip("The fake Mongo client has no transaction coordinator.")
+        hello = await driver._database.command({"hello": 1})
+        if not hello.get("setName"):
+            pytest.skip("Real Mongo rollback requires a replica set.")
+
+    settings = AppSettings(deterministic_seed=55, pairing_swaps_enabled=True)
+    bundle = generate_verified_draw(_make_participants(9), settings, pbkdf2_iterations=ITERATIONS)
+    store = driver.committed_store
+    original = bundle.manifest
+    await store.create_draw(original)
+    plan = await plan_reroll(
+        original, _cycle(bundle, original)[0], settings, pbkdf2_iterations=ITERATIONS
+    )
+    updated = await prepare_swap(original, plan, settings, pbkdf2_iterations=ITERATIONS)
+
+    if isinstance(driver, PostgresDriver):
+        target_module = "backend.database.plugins.postgres.operations"
+        operation_name = "compare_and_swap_draw_seal"
+    else:
+        target_module = "backend.database.plugins.mongodb.operations"
+        operation_name = "_apply_pairing_swap"
+    target_operations = importlib.import_module(target_module)
+    actual = getattr(target_operations, operation_name)
+
+    async def fail_seal(*args: object, **kwargs: object) -> bool | None:
+        """Fail before the draw-seal update so the transaction must roll back."""
+        if operation_name == "compare_and_swap_draw_seal":
+            del args, kwargs
+            raise ManifestStorageError("seal write failed", retryable=False)
+        selected = kwargs["selected"]
+        assert isinstance(selected, list)
+        await actual(*args, **{**kwargs, "selected": selected[:2]})
+        raise ManifestStorageError("seal write failed", retryable=False)
+
+    monkeypatch.setattr(target_operations, operation_name, fail_seal)
+    with pytest.raises(ManifestStorageError, match="seal write failed"):
+        await store.swap_pairings(original, updated, plan.order)
+    monkeypatch.setattr(target_operations, operation_name, actual)
+    assert await store.read_active_draw() == original
+
+
+async def test_tampered_pairing_row_fails_manifest_integrity(
+    driver: DatabaseDriver,
+) -> None:
+    """A hand-edited participant pairing is rejected during relational assembly."""
+    manifest = sample_manifest("draw-tampered-pairing")
+    await driver.committed_store.create_draw(manifest)
+    giver_id = manifest.entries[0].giver_id
+    if isinstance(driver, InMemoryDriver):
+        stored = driver.committed_store.relational_draws[manifest.draw_id]
+        stored.entries[0].match_commitment_hash = "f" * 64
+    elif isinstance(driver, PostgresDriver):
+        async with driver._engine.begin() as conn:
+            await conn.execute(
+                update(ParticipantRecord)
+                .where(
+                    ParticipantRecord.draw_id == manifest.draw_id,
+                    ParticipantRecord.giver_id == giver_id,
+                )
+                .values(commitment_hash="f" * 64)
+            )
+    else:
+        assert isinstance(driver, MongoDriver)
+        await driver._database[ParticipantDocument.Settings.name].update_one(
+            {"_id": {"draw_id": manifest.draw_id, "giver_id": giver_id}},
+            {"$set": {"commitment_hash": "f" * 64}},
+        )
+    repository = make_staged_repository(driver.committed_store)
+    with pytest.raises(ManifestImmutabilityError):
+        await repository.fetch_manifest()
+
+
+async def test_pairing_swap_lost_race_changes_nothing(driver: DatabaseDriver) -> None:
+    """A reveal after preview prevents all pairing and draw-seal changes."""
+    settings = AppSettings(deterministic_seed=55, pairing_swaps_enabled=True)
+    bundle = generate_verified_draw(_make_participants(9), settings, pbkdf2_iterations=ITERATIONS)
+    store = driver.committed_store
+    original = bundle.manifest
+    await store.create_draw(original)
+    order = _cycle(bundle, original)
+    plan = await plan_reroll(original, order[0], settings, pbkdf2_iterations=ITERATIONS)
+    updated = await prepare_swap(original, plan, settings, pbkdf2_iterations=ITERATIONS)
+
+    await store.record_reveal(original.draw_id, plan.order[0], "2026-12-18T10:00:00+00:00")
+    before = await store.read_active_draw()
+    assert before is not None
+
+    with pytest.raises(ManifestOverwriteError):
+        await store.swap_pairings(original, updated, plan.order)
+
+    after = await store.read_active_draw()
+    assert after == before
+    assert after is not None
+    assert after.manifest_hash == original.manifest_hash
+    assert (
+        next(entry for entry in after.entries if entry.giver_id == plan.order[0]).reveal_count == 1
+    )
 
 
 async def test_campaign_results_upsert_per_recipient_and_refuse_stale_retry(

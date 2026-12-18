@@ -192,6 +192,16 @@ class LegacyCommittedManifestStore(abc.ABC):
         """Upsert relational campaign outcomes, or raise when target rows are unavailable."""
         raise NotImplementedError
 
+    async def swap_pairings(
+        self,
+        original: DrawManifest,
+        updated: DrawManifest,
+        selected: Sequence[str],
+    ) -> None:
+        """Atomically swap selected participants and the draw seal, or use legacy fallback."""
+        del original, updated, selected
+        raise TargetedWriteUnavailableError("Relational pairing rows are unavailable.")
+
     @abc.abstractmethod
     async def read_committed_manifest(self) -> DrawManifest | None:
         """Return the committed draw for this environment, or None if there is none."""

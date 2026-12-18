@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 from pydantic import SecretStr
 
@@ -62,6 +64,16 @@ def _make_participants(count: int) -> list[ParticipantInput]:
         )
         for i in range(1, count + 1)
     ]
+
+
+def test_generated_draw_timestamps_round_trip_through_bson_dates() -> None:
+    """Generated timestamps use millisecond precision before manifest hashing."""
+    settings = AppSettings(deterministic_seed=7)
+    bundle = generate_verified_draw(_make_participants(3), settings, pbkdf2_iterations=1_000)
+    created = datetime.fromisoformat(bundle.manifest.created_at)
+    verified = datetime.fromisoformat(bundle.manifest.proof_report.verified_at)
+    assert created.microsecond % 1000 == 0
+    assert verified.microsecond % 1000 == 0
 
 
 def test_base62_pin_and_full_210k_dual_lock_uniform_ciphertext() -> None:

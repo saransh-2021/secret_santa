@@ -1,7 +1,7 @@
 """Drivers every contract test runs against; live servers join when TEST_*_URL is set.
 
 Live runs never touch the app's real tables: each test gets its own PostgreSQL schema or
-MongoDB database named secret_santa_pytest_<unix time>_<12 hex>, dropped when the test ends.
+MongoDB database named ss_pytest_<unix time>_<12 hex>, dropped when the test ends.
 A fresh name per test never meets a drop still running on the server, so nothing is dropped
 before the test.
 """
@@ -53,8 +53,9 @@ if os.environ.get(TEST_POSTGRES_URL_ENV):
 if os.environ.get(TEST_MONGODB_URL_ENV):
     DRIVER_KINDS.append(MONGODB_LIVE)
 
-SANDBOX_PREFIX = "secret_santa_pytest_"
+SANDBOX_PREFIX = "ss_pytest_"
 SANDBOX_MAX_AGE_SECONDS = 3600
+SANDBOX_MAX_NAME_BYTES = 38
 _SANDBOX_TOKEN_BYTES = 6
 _SANDBOX_PATTERN = re.compile(rf"^{SANDBOX_PREFIX}(\d+)_[0-9a-f]{{{_SANDBOX_TOKEN_BYTES * 2}}}$")
 POSTGRES_DEFAULT_SCHEMA = "public"
@@ -66,7 +67,11 @@ def new_sandbox_name(*, real_names: set[str], now: float | None = None) -> str:
     """Unique, recognisable name for one test's schema or database; never a real one."""
     stamp = int(time.time() if now is None else now)
     name = f"{SANDBOX_PREFIX}{stamp}_{secrets.token_hex(_SANDBOX_TOKEN_BYTES)}"
-    if name in real_names or not _SANDBOX_PATTERN.fullmatch(name):
+    if (
+        name in real_names
+        or len(name.encode()) > SANDBOX_MAX_NAME_BYTES
+        or not _SANDBOX_PATTERN.fullmatch(name)
+    ):
         raise RuntimeError("Refusing to use a non-throwaway schema or database for tests.")
     return name
 
