@@ -92,7 +92,7 @@ def resolve_portal_email_state(
     *,
     injected: EmailPlugin | None = None,
 ) -> PortalEmailState:
-    """Resolve immediate portal mail routing from fresh request-time settings."""
+    """Resolve immediate relay or durable worker queue routing from fresh settings."""
     if injected is not None:
         return PortalEmailState(
             plugin=injected,
