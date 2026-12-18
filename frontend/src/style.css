@@ -222,6 +222,30 @@
   }
 }
 @layer components {
+  .secret-input {
+    position: relative;
+    display: block;
+  }
+  .secret-input input {
+    padding-right: 2.9rem;
+  }
+  .secret-input button {
+    position: absolute;
+    inset-block: 0;
+    right: 0.3rem;
+    margin-block: auto;
+    width: 2.3rem;
+    height: 2.3rem;
+    min-height: 0;
+    padding: 0;
+    background: transparent;
+    border-color: transparent;
+    color: #5c463b;
+  }
+  .secret-input button:hover {
+    background: var(--sand);
+    color: var(--wine);
+  }
   .public,
   .organizer {
     --backdrop-dark: #160709;

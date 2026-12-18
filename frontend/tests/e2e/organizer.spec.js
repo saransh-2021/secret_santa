@@ -135,6 +135,8 @@ test('download expiry clears the view and login never repeats it', async ({ page
   await page.goto(root + pages.setup)
   await page.getByRole('button', { name: /sample workbook/i }).click()
   await page.getByLabel('Organizer PIN').fill('test')
+  await page.getByRole('button', { name: 'Show PIN' }).click()
+  await expect(page.getByLabel('Organizer PIN')).toHaveAttribute('type', 'text')
   await page.getByLabel('Authenticator code').fill('123456')
   await page.getByRole('button', { name: 'Sign in' }).click()
   await expect(page.getByText('Draw integrity')).toBeVisible()
@@ -142,6 +144,23 @@ test('download expiry clears the view and login never repeats it', async ({ page
   await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(page.getByLabel('Organizer PIN')).toBeVisible()
   expect(calls).toEqual([pages.overview, actions.logout])
+})
+test('loading keeps its space until a lazily loaded tab appears', async ({ page }) => {
+  await setup(page)
+  await page.addInitScript(() => {
+    window.contentHeights = []
+    const sample = () => {
+      const content = document.querySelector('.organizer-shell > div:last-child')
+      if (content) window.contentHeights.push(content.getBoundingClientRect().height)
+      requestAnimationFrame(sample)
+    }
+    requestAnimationFrame(sample)
+  })
+  await page.goto(root + pages.board)
+  await expect(page.getByRole('button', { name: 'Reveal Match 0' })).toBeVisible()
+  const heights = await page.evaluate(() => window.contentHeights)
+  const loading = heights[0]
+  expect(Math.min(...heights)).toBeGreaterThanOrEqual(loading)
 })
 test('board reveals individually, editor previews, cancels and confirms once', async ({ page }) => {
   const calls = await setup(page)

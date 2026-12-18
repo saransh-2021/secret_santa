@@ -3,6 +3,7 @@ import { ArrowRight, LockKeyhole } from 'lucide-react'
 import { useApi, useTask } from '../../app/providers'
 import { actions, routes } from '../../app/router'
 import { prefetchOn } from '../../shared/ui/prefetch'
+import { SecretInput } from '../../shared/ui/secret-input'
 import { CheckIn } from '../dispatch/check-in'
 import { Gift } from './gift'
 export function Participant({ page, navigate }) {
@@ -70,7 +71,7 @@ export function Participant({ page, navigate }) {
         </label>
         <label>
           Private PIN
-          <input type="password" name="pin" autoComplete="off" required maxLength={32} />
+          <SecretInput name="pin" autoComplete="off" required maxLength={32} />
         </label>
         {error && <p role="alert">{error.message}</p>}
         <button disabled={busy}>

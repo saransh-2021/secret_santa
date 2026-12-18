@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react'
 import { Gift, LogOut, ShieldCheck } from 'lucide-react'
 import { Snowfall } from '../../app/snowfall'
 import { prefetchOn } from '../../shared/ui/prefetch'
+import { SecretInput } from '../../shared/ui/secret-input'
 import { pages, actions } from './routes'
 import { loadBoard, loadEditor, useOrganizer, viewFor } from './use-organizer'
 import { Dashboard } from './dashboard'
@@ -10,6 +11,14 @@ import { Actions } from './campaigns/actions'
 
 const Board = lazy(() => loadBoard().then((mod) => ({ default: mod.Board })))
 const Editor = lazy(() => loadEditor().then((mod) => ({ default: mod.Editor })))
+
+const loadingState = (
+  <div className="grid min-h-52 place-items-center">
+    <p role="status" className="loading-state">
+      Loading...
+    </p>
+  </div>
+)
 
 export function Organizer({ root, path, revision, login, navigate, signIn }) {
   const { views, notice, loadError, busy, error, controls, invalidate, prefetchTab } = useOrganizer(
@@ -33,7 +42,7 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
           <h2>Organizer sign in</h2>
           <label>
             Organizer PIN
-            <input required name="admin_pin" type="password" maxLength={128} />
+            <SecretInput required name="admin_pin" maxLength={128} />
           </label>
           <label>
             Authenticator code
@@ -101,13 +110,7 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
               {error?.message ?? loadError}
             </p>
           )}
-          {!activeView && !loadError && (
-            <div className="grid min-h-52 place-items-center">
-              <p role="status" className="loading-state">
-                Loading...
-              </p>
-            </div>
-          )}
+          {!activeView && !loadError && loadingState}
           {notice && (
             <p className="mb-5" role="status">
               {notice}
@@ -115,7 +118,7 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
           )}
           {activeView && (
             <fieldset disabled={busy} className="min-w-0">
-              <Suspense fallback={null}>
+              <Suspense fallback={loadingState}>
                 {path === pages.board ? (
                   <Board data={activeView} download={controls.download} />
                 ) : path === pages.editor ? (
