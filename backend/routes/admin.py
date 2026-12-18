@@ -99,6 +99,12 @@ _STORAGE_UNAVAILABLE_MSG = (
 )
 _NO_MANIFEST_MSG = "No active draw manifest"
 _PAIRINGS_DISABLED_MSG = "Reveal day pairings feature flag is disabled"
+_CAMPAIGN_CHANGED_MSG = "Campaign changed. Refresh before retrying."
+_NO_FAILED_RECIPIENTS_MSG = "No failed recipients remain."
+
+
+class _CampaignQueueRequestError(RuntimeError):
+    """A stale or empty queue retry that should become a conflict response."""
 
 
 def _unauthorized_json() -> Response:
@@ -285,6 +291,57 @@ def build_admin_routers(
                 )
             return manifest
         return await repository.refresh_if_clean()
+
+    async def _queue_campaign_request(
+        manifest: DrawManifest,
+        *,
+        kind: EmailCampaignKind,
+        arrival_date: str,
+        include_revealed: bool,
+        retry_at: str | None,
+        draw_id: str,
+    ) -> int:
+        """Queue a fresh campaign or conditionally requeue only its failed rows."""
+        if retry_at is None:
+            targets = select_campaign_targets(
+                manifest,
+                kind=kind,
+                include_revealed=include_revealed,
+            )
+            arrival_label = (
+                settings.for_draw(manifest).target_arrival(arrival_date)
+                if kind
+                in {
+                    EmailCampaignKind.REMINDERS,
+                    EmailCampaignKind.DISPATCH_REQUEST,
+                    EmailCampaignKind.DISPATCH_REMINDERS,
+                }
+                else ""
+            )
+            return await queue.enqueue_campaign(
+                manifest,
+                giver_ids=targets.giver_ids,
+                kind=kind,
+                arrival_date_label=arrival_label,
+                include_revealed=include_revealed,
+            )
+
+        try:
+            retry_token = datetime.fromisoformat(retry_at.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise _CampaignQueueRequestError(_CAMPAIGN_CHANGED_MSG) from exc
+        latest = await queue.campaign_retry_at(manifest, kind)
+        if draw_id != manifest.draw_id or latest != retry_token:
+            raise _CampaignQueueRequestError(_CAMPAIGN_CHANGED_MSG)
+        failed_targets = await queue.failed_campaign_targets(manifest, kind)
+        if not failed_targets:
+            raise _CampaignQueueRequestError(_NO_FAILED_RECIPIENTS_MSG)
+        return await queue.retry_campaign(
+            manifest,
+            kind=kind,
+            giver_ids=failed_targets,
+            retry_at=retry_token,
+        )
 
     async def _live_manifest_for_export(export: str) -> DrawManifest | Response:
         """Fetch the live draw for a workbook export, or the error reply to send instead."""
@@ -724,51 +781,18 @@ def build_admin_routers(
         include_rev_flag = _form_flag(include_revealed)
         if selected_mode == EmailDeliveryMode.QUEUE:
             try:
-                if retry_at is not None:
-                    try:
-                        retry_token = datetime.fromisoformat(retry_at.replace("Z", "+00:00"))
-                    except ValueError:
-                        return failure(
-                            HTTPStatus.CONFLICT, "Campaign changed. Refresh before retrying."
-                        )
-                    latest = await queue.campaign_retry_at(manifest, parsed_kind)
-                    if draw_id != manifest.draw_id or latest != retry_token:
-                        return failure(
-                            HTTPStatus.CONFLICT, "Campaign changed. Refresh before retrying."
-                        )
-                    failed_targets = await queue.failed_campaign_targets(manifest, parsed_kind)
-                    if not failed_targets:
-                        return failure(HTTPStatus.CONFLICT, "No failed recipients remain.")
-                    queued_count = await queue.retry_campaign(
-                        manifest,
-                        kind=parsed_kind,
-                        giver_ids=failed_targets,
-                        retry_at=retry_token,
-                    )
-                else:
-                    targets = select_campaign_targets(
-                        manifest,
-                        kind=parsed_kind,
-                        include_revealed=include_rev_flag,
-                    )
-                    queued_count = await queue.enqueue_campaign(
-                        manifest,
-                        giver_ids=targets.giver_ids,
-                        kind=parsed_kind,
-                        arrival_date_label=(
-                            settings.for_draw(manifest).target_arrival(arrival_date)
-                            if parsed_kind
-                            in {
-                                EmailCampaignKind.REMINDERS,
-                                EmailCampaignKind.DISPATCH_REQUEST,
-                                EmailCampaignKind.DISPATCH_REMINDERS,
-                            }
-                            else ""
-                        ),
-                        include_revealed=include_rev_flag,
-                    )
+                queued_count = await _queue_campaign_request(
+                    manifest,
+                    kind=parsed_kind,
+                    arrival_date=arrival_date,
+                    include_revealed=include_rev_flag,
+                    retry_at=retry_at,
+                    draw_id=draw_id,
+                )
             except MissingPinVaultError as exc:
                 return failure(HTTPStatus.BAD_REQUEST, str(exc))
+            except _CampaignQueueRequestError as exc:
+                return failure(HTTPStatus.CONFLICT, str(exc))
             except CampaignConflictError:
                 return failure(
                     HTTPStatus.CONFLICT,
@@ -793,14 +817,12 @@ def build_admin_routers(
                     or previous.recorded_at != retry_at
                     or not previous.failed
                 ):
-                    return failure(
-                        HTTPStatus.CONFLICT, "Campaign changed. Refresh before retrying."
-                    )
+                    return failure(HTTPStatus.CONFLICT, _CAMPAIGN_CHANGED_MSG)
                 retry = await build_retry_batch(
                     manifest, parsed_kind, settings, pbkdf2_iterations=pbkdf2_iterations
                 )
                 if retry is None:
-                    return failure(HTTPStatus.CONFLICT, "No failed recipients remain.")
+                    return failure(HTTPStatus.CONFLICT, _NO_FAILED_RECIPIENTS_MSG)
                 batch = retry
             else:
                 batch = await build_campaign_batch(

@@ -34,6 +34,7 @@ from backend.email import (
 from backend.models.domain import DrawManifest, EncryptedEntry
 from backend.security.crypto import CryptoDecryptionError
 from backend.services.campaigns import MissingPinVaultError, build_campaign_batch
+from backend.services.mailer import PreparedEmail
 from backend.services.matcher import ZeroKnowledgeProofError
 from backend.services.progress import report
 from backend.services.recovery import eligible_for_recovery, prepare_recovery_message
@@ -51,6 +52,16 @@ class EmailWorkerCounts:
     skipped: int = 0
     pending: int = 0
     awaiting_retry: int = 0
+
+
+@dataclass(frozen=True)
+class PreparedWorkerJob:
+    """Freshly rendered message and recovery mutations for one worker claim."""
+
+    manifest: DrawManifest
+    message: PreparedEmail
+    recovery_token: str = ""
+    pin_recovery_until: int = 0
 
 
 class EmailQueueWorker:
@@ -102,54 +113,69 @@ class EmailQueueWorker:
             awaiting_retry=summary.total(RecoveryState.FAILED),
         )
 
+    async def _prepare_job(self, job: EmailRequest) -> PreparedWorkerJob | RecoveryState:
+        """Re-read state and render one fresh job without sending it."""
+        manifest = await self._database.manifests.refresh_if_clean()
+        if manifest is None:
+            return RecoveryState.FAILED
+        entry = next(
+            (candidate for candidate in manifest.entries if candidate.giver_id == job.giver_id),
+            None,
+        )
+        token = ""
+        pin_until = 0
+        if isinstance(job.kind, RecoveryKind):
+            if entry is None or not eligible_for_recovery(entry, job.kind):
+                return RecoveryState.FAILED
+            if job.kind == RecoveryKind.PIN:
+                token = secrets.token_urlsafe(PIN_RECOVERY_TOKEN_BYTES)
+                pin_until = int(time.time() + self._settings.pin_recovery_seconds)
+            message = await asyncio.to_thread(
+                prepare_recovery_message,
+                self._settings,
+                manifest,
+                entry,
+                job.kind,
+                token=token,
+            )
+            return PreparedWorkerJob(
+                manifest=manifest,
+                message=message,
+                recovery_token=token,
+                pin_recovery_until=pin_until,
+            )
+        if entry is None or not self._campaign_eligible(entry, job):
+            return RecoveryState.SKIPPED
+        effective_arrival = (
+            job.arrival_date_label or self._settings.for_draw(manifest).target_arrival()
+        )
+        batch = await build_campaign_batch(
+            manifest=manifest.model_copy(update={"entries": [entry]}),
+            kind=job.kind,
+            settings=self._settings,
+            arrival_date_label=effective_arrival,
+            include_revealed=job.include_revealed,
+            ordered_giver_ids=(entry.giver_id,),
+            pbkdf2_iterations=self._pbkdf2_iterations,
+        )
+        if len(batch.named_emails) != 1:
+            return RecoveryState.FAILED
+        return PreparedWorkerJob(manifest=manifest, message=batch.named_emails[0][1])
+
     async def _settle_claim(self, claim: str, job: EmailRequest) -> RecoveryState:
-        """Send one claimed job and settle its row on every non-catastrophic exit."""
+        """Send one prepared job and settle its row on every non-catastrophic exit."""
         state = RecoveryState.FAILED
         token = ""
         pin_until = 0
         try:
-            manifest = await self._database.manifests.refresh_if_clean()
-            if manifest is None:
-                return RecoveryState.FAILED
-            entry = next(
-                (candidate for candidate in manifest.entries if candidate.giver_id == job.giver_id),
-                None,
-            )
-            if isinstance(job.kind, RecoveryKind):
-                if entry is None or not eligible_for_recovery(entry, job.kind):
-                    return RecoveryState.FAILED
-                if job.kind == RecoveryKind.PIN:
-                    token = secrets.token_urlsafe(PIN_RECOVERY_TOKEN_BYTES)
-                    pin_until = int(time.time() + self._settings.pin_recovery_seconds)
-                message = await asyncio.to_thread(
-                    prepare_recovery_message,
-                    self._settings,
-                    manifest,
-                    entry,
-                    job.kind,
-                    token=token,
-                )
-            else:
-                if entry is None or not self._campaign_eligible(entry, job):
-                    state = RecoveryState.SKIPPED
-                    return state
-                effective_arrival = (
-                    job.arrival_date_label or self._settings.for_draw(manifest).target_arrival()
-                )
-                message_batch = await build_campaign_batch(
-                    manifest=manifest.model_copy(update={"entries": [entry]}),
-                    kind=job.kind,
-                    settings=self._settings,
-                    arrival_date_label=effective_arrival,
-                    include_revealed=job.include_revealed,
-                    ordered_giver_ids=(entry.giver_id,),
-                    pbkdf2_iterations=self._pbkdf2_iterations,
-                )
-                if len(message_batch.named_emails) != 1:
-                    return RecoveryState.FAILED
-                message = message_batch.named_emails[0][1]
-
-            acknowledged = await self._email.send_messages([message])
+            prepared = await self._prepare_job(job)
+            if isinstance(prepared, RecoveryState):
+                state = prepared
+                return state
+            manifest = prepared.manifest
+            token = prepared.recovery_token
+            pin_until = prepared.pin_recovery_until
+            acknowledged = await self._email.send_messages([prepared.message])
             if acknowledged != 1:
                 raise EmailTransportError("Email delivery was not acknowledged.")
             await self._record_campaign_success(manifest, job)
