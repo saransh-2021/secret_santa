@@ -384,6 +384,82 @@
     text-align: center;
     box-shadow: none;
   }
+  .organizer-download-split {
+    position: relative;
+    display: inline-flex;
+    flex: 0 0 auto;
+    min-height: 2.5rem;
+  }
+  .organizer-download-main,
+  .organizer-download-toggle {
+    min-height: 2.5rem;
+    border: 1px solid #0f5132;
+    background: #185c37;
+    color: #fff;
+  }
+  .organizer-download-main:hover,
+  .organizer-download-toggle:hover {
+    background: #12492b;
+  }
+  .organizer-download-main {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.55rem 0.85rem;
+    border-radius: 0.3rem 0 0 0.3rem;
+    font-size: 0.85rem;
+    font-weight: 650;
+  }
+  .organizer-download-main svg,
+  .organizer-download-toggle svg {
+    width: 1rem;
+    height: 1rem;
+  }
+  .organizer-download-toggle {
+    width: 2.25rem;
+    display: grid;
+    place-items: center;
+    margin-left: -1px;
+    border-radius: 0 0.3rem 0.3rem 0;
+  }
+  .organizer-download-toggle[aria-expanded='true'] svg {
+    transform: rotate(180deg);
+  }
+  .organizer-download-menu {
+    position: absolute;
+    z-index: 20;
+    top: calc(100% + 0.35rem);
+    right: 0;
+    width: 12rem;
+    padding: 0.35rem;
+    border: 1px solid #cbb799;
+    border-radius: 0.35rem;
+    background: #fffdfa;
+    box-shadow: 0 8px 22px rgba(43, 29, 25, 0.18);
+  }
+  .organizer-download-menu button {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 0.55rem;
+    min-height: 2.35rem;
+    padding: 0.45rem 0.65rem;
+    border: 0;
+    border-radius: 0.2rem;
+    background: transparent;
+    color: var(--ink);
+    font-size: 0.82rem;
+    justify-content: flex-start;
+  }
+  .organizer-download-menu button:hover,
+  .organizer-download-menu button:focus-visible {
+    background: #f1eadc;
+    color: var(--wine);
+  }
+  .organizer-download-menu svg {
+    width: 0.95rem;
+    height: 0.95rem;
+  }
   .organizer-overview-summary {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));

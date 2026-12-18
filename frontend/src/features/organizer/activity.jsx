@@ -1,4 +1,5 @@
-import { Download, Mail } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { ChevronDown, Download, Mail } from 'lucide-react'
 import { formatUtcActivity, formatUtcVerifiedAt, latestIsoTimestamp } from '../../shared/time'
 import { StatusPill } from '../../shared/ui/status-pill'
 import { exportsByKind } from './routes'
@@ -8,6 +9,65 @@ function statusTone(status) {
   if (status === participantStatus.revealed) return 'good'
   if (status === participantStatus.fallbackSent) return 'info'
   return 'warm'
+}
+
+function ExportMenu({ download }) {
+  const [open, setOpen] = useState(false)
+  const containerRef = useRef()
+  const options = [
+    { label: 'Unrevealed', path: exportsByKind.pending },
+    { label: 'Undispatched', path: exportsByKind.dispatch },
+    { label: 'Unreceived', path: exportsByKind.receipt },
+  ]
+  const primary = options[2]
+
+  useEffect(() => {
+    function close(event) {
+      if (!containerRef.current?.contains(event.target)) setOpen(false)
+    }
+    function escape(event) {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', close)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [])
+
+  function select(option) {
+    setOpen(false)
+    download(option.path)
+  }
+
+  return (
+    <div className="organizer-download-split" ref={containerRef}>
+      <button className="organizer-download-main" onClick={() => select(primary)}>
+        <Download />
+        {primary.label}
+      </button>
+      <button
+        className="organizer-download-toggle"
+        aria-label="Choose participant export"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        onClick={() => setOpen((value) => !value)}
+      >
+        <ChevronDown />
+      </button>
+      {open && (
+        <div className="organizer-download-menu" role="menu">
+          {options.map((option) => (
+            <button key={option.label} role="menuitem" onClick={() => select(option)}>
+              <Download />
+              <span>{option.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
 }
 
 function QueueDetails({ queue }) {
@@ -59,29 +119,7 @@ export function Activity({ data, download }) {
               Dispatch and receipt answers remain independent.
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              className="secondary min-h-10 px-3.5 py-2 text-sm"
-              onClick={() => download(exportsByKind.pending)}
-            >
-              <Download />
-              Unrevealed
-            </button>
-            <button
-              className="secondary min-h-10 px-3.5 py-2 text-sm"
-              onClick={() => download(exportsByKind.dispatch)}
-            >
-              <Download />
-              Undispatched
-            </button>
-            <button
-              className="secondary min-h-10 px-3.5 py-2 text-sm"
-              onClick={() => download(exportsByKind.receipt)}
-            >
-              <Download />
-              Unreceived
-            </button>
-          </div>
+          <ExportMenu download={download} />
         </div>
         <div className="organizer-table-wrap mt-4">
           <table className="min-w-3xl">

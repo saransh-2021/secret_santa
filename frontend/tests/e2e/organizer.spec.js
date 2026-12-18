@@ -137,9 +137,14 @@ test('overview stays concise and Activity exposes detailed receipt exports', asy
   await expect(page.getByRole('columnheader', { name: 'Received' })).toBeVisible()
   await expect(page.getByText('Received', { exact: true }).first()).toBeVisible()
   const download = page.waitForEvent('download')
-  await page.getByRole('button', { name: 'Unreceived' }).click()
+  await page.getByRole('button', { name: 'Unreceived', exact: true }).click()
   await download
   expect(downloaded).toBe(1)
+
+  await page.getByRole('button', { name: 'Choose participant export' }).click()
+  await expect(page.getByRole('menuitem', { name: 'Unrevealed' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: 'Undispatched' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: 'Unreceived' })).toBeVisible()
 })
 
 test('receipt campaigns show the dispatch gate and submit the force override', async ({ page }) => {
