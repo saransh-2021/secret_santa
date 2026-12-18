@@ -525,7 +525,7 @@ async def test_receipt_campaign_gate_dashboard_and_unreceived_export(tmp_path: P
                 },
             )
             assert blocked.status_code == HTTPStatus.CONFLICT
-            assert "2 dispatched gifts" in blocked.json()["detail"]
+            assert "1 dispatched gifts" in blocked.json()["detail"]
 
         forced = await client.post(
             f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
@@ -546,8 +546,8 @@ async def test_receipt_campaign_gate_dashboard_and_unreceived_export(tmp_path: P
         dash = await client.get(ADMIN_API)
         assert dash.status_code == HTTPStatus.OK
         data = dash.json()
-        assert data["receipt_min_dispatched_percent"] == 50
-        assert data["receipt_required_dispatched"] == 2
+        assert data["receipt_min_dispatched_percent"] == 30
+        assert data["receipt_required_dispatched"] == 1
         assert data["counts"]["received_yes_count"] == 1
         assert data["counts"]["received_no_count"] == 1
         assert data["counts"]["not_received_count"] == 2

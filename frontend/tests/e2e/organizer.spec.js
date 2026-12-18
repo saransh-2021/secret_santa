@@ -41,8 +41,8 @@ const overview = {
     received_no_count: 1,
     not_received_count: 2,
   },
-  receipt_min_dispatched_percent: 50,
-  receipt_required_dispatched: 2,
+  receipt_min_dispatched_percent: 30,
+  receipt_required_dispatched: 1,
   submissions: {
     [actions.toggle]: 'toggle',
     [actions.upload]: 'upload',
@@ -140,7 +140,7 @@ test('receipt campaigns show the dispatch gate and submit the force override', a
   await setup(page)
   await page.goto(root + pages.actions)
   await page.getByLabel('Campaign').selectOption('receipt_request')
-  await expect(page.getByText('0 of 2 (50%) marked Dispatched')).toBeVisible()
+  await expect(page.getByText('0 of 1 (30%) marked Dispatched')).toBeVisible()
   await page.getByRole('checkbox', { name: 'Send early anyway' }).check()
   await page.getByLabel('Delivery').selectOption('webhook')
   const request = page.waitForRequest('**' + api + actions.email)

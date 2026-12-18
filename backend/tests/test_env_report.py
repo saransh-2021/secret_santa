@@ -62,7 +62,7 @@ def test_receipt_settings_defaults_and_bounds_are_reported() -> None:
     names = [setting.name for setting in section]
 
     assert settings.receipt_email_max_age_seconds == 604800
-    assert settings.receipt_min_dispatched_percent == 50
+    assert settings.receipt_min_dispatched_percent == 30
     assert names == [
         "dispatch_email_max_age_seconds",
         "pin_recovery_minutes",
