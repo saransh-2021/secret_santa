@@ -42,6 +42,7 @@ class CheckInPurpose(StrEnum):
     """Participant check-in workflow identity."""
 
     DISPATCH = "dispatch"
+    RECEIPT = "receipt"
 
 
 class RecoveryKind(StrEnum):
@@ -49,6 +50,7 @@ class RecoveryKind(StrEnum):
 
     PIN = "pin"
     DISPATCH = "dispatch"
+    RECEIPT = "receipt"
 
 
 class RecoveryState(StrEnum):
@@ -77,6 +79,8 @@ class EmailCampaignKind(StrEnum):
     REMINDERS = "reminders"
     DISPATCH_REQUEST = "dispatch_request"
     DISPATCH_REMINDERS = "dispatch_reminders"
+    RECEIPT_REQUEST = "receipt_request"
+    RECEIPT_REMINDERS = "receipt_reminders"
     UNREVEALED_FALLBACK = "unrevealed_fallback"
 
 
@@ -106,6 +110,8 @@ DRAFT_STEMS = {
     EmailCampaignKind.UNREVEALED_FALLBACK: "direct_reveal",
     EmailCampaignKind.DISPATCH_REQUEST: EmailCampaignKind.DISPATCH_REQUEST.value,
     EmailCampaignKind.DISPATCH_REMINDERS: "dispatch_reminder",
+    EmailCampaignKind.RECEIPT_REQUEST: EmailCampaignKind.RECEIPT_REQUEST.value,
+    EmailCampaignKind.RECEIPT_REMINDERS: "receipt_reminder",
 }
 
 
@@ -126,6 +132,23 @@ class DispatchCampaign(StrEnum):
 DISPATCH_KINDS = frozenset(command.kind for command in DispatchCampaign)
 
 
+class ReceiptCampaign(StrEnum):
+    """Organizer commands for gift-receipt requests and pending-only follow-ups."""
+
+    REQUEST = "send-receipt-request"
+    REMINDERS = "send-receipt-reminders"
+
+    @property
+    def kind(self) -> EmailCampaignKind:
+        """Return the corresponding shared web and CLI receipt campaign."""
+        if self == ReceiptCampaign.REQUEST:
+            return EmailCampaignKind.RECEIPT_REQUEST
+        return EmailCampaignKind.RECEIPT_REMINDERS
+
+
+RECEIPT_KINDS = frozenset(command.kind for command in ReceiptCampaign)
+
+
 class DispatchAnswer(StrEnum):
     """Participant gift-dispatch confirmation choice submitted via POST /dispatch-status."""
 
@@ -137,13 +160,17 @@ class ParticipantText(StrEnum):
     """Shared participant actions and headings for web, plain text and HTML mail."""
 
     DISPATCHED = "Dispatched!"
+    RECEIVED = "Received!"
     NOT_YET = "Not Yet"
     CHECK_IN = "Gift Dispatch Check-in"
+    RECEIPT_CHECK_IN = "Gift Receipt Check-in"
     DISPATCH_REMINDER = "Urgent Gift Dispatch Reminder"
+    RECEIPT_REMINDER = "Gift Receipt Reminder"
     REMINDER = "Secret Santa Reminder"
     PORTAL = "Open Secret Santa Portal"
     FORGOT_PIN = "Forgot PIN?"
     RESEND_DISPATCH = "Resend Dispatch Email"
+    RESEND_RECEIPT = "Resend Receipt Email"
     RECOVER_PIN = "Recover your private PIN"
 
 
@@ -182,6 +209,7 @@ class BufferTxOp(StrEnum):
 
     REVEAL = "reveal"
     DISPATCH_STATUS = "dispatch_status"
+    RECEIPT_STATUS = "receipt_status"
     FALLBACK_SENT = "fallback_sent"
     RESET_STATUS = "reset_status"
 
@@ -250,6 +278,7 @@ EXPORT_COL_RECIPIENT_NAME = "Gifted To (Recipient)"
 EXPORT_COL_EMAIL = COL_EMAIL
 EXPORT_COL_STATUS = "Status"
 EXPORT_COL_DISPATCHED = "Gift Dispatched"
+EXPORT_COL_RECEIVED = "Gift Received"
 EXPORT_COL_DRAW_ID = "Draw ID"
 
 UNREVEALED_EXPORT_HEADERS: tuple[str, ...] = (
@@ -269,6 +298,15 @@ UNDISPATCHED_EXPORT_HEADERS: tuple[str, ...] = (
     EXPORT_COL_DRAW_ID,
 )
 
+UNRECEIVED_EXPORT_HEADERS: tuple[str, ...] = (
+    EXPORT_COL_GIVER_ID,
+    EXPORT_COL_NAME,
+    EXPORT_COL_EMAIL,
+    EXPORT_COL_STATUS,
+    EXPORT_COL_RECEIVED,
+    EXPORT_COL_DRAW_ID,
+)
+
 PAIRINGS_EXPORT_HEADERS: tuple[str, ...] = (
     EXPORT_COL_GIVER_ID,
     EXPORT_COL_SANTA_NAME,
@@ -281,6 +319,7 @@ PAIRINGS_EXPORT_HEADERS: tuple[str, ...] = (
 PARTICIPANTS_DEFAULT_SHEET_NAME = "Participants"
 UNREVEALED_SHEET_NAME = "Unrevealed"
 UNDISPATCHED_SHEET_NAME = "Undispatched"
+UNRECEIVED_SHEET_NAME = "Unreceived"
 PAIRINGS_SHEET_NAME = "Pairings"
 
 # Spreadsheet formula injection dangerous leading characters
@@ -392,8 +431,11 @@ ROUTE_REGISTER = "/register"
 ROUTE_REVEAL = "/reveal"
 ROUTE_DISPATCH_STATUS = "/dispatch-status"
 ROUTE_DISPATCH_EMAIL = "/dispatch-confirm"
+ROUTE_RECEIPT_STATUS = "/receipt-status"
+ROUTE_RECEIPT_EMAIL = "/receipt-confirm"
 ROUTE_FORGOT_PIN = "/forgot-pin"
 ROUTE_RESEND_DISPATCH = "/resend-dispatch"
+ROUTE_RESEND_RECEIPT = "/resend-receipt"
 ROUTE_RECOVER_PIN = "/recover-pin"
 ROUTE_HEALTH = "/health"
 ROUTE_PING = "/ping"
@@ -406,6 +448,7 @@ ADMIN_SUBROUTE_PAIRINGS_PAGE = "/pairings"
 ADMIN_SUBROUTE_PAIRING_EDITOR = "/pairing-editor"
 ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED = "/download-unrevealed.xlsx"
 ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED = "/download-undispatched.xlsx"
+ADMIN_SUBROUTE_DOWNLOAD_UNRECEIVED = "/download-unreceived.xlsx"
 ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS = "/download-pairings.xlsx"
 ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS = "/download-registrations.xlsx"
 ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE = "/download-template.xlsx"
@@ -426,8 +469,11 @@ FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
         ROUTE_REVEAL,
         ROUTE_DISPATCH_STATUS,
         ROUTE_DISPATCH_EMAIL,
+        ROUTE_RECEIPT_STATUS,
+        ROUTE_RECEIPT_EMAIL,
         ROUTE_FORGOT_PIN,
         ROUTE_RESEND_DISPATCH,
+        ROUTE_RESEND_RECEIPT,
         ROUTE_RECOVER_PIN,
         ROUTE_HEALTH,
         ROUTE_PING,
@@ -449,8 +495,14 @@ DISPATCH_SIGNER_SALT = "secret-santa-dispatch-signer-v1"
 DISPATCH_CLAIM_MAX_AGE_SECONDS = 3600
 DISPATCH_CLAIM_PREFIX = "dispatch"
 DISPATCH_EMAIL_SIGNER_SALT = "secret-santa-dispatch-email-v1"
+RECEIPT_SIGNER_SALT = "secret-santa-receipt-signer-v1"
+RECEIPT_CLAIM_PREFIX = "receipt"
+RECEIPT_CLAIM_MAX_AGE_SECONDS = 3600
+RECEIPT_EMAIL_SIGNER_SALT = "secret-santa-receipt-email-v1"
 SECONDS_PER_DAY = int(timedelta(days=1).total_seconds())
 DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS = 7 * SECONDS_PER_DAY
+DEFAULT_RECEIPT_EMAIL_MAX_AGE_SECONDS = 7 * SECONDS_PER_DAY
+DEFAULT_RECEIPT_MIN_DISPATCHED_PERCENT = 50
 DEFAULT_RECOVERY_EMAIL_COOLDOWN_SECONDS = 300
 RECOVERY_QUEUE_TABLE = "participant_email_requests"
 RECOVERY_WORKER_TABLE = "participant_email_worker"
@@ -489,7 +541,29 @@ CHECK_IN_SPECS: dict[CheckInPurpose, CheckInSpec] = {
         buffer_op=BufferTxOp.DISPATCH_STATUS,
         export_headers=UNDISPATCHED_EXPORT_HEADERS,
         export_sheet_name=UNDISPATCHED_SHEET_NAME,
-    )
+    ),
+    CheckInPurpose.RECEIPT: CheckInSpec(
+        purpose=CheckInPurpose.RECEIPT,
+        status_attr="received",
+        status_at_attr="received_at",
+        request_attr="receipt_request",
+        answer_form_field="received",
+        token_form_field="receipt_token",  # noqa: S106
+        status_route=ROUTE_RECEIPT_STATUS,
+        email_route=ROUTE_RECEIPT_EMAIL,
+        resend_route=ROUTE_RESEND_RECEIPT,
+        portal_signer_salt=RECEIPT_SIGNER_SALT,
+        email_signer_salt=RECEIPT_EMAIL_SIGNER_SALT,
+        claim_prefix=RECEIPT_CLAIM_PREFIX,
+        claim_max_age_seconds=RECEIPT_CLAIM_MAX_AGE_SECONDS,
+        email_max_age_setting="receipt_email_max_age_seconds",
+        request_campaign_kind=EmailCampaignKind.RECEIPT_REQUEST,
+        reminder_campaign_kind=EmailCampaignKind.RECEIPT_REMINDERS,
+        recovery_kind=RecoveryKind.RECEIPT,
+        buffer_op=BufferTxOp.RECEIPT_STATUS,
+        export_headers=UNRECEIVED_EXPORT_HEADERS,
+        export_sheet_name=UNRECEIVED_SHEET_NAME,
+    ),
 }
 
 TOTP_VALID_WINDOW = 1

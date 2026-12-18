@@ -10,15 +10,25 @@ from backend.constants import (
     DISPATCH_CLAIM_PREFIX,
     DISPATCH_EMAIL_SIGNER_SALT,
     DISPATCH_SIGNER_SALT,
+    RECEIPT_CLAIM_MAX_AGE_SECONDS,
+    RECEIPT_CLAIM_PREFIX,
+    RECEIPT_EMAIL_SIGNER_SALT,
+    RECEIPT_SIGNER_SALT,
     ROUTE_DISPATCH_EMAIL,
     ROUTE_DISPATCH_STATUS,
+    ROUTE_RECEIPT_EMAIL,
+    ROUTE_RECEIPT_STATUS,
     ROUTE_RESEND_DISPATCH,
+    ROUTE_RESEND_RECEIPT,
     UNDISPATCHED_EXPORT_HEADERS,
     UNDISPATCHED_SHEET_NAME,
+    UNRECEIVED_EXPORT_HEADERS,
+    UNRECEIVED_SHEET_NAME,
     BufferTxOp,
     CheckInPurpose,
     DispatchCampaign,
     EmailCampaignKind,
+    ReceiptCampaign,
     RecoveryKind,
 )
 from backend.models.domain import CheckInRequest, DispatchRequest
@@ -54,6 +64,35 @@ def test_dispatch_check_in_spec_preserves_existing_values() -> None:
 
     with pytest.raises(FrozenInstanceError):
         spec.status_attr = "changed"  # type: ignore[misc]
+
+
+def test_receipt_check_in_spec_has_separate_storage_and_security_values() -> None:
+    spec = CHECK_IN_SPECS[CheckInPurpose.RECEIPT]
+
+    assert asdict(spec) == {
+        "purpose": CheckInPurpose.RECEIPT,
+        "status_attr": "received",
+        "status_at_attr": "received_at",
+        "request_attr": "receipt_request",
+        "answer_form_field": "received",
+        "token_form_field": "receipt_token",
+        "status_route": ROUTE_RECEIPT_STATUS,
+        "email_route": ROUTE_RECEIPT_EMAIL,
+        "resend_route": ROUTE_RESEND_RECEIPT,
+        "portal_signer_salt": RECEIPT_SIGNER_SALT,
+        "email_signer_salt": RECEIPT_EMAIL_SIGNER_SALT,
+        "claim_prefix": RECEIPT_CLAIM_PREFIX,
+        "claim_max_age_seconds": RECEIPT_CLAIM_MAX_AGE_SECONDS,
+        "email_max_age_setting": "receipt_email_max_age_seconds",
+        "request_campaign_kind": EmailCampaignKind.RECEIPT_REQUEST,
+        "reminder_campaign_kind": EmailCampaignKind.RECEIPT_REMINDERS,
+        "recovery_kind": RecoveryKind.RECEIPT,
+        "buffer_op": BufferTxOp.RECEIPT_STATUS,
+        "export_headers": UNRECEIVED_EXPORT_HEADERS,
+        "export_sheet_name": UNRECEIVED_SHEET_NAME,
+    }
+    assert ReceiptCampaign.REQUEST.kind is spec.request_campaign_kind
+    assert ReceiptCampaign.REMINDERS.kind is spec.reminder_campaign_kind
 
 
 def test_dispatch_request_rename_preserves_legacy_import_and_json_keys() -> None:

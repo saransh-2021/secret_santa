@@ -110,6 +110,8 @@ SETTING_SECTIONS: dict[str, tuple[Setting, ...]] = {
     "Email links and recovery limits": (
         Setting("dispatch_email_max_age_seconds", Need.OPTIONAL, UsedBy.ALL),
         Setting("pin_recovery_minutes", Need.OPTIONAL, UsedBy.ALL),
+        Setting("receipt_email_max_age_seconds", Need.OPTIONAL, UsedBy.ALL),
+        Setting("receipt_min_dispatched_percent", Need.OPTIONAL, UsedBy.ALL),
         Setting("recovery_email_cooldown_seconds", Need.OPTIONAL, UsedBy.PORTAL),
         Setting("recovery_ip_max_requests", Need.OPTIONAL, UsedBy.PORTAL),
     ),

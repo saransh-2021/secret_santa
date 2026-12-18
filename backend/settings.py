@@ -24,6 +24,8 @@ from backend.constants import (
     DEFAULT_EVENT_CURRENCY,
     DEFAULT_EVENT_NAME,
     DEFAULT_PIN_RECOVERY_MINUTES,
+    DEFAULT_RECEIPT_EMAIL_MAX_AGE_SECONDS,
+    DEFAULT_RECEIPT_MIN_DISPATCHED_PERCENT,
     DEFAULT_RECOVERY_EMAIL_COOLDOWN_SECONDS,
     DEFAULT_RECOVERY_IP_MAX_REQUESTS,
     DEFAULT_REVEAL_MONTH_DAY,
@@ -102,6 +104,10 @@ class AppSettings(BaseSettings):
     dispatch_date_label: str = ""
     dispatch_email_max_age_seconds: int = Field(
         default=DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS, gt=0
+    )
+    receipt_email_max_age_seconds: int = Field(default=DEFAULT_RECEIPT_EMAIL_MAX_AGE_SECONDS, gt=0)
+    receipt_min_dispatched_percent: int = Field(
+        default=DEFAULT_RECEIPT_MIN_DISPATCHED_PERCENT, ge=0, le=100
     )
     reveal_date_label: str = ""
     pin_recovery_minutes: int = Field(

@@ -124,6 +124,9 @@ class EncryptedEntry(BaseModel):
     dispatch_request: CheckInRequest | None = None
     dispatched: bool | None = Field(default=None)
     dispatched_at: str | None = Field(default=None)
+    receipt_request: CheckInRequest | None = None
+    received: bool | None = Field(default=None)
+    received_at: str | None = Field(default=None)
 
     @property
     def swap_eligible(self) -> bool:

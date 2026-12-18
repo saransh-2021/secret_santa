@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.constants import ROUTE_RECEIPT_EMAIL
 from backend.env_report import LIVE_IGNORES_OVERRIDE, SETTING_SECTIONS, Need
 from backend.settings import AppSettings
 from backend.tests import PROJECT_ROOT
@@ -52,6 +53,32 @@ def _lines(output: str) -> dict[str, str]:
             report[cells[0]] = cells[1]
     assert set(report) == set(SETTINGS_BY_KEY)
     return report
+
+
+def test_receipt_settings_defaults_and_bounds_are_reported() -> None:
+    """Receipt workflow limits are optional, safe, and fail closed at validation."""
+    settings = AppSettings()
+    section = SETTING_SECTIONS["Email links and recovery limits"]
+    names = [setting.name for setting in section]
+
+    assert settings.receipt_email_max_age_seconds == 604800
+    assert settings.receipt_min_dispatched_percent == 50
+    assert names == [
+        "dispatch_email_max_age_seconds",
+        "pin_recovery_minutes",
+        "receipt_email_max_age_seconds",
+        "receipt_min_dispatched_percent",
+        "recovery_email_cooldown_seconds",
+        "recovery_ip_max_requests",
+    ]
+    with pytest.raises(ValueError, match="greater than 0"):
+        AppSettings(receipt_email_max_age_seconds=0)
+    with pytest.raises(ValueError, match="greater than or equal to 0"):
+        AppSettings(receipt_min_dispatched_percent=-1)
+    with pytest.raises(ValueError, match="less than or equal to 100"):
+        AppSettings(receipt_min_dispatched_percent=101)
+    with pytest.raises(ValueError, match="reserved or predictable paths"):
+        AppSettings(admin_secret_path=ROUTE_RECEIPT_EMAIL)
 
 
 def test_every_setting_has_one_section() -> None:

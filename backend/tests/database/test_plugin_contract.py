@@ -52,6 +52,24 @@ def plugin(driver: DatabaseDriver, buffer: str) -> StagedDatabase:
     return _make_plugin(buffer, driver)
 
 
+def test_old_manifest_loads_receipt_defaults_without_changing_hash() -> None:
+    """Receipt fields default on old manifests and never enter pairing integrity."""
+    manifest = sample_manifest()
+    payload = manifest.model_dump(mode="json")
+    for entry in payload["entries"]:
+        entry.pop("receipt_request", None)
+        entry.pop("received", None)
+        entry.pop("received_at", None)
+
+    loaded = manifest.model_validate(payload)
+
+    assert loaded.manifest_hash == manifest.manifest_hash
+    assert loaded.verify_integrity()
+    assert all(entry.receipt_request is None for entry in loaded.entries)
+    assert all(entry.received is None for entry in loaded.entries)
+    assert all(entry.received_at is None for entry in loaded.entries)
+
+
 async def test_initialize_refuses_silent_overwrite(plugin: StagedDatabase) -> None:
     """A second draw replaces the first only when a reinitialize is forced."""
     manifest = sample_manifest("draw-contract-001")
