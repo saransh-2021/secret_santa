@@ -139,6 +139,26 @@ async def test_environment_settings_persist_and_reject_stale_write(
     assert stored.pairing_swaps_enabled is True
 
 
+async def test_environment_settings_can_change_after_relational_draw_activation(
+    driver: DatabaseDriver,
+) -> None:
+    """Activation timestamps remain valid compare-and-swap versions for later settings writes."""
+    if isinstance(driver, InMemoryDriver):
+        pytest.skip("The relational environment row is plugin-specific.")
+    store = driver.committed_store
+    await store.create_draw(sample_manifest("draw-settings-after-activation"))
+    current = await store.read_environment_settings()
+    assert current is not None
+    updated = current.model_copy(
+        update={
+            "pairing_swaps_enabled": True,
+            "updated_at": current.updated_at + timedelta(milliseconds=1),
+        }
+    )
+    await store.write_environment_settings(updated, expected_updated_at=current.updated_at)
+    assert await store.read_environment_settings() == updated
+
+
 async def test_registration_closes_on_draw_and_persists(
     plugin: StagedDatabase, driver: DatabaseDriver
 ) -> None:

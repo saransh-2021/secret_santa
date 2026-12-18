@@ -106,6 +106,12 @@ async def insert_draw_rows(
         await conn.execute(_insert(conn, ParticipantRecord).values(list(participants)))
 
 
+def _storage_now() -> datetime:
+    """Return a canonical timestamp that survives database and domain-model round trips."""
+    current = datetime.now(UTC)
+    return current.replace(microsecond=(current.microsecond // 1000) * 1000)
+
+
 async def activate_draw(
     conn: AsyncConnection,
     environment: str,
@@ -122,7 +128,7 @@ async def activate_draw(
     result = await conn.execute(
         update(EnvironmentRecord)
         .where(condition)
-        .values(active_draw_id=draw_id, registration_open=False, updated_at=datetime.now(UTC))
+        .values(active_draw_id=draw_id, registration_open=False, updated_at=_storage_now())
         .returning(EnvironmentRecord.environment)
     )
     return result.scalar_one_or_none() is not None

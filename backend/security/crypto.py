@@ -28,10 +28,18 @@ from backend.constants import (
     PAYLOAD_LENGTH_HEADER_BYTES,
     PBKDF2_ITERATIONS,
     PIN_VAULT_AAD_SUFFIX,
+    REGISTRATION_CONTACT_AAD,
     REGISTRATIONS_ENVELOPE_AAD,
     UNIFORM_PAYLOAD_BYTES,
+    AppEnv,
 )
-from backend.models.domain import DrawManifest, EncryptedBlob, ParticipantInput, RecipientPayload
+from backend.models.domain import (
+    DrawManifest,
+    EncryptedBlob,
+    ParticipantInput,
+    RecipientPayload,
+    RegistrationContact,
+)
 
 
 class CryptoDecryptionError(ValueError):
@@ -157,6 +165,54 @@ def _decrypt_bytes_blob(
         return AESGCM(key).decrypt(nonce, ciphertext, associated_data)
     except (InvalidTag, ValueError, CryptoDecryptionError) as exc:
         msg = "Failed to authenticate or decrypt encrypted blob."
+        raise CryptoDecryptionError(msg) from exc
+
+
+def _registration_contact_aad(environment: AppEnv, giver_id: str) -> bytes:
+    """Bind one registration seal to its environment and giver row."""
+    return b":".join((REGISTRATION_CONTACT_AAD, environment.value.encode(), giver_id.encode()))
+
+
+def encrypt_registration_contact(
+    participant: ParticipantInput,
+    master_key: str,
+    *,
+    environment: AppEnv,
+    iterations: int = PBKDF2_ITERATIONS,
+) -> EncryptedBlob:
+    """Encrypt only non-identity signup contact fields for one relational row."""
+    contact = RegistrationContact.from_participant(participant)
+    padded = pad_uniform_bytes(
+        contact.to_canonical_json().encode(), target_len=UNIFORM_PAYLOAD_BYTES
+    )
+    return _encrypt_bytes_blob(
+        padded,
+        master_key,
+        iterations=iterations,
+        associated_data=_registration_contact_aad(environment, participant.giver_id),
+    )
+
+
+def decrypt_registration_contact(
+    blob: EncryptedBlob,
+    master_key: str,
+    *,
+    environment: AppEnv,
+    giver_id: str,
+    iterations: int = PBKDF2_ITERATIONS,
+) -> RegistrationContact:
+    """Authenticate and decrypt one relational registration contact seal."""
+    try:
+        padded = _decrypt_bytes_blob(
+            blob,
+            master_key,
+            iterations=iterations,
+            associated_data=_registration_contact_aad(environment, giver_id),
+        )
+        raw_json = unpad_uniform_bytes(padded, target_len=UNIFORM_PAYLOAD_BYTES).decode()
+        return RegistrationContact.model_validate_json(raw_json)
+    except (UnicodeDecodeError, ValueError, PayloadPaddingError, CryptoDecryptionError) as exc:
+        msg = "Authentication or decryption failed for the registration contact."
         raise CryptoDecryptionError(msg) from exc
 
 

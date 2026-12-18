@@ -109,7 +109,7 @@ async def activate_draw(
             "$set": {
                 "active_draw_id": draw_id,
                 "registration_open": False,
-                "updated_at": datetime.now(UTC),
+                "updated_at": bson_datetime(datetime.now(UTC)),
             }
         },
     )

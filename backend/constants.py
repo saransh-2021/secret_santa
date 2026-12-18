@@ -323,10 +323,11 @@ DEFAULT_RATE_LIMIT_MAX_KEYS = 4096
 MAX_PAIRINGS_CACHE_ENTRIES = 4
 MAX_DOWNLOAD_SLUG_LENGTH = 48
 
-# Encrypted envelope settings
+# Encrypted envelope and registration-contact settings
 MANIFEST_ENVELOPE_VERSION = 1
 MANIFEST_ENVELOPE_AAD = b"secret-santa-manifest-envelope-v1"
 REGISTRATIONS_ENVELOPE_AAD = b"secret-santa-registrations-envelope-v1"
+REGISTRATION_CONTACT_AAD = b"secret-santa-registration-contact-v1"
 PIN_VAULT_AAD_SUFFIX = ":pin"
 
 # Database plugin storage names and Redis stage-buffer keys

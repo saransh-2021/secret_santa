@@ -31,11 +31,13 @@ from backend.security.crypto import (
     decrypt_manifest_envelope,
     decrypt_participant_pin,
     decrypt_recipient_payload,
+    decrypt_registration_contact,
     decrypt_registrations_envelope,
     decrypt_registrations_state_envelope,
     encrypt_json_envelope,
     encrypt_participant_pin,
     encrypt_recipient_payload,
+    encrypt_registration_contact,
     encrypt_registrations_envelope,
     generate_base62_pin,
     verify_match_commitment_hash,
@@ -74,6 +76,45 @@ def test_generated_draw_timestamps_round_trip_through_bson_dates() -> None:
     verified = datetime.fromisoformat(bundle.manifest.proof_report.verified_at)
     assert created.microsecond % 1000 == 0
     assert verified.microsecond % 1000 == 0
+
+
+def test_registration_contact_is_sealed_and_bound_to_environment_and_giver() -> None:
+    """Relational signup contact fields remain opaque and cannot move between row keys."""
+    participant = _make_participants(1)[0]
+    master_key = "m" * 48
+    blob = encrypt_registration_contact(
+        participant,
+        master_key,
+        environment=AppEnv.TEST,
+        iterations=1_000,
+    )
+    packed = bytes.fromhex(blob.salt_hex + blob.nonce_hex + blob.ciphertext_hex)
+    for value in (
+        participant.address,
+        participant.phone,
+        participant.interests,
+        participant.please_avoid,
+        participant.name,
+        participant.email,
+    ):
+        if value:
+            assert value.encode() not in packed
+    contact = decrypt_registration_contact(
+        blob,
+        master_key,
+        environment=AppEnv.TEST,
+        giver_id=participant.giver_id,
+        iterations=1_000,
+    )
+    assert contact.model_dump() == participant.model_dump(exclude={"giver_id", "name", "email"})
+    with pytest.raises(CryptoDecryptionError):
+        decrypt_registration_contact(
+            blob,
+            master_key,
+            environment=AppEnv.TEST,
+            giver_id="p_other",
+            iterations=1_000,
+        )
 
 
 def test_base62_pin_and_full_210k_dual_lock_uniform_ciphertext() -> None:
