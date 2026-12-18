@@ -24,6 +24,7 @@ from demo.session import (
     DemoSession,
     DemoSessionPreparationError,
     SessionHooks,
+    SessionPayload,
     build_demo_session,
 )
 from demo.session_controller import SessionController
@@ -32,7 +33,9 @@ _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _DEMO_PATH_PREFIX = "/__demo"
 _ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable"
 _DEMO_SAMPLE_ROUTE = "/__demo/sample.xlsx"
+_MAX_SCENARIO_ID_LENGTH = 100
 _CONTROL_TEMPLATE = Path(__file__).with_name("web") / "control.html"
+_CONTROL_TEMPLATE_TEXT = _CONTROL_TEMPLATE.read_text(encoding="utf-8")
 
 HookFactory = Callable[[], SessionHooks]
 
@@ -175,7 +178,7 @@ def create_demo_app(
                 {"detail": "The demo session changed. Reload before resetting."},
                 status_code=HTTPStatus.FORBIDDEN,
             )
-        if len(scenario_id) > 100:
+        if len(scenario_id) > _MAX_SCENARIO_ID_LENGTH:
             return JSONResponse(
                 {"detail": "The selected demo starting point is invalid."},
                 status_code=HTTPStatus.BAD_REQUEST,
@@ -206,18 +209,48 @@ def create_demo_app(
 async def _control_page(session: DemoSession) -> str:
     """Render the local control page from fresh zero-spoiler session values."""
     payload = await session.helper_payload()
+    page = _CONTROL_TEMPLATE_TEXT
+    for marker, value in _control_replacements(session, payload).items():
+        page = page.replace(marker, value)
+    return page
+
+
+def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict[str, str]:
+    """Build escaped replacement values for every control-page template slot."""
     organizer = payload["organizer"]
-    pass_rows = (
-        "".join(
-            '<li><span>{name}</span><button class="copy" data-value="{pin}">Copy PIN</button>'
-            "<code>{pin}</code></li>".format(
-                name=html.escape(item["name"]),
-                pin=html.escape(item["pin"], quote=True),
-            )
-            for item in payload["participant_passes"]
+    return {
+        "__SCENARIO_TITLE__": html.escape(session.scenario.title),
+        "__SCENARIO_GROUP__": html.escape(session.scenario.group),
+        "__SCENARIO_SUMMARY__": html.escape(session.scenario.summary),
+        "__SCENARIO_TRY_TEXT__": html.escape(session.scenario.try_text),
+        "__SCENARIO_OPTIONS__": _render_scenario_options(session),
+        "__SAMPLE_DOWNLOAD__": _render_sample_download(session),
+        "__ORGANIZER_PATH__": html.escape(session.settings.admin_secret_path, quote=True),
+        "__CSRF_TOKEN__": html.escape(session.csrf_token, quote=True),
+        "__PASS_ROWS__": _render_participant_passes(payload),
+        "__EXTENSION_CARDS__": "".join(_render_card(card) for card in session.hooks.cards),
+        "__ORGANIZER_PIN__": html.escape(organizer["pin"]),
+        "__ORGANIZER_TOTP__": html.escape(organizer["totp"]),
+        "__TOTP_SECONDS__": str(organizer["seconds_remaining"]),
+        "__LIVE_PAYLOAD__": json.dumps(payload, separators=(",", ":")).replace("<", "\\u003c"),
+    }
+
+
+def _render_participant_passes(payload: SessionPayload) -> str:
+    """Render fictional identities and PIN-only passes as escaped list rows."""
+    rows = "".join(
+        '<li><span>{name}</span><button class="copy" data-value="{pin}">Copy PIN</button>'
+        "<code>{pin}</code></li>".format(
+            name=html.escape(item["name"]),
+            pin=html.escape(item["pin"], quote=True),
         )
-        or "<li>No participant passes until a draw exists.</li>"
+        for item in payload["participant_passes"]
     )
+    return rows or "<li>No participant passes until a draw exists.</li>"
+
+
+def _render_scenario_options(session: DemoSession) -> str:
+    """Render the registered scenarios in their workflow groups."""
     groups: dict[str, list[str]] = {}
     for scenario in list_scenarios():
         selected = " selected" if scenario.scenario_id == session.scenario.scenario_id else ""
@@ -226,37 +259,17 @@ async def _control_page(session: DemoSession) -> str:
             f"{html.escape(scenario.title)}</option>"
         )
         groups.setdefault(scenario.group, []).append(option)
-    scenario_options = "".join(
+    return "".join(
         f'<optgroup label="{html.escape(group)}">{"".join(options)}</optgroup>'
         for group, options in groups.items()
     )
-    extension_cards = "".join(_render_card(card) for card in session.hooks.cards)
-    sample_download = (
-        f'<a class="action" href="{_DEMO_SAMPLE_ROUTE}" download>Download sample workbook</a>'
-        if session.scenario.sample_workbook
-        else ""
-    )
-    live_payload = json.dumps(payload, separators=(",", ":")).replace("<", "\\u003c")
-    replacements = {
-        "__SCENARIO_TITLE__": html.escape(session.scenario.title),
-        "__SCENARIO_GROUP__": html.escape(session.scenario.group),
-        "__SCENARIO_SUMMARY__": html.escape(session.scenario.summary),
-        "__SCENARIO_TRY_TEXT__": html.escape(session.scenario.try_text),
-        "__SCENARIO_OPTIONS__": scenario_options,
-        "__SAMPLE_DOWNLOAD__": sample_download,
-        "__ORGANIZER_PATH__": html.escape(session.settings.admin_secret_path, quote=True),
-        "__CSRF_TOKEN__": html.escape(session.csrf_token, quote=True),
-        "__PASS_ROWS__": pass_rows,
-        "__EXTENSION_CARDS__": extension_cards,
-        "__ORGANIZER_PIN__": html.escape(organizer["pin"]),
-        "__ORGANIZER_TOTP__": html.escape(organizer["totp"]),
-        "__TOTP_SECONDS__": str(organizer["seconds_remaining"]),
-        "__LIVE_PAYLOAD__": live_payload,
-    }
-    page = _CONTROL_TEMPLATE.read_text(encoding="utf-8")
-    for marker, value in replacements.items():
-        page = page.replace(marker, value)
-    return page
+
+
+def _render_sample_download(session: DemoSession) -> str:
+    """Render the production workbook download only for scenarios that request it."""
+    if not session.scenario.sample_workbook:
+        return ""
+    return f'<a class="action" href="{_DEMO_SAMPLE_ROUTE}" download>Download sample workbook</a>'
 
 
 def _render_card(card: DemoHelperCard) -> str:

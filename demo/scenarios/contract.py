@@ -96,9 +96,12 @@ class SeedContext:
     pbkdf2_iterations: int
     extra: dict[str, object] = field(default_factory=dict)
 
-    async def participant_passes(self) -> list[ParticipantPass]:
-        """Decrypt only participant PIN blobs from the current draw."""
-        manifest = await self.database.manifests.fetch_manifest()
+    async def participant_passes(
+        self,
+        manifest: DrawManifest | None = None,
+    ) -> list[ParticipantPass]:
+        """Decrypt only participant PIN blobs from the supplied or current draw."""
+        manifest = manifest or await self.database.manifests.fetch_manifest()
         if manifest is None:
             return []
         master_key = self.settings.master_encryption_key.get_secret_value()
@@ -199,7 +202,21 @@ async def initialize_draw(context: SeedContext) -> DrawManifest:
         pbkdf2_iterations=context.pbkdf2_iterations,
     )
     await context.database.manifests.initialize_manifest(bundle.manifest)
-    return await context.database.manifests.fetch_manifest() or bundle.manifest
+    return await _require_active_draw(context, "draw initialization")
+
+
+def _scenario_timestamp(context: SeedContext, offset: int = 0) -> str:
+    """Return a UTC timestamp relative to the scenario's fixed calendar day."""
+    started = datetime.combine(context.today, datetime.min.time(), UTC)
+    return (started + timedelta(seconds=offset)).isoformat()
+
+
+async def _require_active_draw(context: SeedContext, operation: str) -> DrawManifest:
+    """Return the active draw or fail explicitly when an operation requires one."""
+    manifest = await context.database.manifests.fetch_manifest()
+    if manifest is None:
+        raise RuntimeError(f"The scenario requires an active draw for {operation}.")
+    return manifest
 
 
 async def reveal_participants(
@@ -218,9 +235,7 @@ async def reveal_participants(
     for index, giver_id in enumerate(target_ids):
         await context.database.manifests.record_reveal(
             giver_id,
-            (
-                datetime.combine(context.today, datetime.min.time(), UTC) + timedelta(seconds=index)
-            ).isoformat(),
+            _scenario_timestamp(context, index),
         )
     await context.database.manifests.flush()
     saved = await context.database.manifests.fetch_manifest()
@@ -231,9 +246,7 @@ async def reveal_participants(
 
 async def request_dispatch(context: SeedContext, giver_ids: Sequence[str]) -> None:
     """Record one real organizer dispatch request for the selected givers."""
-    manifest = await context.database.manifests.fetch_manifest()
-    if manifest is None:
-        raise RuntimeError("The scenario requires an active draw before dispatch is requested.")
+    manifest = await _require_active_draw(context, "dispatch requests")
     await context.database.manifests.mark_dispatch_requested(
         draw_id=manifest.draw_id,
         giver_ids=giver_ids,
@@ -243,26 +256,20 @@ async def request_dispatch(context: SeedContext, giver_ids: Sequence[str]) -> No
 
 async def set_dispatch_answers(context: SeedContext, answers: Sequence[bool]) -> None:
     """Persist participant Yes/No answers through the staged repository."""
-    manifest = await context.database.manifests.fetch_manifest()
-    if manifest is None:
-        raise RuntimeError("The scenario requires an active draw before dispatch answers.")
+    manifest = await _require_active_draw(context, "dispatch answers")
     for index, answer in enumerate(answers):
         await context.database.manifests.record_dispatch_status(
             manifest.entries[index].giver_id,
             dispatched=answer,
-            updated_at_iso=(
-                datetime.combine(context.today, datetime.min.time(), UTC) + timedelta(seconds=index)
-            ).isoformat(),
+            updated_at_iso=_scenario_timestamp(context, index),
         )
     await context.database.manifests.flush()
 
 
 async def mark_fallback(context: SeedContext, index: int) -> None:
     """Mark one participant as manually delivered through the repository commit path."""
-    manifest = await context.database.manifests.fetch_manifest()
-    if manifest is None:
-        raise RuntimeError("The scenario requires an active draw before fallback delivery.")
+    manifest = await _require_active_draw(context, "fallback delivery")
     await context.database.manifests.mark_fallback_sent(
         [manifest.entries[index].giver_id],
-        datetime.combine(context.today, datetime.min.time(), UTC).isoformat(),
+        _scenario_timestamp(context),
     )

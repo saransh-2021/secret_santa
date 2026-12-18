@@ -15,12 +15,13 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from http.client import HTTPResponse
 from pathlib import Path
 from queue import Empty, Queue
-from typing import IO, cast
+from typing import IO, Protocol, cast
 
 from demo.scenarios import SCENARIO_MODULES
 
@@ -30,6 +31,7 @@ _BUILD_TIMEOUT_SECONDS = 1_800
 _PROCESS_START_TIMEOUT_SECONDS = 45
 _SERVER_READY_TIMEOUT_SECONDS = 180
 _REQUEST_TIMEOUT_SECONDS = 10
+_CAPTURABLE_OUTPUT_LINES = 20
 _PYINSTALLER_PACKAGE = "pyinstaller"
 _EXCLUDED_BINARY_MODULES = (
     "asyncpg",
@@ -61,6 +63,13 @@ _REQUIRED_PORTAL_FILES = (
 
 class ReleaseBuildError(RuntimeError):
     """A release artifact could not be staged, built or smoke-tested."""
+
+
+class _PolledProcess(Protocol):
+    """Minimal process surface used by bounded smoke readiness checks."""
+
+    def poll(self) -> int | None:
+        """Return an exit code once the process has stopped, otherwise None."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -288,33 +297,38 @@ def _build_standalone(staging: Path, out_dir: Path, work_root: Path) -> Path:
 
 def _read_launch_url(stream: IO[str], process: subprocess.Popen[str]) -> str:
     """Read the launcher URL from stdout with a bounded process-start deadline."""
-    messages: Queue[str] = Queue()
-    captured: list[str] = []
+    urls: Queue[str] = Queue(maxsize=1)
+    captured: deque[str] = deque(maxlen=_CAPTURABLE_OUTPUT_LINES)
 
     def reader() -> None:
+        marker = "Secret Santa demo: "
+        url_found = False
         for line in stream:
             captured.append(line.rstrip())
-            messages.put(line)
+            if not url_found and marker in line:
+                urls.put(line.partition(marker)[2].strip())
+                url_found = True
 
     thread = threading.Thread(target=reader, daemon=True)
     thread.start()
     deadline = time.monotonic() + _PROCESS_START_TIMEOUT_SECONDS
     while process.poll() is None:
         if time.monotonic() >= deadline:
-            raise ReleaseBuildError("Demo launcher did not start before the release timeout.")
+            tail = "\n".join(captured)
+            detail = f"\n{tail}" if tail else ""
+            raise ReleaseBuildError(
+                f"Demo launcher did not start before the release timeout.{detail}"
+            )
         try:
-            line = messages.get(timeout=1)
+            url = urls.get(timeout=1)
         except Empty:
             continue
-        marker = "Secret Santa demo: "
-        if marker in line:
-            url = line.partition(marker)[2].strip()
-            parsed = urllib.parse.urlsplit(url)
-            if parsed.scheme == "http" and parsed.hostname == "127.0.0.1":
-                return f"{parsed.scheme}://{parsed.netloc}"
-            raise ReleaseBuildError("Launcher selected an unexpected demo origin.")
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme == "http" and parsed.hostname == "127.0.0.1":
+            return f"{parsed.scheme}://{parsed.netloc}"
+        raise ReleaseBuildError("Launcher selected an unexpected demo origin.")
     thread.join(timeout=1)
-    tail = "\n".join(captured[-20:])
+    tail = "\n".join(captured)
     detail = f"\n{tail}" if tail else ""
     raise ReleaseBuildError(f"Demo launcher exited before advertising its loopback URL.{detail}")
 
@@ -343,13 +357,15 @@ def _get_json(base_url: str, path: str) -> dict[str, object]:
 def _wait_for_json(
     base_url: str,
     path: str,
-    process: subprocess.Popen[str],
+    process: _PolledProcess,
 ) -> dict[str, object]:
     """Retry a startup probe until the launcher binds or exits its bounded deadline."""
     deadline = time.monotonic() + _SERVER_READY_TIMEOUT_SECONDS
     while process.poll() is None and time.monotonic() < deadline:
         try:
             return _get_json(base_url, path)
+        except urllib.error.HTTPError:
+            raise
         except urllib.error.URLError:
             time.sleep(0.1)
     raise ReleaseBuildError("Demo launcher did not become healthy before the release timeout.")
@@ -387,6 +403,56 @@ def _stop_process(process: subprocess.Popen[str]) -> None:
         process.wait(timeout=5)
 
 
+def _smoke_pages(base_url: str) -> None:
+    """Require the public portal and demo controls to return successful HTML."""
+    for path in ("/", "/__demo/"):
+        with _open_loopback(base_url + path) as response:
+            if response.status != 200:
+                raise ReleaseBuildError(f"Artifact smoke route {path} did not return 200.")
+
+
+def _smoke_participant_unwrap(base_url: str) -> dict[str, object]:
+    """Use the first zero-spoiler participant pass against the real reveal route."""
+    helper = _get_json(base_url, "/__demo/api/session")
+    passes = helper.get("participant_passes")
+    organizer = helper.get("organizer")
+    if not isinstance(passes, list) or not passes or not isinstance(organizer, dict):
+        raise ReleaseBuildError("Demo helper data is unavailable in the release artifact.")
+    participant = passes[0]
+    if not isinstance(participant, dict):
+        raise ReleaseBuildError("Participant pass data is invalid in the release artifact.")
+    _post_form(
+        base_url,
+        "/api/reveal",
+        {"giver_id": str(participant["giver_id"]), "pin": str(participant["pin"])},
+    )
+    return organizer
+
+
+def _smoke_organizer_login(base_url: str, organizer: dict[str, object]) -> None:
+    """Authenticate with the temporary organizer PIN and live TOTP code."""
+    with _open_loopback(base_url + "/__demo/") as page:
+        control_html = page.read().decode("utf-8")
+    match = re.search(r'<a class="action" href="([^"]+)">Organizer portal</a>', control_html)
+    if match is None:
+        raise ReleaseBuildError("Organizer portal link is unavailable in the release artifact.")
+    _post_form(
+        base_url,
+        match.group(1) + "/api",
+        {"admin_pin": str(organizer["pin"]), "totp_code": str(organizer["totp"])},
+    )
+
+
+def _smoke_requests(base_url: str, process: subprocess.Popen[str]) -> None:
+    """Run all release HTTP contracts against one bound demo process."""
+    health = _wait_for_json(base_url, "/health", process)
+    if health.get("status") != "ok":
+        raise ReleaseBuildError("Release artifact failed the health check.")
+    _smoke_pages(base_url)
+    organizer = _smoke_participant_unwrap(base_url)
+    _smoke_organizer_login(base_url, organizer)
+
+
 def smoke_artifact(command: Sequence[str], *, cwd: Path) -> None:
     """Launch one artifact headlessly and exercise health, portal, unwrap and MFA login."""
     environment = {
@@ -407,39 +473,11 @@ def smoke_artifact(command: Sequence[str], *, cwd: Path) -> None:
         stderr=subprocess.STDOUT,
         text=True,
     )
-    assert process.stdout is not None
     try:
+        if process.stdout is None:
+            raise ReleaseBuildError("Release process did not expose startup output.")
         base_url = _read_launch_url(process.stdout, process)
-        health = _wait_for_json(base_url, "/health", process)
-        if health.get("status") != "ok":
-            raise ReleaseBuildError("Standalone artifact failed the health check.")
-        for path in ("/", "/__demo/"):
-            with _open_loopback(base_url + path) as response:
-                if response.status != 200:
-                    raise ReleaseBuildError(f"Artifact smoke route {path} did not return 200.")
-        helper = _get_json(base_url, "/__demo/api/session")
-        passes = helper.get("participant_passes")
-        organizer = helper.get("organizer")
-        if not isinstance(passes, list) or not passes or not isinstance(organizer, dict):
-            raise ReleaseBuildError("Demo helper data is unavailable in the release artifact.")
-        participant = passes[0]
-        if not isinstance(participant, dict):
-            raise ReleaseBuildError("Participant pass data is invalid in the release artifact.")
-        _post_form(
-            base_url,
-            "/api/reveal",
-            {"giver_id": str(participant["giver_id"]), "pin": str(participant["pin"])},
-        )
-        with _open_loopback(base_url + "/__demo/") as page:
-            control_html = page.read().decode("utf-8")
-        match = re.search(r'<a class="action" href="([^"]+)">Organizer portal</a>', control_html)
-        if match is None:
-            raise ReleaseBuildError("Organizer portal link is unavailable in the release artifact.")
-        _post_form(
-            base_url,
-            match.group(1) + "/api",
-            {"admin_pin": str(organizer["pin"]), "totp_code": str(organizer["totp"])},
-        )
+        _smoke_requests(base_url, process)
     except urllib.error.URLError as exc:
         raise ReleaseBuildError(
             f"Release artifact HTTP smoke check failed ({type(exc).__name__})."

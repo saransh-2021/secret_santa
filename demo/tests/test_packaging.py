@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import tomllib
+from email.message import Message
 from pathlib import Path
+from urllib.error import HTTPError
 
 import pytest
 
+import demo.packaging as packaging
 from demo.packaging import (
     FORBIDDEN_RUNTIME_PACKAGES,
     slim_project_text,
@@ -65,6 +68,27 @@ def test_stage_release_tree_requires_complete_portal(tmp_path: Path) -> None:
     project = Path(__file__).resolve().parents[2]
     with pytest.raises(SystemExit, match="frontend portal build is missing"):
         stage_release_tree(project, tmp_path / "staged", portal_root=tmp_path / "missing")
+
+
+def test_readiness_does_not_retry_definite_http_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bound server returning an HTTP error fails immediately, without 180 retries."""
+
+    class RunningProcess:
+        """Report one long-running smoke process."""
+
+        def poll(self) -> int | None:
+            return None
+
+    def fail(_base_url: str, _path: str) -> dict[str, object]:
+        raise HTTPError("http://127.0.0.1/health", 404, "Not Found", Message(), None)
+
+    clock = iter((0.0, 0.0, 181.0))
+    monkeypatch.setattr(packaging, "_get_json", fail)
+    monkeypatch.setattr("demo.packaging.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("demo.packaging.time.sleep", lambda _seconds: None)
+
+    with pytest.raises(HTTPError):
+        packaging._wait_for_json("http://127.0.0.1:54321", "/health", RunningProcess())
 
 
 def test_release_workflow_builds_both_visitor_paths_without_pyinstaller_dependency() -> None:

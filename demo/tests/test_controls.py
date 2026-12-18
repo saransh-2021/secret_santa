@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 from http import HTTPStatus
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pyotp
+import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
@@ -89,6 +91,37 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         assert helper["csrf_token"]
         assert len(helper["scenarios"]) == 17
         assert helper["scenario"]["id"] == "ready-to-unwrap"
+
+
+def test_helper_reuses_pin_passes_for_unchanged_manifest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Live helper polling does not repeat six PBKDF2 decryptions every second."""
+    app = _demo_app(tmp_path)
+    with TestClient(app, base_url="http://127.0.0.1:54321") as client:
+        context = app.state.demo_session.seed_context
+        decrypt = AsyncMock(side_effect=context.participant_passes)
+        monkeypatch.setattr(type(context), "participant_passes", decrypt)
+
+        first = client.get("/__demo/api/session").json()
+        second = client.get("/__demo/api/session").json()
+
+    assert first["participant_passes"] == second["participant_passes"]
+    assert decrypt.await_count == 1
+
+
+def test_hook_card_text_is_escaped_on_control_page(tmp_path: Path) -> None:
+    """Extension metadata remains plain text rather than executable control-page HTML."""
+    hooks = SessionHooks(cards=(DemoHelperCard(title="<script>alert(1)</script>", body="A&B"),))
+    app = _demo_app(tmp_path, hooks)
+
+    with TestClient(app, base_url="http://127.0.0.1:54321") as client:
+        page = client.get("/__demo/")
+
+    assert "<script>alert(1)</script>" not in page.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page.text
+    assert "A&amp;B" in page.text
 
 
 def test_spreadsheet_scenario_downloads_real_sample_workbook(tmp_path: Path) -> None:

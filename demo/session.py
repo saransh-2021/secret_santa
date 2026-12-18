@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
@@ -16,6 +17,7 @@ from fastapi import APIRouter, FastAPI
 
 from backend.constants import PBKDF2_ITERATIONS, TOTP_INTERVAL_SECONDS
 from backend.main import create_app
+from backend.models.domain import DrawManifest
 from backend.security.mfa import AdminAuthenticator
 from backend.services.keep_alive import SelfPingKeepAliveService
 from demo.database import DemoStagedDatabase, build_demo_database
@@ -100,6 +102,9 @@ class DemoSession:
             pbkdf2_iterations=pbkdf2_iterations,
         )
         self._seeded = False
+        self._participant_pass_key: str | None = None
+        self._participant_pass_cache: tuple[ParticipantPass, ...] = ()
+        self._participant_pass_lock = asyncio.Lock()
         self.authenticator = AdminAuthenticator(settings=settings)
         keep_alive = SelfPingKeepAliveService(ping_url=None)
         app_factory = cast(Callable[..., FastAPI], create_app)
@@ -134,8 +139,35 @@ class DemoSession:
             yield
 
     async def participant_passes(self) -> list[ParticipantPass]:
-        """Decrypt only PIN vault blobs and never inspect any pairing ciphertext."""
-        return await self.seed_context.participant_passes()
+        """Decrypt PIN vaults once per immutable manifest and copy the cached passes."""
+        manifest = await self.database.manifests.fetch_manifest()
+        return await self._participant_passes_for(manifest)
+
+    async def _participant_passes_for(
+        self,
+        manifest: DrawManifest | None,
+    ) -> list[ParticipantPass]:
+        """Return cached passes for one manifest, rechecking its hash inside the lock."""
+        if manifest is None:
+            self._participant_pass_key = None
+            self._participant_pass_cache = ()
+            return []
+        manifest_key = manifest.manifest_hash
+        if manifest_key == self._participant_pass_key:
+            return [participant.copy() for participant in self._participant_pass_cache]
+
+        async with self._participant_pass_lock:
+            current = await self.database.manifests.fetch_manifest()
+            if current is None:
+                self._participant_pass_key = None
+                self._participant_pass_cache = ()
+                return []
+            current_key = current.manifest_hash
+            if current_key != self._participant_pass_key:
+                passes = await self.seed_context.participant_passes(current)
+                self._participant_pass_key = current_key
+                self._participant_pass_cache = tuple(passes)
+            return [participant.copy() for participant in self._participant_pass_cache]
 
     async def helper_payload(self) -> SessionPayload:
         """Return current zero-spoiler participant passes and organizer sign-in material."""
@@ -147,7 +179,7 @@ class DemoSession:
             "draw_id": manifest.draw_id if manifest else None,
             "scenario": self.scenario.to_payload(),
             "scenarios": [scenario.to_payload() for scenario in list_scenarios()],
-            "participant_passes": await self.participant_passes(),
+            "participant_passes": await self._participant_passes_for(manifest),
             "organizer": {
                 "pin": self.settings.admin_pin.get_secret_value(),
                 "totp": totp.at(now),
