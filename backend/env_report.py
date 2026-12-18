@@ -5,10 +5,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-from enum import Enum
+from enum import Enum, StrEnum
 from pathlib import Path
 from types import NoneType
-from typing import get_args
+from typing import NamedTuple, get_args
 
 from dotenv import dotenv_values
 from pydantic import ValidationError
@@ -25,57 +25,87 @@ _SHOWN_TEXT_FIELDS = frozenset(
 )
 _SOURCE_ENVIRONMENT = "environment"
 _SOURCE_DEFAULT = "default"
-_KEY_WIDTH = 34
+REPORT_COLUMNS = ("SETTING", "VALUE", "NEEDED", "USED BY")
+
+
+class Need(StrEnum):
+    """How much a deployment needs a setting."""
+
+    REQUIRED = "required"
+    LIVE = "required for live"
+    PIN_OR_HASH = "live: PIN or hash"
+    OPTIONAL = "optional"
+
+
+class UsedBy(StrEnum):
+    """Which program reads a setting: the hosted web portal, the local organizer CLI or all."""
+
+    PORTAL = "web portal"
+    CLI = "organizer CLI"
+    ALL = "all"
+
+
+class Setting(NamedTuple):
+    """One setting's field name, how much it is needed and which program reads it."""
+
+    name: str
+    need: Need
+    used_by: UsedBy
+
+
 # Section titles and order shared by this report and .env.example; tests keep both complete.
-SETTING_SECTIONS: dict[str, tuple[str, ...]] = {
-    "Environment": ("app_env",),
+SETTING_SECTIONS: dict[str, tuple[Setting, ...]] = {
+    "Environment": (Setting("app_env", Need.REQUIRED, UsedBy.ALL),),
     "Database and storage": (
-        "database_plugin",
-        "database_url",
-        "redis_url",
-        "storage_flush_interval_seconds",
+        Setting("database_plugin", Need.REQUIRED, UsedBy.ALL),
+        Setting("database_url", Need.REQUIRED, UsedBy.ALL),
+        Setting("redis_url", Need.OPTIONAL, UsedBy.ALL),
+        Setting("storage_flush_interval_seconds", Need.OPTIONAL, UsedBy.ALL),
     ),
     "Encryption and organizer sign-in": (
-        "master_encryption_key",
-        "admin_secret_path",
-        "admin_pin",
-        "admin_pin_hash",
-        "admin_mfa_secret",
-        "admin_session_secret",
-        "admin_session_idle_seconds",
+        Setting("master_encryption_key", Need.LIVE, UsedBy.ALL),
+        Setting("admin_secret_path", Need.OPTIONAL, UsedBy.PORTAL),
+        Setting("admin_pin", Need.PIN_OR_HASH, UsedBy.PORTAL),
+        Setting("admin_pin_hash", Need.PIN_OR_HASH, UsedBy.PORTAL),
+        Setting("admin_mfa_secret", Need.LIVE, UsedBy.PORTAL),
+        Setting("admin_session_secret", Need.LIVE, UsedBy.PORTAL),
+        Setting("admin_session_idle_seconds", Need.OPTIONAL, UsedBy.PORTAL),
     ),
-    "Feature flags": ("reveal_day_pairings_enabled", "pairing_swaps_enabled"),
+    "Feature flags": (
+        Setting("reveal_day_pairings_enabled", Need.OPTIONAL, UsedBy.PORTAL),
+        Setting("pairing_swaps_enabled", Need.OPTIONAL, UsedBy.ALL),
+    ),
     "Portal address and network": (
-        "portal_base_url",
-        "app_url",
-        "self_ping_interval_seconds",
-        "trust_proxy_headers",
+        Setting("portal_base_url", Need.OPTIONAL, UsedBy.ALL),
+        Setting("app_url", Need.OPTIONAL, UsedBy.PORTAL),
+        Setting("self_ping_interval_seconds", Need.OPTIONAL, UsedBy.PORTAL),
+        Setting("trust_proxy_headers", Need.OPTIONAL, UsedBy.PORTAL),
     ),
     "Email delivery": (
-        "google_script_webhook_url",
-        "google_script_secret",
-        "outlook_mode",
-        "outlook_recovery_enabled",
-        "test_safe_recipient_override",
+        Setting("google_script_webhook_url", Need.OPTIONAL, UsedBy.PORTAL),
+        Setting("google_script_secret", Need.OPTIONAL, UsedBy.PORTAL),
+        Setting("outlook_mode", Need.OPTIONAL, UsedBy.CLI),
+        Setting("outlook_recovery_enabled", Need.OPTIONAL, UsedBy.ALL),
+        Setting("test_safe_recipient_override", Need.OPTIONAL, UsedBy.ALL),
     ),
     "Event details": (
-        "event_name",
-        "event_budget",
-        "event_currency",
-        "dispatch_date",
-        "reveal_date",
-        "event_title",
-        "budget_label",
-        "dispatch_date_label",
-        "reveal_date_label",
+        Setting("event_name", Need.OPTIONAL, UsedBy.ALL),
+        Setting("event_budget", Need.OPTIONAL, UsedBy.ALL),
+        Setting("event_currency", Need.OPTIONAL, UsedBy.ALL),
+        Setting("dispatch_date", Need.OPTIONAL, UsedBy.ALL),
+        Setting("reveal_date", Need.OPTIONAL, UsedBy.ALL),
+        Setting("event_title", Need.OPTIONAL, UsedBy.ALL),
+        Setting("budget_label", Need.OPTIONAL, UsedBy.ALL),
+        Setting("dispatch_date_label", Need.OPTIONAL, UsedBy.ALL),
+        Setting("reveal_date_label", Need.OPTIONAL, UsedBy.ALL),
     ),
     "Email links and recovery limits": (
-        "dispatch_email_max_age_seconds",
-        "pin_recovery_minutes",
-        "recovery_email_cooldown_seconds",
-        "recovery_ip_max_requests",
+        Setting("dispatch_email_max_age_seconds", Need.OPTIONAL, UsedBy.ALL),
+        Setting("pin_recovery_minutes", Need.OPTIONAL, UsedBy.ALL),
+        Setting("recovery_email_cooldown_seconds", Need.OPTIONAL, UsedBy.PORTAL),
+        Setting("recovery_ip_max_requests", Need.OPTIONAL, UsedBy.PORTAL),
     ),
-    "Testing only": ("deterministic_seed",),
+    "Testing only": (Setting("deterministic_seed", Need.OPTIONAL, UsedBy.ALL),),
 }
 
 
@@ -121,28 +151,69 @@ def _load(env_file: Path) -> tuple[AppSettings | None, list[str]]:
     return settings, []
 
 
+Row = tuple[str, str, str, str]
+
+
 @dataclass(frozen=True)
 class SettingsReport:
-    """Setting lines per section, problems by setting name, and .env keys the app never reads."""
+    """Table rows per section, problems by setting name, and .env keys the app never reads."""
 
-    sections: dict[str, list[str]]
+    sections: dict[str, list[Row]]
     problems: list[str]
     unused_keys: list[str]
 
 
-def _describe(name: str, settings: AppSettings | None, sources: dict[str, tuple[str, str]]) -> str:
-    """Return one report line: values for safe kinds, only present or absent for the rest."""
-    field = AppSettings.model_fields[name]
-    key = name.upper()
+def _describe(
+    setting: Setting, settings: AppSettings | None, sources: dict[str, tuple[str, str]]
+) -> Row:
+    """Return one report row: values for safe kinds, only present or absent for the rest."""
+    field = AppSettings.model_fields[setting.name]
+    key = setting.name.upper()
     raw, source = sources.get(key, ("", _SOURCE_DEFAULT))
-    if not _is_shown(name, field.annotation):
+    if not _is_shown(setting.name, field.annotation):
         state = f"present ({source})" if raw else "absent"
     elif settings is None and raw:
         state = f"{raw} ({source}, not validated)"
     else:
-        value = getattr(settings, name) if settings is not None else field.default
+        value = getattr(settings, setting.name) if settings is not None else field.default
         state = f"{_display(value)} ({source})"
-    return f"{key:<{_KEY_WIDTH}} {state}"
+    return key, state, str(setting.need), str(setting.used_by)
+
+
+_NEED_COLUMN = REPORT_COLUMNS.index("NEEDED")
+
+
+def format_report(report: SettingsReport, env_file: Path = ENV_FILE) -> str:
+    """Render each section as an aligned | table, then unused keys and problems."""
+    rows = [row for section in report.sections.values() for row in section]
+    widths = [
+        max(len(cell) for cell in column) for column in zip(REPORT_COLUMNS, *rows, strict=False)
+    ]
+
+    def table(cells: list[Row], keep: list[int]) -> list[str]:
+        """Return the header, divider and rows using only the kept columns."""
+
+        def line(row: Row) -> str:
+            return "| " + " | ".join(row[i].ljust(widths[i]) for i in keep) + " |"
+
+        divider = "|" + "|".join("-" * (widths[i] + 2) for i in keep) + "|"
+        return [line(REPORT_COLUMNS), divider, *(line(row) for row in cells)]
+
+    output: list[str] = []
+    for title, section in report.sections.items():
+        keep = list(range(len(REPORT_COLUMNS)))
+        if all(row[_NEED_COLUMN] == Need.OPTIONAL for row in section):
+            title = f"{title} (all optional)"
+            keep.remove(_NEED_COLUMN)
+        output += [title, *table(section, keep), "", ""]
+    if report.unused_keys:
+        output += [f"Not used by the app (left unchanged in {env_file}):"]
+        output += [f"  - {key}" for key in report.unused_keys] + [""]
+    if report.problems:
+        output += ["Problems:", *(f"  - {item}" for item in report.problems)]
+    else:
+        output.append("Settings are valid.")
+    return "\n".join(output)
 
 
 def settings_report(env_file: Path = ENV_FILE) -> SettingsReport:
@@ -151,8 +222,8 @@ def settings_report(env_file: Path = ENV_FILE) -> SettingsReport:
     sources = _sources(file_values, env_file)
     settings, problems = _load(env_file)
     sections = {
-        title: [_describe(name, settings, sources) for name in names]
-        for title, names in SETTING_SECTIONS.items()
+        title: [_describe(setting, settings, sources) for setting in group]
+        for title, group in SETTING_SECTIONS.items()
     }
     keys = {name.upper() for name in AppSettings.model_fields}
     unused = sorted(key for key in file_values if key.upper() not in keys)

@@ -407,12 +407,10 @@ In TEST, email links default to `http://127.0.0.1:8000`, which has no pages. Set
 
 ### 1. Choosing Your Primary Database (`DATABASE_PLUGIN`)
 
-| Plugin | `.env` Configuration | Ideal Use Case |
-|---|---|---|
-| **PostgreSQL** | `DATABASE_PLUGIN=postgres` | **Neon**, **Supabase**, Render Postgres, or a local PostgreSQL server |
-| **MongoDB** | `DATABASE_PLUGIN=mongodb` | **MongoDB Atlas** or a local MongoDB server |
+- **PostgreSQL** (`DATABASE_PLUGIN=postgres`): Neon, Supabase, Render Postgres, or a local PostgreSQL server.
+- **MongoDB** (`DATABASE_PLUGIN=mongodb`): MongoDB Atlas or a local MongoDB server.
 
-The `DATABASE_URL` format for each plugin is in `.env.example`.
+The `DATABASE_URL` format for each plugin is in `.env.example`. Run `python cli.py check-env` to see which settings are required, and whether the web portal, the organizer CLI or both read them.
 
 - `DATABASE_PLUGIN` has no default, and each deployment uses exactly one primary database. The web app, the organizer CLI and the container entrypoint refuse to start if `DATABASE_PLUGIN` is missing or unknown, or if `DATABASE_URL` is empty or not valid for that plugin. Error messages never print the URL.
 - Everything lives in the selected database: the encrypted draw manifest (`secret_santa_manifests`), encrypted participant signups (`participant_registrations`, with the open/closed flag inside the encrypted envelope) and the Outlook email request queue (`participant_email_requests`, `participant_email_worker`). Draw and signup data is AES-256-GCM encrypted with `MASTER_ENCRYPTION_KEY`; the queue stores only IDs, a per-draw scope hash and a SHA-256 digest of one-time links.

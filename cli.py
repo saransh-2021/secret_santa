@@ -39,7 +39,7 @@ from backend.database import (
     QueueUnavailableError,
     build_database,
 )
-from backend.env_report import ENV_FILE, settings_report
+from backend.env_report import format_report, settings_report
 from backend.models.domain import DrawManifest
 from backend.security.crypto import CryptoDecryptionError
 from backend.services.campaigns import (
@@ -725,20 +725,10 @@ def _build_parser() -> argparse.ArgumentParser:
 def _print_settings_report() -> int:
     """Print the settings report and return 1 when any setting is invalid."""
     found = settings_report()
-    output: list[str] = []
-    for title, lines in found.sections.items():
-        output += [title, *(f"  {line}" for line in lines), ""]
-    if found.unused_keys:
-        output += [f"Not used by the app (left unchanged in {ENV_FILE}):"]
-        output += [f"  - {key}" for key in found.unused_keys] + [""]
-    if found.problems:
-        output += ["Problems:", *(f"  - {item}" for item in found.problems)]
-    else:
-        output.append("Settings are valid.")
     if isinstance(sys.stdout, io.TextIOWrapper):
         # Redirected Windows output may lack symbols such as the rupee sign in BUDGET_LABEL.
         sys.stdout.reconfigure(errors="replace")
-    print("\n".join(output))
+    print(format_report(found))
     return 1 if found.problems else 0
 
 

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.env_report import SETTING_SECTIONS
+from backend.env_report import SETTING_SECTIONS, Need
 from backend.settings import AppSettings
 from backend.tests import PROJECT_ROOT
 from cli import main
@@ -30,21 +30,33 @@ def env_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+SETTINGS_BY_KEY = {
+    setting.name.upper(): setting for group in SETTING_SECTIONS.values() for setting in group
+}
+OPTIONAL_SECTION_KEYS = {
+    setting.name.upper()
+    for group in SETTING_SECTIONS.values()
+    if all(setting.need == Need.OPTIONAL for setting in group)
+    for setting in group
+}
+
+
 def _lines(output: str) -> dict[str, str]:
-    """Map each setting name in the report to its status text."""
-    keys = {name.upper() for name in AppSettings.model_fields}
+    """Map each setting name in the report table to its value, checking the other columns."""
     report = {}
     for line in output.splitlines():
-        key, _, state = line.strip().partition(" ")
-        if key in keys:
-            report[key] = state.strip()
-    assert set(report) == keys
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        if setting := SETTINGS_BY_KEY.get(cells[0]):
+            need = [] if cells[0] in OPTIONAL_SECTION_KEYS else [setting.need]
+            assert cells[2:] == [*need, setting.used_by], line
+            report[cells[0]] = cells[1]
+    assert set(report) == set(SETTINGS_BY_KEY)
     return report
 
 
 def test_every_setting_has_one_section() -> None:
     """A new setting must be placed in a section before it shows in the report."""
-    placed = [name for names in SETTING_SECTIONS.values() for name in names]
+    placed = [setting.name for group in SETTING_SECTIONS.values() for setting in group]
     assert sorted(placed) == sorted(AppSettings.model_fields)
 
 
@@ -52,7 +64,9 @@ def test_env_example_follows_the_report_sections() -> None:
     """.env.example uses the report's section titles, in order, with each key under its own."""
     lines = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
     section_of = {
-        name.upper(): title for title, names in SETTING_SECTIONS.items() for name in names
+        setting.name.upper(): title
+        for title, group in SETTING_SECTIONS.items()
+        for setting in group
     }
     titles: list[str] = []
     used: set[str | None] = set()
@@ -97,6 +111,7 @@ def test_report_prints_safe_values_and_hides_secrets(
     assert report["REVEAL_DAY_PAIRINGS_ENABLED"] == "off (default)"
     assert report["REDIS_URL"] == "absent"
     assert report["ADMIN_SESSION_IDLE_SECONDS"] == "900 (default)"
+    assert output.count("| SETTING") == len(SETTING_SECTIONS)
     assert "Settings are valid." in output
 
 
