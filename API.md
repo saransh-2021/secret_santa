@@ -17,8 +17,8 @@ Page data includes `event` with saved title, budget, dispatch and reveal labels.
 | `/reveal` | POST giver_id, pin | authorized recipient, repeat state, dispatch_visible, answer and arrival label from recorded request; no drafts |
 | `/dispatch-status` | POST giver_id, pin, dispatched=yes/no | saved answer; changing Yes to No requires PIN |
 | `/dispatch-confirm` | GET or POST dispatch_token; optional confirm=1 or resend=1 | preview, explicit choice or renewal; never answer on renewal |
-| `/forgot-pin`, `/resend-dispatch` | GET or POST email | neutral acceptance for Apps Script or an active SMTP/Outlook worker queue; inactive or stale workers return 503 |
-| `/recover-pin` | GET or POST token | explicitly redeem once; relay tokens expire on restart, queue tokens follow persistent SQL state |
+| `/forgot-pin`, `/resend-dispatch` | GET or POST email | neutral durable queue acceptance, even when every consumer is offline |
+| `/recover-pin` | GET or POST token | explicitly redeem once from persistent queue state |
 
 Keep original email fragment URLs. Capture and remove the fragment before rendering; send it only in the POST body. Opening a link cannot redeem a PIN or submit a dispatch answer. Never persist private state, including in history, caches, logs or analytics.
 
@@ -31,7 +31,7 @@ Keep original email fragment URLs. Capture and remove the fragment before render
 | `/setup`, `/actions` | GET | registration state, draw, delivery history, `email_provider`, `delivery_mode`, `provider_label`, `provider_ready`, `provider_note`, worker heartbeat/stale state, feature permissions and `submissions: Record<suffix,string>` |
 | `/toggle-registration` | POST action=open/close | refreshed setup |
 | `/init-draw-from-registrations`, `/init-draw` | POST optional force_reinitialize; latter requires excel_file and optional sheet_name | verified draw; CSV/XLSX at most 5 MiB, 500 participants, XLSX 128 entries and 25 MiB expanded |
-| `/email-action` | POST email_kind, delivery_mode=zip/webhook/queue, optional arrival_date, include_revealed, draw_id, retry_at | ZIP of drafts, immediate Apps Script delivery, or zero-decryption intent enqueue for a registered worker. Queue retries require the latest campaign retry token. Acknowledged is not inbox delivery. |
+| `/email-action` | POST email_kind, delivery_mode=zip/queue, optional arrival_date, include_revealed, draw_id, retry_at | ZIP of drafts or zero-decryption intent enqueue. Queue retries require the latest campaign retry token. Acknowledged is not inbox delivery. |
 | `/confirm-fallback` | POST draw_id, giver_id, confirmed | record external delivery without sending |
 | `/reset-status` | POST reset_scope=single/all/fallback_only; giver_id only for single | refreshed actions |
 | `/pairings` | GET | independently gated, read-only verified giver/recipient names |
@@ -39,7 +39,18 @@ Keep original email fragment URLs. Capture and remove the fragment before render
 
 Send `submission_id` for setup and action mutations, including sends, separately from origin protection. IDs are session-bound, consumed once for the exact action. ZIP and XLSX responses preserve attachment name and type. The private editor uses its own bound, single-use confirmation. Assignment rules, shortlist selection and proof verification stay server-side.
 
-Organizer delivery records include `queued_count`, `sending_count`, `sent`, `failed`, `skipped_count`, `recorded_at`, `arrival_date_label` and `include_revealed`. `worker_stale=true` means email work is pending or sending while no fresh worker heartbeat is active. The legacy `relay` field is retained as `delivery_mode == "webhook" && provider_ready`; React must use the provider fields for controls and labels.
+Organizer delivery records include `queued_count`, `sending_count`, `sent`, `failed`, `skipped_count`, `recorded_at`, `arrival_date_label` and `include_revealed`. `worker_stale=true` means email work is pending or sending while no fresh queue-consumer heartbeat is active. Apps Script, SMTP and Outlook consumers claim and settle the same durable queue. The legacy `relay` field is retained for injected transports.
+
+## Email Consumer
+
+These endpoints are server-to-server and do not use browser Origin or `X-Requested-With` checks. Authenticate both with `X-Email-Consumer-Secret: GOOGLE_SCRIPT_SECRET` using the configured shared secret.
+
+| Path | Input | Result |
+| --- | --- | --- |
+| `/email-consumer/claim` | POST `{}` | atomically lease and freshly render a bounded batch; each row includes `claim`, `message` and a signed `settlement_receipt` |
+| `/email-consumer/finish` | POST `settlement_receipt`, `sent` | verify the signed receipt, apply post-send participant changes and settle the claim as `sent` or `failed` |
+
+Never expose claim messages or receipts in browser responses or logs. A finish request with an expired or lost claim returns a conflict. A lost acknowledgement remains an uncertain send and must be reconciled before retrying.
 
 ## Integration
 

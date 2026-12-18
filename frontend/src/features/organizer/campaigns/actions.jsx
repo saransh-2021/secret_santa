@@ -184,7 +184,8 @@ export function Actions({ data, submit, download }) {
       </section>
       {data.worker_stale && (
         <div role="alert" className="organizer-card border-[#ebbbbb] bg-[#fff5f5] text-wine">
-          Queued emails are waiting for watch-email-requests. Start the active mail worker.
+          Queued emails are waiting for an active consumer. Start the Apps Script trigger or local
+          worker.
         </div>
       )}
       <div className="grid items-start gap-6 lg:grid-cols-2">

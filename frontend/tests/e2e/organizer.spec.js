@@ -171,9 +171,9 @@ test('active worker queue and stale warning use server-provided state', async ({
   await page.getByLabel('Delivery').selectOption('queue')
   await expect(page.getByRole('button', { name: 'Queue campaign' })).toBeVisible()
   await expect(page.getByText(/Sending · 1 sending · 2 pending/)).toBeVisible()
-  await expect(page.getByRole('alert')).toContainText('waiting for watch-email-requests')
+  await expect(page.getByRole('alert')).toContainText('waiting for an active consumer')
   await page.goto(root)
-  await expect(page.getByText('Email queue · Local worker (SMTP)')).toBeVisible()
+  await expect(page.getByText('Email queue · Queue for active worker (SMTP)')).toBeVisible()
 })
 
 test('download expiry clears the view and login never repeats it', async ({ page }) => {

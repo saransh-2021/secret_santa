@@ -156,15 +156,21 @@ def test_portal_state_routes_apps_script_then_active_or_inactive_worker() -> Non
     assert "remain queued" in (inactive.provider_note or "").lower()
 
     unregistered = _settings(google_script_webhook_url="", google_script_secret="")
-    unavailable = resolve_portal_email_state(unregistered)
-    assert unavailable.delivery_mode == EmailDeliveryMode.QUEUE
-    assert unavailable.provider_ready is False
-    assert "watch-email-requests" in (unavailable.provider_note or "")
+    waiting = resolve_portal_email_state(unregistered)
+    assert waiting.delivery_mode == EmailDeliveryMode.QUEUE
+    assert waiting.provider_ready is True
+    assert waiting.provider_label == "Email queue (waiting for consumer)"
+    assert "remain queued" in (waiting.provider_note or "").lower()
+
+    relay = resolve_portal_email_state(_settings())
+    assert relay.delivery_mode == EmailDeliveryMode.QUEUE
+    assert relay.plugin is None
+    assert relay.provider_ready is True
 
     partial = _settings(google_script_secret="")
     failed = resolve_portal_email_state(partial)
-    assert failed.delivery_mode == EmailDeliveryMode.WEBHOOK
-    assert failed.provider_ready is False
+    assert failed.delivery_mode == EmailDeliveryMode.QUEUE
+    assert failed.provider_ready is True
 
 
 def test_registry_loads_only_the_requested_plugin() -> None:

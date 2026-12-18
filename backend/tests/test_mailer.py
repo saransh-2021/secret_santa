@@ -34,7 +34,7 @@ from backend.constants import (
     ParticipantStatus,
 )
 from backend.database.buffer.in_memory import InMemoryStagedRepository
-from backend.email import PartialDeliveryError
+from backend.email import EmailTransportError, PartialDeliveryError
 from backend.models.domain import DrawManifest, RecipientPayload
 from backend.security.dispatch_email import verify_dispatch_email_token
 from backend.services import mailer
@@ -162,10 +162,11 @@ async def test_failed_pin_delivery_logs_context_without_message_contents(
 ) -> None:
     """A failed PIN send logs the giver id but never the email or error text."""
     settings, _, manifest = await _dispatch_draw(tmp_path)
-    recovery = RecoveryMailer(settings, None)
+    email = InMemoryEmailPlugin()
     entry = manifest.entries[0]
-    relay = AsyncMock(side_effect=RuntimeError(f"relay detail: {entry.giver_email}"))
-    monkeypatch.setattr(mailer, "dispatch_messages_via_google_script", relay)
+    relay = AsyncMock(side_effect=EmailTransportError(f"relay detail: {entry.giver_email}"))
+    monkeypatch.setattr(email, "send_messages", relay)
+    recovery = RecoveryMailer(settings, None, email=email)
     await recovery.request_pin(manifest, entry)
     assert relay.await_args is not None
     (message,) = relay.await_args.args[0]
@@ -181,9 +182,10 @@ async def test_cancelled_pin_delivery_discards_recovery_link(
 ) -> None:
     """A cancelled PIN send leaves no usable recovery link behind."""
     settings, _, manifest = await _dispatch_draw(tmp_path)
-    recovery = RecoveryMailer(settings, None)
+    email = InMemoryEmailPlugin()
     relay = AsyncMock(side_effect=asyncio.CancelledError)
-    monkeypatch.setattr(mailer, "dispatch_messages_via_google_script", relay)
+    monkeypatch.setattr(email, "send_messages", relay)
+    recovery = RecoveryMailer(settings, None, email=email)
     with pytest.raises(asyncio.CancelledError):
         await recovery.request_pin(manifest, manifest.entries[0])
     assert relay.await_args is not None
@@ -209,11 +211,10 @@ async def test_dispatch_and_recovery_render_outside_event_loop(
         return message
 
     monkeypatch.setattr(mailer, "_render_prepared_email", render)
-    monkeypatch.setattr(mailer, "dispatch_messages_via_google_script", AsyncMock(return_value=1))
     result = await run_send_dispatch_reminders(
         output_dir=tmp_path / "dispatch", settings=settings, draft_only=True, repository=repo
     )
-    recovery = RecoveryMailer(settings, None)
+    recovery = RecoveryMailer(settings, None, email=InMemoryEmailPlugin())
     entry = manifest.entries[0]
     assert await recovery.resend_dispatch(manifest, entry)
     await recovery.request_pin(manifest, entry)
@@ -517,12 +518,11 @@ async def test_dispatch_outlook_send_records_only_confirmed_targets(
             assert entry.dispatch_request is not None
             assert entry.dispatch_request.arrival_date_label == "Dec 21st"
 
-    relay = AsyncMock(return_value=1)
-    monkeypatch.setattr(mailer, "dispatch_messages_via_google_script", relay)
+    email = InMemoryEmailPlugin()
     target = next(entry for entry in saved.entries if entry.dispatch_request is not None)
-    assert await RecoveryMailer(settings, None).resend_dispatch(saved, target)
-    assert relay.await_args is not None
-    (replacement,) = relay.await_args.args[0]
+    assert await RecoveryMailer(settings, None, email=email).resend_dispatch(saved, target)
+    assert len(email.sent_batches) == 1
+    (replacement,) = email.sent_batches[0]
     assert "Target arrival: Dec 21st" in replacement.plain_body
     assert f"Dispatch by: {settings.dispatch_date_label}" in replacement.plain_body
 
@@ -1095,8 +1095,12 @@ async def test_eml_zip_builder_and_google_apps_script_https_relay() -> None:
         return code_gs.read_text(encoding="utf-8")
 
     gs_text = await asyncio.to_thread(_read_code_gs)
-    assert "function doPost(e)" in gs_text
+    assert "function processEmailQueue()" in gs_text
+    assert "/api/email-consumer/claim" in gs_text
+    assert "/api/email-consumer/finish" in gs_text
+    assert "installEmailQueueTrigger" in gs_text
     assert "MailApp.sendEmail" in gs_text
+    assert "function doPost(e)" not in gs_text
 
 
 async def test_cli_send_dispatch_reminders_skips_yes_and_reminds_no_or_unanswered(

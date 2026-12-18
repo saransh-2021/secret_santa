@@ -8,6 +8,8 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
 from backend.constants import (
+    EMAIL_WORKER_APPS_SCRIPT_LABEL,
+    EMAIL_WORKER_APPS_SCRIPT_NOTE,
     EMAIL_WORKER_INACTIVE_LABEL,
     EMAIL_WORKER_INACTIVE_NOTE,
     EMAIL_WORKER_OFFLINE_LABELS,
@@ -16,7 +18,6 @@ from backend.constants import (
     WORKER_MIN_ACTIVE_WINDOW_SECONDS,
     WORKER_STALE_MULTIPLIER,
     EmailDeliveryMode,
-    EmailPluginActionLabel,
     EmailPluginName,
     OutlookMode,
 )
@@ -74,10 +75,11 @@ async def dispatch_messages_via_outlook(
     return await plugin.send_messages(messages)
 
 
-def email_worker_active(settings: AppSettings, *, now: datetime | None = None) -> bool:
-    """Return whether the fresh environment heartbeat is inside its active window."""
-    checked_at = settings.email_worker_checked_at
-    if checked_at is None or settings.email_worker_plugin is None:
+def email_consumer_active(
+    settings: AppSettings, checked_at: datetime | None, *, now: datetime | None = None
+) -> bool:
+    """Return whether one queue consumer heartbeat is inside its active window."""
+    if checked_at is None:
         return False
     observed = now or datetime.now(UTC)
     active_window = max(
@@ -87,16 +89,23 @@ def email_worker_active(settings: AppSettings, *, now: datetime | None = None) -
     return (observed - checked_at).total_seconds() <= active_window
 
 
+def email_worker_active(settings: AppSettings, *, now: datetime | None = None) -> bool:
+    """Return whether the registered local worker heartbeat is currently fresh."""
+    return settings.email_worker_plugin is not None and email_consumer_active(
+        settings, settings.email_worker_checked_at, now=now
+    )
+
+
 def _resolve_worker_email_state(settings: AppSettings) -> PortalEmailState:
     """Resolve registered worker activity without changing queue availability."""
     registered_plugin = settings.email_worker_plugin
     if registered_plugin is None:
         return PortalEmailState(
             plugin=None,
-            provider="local_worker",
+            provider="email_queue",
             delivery_mode=EmailDeliveryMode.QUEUE,
             provider_label=EMAIL_WORKER_INACTIVE_LABEL,
-            provider_ready=False,
+            provider_ready=True,
             provider_note=EMAIL_WORKER_INACTIVE_NOTE,
         )
     active = email_worker_active(settings)
@@ -129,26 +138,14 @@ def resolve_portal_email_state(
             provider_ready=True,
         )
 
-    webhook_url = settings.google_script_webhook_url.strip()
     webhook_secret = settings.google_script_secret.get_secret_value().strip()
-    if webhook_url or webhook_secret:
-        try:
-            plugin = build_email_plugin(EmailPluginName.APPS_SCRIPT, settings)
-        except EmailConfigurationError as exc:
-            return PortalEmailState(
-                plugin=None,
-                provider=EmailPluginName.APPS_SCRIPT,
-                delivery_mode=EmailDeliveryMode.WEBHOOK,
-                provider_label=EmailPluginActionLabel.APPS_SCRIPT.value,
-                provider_ready=False,
-                provider_note=str(exc),
-            )
+    if webhook_secret:
         return PortalEmailState(
-            plugin=plugin,
+            plugin=None,
             provider=EmailPluginName.APPS_SCRIPT,
-            delivery_mode=EmailDeliveryMode.WEBHOOK,
-            provider_label=plugin.action_label,
+            delivery_mode=EmailDeliveryMode.QUEUE,
+            provider_label=EMAIL_WORKER_APPS_SCRIPT_LABEL,
             provider_ready=True,
+            provider_note=EMAIL_WORKER_APPS_SCRIPT_NOTE,
         )
-
     return _resolve_worker_email_state(settings)

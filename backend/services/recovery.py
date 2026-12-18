@@ -118,12 +118,10 @@ class RecoveryMailer:
 
     @property
     def persistent_queue(self) -> RecoveryQueueRepository | None:
-        """Return the worker queue for consuming links after a worker stops."""
-        webhook_url = self.settings.google_script_webhook_url.strip()
-        webhook_secret = self.settings.google_script_secret.get_secret_value().strip()
-        if not webhook_url and not webhook_secret and self.settings.email_worker_plugin is not None:
-            return self._queue_repository
-        return None
+        """Return durable token state unless an injected immediate transport is active."""
+        if self._email is not None:
+            return None
+        return self._queue_repository
 
     @property
     def enabled(self) -> bool:

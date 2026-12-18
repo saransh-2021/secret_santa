@@ -111,7 +111,7 @@ describe('dynamic organizer email UI', () => {
       />,
     )
 
-    expect(screen.getByText('Email queue · Local worker (Outlook)')).toBeTruthy()
-    expect(screen.getByRole('alert').textContent).toContain('waiting for watch-email-requests')
+    expect(screen.getByText('Email queue · Queue for active worker (Outlook)')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toContain('waiting for an active consumer')
   })
 })

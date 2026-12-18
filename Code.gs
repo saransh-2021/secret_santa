@@ -1,77 +1,83 @@
 /**
- * Zero-Knowledge Secret Santa — Free Google Apps Script HTTPS Mail Relay
+ * Secret Santa Google Apps Script email queue consumer.
  *
- * Setup (2 minutes):
- * 1. Open https://script.google.com -> New Project -> paste this file into Code.gs.
- * 2. In Project Settings (gear icon) -> Script Properties -> Add Property:
- *      Property: WEBHOOK_SECRET
- *      Value:    <same secret as GOOGLE_SCRIPT_SECRET in your Render .env>
- * 3. Click Deploy -> New deployment -> Select type: Web app:
- *      Execute as: Me
- *      Who has access: Anyone
- * 4. Copy the Web app URL (https://script.google.com/macros/s/.../exec)
- *    into GOOGLE_SCRIPT_WEBHOOK_URL in your Render environment variables.
+ * Setup:
+ * 1. Open https://script.google.com and create a project with this Code.gs.
+ * 2. Add script properties named PORTAL_BASE_URL and CONSUMER_SECRET.
+ *    CONSUMER_SECRET must match GOOGLE_SCRIPT_SECRET on the portal.
+ * 3. Set GOOGLE_SCRIPT_SECRET in the portal environment. The legacy
+ *    GOOGLE_SCRIPT_WEBHOOK_URL is optional and is no longer called.
+ * 4. Run installEmailQueueTrigger once and approve the requested permissions.
+ * 5. The minute trigger claims, sends and settles queued email jobs.
  */
 
-function constantTimeEquals_(a, b) {
-  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) {
-    return false;
+var EMAIL_CONSUMER_SECRET_HEADER = "X-Email-Consumer-Secret";
+var EMAIL_CONSUMER_CLAIM_PATH = "/api/email-consumer/claim";
+var EMAIL_CONSUMER_FINISH_PATH = "/api/email-consumer/finish";
+var EMAIL_QUEUE_TRIGGER = "processEmailQueue";
+
+function requiredProperty_(name) {
+  var value = PropertiesService.getScriptProperties().getProperty(name);
+  if (!value) {
+    throw new Error(name + " is not configured.");
   }
-  var diff = 0;
-  for (var i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
+  return String(value).trim();
 }
 
-function jsonResponse_(payload) {
-  return ContentService
-    .createTextOutput(JSON.stringify(payload))
-    .setMimeType(ContentService.MimeType.JSON);
+function portalPost_(path, payload) {
+  var baseUrl = requiredProperty_("PORTAL_BASE_URL").replace(/\/$/, "");
+  var secret = requiredProperty_("CONSUMER_SECRET");
+  var response = UrlFetchApp.fetch(baseUrl + path, {
+    method: "post",
+    contentType: "application/json",
+    headers: Object.fromEntries([[EMAIL_CONSUMER_SECRET_HEADER, secret]]),
+    payload: JSON.stringify(payload || {}),
+    muteHttpExceptions: true
+  });
+  var status = response.getResponseCode();
+  if (status < 200 || status >= 300) {
+    throw new Error("Portal request failed with HTTP " + status + ".");
+  }
+  return JSON.parse(response.getContentText());
 }
 
-function doPost(e) {
-  try {
-    var expectedSecret = PropertiesService
-      .getScriptProperties()
-      .getProperty("WEBHOOK_SECRET");
-    if (!expectedSecret) {
-      return jsonResponse_({ ok: false, error: "WEBHOOK_SECRET is not configured." });
-    }
-
-    var rawBody = e && e.postData && e.postData.contents ? e.postData.contents : "{}";
-    var data = JSON.parse(rawBody);
-    var providedSecret = String(data.secret || "");
-
-    if (!constantTimeEquals_(providedSecret, expectedSecret)) {
-      return jsonResponse_({ ok: false, error: "Unauthorized webhook secret." });
-    }
-
-    var messages = Array.isArray(data.messages) ? data.messages : [];
-    var sentCount = 0;
-    var failed = [];
-
-    for (var i = 0; i < messages.length; i++) {
-      var msg = messages[i];
-      if (!msg || !msg.to || !msg.subject) {
-        failed.push(i);
-        continue;
+function processEmailQueue() {
+  var batch = portalPost_(EMAIL_CONSUMER_CLAIM_PATH, {});
+  var jobs = Array.isArray(batch.jobs) ? batch.jobs : [];
+  for (var i = 0; i < jobs.length; i++) {
+    var job = jobs[i];
+    var sent = false;
+    try {
+      var message = job && job.message;
+      if (!message || !message.to || !message.subject) {
+        throw new Error("Queue message is incomplete.");
       }
-      try {
-        MailApp.sendEmail({
-          to: String(msg.to),
-          subject: String(msg.subject),
-          body: String(msg.plain_body || ""),
-          htmlBody: String(msg.html_body || "")
-        });
-        sentCount += 1;
-      } catch (sendError) {
-        failed.push(i);
-      }
+      MailApp.sendEmail({
+        to: String(message.to),
+        subject: String(message.subject),
+        body: String(message.plain_body || ""),
+        htmlBody: String(message.html_body || "")
+      });
+      sent = true;
+    } catch (sendError) {
+      sent = false;
     }
-
-    return jsonResponse_({ ok: true, sent_count: sentCount, failed_indexes: failed });
-  } catch (err) {
-    return jsonResponse_({ ok: false, error: "Unable to process email request." });
+    portalPost_(EMAIL_CONSUMER_FINISH_PATH, {
+      settlement_receipt: job.settlement_receipt,
+      sent: sent
+    });
   }
+}
+
+function installEmailQueueTrigger() {
+  uninstallEmailQueueTrigger();
+  ScriptApp.newTrigger(EMAIL_QUEUE_TRIGGER).timeBased().everyMinutes(1).create();
+}
+
+function uninstallEmailQueueTrigger() {
+  ScriptApp.getProjectTriggers().forEach(function (trigger) {
+    if (trigger.getHandlerFunction() === EMAIL_QUEUE_TRIGGER) {
+      ScriptApp.deleteTrigger(trigger);
+    }
+  });
 }

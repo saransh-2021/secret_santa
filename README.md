@@ -1,6 +1,6 @@
-# 🎅 Zero-Knowledge Secret Santa Platform
+ll# 🎅 Zero-Knowledge Secret Santa Platform
 
-> **Cryptographically Verifiable, Zero-Knowledge Gift Exchange Engine** — A 100% online Secret Santa platform with a **React** single-page portal, a **FastAPI** JSON API, **Single-Cycle Hamiltonian Graph Pairing**, **AES-256-GCM Dual-Lock + Envelope Encryption**, optional **Redis Stage-and-Commit Buffering**, a **PostgreSQL or MongoDB** database plugin selected per deployment, and a zero-cost **Google Apps Script HTTPS Mail Relay**.
+> **Cryptographically Verifiable, Zero-Knowledge Gift Exchange Engine** — A 100% online Secret Santa platform with a **React** single-page portal, a **FastAPI** JSON API, **Single-Cycle Hamiltonian Graph Pairing**, **AES-256-GCM Dual-Lock + Envelope Encryption**, optional **Redis Stage-and-Commit Buffering**, a **PostgreSQL or MongoDB** database plugin, and a durable email queue consumed by Apps Script, SMTP or Outlook.
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.167.0-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -28,7 +28,7 @@
 6. [📂 Directory Structure](#directory-structure)
 7. [🛠️ Tech Stack & Tooling](#tech-stack)
 8. [🚀 Getting Started](#getting-started)
-9. [🗄️ Database Plugins, Redis Buffer & Free Email Relay Setup](#cloud-setup)
+9. [🗄️ Database Plugins, Redis Buffer & Email Queue Setup](#cloud-setup)
 10. [🔌 API & Route Reference](#api-reference)
 11. [💼 Resume & Portfolio Highlights](#portfolio-highlights)
 12. [🤝 Contributing](#contributing)
@@ -45,7 +45,7 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
 
 1. **Mathematically Proven Single-Cycle Hamiltonian Pairing**: Guarantees every participant gives `1` gift and receives `1` gift in a **single continuous closed loop of length $N$** (`0` self-matches, `0` isolated 2-person mutual swaps when $N > 2$). Before saving a draw, an automated **Pre-Flight Zero-Knowledge Self-Test** test-decrypts every lock in memory and verifies all 6 mathematical invariants without exposing a single match to the organizer.
 2. **Triple-Layer Authenticated Encryption (`AES-256-GCM`)**: Each participant's match card (`Name`, `Email-id`, `Delivery Address`, `Phone Number`, `Interests`, `Please Avoid`) is padded to a uniform `512` bytes (preventing ciphertext length analysis) and encrypted under separate locks using `PBKDF2-HMAC-SHA256` (`210,000` iterations) + `AES-256-GCM` with Associated Authenticated Data (`AAD`) bound to `draw_id:giver_id`. Even the outer database payload is encrypted end-to-end.
-3. **100% Unified Cloud Control Center + Free HTTPS Email Relay**: Upload the team `.xlsx` sheet, initialize the draw, send **Initial Invites**, **Individualistic Reminders**, or **Deadline Direct Reveals** over HTTPS (`port 443`) via a free **Google Apps Script Web App** (or download a `.zip` of `.eml` files), and host the live **Interactive Reveal Day Board**—all from a stealth, TOTP MFA-protected Admin Dashboard.
+3. **Unified Queue-First Email Control Center**: Upload the team `.xlsx` sheet, initialize the draw, and queue **Initial Invites**, **Individualistic Reminders**, **Dispatch Requests**, recovery mail or **Direct Reveals**. Apps Script, SMTP and Outlook consume the same durable queue, while the portal can still download a `.zip` of `.eml` drafts.
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -61,7 +61,7 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
 | **Reveal Consistency** | **Cryptographic Commitment (`SHA-256` + `AAD`)** — Verified via `hmac.compare_digest` on every reveal | Stateless or mutable rows that can drift if re-run |
 | **Database Flexibility** | **Database Plugins** — **PostgreSQL** (Neon / Supabase) or **MongoDB Atlas**, one per deployment, chosen with `DATABASE_PLUGIN` | Hardcoded to a single vendor or local CSV file |
 | **Write Scalability** | **Stage-and-Commit Buffer** — in-memory (or optional Redis) staged updates committed as one conditional write to PostgreSQL or MongoDB | Synchronous whole-file rewrites or unpooled DB connections |
-| **Email Delivery** | **Apps Script HTTPS**, direct **TLS SMTP**, Classic Outlook, or a shared active-worker queue + `.zip` `.eml` drafts | Free hosts can relay over Apps Script while local/Docker SMTP credentials remain off the hosted portal |
+| **Email Delivery** | Durable queue consumed by **Apps Script**, direct **TLS SMTP**, Classic Outlook, or local `.zip` `.eml` drafts | The hosted portal only stores intent; consumer credentials remain outside the portal where possible |
 | **Admin Security** | **Stealth Route (`404` on `/admin`)** + Constant-Time PIN + **6-Digit TOTP MFA** with Anti-Replay | Basic password prompt on predictable `/admin` or `/login` URLs |
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
@@ -103,10 +103,10 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
 ### 👑 4. Unified Online Admin Portal & Interactive Reveal Day Board
 - **Stealth Route Mounting**: Mounted strictly at `ADMIN_SECRET_PATH`; probing `/admin`, `/login`, or `/docs` returns `404 Not Found`.
 - **Browser `.xlsx` Upload & Formula Sanitization**: Upload the team spreadsheet directly in the browser; neutralizes spreadsheet formula injection prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`) and normalizes numeric phone numbers automatically.
-- **3-Stage Email Lifecycle (Online Webhook or `.zip` Download)**:
-  1. **Initial Invites**: Sends each participant their Base62 PIN and portal URL.
-  2. **Individualistic Reminders**: Targets only `PENDING` participants, re-includes their Private PIN and arrival deadline, and keeps their status `PENDING`.
-  3. **Direct Reveal Fallback**: Targets only `PENDING` participants. Drafts and ZIPs do not change status. Acknowledged sends or manual confirmation mark participants `FALLBACK_SENT`. See [campaign progress and selective retries](DEPLOY.md#retrying-a-partial-campaign).
+- **3-Stage Queue-First Email Lifecycle**:
+  1. **Initial Invites**: Queue each participant's Base62 PIN and portal URL.
+  2. **Individualistic Reminders**: Queue only `PENDING` participants, re-including their Private PIN and arrival deadline.
+  3. **Direct Reveal Fallback**: Queue only `PENDING` participants. Drafts and ZIPs do not change status. Acknowledged consumer sends or manual confirmation mark participants `FALLBACK_SENT`. See [campaign progress and selective retries](DEPLOY.md#retrying-a-partial-campaign).
 - **Interactive Reveal Day Pairings Board**: Feature-flag gated (`REVEAL_DAY_PAIRINGS_ENABLED=true`). A fixed-layout table with **Participant (Recipient)** and **Secret Santa** columns. Each Santa stays hidden until the organizer clicks **Reveal** on that row, or **Reveal all**.
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
@@ -116,7 +116,7 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
 <a id="system-architecture"></a>
 ## 🏛️ System Architecture
 
-The platform runs as one Docker container: **Nginx** serves the built React portal on Render's `$PORT` and proxies `/api`, organizer downloads, `/health` and `/ping` to a single **Uvicorn** worker on `127.0.0.1:8001`. The tiers are the **React Portal**, the **Nginx + FastAPI JSON API**, the **Cryptographic & Hamiltonian Engine**, and the **Buffered Multi-Database & HTTPS Relay Layer**.
+The platform runs as one Docker container: **Nginx** serves the built React portal on Render's `$PORT` and proxies `/api`, organizer downloads, `/health` and `/ping` to a single **Uvicorn** worker on `127.0.0.1:8001`. Email consumers run outside that request path and settle the same durable queue.
 
 ```mermaid
 flowchart TB
@@ -134,6 +134,7 @@ flowchart TB
         Nginx["Nginx on PORT<br/>(React pages, assets, security headers)"]
         Public_Router["Public API + Probes<br/>GET /api/ | POST /api/reveal | GET /health"]
         Admin_Guard["Stealth Organizer API<br/>PIN Hash + TOTP MFA + Anti-Replay"]
+        Consumer_API["Email Consumer API<br/>Authenticated claim + finish"]
     end
 
     %% TIER 3: CRYPTOGRAPHIC & PAIRING ENGINE
@@ -144,12 +145,17 @@ flowchart TB
         Crypto_Vault["AES-256-GCM Vault<br/>(210k PBKDF2 + 512B Padding + AAD)"]
     end
 
-    %% TIER 4: BUFFER, MULTI-DB & HTTPS RELAY
-    subgraph Tier4 ["☁️ Tier 4: Stage Buffer, Database Plugin & Mail Relay"]
+    %% TIER 4: BUFFER, DATABASE & EMAIL QUEUE
+    subgraph Tier4 ["☁️ Tier 4: Stage Buffer, Database Plugin & Email Queue"]
         direction LR
         Redis_Buf[("⚡ Stage-and-Commit Buffer<br/>(memory or Redis tx_queue)")]
-        DB_Engines[("💾 Active database plugin<br/>(PostgreSQL or MongoDB)")]
-        GAS_Relay["✉️ Google Apps Script<br/>(HTTPS Port 443 Mail Relay)"]
+        DB_Engines[("💾 Active database plugin<br/>(PostgreSQL or MongoDB + email intents)")]
+    end
+
+    subgraph Tier5 ["✉️ Tier 5: Queue Consumers"]
+        direction LR
+        Apps_Script["Google Apps Script<br/>1-minute polling trigger"]
+        Local_Worker["Local SMTP / Outlook worker<br/>process or watch command"]
     end
 
     UI_Public -->|Same-origin JSON| Nginx
@@ -158,6 +164,7 @@ flowchart TB
 
     Nginx -->|Proxy to 127.0.0.1:8001| Public_Router
     Nginx -->|Proxy to 127.0.0.1:8001| Admin_Guard
+    Nginx -->|Server-to-server HTTPS| Consumer_API
 
     Public_Router -->|Verify PIN & Commitment| Crypto_Vault
     Admin_Guard -->|Upload .xlsx| Excel_IO
@@ -166,8 +173,12 @@ flowchart TB
 
     Public_Router <-->|Buffered Reveal| Redis_Buf
     Admin_Guard <-->|Manage State| Redis_Buf
+    Public_Router -->|Queue recovery intent| DB_Engines
+    Admin_Guard -->|Queue campaign intent| DB_Engines
     Redis_Buf <-->|Conditional Batched Commit| DB_Engines
-    Admin_Guard -->|1-Click HTTPS Dispatch| GAS_Relay
+    Apps_Script -->|Authenticated claim + finish| Consumer_API
+    Consumer_API <-->|Lease and settle intent| DB_Engines
+    Local_Worker <-->|Claim and settle intent| DB_Engines
 ```
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
@@ -252,7 +263,7 @@ flowchart LR
 │   │   ├── excel_io.py                  # Bounded .xlsx/.csv parser, template & exports
 │   │   ├── matcher.py                   # Single-cycle Hamiltonian matcher & pre-flight ZK verifier
 │   │   ├── campaigns.py                 # Shared web/CLI campaign builder and retries
-│   │   ├── mailer.py                    # Jinja2 email builder, .eml/.zip, Outlook COM & Apps Script relay
+│   │   ├── mailer.py                    # Jinja2 email builder, .eml/.zip, Outlook and legacy webhook helpers
 │   │   ├── recovery.py, email_worker.py     # Recovery mail and active mixed email queue worker
 │   │   ├── pairing_swaps.py             # Private pairing editor previews and rotations
 │   │   ├── progress.py                  # CLI progress display
@@ -269,7 +280,7 @@ flowchart LR
 ├── docker/                              # entrypoint.sh and nginx.conf.template
 ├── Dockerfile                           # Single image: React build + Nginx + one Uvicorn worker
 ├── compose.yaml                         # Local container rehearsal (optional postgres, mongodb and redis profiles)
-├── Code.gs                              # Google Apps Script HTTPS mail relay
+├── Code.gs                              # Google Apps Script email queue consumer
 ├── cli.py                               # Local organizer CLI (draws, campaigns, retries, queue, pairings)
 ├── .env.example                         # Documented environment variable template
 ├── API.md                               # Browser API contract
@@ -297,7 +308,7 @@ flowchart LR
 - **PostgreSQL Plugin**: [SQLAlchemy 2.1 Async](https://www.sqlalchemy.org/) | [asyncpg](https://github.com/MagicStack/asyncpg) (PostgreSQL / Neon / Supabase)
 - **MongoDB Plugin**: [Beanie 2.2](https://beanie-odm.dev/) | [PyMongo 4.20 Async](https://pymongo.readthedocs.io/) (`AsyncMongoClient` for MongoDB Atlas)
 - **Stage Buffer**: [redis-py Async](https://redis.readthedocs.io/) (`redis.asyncio`)
-- **HTTP Client**: [HTTPX Async](https://www.python-httpx.org/) (Google Apps Script relay and keep-alive)
+- **HTTP Client**: [HTTPX Async](https://www.python-httpx.org/) (service clients, keep-alive and provider integrations)
 - **Tests Only**: [aiosqlite](https://aiosqlite.omnilib.dev/) (dev/test only; runs the PostgreSQL plugin tests offline)
 
 ### Frontend, Delivery, Spreadsheets & Quality Assurance
@@ -403,7 +414,7 @@ In TEST, email links default to `http://127.0.0.1:8000`, which has no pages. Set
 ---
 
 <a id="cloud-setup"></a>
-## 🗄️ Database Plugins, Redis Buffer & Free Email Relay Setup
+## 🗄️ Database Plugins, Redis Buffer & Email Queue Setup
 
 ### 1. Choosing Your Primary Database (`DATABASE_PLUGIN`)
 
@@ -424,13 +435,13 @@ Set `REDIS_URL` in `.env` to turn it on:
 - Staged updates are committed as one conditional (compare-and-set) write to the active database every `STORAGE_FLUSH_INTERVAL_SECONDS` (default `30`), on explicit flush, before organizer actions that need fresh data, and on graceful shutdown. Staged changes survive a restart and are committed once.
 - Without `REDIS_URL` the same batching happens in process memory, and a forced stop can lose unflushed changes.
 
-### 3. Free Google Apps Script Email Relay
+### 3. Free Google Apps Script Email Queue Consumer
 
-Free cloud hosts block outbound SMTP, so [Code.gs](Code.gs) lets the hosted app send email over **HTTPS (`port 443`)** for free. Setup steps are next to `GOOGLE_SCRIPT_WEBHOOK_URL` in `.env.example`.
+Free cloud hosts can block outbound SMTP, so [Code.gs](Code.gs) polls the hosted queue over **HTTPS (`port 443`)**. The portal never pushes participant mail to Apps Script. Add `PORTAL_BASE_URL` and `CONSUMER_SECRET` as script properties, run `installEmailQueueTrigger` once, and set the matching `GOOGLE_SCRIPT_SECRET` on the portal. Setup details are in `.env.example` and [DEPLOY.md](DEPLOY.md#17-participant-email-recovery).
 
-### 4. Participant recovery with a registered worker
+### 4. Local SMTP or Outlook Queue Consumers
 
-Without Apps Script, configure `SMTP_*` on the sender machine and run `python cli.py watch-email-requests --smtp-send` (Windows/macOS/Linux), or use `--outlook-send` with Classic Outlook on Windows. The command registers its transport in shared storage. After that first check-in, every portal mail becomes an intent row in `emails`, even while the worker is offline. The one-shot `process-email-requests` command registers the transport the same way and then checks out. Docker can run the SMTP worker with `docker compose --profile email-worker up`. The dashboard shows whether the registered worker is active or offline. See [worker setup and retries](DEPLOY.md#17-participant-email-recovery).
+The portal queues mail even before a consumer has ever started. Configure `SMTP_*` on the sender machine and run `python cli.py watch-email-requests --smtp-send` (Windows/macOS/Linux), or use `--outlook-send` with Classic Outlook on Windows. The command claims the same queue rows used by Apps Script. The one-shot `process-email-requests` command processes available work and exits. Docker can run the SMTP consumer with `docker compose --profile email-worker up`. The dashboard shows whether the selected consumer has a fresh queue heartbeat.
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 

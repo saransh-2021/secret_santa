@@ -421,6 +421,8 @@ ROUTE_DISPATCH_EMAIL = "/dispatch-confirm"
 ROUTE_FORGOT_PIN = "/forgot-pin"
 ROUTE_RESEND_DISPATCH = "/resend-dispatch"
 ROUTE_RECOVER_PIN = "/recover-pin"
+ROUTE_EMAIL_CONSUMER_CLAIM = "/email-consumer/claim"
+ROUTE_EMAIL_CONSUMER_FINISH = "/email-consumer/finish"
 ROUTE_HEALTH = "/health"
 ROUTE_PING = "/ping"
 PING_RESPONSE_TEXT = "pong"
@@ -496,13 +498,16 @@ EMAIL_WORKER_OFFLINE_LABELS = {
     EmailWorkerPlugin.SMTP: "Queue for SMTP worker (offline)",
     EmailWorkerPlugin.OUTLOOK: "Queue for Outlook worker (offline)",
 }
-EMAIL_WORKER_INACTIVE_LABEL = "Queue for CLI worker (inactive)"
+EMAIL_WORKER_INACTIVE_LABEL = "Email queue (waiting for consumer)"
 EMAIL_WORKER_INACTIVE_NOTE = (
-    "Start 'python cli.py watch-email-requests --smtp-send' (or '--outlook-send') "
-    "or configure Apps Script."
+    "Email requests will remain queued until an Apps Script, SMTP or Outlook consumer starts."
 )
 EMAIL_WORKER_OFFLINE_NOTE = (
-    "Email requests will remain queued until the configured local worker comes online."
+    "Email requests will remain queued until the registered local worker comes online."
+)
+EMAIL_WORKER_APPS_SCRIPT_LABEL = "Queue for Apps Script consumer"
+EMAIL_WORKER_APPS_SCRIPT_NOTE = (
+    "Email requests remain queued until the Apps Script polling trigger runs."
 )
 RECOVERY_BATCH_SIZE = 50
 DEFAULT_RECOVERY_IP_MAX_REQUESTS = 10
@@ -516,6 +521,8 @@ MAX_RECOVERY_REQUESTS_PER_CLIENT = 100
 PIN_RECOVERY_TOKEN_BYTES = 32
 MAX_RECOVERY_EMAIL_LENGTH = 254
 SESSION_NONCE_BYTES = 16
+EMAIL_CONSUMER_AUTH_HEADER = "X-Email-Consumer-Secret"
+EMAIL_CONSUMER_RECEIPT_SALT = "secret-santa-email-consumer-receipt-v1"
 
 TOTP_VALID_WINDOW = 1
 TOTP_INTERVAL_SECONDS = 30

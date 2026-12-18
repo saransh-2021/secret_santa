@@ -156,7 +156,7 @@ def dashboard(
         provider_note=provider_note,
         worker_checked_at=worker_checked_at,
         worker_stale=worker_stale,
-        queue_enabled=settings.email_worker_plugin is not None,
+        queue_enabled=True,
         queue=Backlog(
             counts=summary.counts,
             checked_at=summary.checked_at,

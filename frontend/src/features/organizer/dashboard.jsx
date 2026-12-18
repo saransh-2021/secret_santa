@@ -97,14 +97,7 @@ export function Dashboard({ data, download }) {
       </section>
       {data.delivery_mode === 'queue' && (
         <section className="organizer-card space-y-2">
-          <h3>
-            Email queue ·{' '}
-            {data.provider_label.includes('Outlook')
-              ? 'Local worker (Outlook)'
-              : data.provider_label.includes('SMTP')
-                ? 'Local worker (SMTP)'
-                : 'Local worker (inactive)'}
-          </h3>
+          <h3>Email queue · {data.provider_label}</h3>
           {queue ? (
             <>
               <p className="text-sm text-(--organizer-muted)">
@@ -112,7 +105,7 @@ export function Dashboard({ data, download }) {
                 {queue.oldest_seconds === null
                   ? 'None'
                   : `${Math.floor(queue.oldest_seconds / 60)} min`}{' '}
-                · Worker check-in:{' '}
+                · Consumer check-in:{' '}
                 {queue.checked_at ? formatUtcActivity(queue.checked_at) : 'Unavailable'}
               </p>
               <div className="grid gap-2 pt-1 sm:grid-cols-2">
@@ -134,7 +127,8 @@ export function Dashboard({ data, download }) {
       )}
       {data.worker_stale && (
         <div role="alert" className="organizer-card border-[#ebbbbb] bg-[#fff5f5] text-wine">
-          Queued emails are waiting for watch-email-requests. Start the active mail worker.
+          Queued emails are waiting for an active consumer. Start the Apps Script trigger or local
+          worker.
         </div>
       )}
       <section className="organizer-card space-y-4">

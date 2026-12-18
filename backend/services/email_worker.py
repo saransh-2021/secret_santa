@@ -64,6 +64,15 @@ class PreparedWorkerJob:
     pin_recovery_until: int = 0
 
 
+@dataclass(frozen=True)
+class PreparedWorkerClaim:
+    """One leased and rendered queue intent ready for an external consumer."""
+
+    claim: str
+    job: EmailRequest
+    prepared: PreparedWorkerJob
+
+
 class EmailQueueWorker:
     """Claim, re-check, render, deliver and settle one bounded mixed email batch."""
 
@@ -72,10 +81,10 @@ class EmailQueueWorker:
         settings: AppSettings,
         *,
         database: DatabasePlugin,
-        email: EmailPlugin,
+        email: EmailPlugin | None = None,
         pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     ) -> None:
-        """Bind one database and transport to a stateless worker pass."""
+        """Bind one database and optional local transport to a stateless worker pass."""
         self._settings = settings
         self._database = database
         self._email = email
@@ -86,6 +95,7 @@ class EmailQueueWorker:
         manifest = await self._database.manifests.refresh_if_clean()
         if manifest is None:
             return EmailWorkerCounts()
+        await self._database.recovery_queue.check_in(manifest)
         jobs = await self._database.recovery_queue.ready_jobs(manifest, retry_failed=retry_failed)
         sent = 0
         failed = 0
@@ -162,19 +172,132 @@ class EmailQueueWorker:
             return RecoveryState.FAILED
         return PreparedWorkerJob(manifest=manifest, message=batch.named_emails[0][1])
 
+    def _log_job_failure(self, job: EmailRequest) -> None:
+        """Log a worker failure by opaque draw, giver and job identifiers."""
+        logger.warning(
+            "Email worker job failed draw_id=%s giver_id=%s kind=%s",
+            job.draw_id or job.scope,
+            job.giver_id,
+            job.kind.value,
+            exc_info=True,  # noqa: LOG014
+        )
+
+    async def _finish_claim(
+        self,
+        claim: str,
+        job: EmailRequest,
+        state: RecoveryState,
+        *,
+        token: str = "",
+        pin_until: int = 0,
+    ) -> None:
+        """Release one claim while preserving an uncertain sent outcome."""
+        try:
+            await self._database.recovery_queue.finish(
+                claim,
+                sent=state == RecoveryState.SENT,
+                state=state,
+                token=token,
+                pin_until=pin_until,
+            )
+        except QueueUnavailableError:
+            if state != RecoveryState.SENT:
+                raise
+            logger.exception(
+                "Email delivery sent but claim finish failed draw_id=%s giver_id=%s kind=%s",
+                job.draw_id or job.scope,
+                job.giver_id,
+                job.kind.value,
+            )
+
+    async def prepare_claim(self, job: EmailRequest) -> PreparedWorkerJob | RecoveryState:
+        """Render one leased job, returning a terminal state for prepare-time failures."""
+        try:
+            return await self._prepare_job(job)
+        except asyncio.CancelledError:
+            raise
+        except (
+            CryptoDecryptionError,
+            EmailConfigurationError,
+            ManifestStorageError,
+            MissingPinVaultError,
+            TemplateError,
+            ValueError,
+            ZeroKnowledgeProofError,
+        ):
+            self._log_job_failure(job)
+            return RecoveryState.FAILED
+
+    async def claim_prepared_batch(
+        self, *, retry_failed: bool = False
+    ) -> list[PreparedWorkerClaim]:
+        """Lease and render one bounded batch for an external transport consumer."""
+        manifest = await self._database.manifests.refresh_if_clean()
+        if manifest is None:
+            return []
+        await self._database.recovery_queue.check_in(manifest)
+        jobs = await self._database.recovery_queue.ready_jobs(manifest, retry_failed=retry_failed)
+        prepared_claims: list[PreparedWorkerClaim] = []
+        for job in jobs:
+            claim = await self._database.recovery_queue.claim(job, retry_failed=retry_failed)
+            if claim is None:
+                continue
+            prepared = await self.prepare_claim(job)
+            if isinstance(prepared, RecoveryState):
+                await self._finish_claim(claim, job, prepared)
+                continue
+            prepared_claims.append(PreparedWorkerClaim(claim=claim, job=job, prepared=prepared))
+        return prepared_claims
+
+    async def settle_prepared_claim(
+        self,
+        claim: str,
+        job: EmailRequest,
+        *,
+        sent: bool,
+        token: str = "",
+        pin_until: int = 0,
+    ) -> RecoveryState:
+        """Apply an external transport outcome and release its owned claim."""
+        state = RecoveryState.FAILED
+        try:
+            if sent:
+                manifest = await self._database.manifests.refresh_if_clean()
+                if manifest is None:
+                    raise ManifestStorageError("Active manifest is unavailable.")
+                await self._record_campaign_success(manifest, job)
+                state = RecoveryState.SENT
+            return state
+        except asyncio.CancelledError:
+            raise
+        except (
+            CryptoDecryptionError,
+            ManifestStorageError,
+            MissingPinVaultError,
+            QueueUnavailableError,
+            ValueError,
+            ZeroKnowledgeProofError,
+        ):
+            self._log_job_failure(job)
+            return RecoveryState.FAILED
+        finally:
+            await self._finish_claim(claim, job, state, token=token, pin_until=pin_until)
+
     async def _settle_claim(self, claim: str, job: EmailRequest) -> RecoveryState:
         """Send one prepared job and settle its row on every non-catastrophic exit."""
         state = RecoveryState.FAILED
         token = ""
         pin_until = 0
         try:
-            prepared = await self._prepare_job(job)
+            prepared = await self.prepare_claim(job)
             if isinstance(prepared, RecoveryState):
                 state = prepared
                 return state
             manifest = prepared.manifest
             token = prepared.recovery_token
             pin_until = prepared.pin_recovery_until
+            if self._email is None:
+                raise EmailConfigurationError("A local email transport is required.")
             acknowledged = await self._email.send_messages([prepared.message])
             if acknowledged != 1:
                 raise EmailTransportError("Email delivery was not acknowledged.")
@@ -195,33 +318,10 @@ class EmailQueueWorker:
             ValueError,
             ZeroKnowledgeProofError,
         ):
-            logger.warning(
-                "Email worker job failed draw_id=%s giver_id=%s kind=%s",
-                job.draw_id or job.scope,
-                job.giver_id,
-                job.kind.value,
-                exc_info=True,
-            )
+            self._log_job_failure(job)
             return RecoveryState.FAILED
         finally:
-            try:
-                await self._database.recovery_queue.finish(
-                    claim,
-                    sent=state == RecoveryState.SENT,
-                    state=state,
-                    token=token,
-                    pin_until=pin_until,
-                )
-            except QueueUnavailableError:
-                if state != RecoveryState.SENT:
-                    raise
-                logger.exception(
-                    "Email delivery sent but claim finish failed draw_id=%s giver_id=%s kind=%s",
-                    job.draw_id or job.scope,
-                    job.giver_id,
-                    job.kind.value,
-                )
-                # Sent mail stays unconfirmed in queue; the expired lease is never auto-retried.
+            await self._finish_claim(claim, job, state, token=token, pin_until=pin_until)
 
     @staticmethod
     def _campaign_eligible(entry: EncryptedEntry, job: EmailRequest) -> bool:

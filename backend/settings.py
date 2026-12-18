@@ -106,7 +106,7 @@ class AppSettings(BaseSettings):
         gt=0.0,
     )
 
-    # Optional Google Apps Script HTTPS mail relay (port 443)
+    # Optional Apps Script queue consumer identity and shared credential.
     google_script_webhook_url: str = Field(default="")
     google_script_secret: SecretStr = Field(default=SecretStr(""))
 
@@ -490,12 +490,11 @@ class AppSettings(BaseSettings):
         if not self.database_url.get_secret_value().strip():
             raise ValueError("DATABASE_URL is required in LIVE mode.")
 
-        if self.google_script_webhook_url and (
-            len(self.google_script_secret.get_secret_value().strip()) < MIN_WEBHOOK_SECRET_LENGTH
-        ):
+        consumer_secret = self.google_script_secret.get_secret_value().strip()
+        if consumer_secret and len(consumer_secret) < MIN_WEBHOOK_SECRET_LENGTH:
             msg = (
                 f"GOOGLE_SCRIPT_SECRET must be at least {MIN_WEBHOOK_SECRET_LENGTH} "
-                "characters when GOOGLE_SCRIPT_WEBHOOK_URL is configured in LIVE mode."
+                "characters when the Apps Script queue consumer is enabled in LIVE mode."
             )
             raise ValueError(msg)
 

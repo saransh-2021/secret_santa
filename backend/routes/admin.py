@@ -58,6 +58,7 @@ from backend.email import (
     EmailTransportError,
     PartialDeliveryError,
     SeedBlocksMailError,
+    email_consumer_active,
     email_worker_active,
     resolve_portal_email_state,
 )
@@ -373,7 +374,7 @@ def build_admin_routers(
         }:
             try:
                 delivery_progress = await queue.campaign_progress(manifest)
-                if path == nav_urls["dashboard_url"] and settings.email_worker_plugin is not None:
+                if path == nav_urls["dashboard_url"]:
                     summary = await queue.summary(manifest)
             except QueueUnavailableError:
                 logger.exception("Unable to read email queue summary")
@@ -383,11 +384,14 @@ def build_admin_routers(
             item.get("queued_count", 0) or item.get("sending_count", 0)
             for item in (delivery_progress or {}).values()
         )
-        worker_stale = (
-            not settings.google_script_webhook_url.strip()
-            and bool(has_pending_email)
-            and not email_worker_active(settings)
+        queue_checked_at = (
+            datetime.fromisoformat(summary.checked_at) if summary and summary.checked_at else None
         )
+        consumer_active = email_consumer_active(settings, queue_checked_at) or email_worker_active(
+            settings
+        )
+        worker_stale = bool(has_pending_email) and not consumer_active
+        consumer_checked_at = summary.checked_at if summary else None
 
         return dashboard(
             settings,
@@ -404,9 +408,12 @@ def build_admin_routers(
             provider_ready=email_state.provider_ready,
             provider_note=email_state.provider_note,
             worker_checked_at=(
-                settings.email_worker_checked_at.isoformat()
-                if settings.email_worker_checked_at is not None
-                else None
+                consumer_checked_at
+                or (
+                    settings.email_worker_checked_at.isoformat()
+                    if settings.email_worker_checked_at is not None
+                    else None
+                )
             ),
             worker_stale=worker_stale,
             delivery_progress=delivery_progress,
@@ -804,7 +811,7 @@ def build_admin_routers(
             return _success(
                 request,
                 nav_urls["actions_page_url"],
-                f"Queued {queued_count} '{parsed_kind.value}' emails for the active worker.",
+                f"Queued {queued_count} '{parsed_kind.value}' emails for the mail consumer.",
             )
 
         try:

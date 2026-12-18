@@ -187,15 +187,17 @@ Each nonempty CLI campaign writes to `<output-dir>/<draw-id>/<campaign>_<UTC tim
 
 #### Retrying a partial campaign
 
-Update and redeploy `Code.gs` for per-message failures. Older relays can still acknowledge a fully successful send. The encrypted draw stores the latest acknowledged recipient results for each campaign. A normal campaign replaces the previous result for that type; it is **not** a retry.
+The encrypted draw stores the latest acknowledged recipient result for each campaign. A normal campaign replaces the previous result for that type; it is **not** a retry. Apps Script, SMTP and Outlook settle failures into the same durable queue.
 
-After checking Sent Items and Outbox, use **Retry failed** under **Latest results** on the **Actions** tab (Apps Script only), or retry through Classic Outlook:
+After checking Sent Items and Outbox, use **Retry failed** under **Latest results** on the **Actions** tab, or retry through Classic Outlook or SMTP:
 
 ```powershell
 python cli.py retry-campaign --kind dispatch_request --outlook-send
+# SMTP alternative:
+python cli.py retry-campaign --kind dispatch_request --smtp-send
 ```
 
-Kinds: `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `unrevealed_fallback`. The retry rebuilds messages for failed participants who are still eligible. It never initializes another draw. Use one sender at a time. A provider acknowledgement means submission, not inbox delivery. If the process stops mid-send, storage fails or the relay response is missing, check sent mail before taking further action. Unconfirmed results cannot be retried reliably from a count alone.
+Kinds: `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `unrevealed_fallback`. The retry rebuilds messages for failed participants who are still eligible. It never initializes another draw. Use one consumer at a time. A provider acknowledgement means submission, not inbox delivery. If the process stops mid-send or settlement fails, check sent mail before taking further action.
 
 ---
 
@@ -203,7 +205,7 @@ Kinds: `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `unreve
 
 The email center and CLI share two campaigns: **Dispatch requests** (`send-dispatch-request`, email heading **Gift Dispatch Check-in**) for everyone and **Dispatch reminders** (`send-dispatch-reminders`, heading **Urgent Gift Dispatch Reminder**) for participants who have not confirmed dispatch. Both produce signed response links and a portal fallback, without including PINs. Use the ZIP or local draft option to review them before delivery.
 
-The dispatch panel appears above the gift after PIN entry only for people included in a successful dispatch check-in or reminder send through the Google relay or `--outlook-send`. ZIP downloads and drafts do not confirm sending. The portal cannot detect messages sent manually outside the application. After a separate CLI send, allow the web server's manifest cache to refresh and reopen the match. Older draws without a recorded send start with the panel hidden.
+The dispatch panel appears above the gift after PIN entry only for people included in a successful dispatch check-in or reminder send acknowledged by any queue consumer or direct CLI transport. ZIP downloads and drafts do not confirm sending. The portal cannot detect messages sent manually outside the application. After a separate CLI send, allow the web server's manifest cache to refresh and reopen the match. Older draws without a recorded send start with the panel hidden.
 
 **Dispatch by** is the shipping deadline (`DISPATCH_DATE`). **Target arrival** defaults to reveal day (`REVEAL_DATE`), inclusive. An arrival override such as `--arrival-date 2026-12-21` changes only the target arrival for that campaign and its participants' dispatch panel.
 
@@ -228,13 +230,19 @@ Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS` (default seven days
 
 **Forgot PIN?** sends a one-use link to the registered address, never the PIN itself. Open the link in a browser with JavaScript and select **Recover PIN**. The default 15-minute lifetime starts when the sender prepares the email, not when the participant requests it. Recovery does not count as a reveal, change dispatch status or regenerate the draw. Older draws without an encrypted PIN require organizer help.
 
-Both recovery actions use a configured Google Apps Script relay when both relay settings are present. A partial relay configuration fails closed and never falls through to another provider. With no relay settings, the portal accepts durable mail requests after a local SMTP or Outlook worker has checked in at least once. The worker command itself records the selected transport.
+The portal always queues recovery and organizer mail first. Apps Script, SMTP and Outlook are equal consumers of the same durable queue. The portal returns an accepted request even when no consumer is currently online.
 
-**Registered local worker setup**
+**Apps Script queue consumer**
 
-1. Keep the same `DATABASE_PLUGIN`, `DATABASE_URL`, active environment, encryption and signing settings, `PORTAL_BASE_URL` and link lifetimes on the portal and sender. The queue uses the shared `emails` table/collection; it stores only draw, giver, kind, state and timing/options, never PINs, addresses or pairings. Runtime heartbeat and last registered provider state live on the `environments` row.
+1. Keep `GOOGLE_SCRIPT_SECRET` on the portal. In Apps Script project settings, add `CONSUMER_SECRET` with the same value and `PORTAL_BASE_URL` with the portal origin.
+2. Paste [Code.gs](Code.gs) into the project and run `installEmailQueueTrigger` once. Approve its `UrlFetchApp`, trigger and `MailApp` permissions. No Apps Script Web App deployment is required.
+3. The one-minute trigger calls the authenticated claim and finish endpoints. It renders nothing itself: the backend re-checks current state, renders each message and returns a signed settlement receipt.
+
+**Local SMTP or Outlook consumer**
+
+1. Keep the same `DATABASE_PLUGIN`, `DATABASE_URL`, active environment, encryption and signing settings, `PORTAL_BASE_URL` and link lifetimes on the portal and sender. The queue stores only draw, giver, kind, state and timing/options, never PINs, addresses or pairings.
 2. For SMTP on Windows, macOS or Linux, set `SMTP_HOST`, `SMTP_PORT` (`587` STARTTLS or `465` implicit TLS), `SMTP_SENDER_EMAIL` and `SMTP_APP_PASSWORD` only on the machine/container that sends mail. Keep these values blank on Render. For Classic Outlook on Windows, sign in to Outlook and use `--outlook-send` instead.
-3. Start one `process-email-requests` or `watch-email-requests` command with `--smtp-send` or `--outlook-send`. It registers the chosen transport immediately, including before a draw exists, refreshes on each poll and settled job, and clears only the heartbeat on graceful shutdown. The next one-shot or watch command can switch transports by checking in with the other flag.
+3. Start one `process-email-requests` or `watch-email-requests` command with `--smtp-send` or `--outlook-send`. It registers its transport, refreshes the queue heartbeat on every pass and clears only its local heartbeat on graceful shutdown.
 
 ```powershell
 # One batch of up to 50 requests
@@ -251,13 +259,13 @@ python cli.py watch-email-requests --outlook-send
 docker compose --profile email-worker up
 ```
 
-Requests remain queued while the registered worker is offline and are processed after it starts. A fresh heartbeat only changes the provider label from offline to active. Recovery rows expire after seven days. A worker processes recovery jobs before campaigns, with at most 50 ready jobs per pass. A successful count means the selected transport accepted the message, not that it reached the inbox.
+Requests remain queued while every consumer is offline and are processed after one starts. Recovery jobs run before campaigns, with at most 50 ready jobs per pass. A fresh queue heartbeat changes the status from waiting/offline to active. Recovery rows expire after seven days. A successful count means the selected transport accepted the message, not that it reached the inbox.
 
-The dashboard shows the resolved provider, active or offline SMTP/Outlook worker label, queued/sending/sent/failed/skipped counts, and last worker heartbeat. Failed sends are not retried automatically. Check Sent Items or the SMTP provider logs before using an explicit retry. For recovery rows, use `--retry-failed`; for organizer campaigns, use **Retry failed** on Actions. An abandoned five-minute claim expires to failed and is never silently resent.
+The dashboard shows the resolved consumer, queued/sending/sent/failed/skipped counts and last queue heartbeat. Failed sends are not retried automatically. Check Sent Items or provider logs before using an explicit retry. For recovery rows, use `--retry-failed`; for organizer campaigns, use **Retry failed** on Actions. An abandoned five-minute claim expires to failed and is never silently resent.
 
-Use one web process and one active worker for this deployment. Stopping the worker clears its heartbeat, but new queue requests remain accepted because its transport remains registered. One-time PIN links already issued by the queue remain consumable from persistent queue state.
+Use one web process and one active consumer at a time for predictable operations. Atomic claims prevent simultaneous consumers from claiming the same row. Stopping every consumer does not stop new queue requests. One-time PIN links issued by any queue consumer remain consumable from persistent queue state.
 
-Use **one web worker and one running instance**. Client limits are process-local (default ten requests per five minutes across both actions). Apps Script PIN links are also process-local and expire on restart. Outlook PIN links survive restarts while the same queue and draw remain active. The default participant cooldown is five minutes per action.
+Use **one web worker and one running instance**. Client limits are process-local (default ten requests per five minutes across both actions). Queue-backed PIN links survive restarts while the same queue and draw remain active. The default participant cooldown is five minutes per action.
 
 ### Sharing registration
 
@@ -299,7 +307,7 @@ The preview expires when the draw or selection changes. Applying it re-encrypts 
 
 ## Part 2: Deploying the Web Portal on Render
 
-Nginx serves the React portal and proxies browser API requests, organizer downloads, `/health` and `/ping` to FastAPI. Email delivery stays disabled on the web portal unless you explicitly configure the optional Google Apps Script HTTPS relay (`GOOGLE_SCRIPT_WEBHOOK_URL` + `GOOGLE_SCRIPT_SECRET`).
+Nginx serves the React portal and proxies browser API requests, organizer downloads, `/health` and `/ping` to FastAPI. The web portal always queues mail; delivery occurs only when Apps Script, a local SMTP worker or a local Outlook worker consumes the queue.
 
 ### Rehearse locally with Docker
 

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import secrets
 import zipfile
 from datetime import UTC, datetime, timedelta
 from email import policy
@@ -42,12 +40,16 @@ from backend.constants import (
     ADMIN_SUBROUTE_SETUP_PAGE,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
     API_PREFIX,
+    EMAIL_CONSUMER_AUTH_HEADER,
     EXPECTED_INPUT_HEADERS,
     MAX_EXCEL_FILE_BYTES,
     PAIRINGS_EXPORT_HEADERS,
     ROUTE_DISPATCH_EMAIL,
     ROUTE_DISPATCH_STATUS,
+    ROUTE_EMAIL_CONSUMER_CLAIM,
+    ROUTE_EMAIL_CONSUMER_FINISH,
     ROUTE_INDEX,
+    ROUTE_RECOVER_PIN,
     ROUTE_REGISTER,
     ROUTE_REVEAL,
     AppEnv,
@@ -68,7 +70,6 @@ from backend.main import create_app
 from backend.models.domain import EnvironmentSettings, ParticipantInput
 from backend.security.mfa import AdminAuthenticator, AdminSessionManager
 from backend.services.excel_io import read_unrevealed_excel
-from backend.services.mailer import PreparedEmail, dispatch_messages_via_google_script
 from backend.services.matcher import (
     DrawGenerationBundle,
     generate_verified_draw,
@@ -496,10 +497,10 @@ async def test_admin_queues_stale_safe_campaign_retry(tmp_path: Path) -> None:
     )
 
 
-async def test_admin_queue_refuses_inactive_worker_but_keeps_zip_available(
+async def test_admin_queue_accepts_without_consumer_and_keeps_zip_available(
     tmp_path: Path,
 ) -> None:
-    """An unwatched queue is disabled while draft ZIP generation remains available."""
+    """A durable queue accepts work before any consumer and ZIP drafts remain available."""
     settings, repo, _ = await _build_admin_env(tmp_path)
     settings.google_script_webhook_url = ""
     settings.google_script_secret = SecretStr("")
@@ -528,7 +529,7 @@ async def test_admin_queue_refuses_inactive_worker_but_keeps_zip_available(
                 "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
             },
         )
-    assert queue_response.status_code == HTTPStatus.CONFLICT
+    assert queue_response.status_code == HTTPStatus.OK
     assert zip_response.status_code == HTTPStatus.OK
     assert zip_response.headers["content-type"].startswith("application/zip")
 
@@ -565,6 +566,82 @@ async def test_admin_queue_accepts_registered_offline_worker(tmp_path: Path) -> 
     assert {job.giver_id for job in jobs} == {entry.giver_id for entry in bundle.manifest.entries}
 
 
+async def test_apps_script_consumer_claims_and_settles_queued_mail(tmp_path: Path) -> None:
+    """Apps Script authenticates, renders a leased job and confirms its send outcome."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    database = _database(repo)
+    giver_id = bundle.manifest.entries[0].giver_id
+    await database.recovery_queue.enqueue_campaign(
+        bundle.manifest,
+        giver_ids=(giver_id,),
+        kind=EmailCampaignKind.DISPATCH_REQUEST,
+    )
+    app = create_app(settings=settings, database=database, pbkdf2_iterations=1_000)
+    headers = {EMAIL_CONSUMER_AUTH_HEADER: settings.google_script_secret.get_secret_value()}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=BASE_URL
+    ) as client:
+        denied = await client.post(
+            f"{API_PREFIX}{ROUTE_EMAIL_CONSUMER_CLAIM}",
+            headers={EMAIL_CONSUMER_AUTH_HEADER: "wrong-secret"},
+        )
+        claimed = await client.post(f"{API_PREFIX}{ROUTE_EMAIL_CONSUMER_CLAIM}", headers=headers)
+        assert denied.status_code == HTTPStatus.UNAUTHORIZED
+        assert claimed.status_code == HTTPStatus.OK
+        jobs = claimed.json()["jobs"]
+        assert len(jobs) == 1
+        assert jobs[0]["message"]["to"] == bundle.manifest.entries[0].giver_email
+        finished = await client.post(
+            f"{API_PREFIX}{ROUTE_EMAIL_CONSUMER_FINISH}",
+            headers=headers,
+            json={"settlement_receipt": jobs[0]["settlement_receipt"], "sent": True},
+        )
+    assert finished.status_code == HTTPStatus.OK
+    assert finished.json()["state"] == RecoveryState.SENT
+    stored = await repo.fetch_manifest()
+    assert stored is not None
+    assert stored.entries[0].dispatch_request is not None
+    assert await database.recovery_queue.ready_jobs(stored, retry_failed=False) == []
+
+
+async def test_apps_script_consumer_persists_one_time_pin_link(tmp_path: Path) -> None:
+    """A queued PIN link remains consumable after the Apps Script send is settled."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings.portal_base_url = "https://santa.example.com"
+    database = _database(repo)
+    giver = bundle.manifest.entries[0]
+    await database.recovery_queue.enqueue(bundle.manifest, giver.giver_id, RecoveryKind.PIN)
+    app = create_app(settings=settings, database=database, pbkdf2_iterations=1_000)
+    headers = {EMAIL_CONSUMER_AUTH_HEADER: settings.google_script_secret.get_secret_value()}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=BASE_URL
+    ) as client:
+        claimed = await client.post(f"{API_PREFIX}{ROUTE_EMAIL_CONSUMER_CLAIM}", headers=headers)
+        job = claimed.json()["jobs"][0]
+        finished = await client.post(
+            f"{API_PREFIX}{ROUTE_EMAIL_CONSUMER_FINISH}",
+            headers=headers,
+            json={"settlement_receipt": job["settlement_receipt"], "sent": True},
+        )
+        assert finished.status_code == HTTPStatus.OK
+        email_link = urlsplit(
+            next(word for word in job["message"]["plain_body"].split() if word.startswith("https:"))
+        )
+        first = await client.post(
+            f"{API_PREFIX}{ROUTE_RECOVER_PIN}",
+            data={"token": email_link.fragment},
+            headers={"Origin": BASE_URL, "X-Requested-With": "XMLHttpRequest"},
+        )
+        replay = await client.post(
+            f"{API_PREFIX}{ROUTE_RECOVER_PIN}",
+            data={"token": email_link.fragment},
+            headers={"Origin": BASE_URL, "X-Requested-With": "XMLHttpRequest"},
+        )
+    assert first.status_code == HTTPStatus.OK
+    assert first.json()["pin"] == bundle.pins_by_giver_id[giver.giver_id]
+    assert replay.status_code == HTTPStatus.FORBIDDEN
+
+
 async def test_admin_partial_campaign_and_manual_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -572,34 +649,14 @@ async def test_admin_partial_campaign_and_manual_fallback(
     settings, repo, bundle = await _build_admin_env(tmp_path)
     settings.test_safe_recipient_override = ""
     auth = AdminAuthenticator(settings=settings)
+    email = InMemoryEmailPlugin(failed_indexes=[1])
     app = create_app(
         settings=settings,
         database=_database(repo),
+        email=email,
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )
-    recipients: list[list[str]] = []
-
-    def respond(request: httpx.Request) -> httpx.Response:
-        """Fake relay reply that fails the second message on the first call only."""
-        messages = json.loads(request.content)["messages"]
-        recipients.append([message["to"] for message in messages])
-        failed = [1] if len(recipients) == 1 else []
-        return httpx.Response(
-            HTTPStatus.OK,
-            json={"ok": True, "sent_count": len(messages) - len(failed), "failed_indexes": failed},
-        )
-
-    async def relay(messages: list[PreparedEmail], **_kwargs: str) -> int:
-        """Send messages through the real relay code against the fake reply."""
-        return await dispatch_messages_via_google_script(
-            messages,
-            webhook_url="https://script.google.com/macros/s/deployment_id/exec",
-            webhook_secret=secrets.token_urlsafe(),
-            transport=httpx.MockTransport(respond),
-        )
-
-    monkeypatch.setattr("backend.services.mailer.dispatch_messages_via_google_script", relay)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=BASE_URL, headers=API_HEADERS
     ) as client:
@@ -633,8 +690,10 @@ async def test_admin_partial_campaign_and_manual_fallback(
         }
         retry["submission_id"] = await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION)
         assert (await client.post(url, data=retry)).status_code == HTTPStatus.CONFLICT
-        assert len(recipients) == 2
-        assert recipients[-1] == [bundle.manifest.entries[1].giver_email]
+        assert len(email.sent_batches) == 2
+        assert [message.to for message in email.sent_batches[-1]] == [
+            bundle.manifest.entries[1].giver_email
+        ]
         confirm = f"{ADMIN_API}{ADMIN_SUBROUTE_CONFIRM_FALLBACK}"
         manual = {
             "giver_id": "p_002",
@@ -661,14 +720,14 @@ async def test_dispatch_aside_opens_only_after_confirmed_admin_delivery(
     """Givers see the dispatch panel only after the admin's mail send is confirmed."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
+    email = InMemoryEmailPlugin(failed_indexes=[0, 1, 2])
     app = create_app(
         settings=settings,
         database=_database(repo),
+        email=email,
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )
-    relay = AsyncMock(side_effect=RuntimeError("delivery failed"))
-    monkeypatch.setattr("backend.services.mailer.dispatch_messages_via_google_script", relay)
     pin = bundle.pins_by_giver_id["p_001"]
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=BASE_URL, headers=API_HEADERS
@@ -708,8 +767,7 @@ async def test_dispatch_aside_opens_only_after_confirmed_admin_delivery(
         assert (await client.post(url, data=data)).status_code == HTTPStatus.BAD_GATEWAY
         assert (await participant())["dispatch_visible"] is False
 
-        relay.side_effect = None
-        relay.return_value = len(bundle.manifest.entries)
+        email.failed_indexes = ()
         data["submission_id"] = await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION)
         sent = await client.post(url, data=data)
         assert sent.status_code == HTTPStatus.OK
@@ -731,16 +789,16 @@ async def test_dispatch_delivery_storage_failure_reports_sent_without_opening_pa
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """If saving fails after mail is sent, the admin is told it was sent and no panel opens."""
-    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings, repo, _ = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
+    email = InMemoryEmailPlugin()
     app = create_app(
         settings=settings,
         database=_database(repo),
+        email=email,
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )
-    relay = AsyncMock(return_value=len(bundle.manifest.entries))
-    monkeypatch.setattr("backend.services.mailer.dispatch_messages_via_google_script", relay)
     storage_err = ManifestStorageError("internal storage details", retryable=False)
     monkeypatch.setattr(repo, "_write_manifest", AsyncMock(side_effect=storage_err))
     async with httpx.AsyncClient(
@@ -758,7 +816,7 @@ async def test_dispatch_delivery_storage_failure_reports_sent_without_opening_pa
         assert result.status_code == HTTPStatus.SERVICE_UNAVAILABLE
         assert "Mail sent" in result.json()["detail"]
         assert "internal storage details" not in result.text
-        relay.assert_awaited_once()
+        assert len(email.sent_batches) == 1
     current = await repo.fetch_manifest()
     assert current is not None
     assert all(entry.dispatch_request is None for entry in current.entries)
@@ -955,9 +1013,7 @@ def test_admin_session_manager_rejects_expired_tampered_or_restarted_tokens() ->
     assert manager_boot_2.verify_session_token(token) is False
 
 
-async def test_failed_admin_actions_keep_the_originating_page(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_failed_admin_actions_keep_the_originating_page(tmp_path: Path) -> None:
     """A failed admin action returns an error, burns its id and leaves the page unchanged."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
@@ -967,8 +1023,6 @@ async def test_failed_admin_actions_keep_the_originating_page(
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )
-    relay = AsyncMock(side_effect=RuntimeError("delivery unavailable"))
-    monkeypatch.setattr("backend.services.mailer.dispatch_messages_via_google_script", relay)
     cases: list[tuple[str, str, dict[str, str], HTTPStatus]] = [
         (ADMIN_SUBROUTE_SETUP_PAGE, ADMIN_SUBROUTE_INIT_DRAW, {}, HTTPStatus.BAD_REQUEST),
         (
@@ -1002,7 +1056,7 @@ async def test_failed_admin_actions_keep_the_originating_page(
                 "email_kind": EmailCampaignKind.DISPATCH_REQUEST,
                 "delivery_mode": EmailDeliveryMode.WEBHOOK,
             },
-            HTTPStatus.BAD_GATEWAY,
+            HTTPStatus.CONFLICT,
         ),
     ]
     async with httpx.AsyncClient(
@@ -1027,15 +1081,12 @@ async def test_failed_admin_actions_keep_the_originating_page(
             assert refreshed.status_code == HTTPStatus.OK
             assert refreshed.json()["message"] is None
             assert refreshed.json()["submissions"][action] != identifier
-    relay.assert_awaited_once()
     assert await repo.refresh_if_clean() == bundle.manifest
 
 
-async def test_campaign_redirect_and_repeated_submission(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A campaign send redirects to the actions page and rejects a repeated submission."""
-    settings, repo, bundle = await _build_admin_env(tmp_path)
+async def test_campaign_queue_redirect_and_repeated_submission(tmp_path: Path) -> None:
+    """A campaign queues, redirects and rejects a repeated form submission."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
     app = create_app(
         settings=settings,
@@ -1043,8 +1094,6 @@ async def test_campaign_redirect_and_repeated_submission(
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )
-    relay = AsyncMock(return_value=len(bundle.manifest.entries))
-    monkeypatch.setattr("backend.services.mailer.dispatch_messages_via_google_script", relay)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url=BASE_URL,
@@ -1076,7 +1125,7 @@ async def test_campaign_redirect_and_repeated_submission(
 
         data = {
             "email_kind": EmailCampaignKind.DISPATCH_REQUEST,
-            "delivery_mode": EmailDeliveryMode.WEBHOOK,
+            "delivery_mode": EmailDeliveryMode.QUEUE,
             "submission_id": submission_id,
         }
         result = await client.post(url, data=data)
@@ -1085,10 +1134,9 @@ async def test_campaign_redirect_and_repeated_submission(
         actions_url = f"{ADMIN_API}{ADMIN_SUBROUTE_ACTIONS_PAGE}"
         page = await client.get(actions_url)
         assert page.status_code == HTTPStatus.OK
-        assert "Dispatched 3" in (page.json()["message"] or "")
+        assert "Queued 3" in (page.json()["message"] or "")
         assert (await client.get(actions_url)).json()["message"] is None
         assert (await client.post(url, data=data)).status_code == HTTPStatus.CONFLICT
-        relay.assert_awaited_once()
 
 
 async def test_reset_requires_explicit_scope_and_valid_target(tmp_path: Path) -> None:
@@ -2033,8 +2081,8 @@ async def test_workbook_upload_rejects_missing_oversized_and_invalid_files(
     assert await repo.refresh_if_clean() == bundle.manifest
 
 
-async def test_campaign_rejects_unknown_kind_and_unconfigured_webhook(tmp_path: Path) -> None:
-    """A campaign with an unknown kind or no webhook set up is refused with a 400."""
+async def test_campaign_rejects_unknown_kind_and_legacy_webhook_mode(tmp_path: Path) -> None:
+    """Unknown campaigns and the removed immediate-webhook mode are rejected."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     settings.google_script_webhook_url = ""
     auth = AdminAuthenticator(settings=settings)
@@ -2060,8 +2108,8 @@ async def test_campaign_rejects_unknown_kind_and_unconfigured_webhook(tmp_path: 
                 "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
             },
         )
-        assert unconfigured.status_code == HTTPStatus.BAD_REQUEST
-        assert "webhook" in unconfigured.json()["detail"].lower()
+        assert unconfigured.status_code == HTTPStatus.CONFLICT
+        assert "configuration changed" in unconfigured.json()["detail"].lower()
         settings.deterministic_seed = 1
         seeded = await client.post(
             url,
