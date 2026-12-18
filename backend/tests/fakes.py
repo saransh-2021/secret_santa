@@ -39,6 +39,7 @@ from backend.database import (
     QueueUnavailableError,
     RecoveryQueueRepository,
     StagedDatabase,
+    TargetedWriteUnavailableError,
 )
 from backend.database.buffer.in_memory import InMemoryStagedRepository
 from backend.database.buffer.redis_stage import RedisStagedRepository
@@ -403,6 +404,8 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
         self.registrations: list[ParticipantInput] = []
         self.registration_open: bool | None = None
         self.environment_settings: EnvironmentSettings | None = None
+        self.relational_draws: dict[str, DrawManifest] = {}
+        self.active_draw_id: str | None = None
         self.manifest_writes = 0
         self.registration_writes = 0
         self.settings_writes = 0
@@ -414,14 +417,30 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
         return True
 
     async def read_active_draw(self) -> DrawManifest | None:
-        """Assemble the active draw from its committed rows."""
-        return await self.read_committed_manifest()
+        """Assemble the active relational draw without exposing inactive rows."""
+        if self.active_draw_id is None:
+            if self.manifest is not None and not self.relational_draws:
+                return await self.read_committed_manifest()
+            raise TargetedWriteUnavailableError("Relational draw rows are unavailable.")
+        stored = self.relational_draws.get(self.active_draw_id)
+        return stored.model_copy(deep=True) if stored is not None else None
 
     async def create_draw(
         self, manifest: DrawManifest, *, force_reinitialize: bool = False
     ) -> None:
-        """Create the active draw, allowing replacement only when requested."""
-        await self.write_committed_manifest(manifest, allow_overwrite=force_reinitialize)
+        """Insert all draw rows, then activate them in one final state change."""
+        expected_active_draw_id = self.active_draw_id
+        if expected_active_draw_id is not None and not force_reinitialize:
+            raise ManifestOverwriteError("Active DrawManifest already exists.")
+        self.relational_draws[manifest.draw_id] = manifest.model_copy(deep=True)
+        await self._activate_draw(manifest.draw_id, expected_active_draw_id=expected_active_draw_id)
+        self.manifest = manifest.model_copy(deep=True)
+
+    async def _activate_draw(self, draw_id: str, *, expected_active_draw_id: str | None) -> None:
+        """Conditionally publish one inactive draw as active."""
+        if self.active_draw_id != expected_active_draw_id:
+            raise ManifestOverwriteError("The active draw changed before activation.")
+        self.active_draw_id = draw_id
 
     async def record_reveal(
         self, draw_id: str, giver_id: str, revealed_at_iso: str
@@ -433,6 +452,7 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
                 raise ManifestOverwriteError("The active draw changed before the reveal write.")
             updated, entry = apply_reveal_mutation(current, giver_id, revealed_at_iso)
             self.manifest = updated
+            self.relational_draws[draw_id] = updated.model_copy(deep=True)
             return entry
 
     async def record_dispatch(
@@ -457,6 +477,7 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
             )
             if updated is not current:
                 self.manifest = updated
+                self.relational_draws[draw_id] = updated.model_copy(deep=True)
             return entry
 
     async def record_campaign_result(
@@ -498,6 +519,7 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
                 updated.deliveries[kind] = delivery
             validate_update_preserves_immutability(current, updated)
             self.manifest = updated
+            self.relational_draws[draw_id] = updated.model_copy(deep=True)
 
     async def swap_pairings(
         self,
@@ -573,6 +595,8 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
         elif current is not None and not allow_overwrite:
             raise ManifestOverwriteError("Active DrawManifest already exists.")
         self.manifest = manifest.model_copy(deep=True)
+        self.relational_draws[manifest.draw_id] = manifest.model_copy(deep=True)
+        self.active_draw_id = manifest.draw_id
         self.manifest_writes += 1
 
     async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:

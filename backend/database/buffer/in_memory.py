@@ -79,7 +79,12 @@ class InMemoryStagedRepository(ManifestRepository):
     # Storage hooks; the Redis buffer overrides these to keep its staging area in step.
 
     async def _read_manifest(self) -> DrawManifest | None:
-        """Read the draw from the committed store."""
+        """Read the active target draw, falling back to the unmigrated envelope."""
+        if self._store.targeted_writes_enabled:
+            try:
+                return await self._store.read_active_draw()
+            except TargetedWriteUnavailableError:
+                pass
         return await self._store.read_committed_manifest()
 
     async def _write_manifest(
@@ -326,7 +331,17 @@ class InMemoryStagedRepository(ManifestRepository):
                     "Pass force_reinitialize=True to replace it intentionally."
                 )
                 raise ManifestOverwriteError(msg)
-            await self._write_with_retries_unlocked(manifest, allow_overwrite=force_reinitialize)
+            if self._store.targeted_writes_enabled:
+                try:
+                    await self._store.create_draw(manifest, force_reinitialize=force_reinitialize)
+                except TargetedWriteUnavailableError:
+                    await self._write_with_retries_unlocked(
+                        manifest, allow_overwrite=force_reinitialize
+                    )
+            else:
+                await self._write_with_retries_unlocked(
+                    manifest, allow_overwrite=force_reinitialize
+                )
             await self._clear_stage_unlocked()
             self._cached_manifest = manifest.model_copy(deep=True)
             self._cache_loaded = True

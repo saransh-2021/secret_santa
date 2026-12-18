@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from pymongo import ASCENDING, ReturnDocument
@@ -17,6 +17,7 @@ from backend.constants import (
     RecoveryState,
 )
 from backend.database.plugins.mongodb.models import (
+    DrawDocument,
     EmailDocument,
     EmailDocumentId,
     EnvironmentDocument,
@@ -64,6 +65,72 @@ async def write_environment_settings(
         query, document.model_dump(by_alias=True), upsert=False
     )
     return result.matched_count == 1
+
+
+# Relational draw creation and activation
+
+
+async def read_active_draw_id(environment: str) -> str | None:
+    """Return the active relational draw id for one environment."""
+    raw = await _collection(EnvironmentDocument).find_one({_ID: environment})
+    return str(raw["active_draw_id"]) if raw and raw.get("active_draw_id") else None
+
+
+async def ensure_environment_document(document: EnvironmentDocument) -> None:
+    """Create one environment document when runtime settings have not initialized it."""
+    try:
+        await _collection(EnvironmentDocument).insert_one(document.model_dump(by_alias=True))
+    except DuplicateKeyError:
+        return
+
+
+async def insert_draw_documents(
+    draw: DrawDocument, participants: list[ParticipantDocument]
+) -> None:
+    """Insert one inactive draw and all participant documents without activating it."""
+    await _collection(DrawDocument).insert_one(draw.model_dump(by_alias=True))
+    for participant in participants:
+        await _collection(ParticipantDocument).insert_one(participant.model_dump(by_alias=True))
+
+
+async def activate_draw(
+    environment: str,
+    draw_id: str,
+    *,
+    expected_active_draw_id: str | None,
+) -> bool:
+    """Conditionally publish one fully inserted draw as active."""
+    condition: dict[str, Any] = {_ID: environment, "active_draw_id": expected_active_draw_id}
+    result = await _collection(EnvironmentDocument).update_one(
+        condition,
+        {
+            "$set": {
+                "active_draw_id": draw_id,
+                "registration_open": False,
+                "updated_at": datetime.now(UTC),
+            }
+        },
+    )
+    return result.matched_count == 1
+
+
+async def read_draw_document(draw_id: str) -> dict[str, Any] | None:
+    """Read one target draw document by id."""
+    return await _collection(DrawDocument).find_one({_ID: draw_id})
+
+
+async def read_participant_documents(draw_id: str) -> list[dict[str, Any]]:
+    """Read all participant documents for one draw in stable manifest order."""
+    cursor = (
+        _collection(ParticipantDocument).find({"draw_id": draw_id}).sort([("giver_id", ASCENDING)])
+    )
+    return [raw async for raw in cursor]
+
+
+async def read_campaign_documents(draw_id: str) -> list[dict[str, Any]]:
+    """Read target email outcome documents for one draw."""
+    cursor = _collection(EmailDocument).find({"draw_id": draw_id})
+    return [raw async for raw in cursor]
 
 
 # Targeted participant and campaign writes

@@ -31,6 +31,7 @@ from backend.database.envelope_store import (
 from backend.database.envelopes import EnvelopeCodec
 from backend.database.exceptions import (
     CLAIM_LOST_MESSAGE,
+    ManifestImmutabilityError,
     ManifestOverwriteError,
     ManifestStorageError,
     QueueUnavailableError,
@@ -47,6 +48,7 @@ from backend.database.interface import (
 )
 from backend.database.plugins.postgres import operations
 from backend.database.plugins.postgres.models import Base
+from backend.database.relational import assemble_manifest, draw_row, participant_row
 from backend.models.domain import (
     CampaignDelivery,
     DrawManifest,
@@ -86,6 +88,54 @@ class PostgresCommittedStore(EnvelopeManifestStore):
     def targeted_writes_enabled(self) -> bool:
         """Report that relational participant and campaign writes are available."""
         return True
+
+    async def read_active_draw(self) -> DrawManifest | None:
+        """Assemble the active target draw from readable relational rows."""
+        async with _transaction(self._engine, _storage_errors) as conn:
+            active_draw_id = await operations.read_active_draw_id(conn, self._environment)
+            if active_draw_id is None:
+                raise TargetedWriteUnavailableError("No active relational draw exists yet.")
+            stored_draw = await operations.read_draw_row(conn, active_draw_id)
+            if stored_draw is None:
+                raise ManifestImmutabilityError("Active relational draw row is missing.")
+            participants = await operations.read_participant_rows(conn, active_draw_id)
+            emails = await operations.read_campaign_rows(conn, active_draw_id)
+        manifest = assemble_manifest(stored_draw, participants, emails)
+        if not manifest.verify_integrity():
+            raise ManifestImmutabilityError("Stored relational draw failed integrity verification.")
+        return manifest
+
+    async def create_draw(
+        self, manifest: DrawManifest, *, force_reinitialize: bool = False
+    ) -> None:
+        """Insert an inactive draw and participants, then activate it in one final update."""
+        environment = EnvironmentSettings.defaults(AppEnv(self._environment))
+        async with _transaction(self._engine, _storage_errors) as conn:
+            await operations.ensure_environment_row(conn, environment.model_dump())
+            expected_active_draw_id = await operations.read_active_draw_id(conn, self._environment)
+        if expected_active_draw_id is not None and not force_reinitialize:
+            raise ManifestOverwriteError("Active DrawManifest already exists.")
+        async with _transaction(self._engine, _storage_errors) as conn:
+            await operations.insert_draw_rows(
+                conn,
+                draw=draw_row(manifest),
+                participants=[
+                    participant_row(manifest.draw_id, entry) for entry in manifest.entries
+                ],
+            )
+        await self._activate_draw(manifest.draw_id, expected_active_draw_id=expected_active_draw_id)
+
+    async def _activate_draw(self, draw_id: str, *, expected_active_draw_id: str | None) -> None:
+        """Conditionally publish one fully inserted draw as the environment's active draw."""
+        async with _transaction(self._engine, _storage_errors) as conn:
+            activated = await operations.activate_draw(
+                conn,
+                self._environment,
+                draw_id,
+                expected_active_draw_id=expected_active_draw_id,
+            )
+        if not activated:
+            raise ManifestOverwriteError("The active draw changed before activation.")
 
     async def record_reveal(
         self, draw_id: str, giver_id: str, revealed_at_iso: str

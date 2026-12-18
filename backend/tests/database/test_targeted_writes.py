@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select
 
 from backend.constants import (
     EMAILS_TABLE,
@@ -16,7 +16,7 @@ from backend.constants import (
     ParticipantStatus,
     RecoveryState,
 )
-from backend.database import DatabaseDriver, ManifestOverwriteError
+from backend.database import DatabaseDriver, ManifestOverwriteError, ManifestStorageError
 from backend.database.plugins.mongodb.models import (
     DrawDocument,
     EnvironmentDocument,
@@ -33,7 +33,12 @@ from backend.database.plugins.postgres.models import (
 from backend.database.plugins.postgres.repository import PostgresDriver
 from backend.models.domain import CampaignDelivery, DrawManifest, EncryptedBlob, EnvironmentSettings
 from backend.settings import AppSettings
-from backend.tests.fakes import InMemoryDriver, make_staged_repository, sample_manifest
+from backend.tests.fakes import (
+    InMemoryCommittedStore,
+    InMemoryDriver,
+    make_staged_repository,
+    sample_manifest,
+)
 
 
 def _sealed(blob: EncryptedBlob) -> bytes:
@@ -151,6 +156,114 @@ async def _participant_row(driver: DatabaseDriver, manifest: DrawManifest) -> di
     )
     assert raw is not None
     return raw
+
+
+async def test_failed_activation_keeps_old_draw_active_and_new_rows_inactive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A crash after row insertion leaves an unused new draw, never a half-active one."""
+    store = InMemoryCommittedStore()
+    old = sample_manifest("draw-active-old")
+    new = sample_manifest("draw-inactive-new")
+    await store.create_draw(old)
+
+    async def fail_activation(draw_id: str, *, expected_active_draw_id: str | None) -> None:
+        """Simulate a failure on the final single-row activation write."""
+        del draw_id, expected_active_draw_id
+        raise ManifestStorageError("activation failed", retryable=False)
+
+    monkeypatch.setattr(store, "_activate_draw", fail_activation, raising=False)
+    with pytest.raises(ManifestStorageError, match="activation failed"):
+        await store.create_draw(new, force_reinitialize=True)
+
+    assert await store.read_active_draw() == old
+    assert store.relational_draws[new.draw_id] == new
+
+
+async def _inactive_rows_exist(driver: DatabaseDriver, manifest: DrawManifest) -> bool:
+    """Check the inactive draw and every participant row exist but are not active."""
+    draw_id = manifest.draw_id
+    expected_participants = len(manifest.entries)
+    if isinstance(driver, InMemoryDriver):
+        stored = driver.committed_store.relational_draws.get(draw_id)
+        return stored is not None and len(stored.entries) == expected_participants
+    if isinstance(driver, PostgresDriver):
+        async with driver._engine.connect() as conn:
+            found_draw = await conn.scalar(
+                select(DrawRecord.draw_id).where(DrawRecord.draw_id == draw_id)
+            )
+            participant_count = await conn.scalar(
+                select(func.count())
+                .select_from(ParticipantRecord)
+                .where(ParticipantRecord.draw_id == draw_id)
+            )
+        return found_draw == draw_id and participant_count == expected_participants
+    assert isinstance(driver, MongoDriver)
+    mongo_found_draw = await driver._database[DrawDocument.Settings.name].find_one({"_id": draw_id})
+    cursor = driver._database[ParticipantDocument.Settings.name].find({"draw_id": draw_id})
+    participant_count = len([raw async for raw in cursor])
+    return mongo_found_draw is not None and participant_count == expected_participants
+
+
+async def test_repository_initialization_failure_keeps_previous_active_manifest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed final activation never changes the repository's active manifest."""
+    driver = InMemoryDriver()
+    repository = make_staged_repository(driver.store)
+    old = sample_manifest("draw-repository-active-old")
+    new = sample_manifest("draw-repository-inactive-new")
+    await repository.initialize_manifest(old)
+
+    async def fail_activation(draw_id: str, *, expected_active_draw_id: str | None) -> None:
+        """Simulate failure on the final active-draw update."""
+        del draw_id, expected_active_draw_id
+        raise ManifestStorageError("activation failed", retryable=False)
+
+    monkeypatch.setattr(driver.store, "_activate_draw", fail_activation)
+    with pytest.raises(ManifestStorageError, match="activation failed"):
+        await repository.initialize_manifest(new, force_reinitialize=True)
+
+    assert await repository.fetch_manifest() == old
+    assert driver.store.relational_draws[new.draw_id] == new
+
+
+async def test_relational_draw_creation_round_trips_and_resists_overwrite(
+    driver: DatabaseDriver,
+) -> None:
+    """A target draw is readable after activation and only forced replacement wins."""
+    store = driver.committed_store
+    first = sample_manifest("draw-created-first")
+    second = sample_manifest("draw-created-second")
+
+    await store.create_draw(first)
+    assert await store.read_active_draw() == first
+    with pytest.raises(ManifestOverwriteError):
+        await store.create_draw(second)
+    await store.create_draw(second, force_reinitialize=True)
+    assert await store.read_active_draw() == second
+
+
+async def test_driver_activation_failure_preserves_old_active_draw(
+    driver: DatabaseDriver, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure after insertion keeps old active data and leaves the new draw unused."""
+    old = sample_manifest("draw-driver-active-old")
+    new = sample_manifest("draw-driver-inactive-new")
+    store = driver.committed_store
+    await store.create_draw(old)
+
+    async def fail_activation(draw_id: str, *, expected_active_draw_id: str | None) -> None:
+        """Simulate a failure on the final active-draw update."""
+        del draw_id, expected_active_draw_id
+        raise ManifestStorageError("activation failed", retryable=False)
+
+    monkeypatch.setattr(store, "_activate_draw", fail_activation)
+    with pytest.raises(ManifestStorageError, match="activation failed"):
+        await store.create_draw(new, force_reinitialize=True)
+
+    assert await store.read_active_draw() == old
+    assert await _inactive_rows_exist(driver, new)
 
 
 async def test_repository_service_calls_commit_targeted_writes_immediately() -> None:

@@ -17,6 +17,7 @@ from backend.constants import (
     RecoveryKind,
     RecoveryState,
 )
+from backend.database.exceptions import TargetedWriteUnavailableError
 from backend.models.domain import (
     CampaignDelivery,
     DrawManifest,
@@ -150,6 +151,17 @@ class LegacyCommittedManifestStore(abc.ABC):
     def targeted_writes_enabled(self) -> bool:
         """Return True when focused row operations are available for migrated data."""
         return False
+
+    async def read_active_draw(self) -> DrawManifest | None:
+        """Assemble the active relational draw, or raise when target rows are unavailable."""
+        raise TargetedWriteUnavailableError("Relational draw rows are unavailable.")
+
+    async def create_draw(
+        self, manifest: DrawManifest, *, force_reinitialize: bool = False
+    ) -> None:
+        """Insert an inactive relational draw and activate it, or use legacy fallback."""
+        del manifest, force_reinitialize
+        raise TargetedWriteUnavailableError("Relational draw rows are unavailable.")
 
     async def record_reveal(
         self, draw_id: str, giver_id: str, revealed_at_iso: str

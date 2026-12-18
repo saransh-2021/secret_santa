@@ -1,0 +1,238 @@
+"""Shared conversion between DrawManifest and readable relational rows."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from typing import Any
+
+from backend.constants import (
+    AES_NONCE_BYTES,
+    KDF_SALT_BYTES,
+    EmailCampaignKind,
+    ParticipantStatus,
+    RecoveryState,
+)
+from backend.models.domain import (
+    CampaignDelivery,
+    DispatchRequest,
+    DrawManifest,
+    EncryptedBlob,
+    EncryptedEntry,
+    ProofReport,
+)
+
+
+def _as_datetime(value: object) -> datetime:
+    """Return a stored datetime from a native or ISO-8601 value."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    if isinstance(value, str):
+        parsed = datetime.fromisoformat(value)
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+    raise ValueError("Stored datetime value is invalid.")
+
+
+def _iso(value: object) -> str:
+    """Render one stored datetime in the domain model's ISO-8601 form."""
+    return _as_datetime(value).isoformat()
+
+
+def sealed_blob(blob: EncryptedBlob) -> bytes:
+    """Pack salt, nonce and ciphertext into one opaque binary value."""
+    return bytes.fromhex(blob.salt_hex + blob.nonce_hex + blob.ciphertext_hex)
+
+
+def open_blob(raw: bytes | None) -> EncryptedBlob | None:
+    """Unpack one opaque binary value back into a typed encrypted blob."""
+    if raw is None:
+        return None
+    nonce_start = KDF_SALT_BYTES
+    ciphertext_start = nonce_start + AES_NONCE_BYTES
+    if len(raw) < ciphertext_start:
+        raise ValueError("Stored encrypted blob is too short.")
+    return EncryptedBlob(
+        salt_hex=raw[:nonce_start].hex(),
+        nonce_hex=raw[nonce_start:ciphertext_start].hex(),
+        ciphertext_hex=raw[ciphertext_start:].hex(),
+    )
+
+
+def draw_row(manifest: DrawManifest) -> dict[str, Any]:
+    """Map immutable draw metadata and proof results into one readable row."""
+    proof = manifest.proof_report
+    return {
+        "draw_id": manifest.draw_id,
+        "environment": manifest.environment.value,
+        "created_at": _as_datetime(manifest.created_at),
+        "schema_version": manifest.schema_version,
+        "event_title": manifest.event_title,
+        "budget_label": manifest.budget_label,
+        "dispatch_date_label": manifest.dispatch_date_label,
+        "reveal_date_label": manifest.reveal_date_label,
+        "manifest_hash": manifest.manifest_hash,
+        "initial_manifest_hash": manifest.initial_manifest_hash,
+        "proof_participant_count": proof.participant_count,
+        "proof_cycle_length": proof.cycle_length,
+        "proof_bijection": proof.bijection_verified,
+        "proof_no_self_match": proof.zero_self_matches,
+        "proof_no_mutual_swap": proof.zero_mutual_swaps,
+        "proof_single_cycle": proof.single_cycle_verified,
+        "proof_pin_locks_open": proof.user_pin_decrypt_verified,
+        "proof_master_locks_open": proof.fallback_key_decrypt_verified,
+        "proof_commitments_match": proof.commitment_hashes_verified,
+        "proof_verified_at": _as_datetime(proof.verified_at),
+    }
+
+
+def participant_row(draw_id: str, entry: EncryptedEntry) -> dict[str, Any]:
+    """Map one participant identity, sealed pairing, and mutable state into one row."""
+    return {
+        "draw_id": draw_id,
+        "giver_id": entry.giver_id,
+        "name": entry.giver_name,
+        "email": entry.giver_email,
+        "pairing_for_giver": sealed_blob(entry.user_encrypted_blob),
+        "pairing_for_organizer": sealed_blob(entry.fallback_encrypted_blob),
+        "sealed_pin": sealed_blob(entry.pin_encrypted_blob) if entry.pin_encrypted_blob else None,
+        "commitment_salt": bytes.fromhex(entry.commitment_salt_hex),
+        "commitment_hash": entry.match_commitment_hash,
+        "status": entry.status.value,
+        "reveal_count": entry.reveal_count,
+        "first_revealed_at": (
+            _as_datetime(entry.first_revealed_at) if entry.first_revealed_at else None
+        ),
+        "last_revealed_at": _as_datetime(entry.last_revealed_at)
+        if entry.last_revealed_at
+        else None,
+        "previously_disclosed": entry.previously_disclosed,
+        "dispatch_requested_at": (
+            _as_datetime(entry.dispatch_request.sent_at) if entry.dispatch_request else None
+        ),
+        "dispatch_arrival_label": (
+            entry.dispatch_request.arrival_date_label if entry.dispatch_request else None
+        ),
+        "dispatched": entry.dispatched,
+        "dispatched_at": _as_datetime(entry.dispatched_at) if entry.dispatched_at else None,
+    }
+
+
+def _entry(row: Mapping[str, Any]) -> EncryptedEntry:
+    """Assemble one domain participant from its readable row."""
+    user_blob = open_blob(row["pairing_for_giver"])
+    fallback_blob = open_blob(row["pairing_for_organizer"])
+    if user_blob is None or fallback_blob is None:
+        raise ValueError("Participant pairing locks cannot be empty.")
+    requested_at = row.get("dispatch_requested_at")
+    arrival_label = row.get("dispatch_arrival_label")
+    request = (
+        DispatchRequest(sent_at=_iso(requested_at), arrival_date_label=str(arrival_label))
+        if requested_at is not None and arrival_label
+        else None
+    )
+    return EncryptedEntry(
+        giver_id=str(row["giver_id"]),
+        giver_name=str(row["name"]),
+        giver_email=str(row["email"]),
+        user_encrypted_blob=user_blob,
+        fallback_encrypted_blob=fallback_blob,
+        pin_encrypted_blob=open_blob(row.get("sealed_pin")),
+        commitment_salt_hex=bytes(row["commitment_salt"]).hex(),
+        match_commitment_hash=str(row["commitment_hash"]),
+        status=ParticipantStatus(str(row["status"])),
+        first_revealed_at=_iso(row["first_revealed_at"])
+        if row.get("first_revealed_at") is not None
+        else None,
+        last_revealed_at=_iso(row["last_revealed_at"])
+        if row.get("last_revealed_at") is not None
+        else None,
+        reveal_count=int(row["reveal_count"]),
+        previously_disclosed=bool(row["previously_disclosed"]),
+        dispatch_request=request,
+        dispatched=row.get("dispatched"),
+        dispatched_at=_iso(row["dispatched_at"]) if row.get("dispatched_at") is not None else None,
+    )
+
+
+def _deliveries(
+    email_rows: Sequence[Mapping[str, Any]], participant_ids: Sequence[str]
+) -> dict[EmailCampaignKind, CampaignDelivery]:
+    """Assemble per-recipient email rows into the legacy campaign result view."""
+    grouped: dict[EmailCampaignKind, list[Mapping[str, Any]]] = {}
+    for row in email_rows:
+        try:
+            kind = EmailCampaignKind(str(row["kind"]))
+        except ValueError:
+            continue
+        try:
+            state = RecoveryState(str(row["state"]))
+        except ValueError:
+            continue
+        if state not in {RecoveryState.SENT, RecoveryState.FAILED} or row.get("sent_at") is None:
+            continue
+        grouped.setdefault(kind, []).append(row)
+
+    deliveries: dict[EmailCampaignKind, CampaignDelivery] = {}
+    order = {giver_id: index for index, giver_id in enumerate(participant_ids)}
+    for kind, rows in grouped.items():
+        sorted_rows = sorted(rows, key=lambda row: order.get(str(row["giver_id"]), len(order)))
+        sent = tuple(
+            str(row["giver_id"])
+            for row in sorted_rows
+            if RecoveryState(str(row["state"])) == RecoveryState.SENT
+        )
+        failed = tuple(
+            str(row["giver_id"])
+            for row in sorted_rows
+            if RecoveryState(str(row["state"])) == RecoveryState.FAILED
+        )
+        latest = max(_as_datetime(row["sent_at"]) for row in rows)
+        arrivals = [str(row["arrival_date_label"]) for row in rows if row.get("arrival_date_label")]
+        deliveries[kind] = CampaignDelivery(
+            recorded_at=latest.isoformat(),
+            sent=sent,
+            failed=failed,
+            arrival_date_label=arrivals[-1] if arrivals else "",
+        )
+    return deliveries
+
+
+def assemble_manifest(
+    draw_row: Mapping[str, Any],
+    participant_rows: Sequence[Mapping[str, Any]],
+    email_rows: Sequence[Mapping[str, Any]],
+) -> DrawManifest:
+    """Build the application DrawManifest from target draw, participant, and email rows."""
+    ordered = sorted(participant_rows, key=lambda row: str(row["giver_id"]))
+    entries = [_entry(row) for row in ordered]
+    proof = ProofReport(
+        participant_count=int(draw_row["proof_participant_count"]),
+        bijection_verified=bool(draw_row["proof_bijection"]),
+        zero_self_matches=bool(draw_row["proof_no_self_match"]),
+        zero_mutual_swaps=bool(draw_row["proof_no_mutual_swap"]),
+        single_cycle_verified=bool(draw_row["proof_single_cycle"]),
+        cycle_length=int(draw_row["proof_cycle_length"]),
+        user_pin_decrypt_verified=bool(draw_row["proof_pin_locks_open"]),
+        fallback_key_decrypt_verified=bool(draw_row["proof_master_locks_open"]),
+        commitment_hashes_verified=bool(draw_row["proof_commitments_match"]),
+        verified_at=_iso(draw_row["proof_verified_at"]),
+    )
+    return DrawManifest(
+        schema_version=int(draw_row["schema_version"]),
+        draw_id=str(draw_row.get("draw_id", draw_row.get("_id"))),
+        environment=str(draw_row["environment"]),
+        created_at=_iso(draw_row["created_at"]),
+        event_title=str(draw_row["event_title"]),
+        budget_label=str(draw_row["budget_label"]),
+        dispatch_date_label=str(draw_row["dispatch_date_label"]),
+        reveal_date_label=str(draw_row["reveal_date_label"]),
+        proof_report=proof,
+        entries=entries,
+        manifest_hash=str(draw_row["manifest_hash"]),
+        initial_manifest_hash=(
+            str(draw_row["initial_manifest_hash"])
+            if draw_row.get("initial_manifest_hash") is not None
+            else None
+        ),
+        deliveries=_deliveries(email_rows, [entry.giver_id for entry in entries]),
+    )

@@ -20,6 +20,7 @@ from backend.constants import (
     RecoveryState,
 )
 from backend.database.plugins.postgres.models import (
+    DrawRecord,
     EmailRecord,
     EnvironmentRecord,
     ManifestRecord,
@@ -72,6 +73,82 @@ async def write_environment_settings(
         )
     result = await conn.execute(statement.returning(EnvironmentRecord.environment))
     return result.scalar_one_or_none() is not None
+
+
+# Relational draw creation and activation
+
+
+async def read_active_draw_id(conn: AsyncConnection, environment: str) -> str | None:
+    """Return the active relational draw id for one environment."""
+    return await conn.scalar(
+        select(EnvironmentRecord.active_draw_id).where(EnvironmentRecord.environment == environment)
+    )
+
+
+async def ensure_environment_row(conn: AsyncConnection, values: dict[str, Any]) -> None:
+    """Create one environment row when settings have not initialized it yet."""
+    await conn.execute(
+        _insert(conn, EnvironmentRecord)
+        .values(**values)
+        .on_conflict_do_nothing(index_elements=[EnvironmentRecord.environment])
+    )
+
+
+async def insert_draw_rows(
+    conn: AsyncConnection,
+    *,
+    draw: dict[str, Any],
+    participants: Sequence[dict[str, Any]],
+) -> None:
+    """Insert one inactive draw and all participant rows in a short transaction."""
+    await conn.execute(_insert(conn, DrawRecord).values(**draw))
+    if participants:
+        await conn.execute(_insert(conn, ParticipantRecord).values(list(participants)))
+
+
+async def activate_draw(
+    conn: AsyncConnection,
+    environment: str,
+    draw_id: str,
+    *,
+    expected_active_draw_id: str | None,
+) -> bool:
+    """Conditionally publish one fully inserted draw as active."""
+    condition = EnvironmentRecord.environment == environment
+    if expected_active_draw_id is None:
+        condition &= EnvironmentRecord.active_draw_id.is_(None)
+    else:
+        condition &= EnvironmentRecord.active_draw_id == expected_active_draw_id
+    result = await conn.execute(
+        update(EnvironmentRecord)
+        .where(condition)
+        .values(active_draw_id=draw_id, registration_open=False, updated_at=datetime.now(UTC))
+        .returning(EnvironmentRecord.environment)
+    )
+    return result.scalar_one_or_none() is not None
+
+
+async def read_draw_row(conn: AsyncConnection, draw_id: str) -> dict[str, Any] | None:
+    """Read one target draw row by id."""
+    result = await conn.execute(select(DrawRecord.__table__).where(DrawRecord.draw_id == draw_id))
+    row = result.mappings().one_or_none()
+    return dict(row) if row is not None else None
+
+
+async def read_participant_rows(conn: AsyncConnection, draw_id: str) -> list[dict[str, Any]]:
+    """Read all target participant rows for one draw in stable manifest order."""
+    result = await conn.execute(
+        select(ParticipantRecord.__table__)
+        .where(ParticipantRecord.draw_id == draw_id)
+        .order_by(ParticipantRecord.giver_id)
+    )
+    return [dict(row) for row in result.mappings()]
+
+
+async def read_campaign_rows(conn: AsyncConnection, draw_id: str) -> list[dict[str, Any]]:
+    """Read target email outcome rows for one draw."""
+    result = await conn.execute(select(EmailRecord.__table__).where(EmailRecord.draw_id == draw_id))
+    return [dict(row) for row in result.mappings()]
 
 
 # Targeted participant and campaign writes
