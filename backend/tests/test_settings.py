@@ -27,7 +27,6 @@ from backend.constants import (
     KDF_SALT_BYTES,
     PBKDF2_ITERATIONS,
     ROUTE_RECOVER_PIN,
-    STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     UNIFORM_PAYLOAD_BYTES,
     AppEnv,
     DatabasePluginName,
@@ -185,7 +184,6 @@ def test_constants_single_source_of_truth() -> None:
     assert HTTP_READ_TIMEOUT == 10.0
     assert HTTP_WRITE_TIMEOUT == 10.0
     assert ADMIN_SESSION_MAX_AGE_SECONDS == 3600
-    assert STORAGE_BATCH_FLUSH_INTERVAL_SECONDS == 30.0
     assert [m.value for m in OutlookMode] == ["none", "drafts", "send"]
     assert [p.value for p in DatabasePluginName] == ["postgres", "mongodb"]
     assert DEFAULT_DATABASE_NAME == "secret_santa"
@@ -202,7 +200,6 @@ def test_default_settings_use_safe_test_environment(
     assert settings.is_live is False
     assert settings.database_plugin is None
     assert settings.database_url.get_secret_value() == ""
-    assert settings.redis_url.get_secret_value() == ""
     for removed in ("storage_backend", "github_token", "mongodb_uri", "mongodb_database"):
         assert removed not in AppSettings.model_fields
     assert settings.google_script_webhook_url == ""
@@ -213,7 +210,6 @@ def test_default_settings_use_safe_test_environment(
     assert settings.smtp_sender_email == ""
     assert settings.smtp_app_password.get_secret_value() == ""
     assert settings.reveal_day_pairings_enabled is False
-    assert settings.storage_flush_interval_seconds == 30.0
     assert settings.admin_secret_path == "/reveal_yourself/admin/superuser"
 
 

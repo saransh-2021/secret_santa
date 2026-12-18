@@ -37,8 +37,7 @@ This guide has two parts:
    - `APP_ENV=test` (for rehearsal) or `APP_ENV=live` (for the real draw).
    - `DATABASE_PLUGIN=postgres` or `DATABASE_PLUGIN=mongodb` (no default; one primary database per deployment).
    - `DATABASE_URL=<database URL>`: for `postgres` a `postgres://` or `postgresql://` URL with host and database name, where `ssl` is the only allowed option (see [Preparing a PostgreSQL `DATABASE_URL`](#111-preparing-a-postgresql-database_url)); for `mongodb` a `mongodb://` or `mongodb+srv://` URL with a host (the database name comes from the URL path and defaults to `secret_santa`). The CLI and app need a reachable PostgreSQL or MongoDB server, such as a local install or a free hosted tier like Neon or MongoDB Atlas. They refuse to start if either value is missing or invalid.
-   - Optional: `REDIS_URL` for the Redis stage buffer.
-   - `MASTER_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, and `ADMIN_PIN_HASH` from Step 4 (**save `MASTER_ENCRYPTION_KEY` — Render needs the exact same value** to decrypt the outer envelope; leave `ADMIN_PIN=` blank when using `ADMIN_PIN_HASH`).
+   - `MASTER_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, and `ADMIN_PIN_HASH` from Step 4 (**save `MASTER_ENCRYPTION_KEY` — Render needs the exact same value** to decrypt participant and registration fields; leave `ADMIN_PIN=` blank when using `ADMIN_PIN_HASH`).
    - `ADMIN_SECRET_PATH` and `PORTAL_BASE_URL`.
    - Optional during `APP_ENV=test`: set `TEST_SAFE_RECIPIENT_OVERRIDE=johndoe@example.com` so every test email is routed only to your own inbox.
 6. Check the result with `python cli.py check-env`. It lists every setting as set or not set and prints modes, flags, numbers and dates. Secrets, URLs, paths and email addresses show only `present` or `absent`. It ends with any problems by setting name, and exits with code 1 if there are any.
@@ -110,7 +109,7 @@ Ensure your workbook has a sheet with exact headers:
 Every `init-draw` run:
 1. Validates the Excel sheet and normalizes phone/email fields.
 2. Pairs everyone into a single closed loop and runs the **Pre-Flight Zero-Knowledge Self-Test** in memory.
-3. Encrypts the entire `DrawManifest` outer envelope with `MASTER_ENCRYPTION_KEY` and saves it to your active database (`PostgreSQL` or `MongoDB`).
+3. Encrypts per-participant assignment, PIN and registration fields with `MASTER_ENCRYPTION_KEY`, then saves focused rows or documents to the active database (`PostgreSQL` or `MongoDB`).
 4. Writes double-clickable `.eml` files (`X-Unsent: 1`) into a new run folder under `drafts\invites\<draw-id>\`.
 
 Choose **any** of the 3 email delivery workflows below (works with MFA-enabled corporate Desktop Classic Outlook, or you can initialize and send everything online from the hosted organizer console):
@@ -311,7 +310,7 @@ Nginx serves the React portal and proxies browser API requests, organizer downlo
 
 ### Rehearse locally with Docker
 
-Run from the Version 3 repository with a test-only `.env` and synthetic data. Keep relay and Outlook delivery disabled. Docker needs BuildKit; the Redis profile uses Docker Compose v2.24 or newer.
+Run from the Version 3 repository with a test-only `.env` and synthetic data. Keep relay and Outlook delivery disabled. Docker needs BuildKit; Compose requires Docker Compose v2.24 or newer.
 
 ```powershell
 docker build --tag secret-santa:v3 .
@@ -335,9 +334,9 @@ For Compose, optionally set `PORT` in the test `.env`, then run `docker compose 
 - **PostgreSQL** (`postgres:17.6-bookworm`, database `secret_santa`, user `santa`): set `POSTGRES_PASSWORD` in `.env`, then `DATABASE_PLUGIN=postgres` and `DATABASE_URL=postgresql://santa:<POSTGRES_PASSWORD>@postgres:5432/secret_santa`. Run `docker compose --profile postgres up --build`.
 - **MongoDB** (`mongo:8.0.13-noble`, root user `santa`): set `MONGO_PASSWORD` in `.env`, then `DATABASE_PLUGIN=mongodb` and `DATABASE_URL=mongodb://santa:<MONGO_PASSWORD>@mongodb:27017/secret_santa?authSource=admin`. Run `docker compose --profile mongodb up --build`.
 
-To test the stage buffer, also set `REDIS_URL=redis://redis:6379/0` and add `--profile redis` to the command. Leave `REDIS_URL` unset to run without Redis. The `postgres`, `mongodb` and `redis` services have no published ports and are reachable only on the private internal `data` network, under the hosts `postgres`, `mongodb` and `redis`.
+The `postgres` and `mongodb` services have no published ports and are reachable only on the private internal `data` network, under the hosts `postgres` and `mongodb`. The web service writes directly to the selected primary store; there is no secondary buffer or flush worker.
 
-Keep the `redis-data` volume across stops and restarts. Stop the web service gracefully first so it can flush the buffer. After stopping Redis, back up its volume and the primary store separately. Restore into an isolated copy using the matching draw configuration before restarting the app. Do not remove the Redis volume while writes are pending. Its append-only file syncs once per second; a forced stop can also interrupt writes that have not reached the primary store. Live deployments need their own persistent primary store and, if enabled, a private, authenticated Redis service.
+Back up and restore the selected primary store as one consistent database. Restore into an isolated copy with the matching encryption and draw settings before restarting the app. Live deployments need their own persistent primary store.
 
 ### 2.1 Select the Version 3 test revision
 
@@ -366,8 +365,6 @@ In Render -> **Service -> Environment**, set these variables. The checked-in `re
 | `APP_ENV` | `live` *(or `test` while rehearsing against a separate test database)* |
 | `DATABASE_PLUGIN` | `postgres` or `mongodb` (no default) |
 | `DATABASE_URL` | Secret URL for that plugin: `postgres://` / `postgresql://` with host and database name and only `?ssl=require` as an option (see [Preparing a PostgreSQL `DATABASE_URL`](#111-preparing-a-postgresql-database_url)), or `mongodb://` / `mongodb+srv://` with a host (MongoDB Atlas) |
-| `REDIS_URL` | *(Optional)* Private, authenticated Redis URL for the stage buffer |
-| `STORAGE_FLUSH_INTERVAL_SECONDS` | `30` |
 | `MASTER_ENCRYPTION_KEY` | **Exact same** `>= 32`-char `MASTER_ENCRYPTION_KEY` used when running `cli.py init-draw` locally |
 | `ADMIN_SECRET_PATH` | Your secret path starting with `/` (e.g., `/reveal_yourself/admin/superuser`) |
 | `ADMIN_PIN` *(or `ADMIN_PIN_HASH`)* | Your Admin PIN (`>= 6` chars) or its 64-char SHA-256 hex hash |
@@ -408,9 +405,9 @@ For mail, `PORTAL_BASE_URL` takes precedence over `RENDER_EXTERNAL_URL`. Local T
 ### Rehearse cutover and rollback
 
 1. Verify the exact test revision in Render's deploy history. Leave Render in charge of HTTPS and the public `PORT`; Uvicorn remains private. Confirm `/health` and run the browser smoke checks against the test URL. Review startup and shutdown logs without capturing private links or credentials.
-2. With synthetic data only, exercise registration, match reveal, dispatch and recovery links, organizer sign-in and downloads. Check durable queue and primary-store state after restart. Run the separate Docker and Compose lifecycle checks with Redis disabled and enabled; the hosted smoke suite does not verify Redis persistence or process shutdown.
-3. Before production cutover, pause CLI and Outlook writers, let the old web process finish requests and flush pending writes, and confirm it has stopped before the replacement can use the same store. [Render's normal deploy and restart can overlap instances](https://render.com/docs/deploys#zero-downtime-deploys), even with one configured instance. Keep cutover blocked until a stop-before-start procedure has been rehearsed and approved.
-4. Rehearse rollback to the last verified revision against the current synthetic data. Stop and flush the replacement first. Verify that rollback preserves confirmed rotations, pending email requests, and delivery history without restoring an older snapshot over newer data.
+2. With synthetic data only, exercise registration, match reveal, dispatch and recovery links, organizer sign-in and downloads. Check durable queue and primary-store state after restart. Run the separate Docker and Compose lifecycle checks; the hosted smoke suite does not verify database failure recovery or process shutdown.
+3. Before production cutover, pause CLI and Outlook writers, let the old web process finish current requests, and confirm it has stopped before the replacement can use the same store. [Render's normal deploy and restart can overlap instances](https://render.com/docs/deploys#zero-downtime-deploys), even with one configured instance. Keep cutover blocked until a stop-before-start procedure has been rehearsed and approved.
+4. Rehearse rollback to the last verified revision against the current synthetic data. Stop the replacement first. Verify that rollback preserves confirmed rotations, pending email requests, and delivery history without restoring an older snapshot over newer data.
 
 ### 2.4 Go-Live Checklist
 

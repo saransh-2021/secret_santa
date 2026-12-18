@@ -121,7 +121,6 @@ def test_report_prints_safe_values_and_hides_secrets(
     assert report["ADMIN_SECRET_PATH"] == "present (.env)"
     assert report["PAIRING_SWAPS_ENABLED"] == "on (database)"
     assert report["REVEAL_DAY_PAIRINGS_ENABLED"] == "off (database)"
-    assert report["REDIS_URL"] == "absent"
     assert report["ADMIN_SESSION_IDLE_SECONDS"] == "900 (default)"
     assert report["SMTP_HOST"] == "present (.env)"
     assert report["SMTP_PORT"] == "587 (default)"

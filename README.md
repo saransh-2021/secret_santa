@@ -1,13 +1,12 @@
-ll# 🎅 Zero-Knowledge Secret Santa Platform
+# 🎅 Zero-Knowledge Secret Santa Platform
 
-> **Cryptographically Verifiable, Zero-Knowledge Gift Exchange Engine** — A 100% online Secret Santa platform with a **React** single-page portal, a **FastAPI** JSON API, **Single-Cycle Hamiltonian Graph Pairing**, **AES-256-GCM Dual-Lock + Envelope Encryption**, optional **Redis Stage-and-Commit Buffering**, a **PostgreSQL or MongoDB** database plugin, and a durable email queue consumed by Apps Script, SMTP or Outlook.
+> **Cryptographically Verifiable, Zero-Knowledge Gift Exchange Engine** — A 100% online Secret Santa platform with a **React** single-page portal, a **FastAPI** JSON API, **Single-Cycle Hamiltonian Graph Pairing**, focused **AES-256-GCM** storage, a **PostgreSQL or MongoDB** database plugin, and a durable email queue consumed by Apps Script, SMTP or Outlook.
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.167.0-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Cryptography](https://img.shields.io/badge/Security-AES--256--GCM%20%7C%20PBKDF2-critical?logo=letsencrypt&logoColor=white)](https://cryptography.io/)
 [![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2.1%20Async-D71F00?logo=sqlalchemy&logoColor=white)](https://www.sqlalchemy.org/)
 [![MongoDB](https://img.shields.io/badge/MongoDB-Async%20PyMongo-47A248?logo=mongodb&logoColor=white)](https://www.mongodb.com/)
-[![Redis](https://img.shields.io/badge/Redis-Write--Behind%20Buffer-DC382D?logo=redis&logoColor=white)](https://redis.io/)
 [![React](https://img.shields.io/badge/React-19%20%2B%20Vite-61DAFB?logo=react&logoColor=white)](https://react.dev/)
 [![Architecture](https://img.shields.io/badge/Architecture-Zero--Knowledge%20SPA-FF6F00?logo=render&logoColor=white)](WALKTHROUGH.md)
 
@@ -28,7 +27,7 @@ ll# 🎅 Zero-Knowledge Secret Santa Platform
 6. [📂 Directory Structure](#directory-structure)
 7. [🛠️ Tech Stack & Tooling](#tech-stack)
 8. [🚀 Getting Started](#getting-started)
-9. [🗄️ Database Plugins, Redis Buffer & Email Queue Setup](#cloud-setup)
+9. [🗄️ Database Plugins & Email Queue Setup](#cloud-setup)
 10. [🔌 API & Route Reference](#api-reference)
 11. [💼 Resume & Portfolio Highlights](#portfolio-highlights)
 12. [🤝 Contributing](#contributing)
@@ -60,7 +59,7 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
 | **Pairing Topology** | **Single Hamiltonian Cycle ($N$-loop)** — 0 self-draws, 0 mutual `A <-> B` swaps, verified by pre-flight proof | Naive random shuffle prone to disjoint sub-loops (`A <-> B`) or self-match retries |
 | **Reveal Consistency** | **Cryptographic Commitment (`SHA-256` + `AAD`)** — Verified via `hmac.compare_digest` on every reveal | Stateless or mutable rows that can drift if re-run |
 | **Database Flexibility** | **Database Plugins** — **PostgreSQL** (Neon / Supabase) or **MongoDB Atlas**, one per deployment, chosen with `DATABASE_PLUGIN` | Hardcoded to a single vendor or local CSV file |
-| **Write Scalability** | **Stage-and-Commit Buffer** — in-memory (or optional Redis) staged updates committed as one conditional write to PostgreSQL or MongoDB | Synchronous whole-file rewrites or unpooled DB connections |
+| **Write Scalability** | **Focused Conditional Writes** — one participant, campaign or setting change is committed directly to PostgreSQL or MongoDB | Synchronous whole-file rewrites or unpooled DB connections |
 | **Email Delivery** | Durable queue consumed by **Apps Script**, direct **TLS SMTP**, Classic Outlook, or local `.zip` `.eml` drafts | The hosted portal only stores intent; consumer credentials remain outside the portal where possible |
 | **Admin Security** | **Stealth Route (`404` on `/admin`)** + Constant-Time PIN + **6-Digit TOTP MFA** with Anti-Replay | Basic password prompt on predictable `/admin` or `/login` URLs |
 
@@ -78,7 +77,7 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
   1. `user_encrypted_blob`: Unlocked only by the participant's 8-character Base62 PIN.
   2. `fallback_encrypted_blob`: Unlocked only by `MASTER_ENCRYPTION_KEY` for deadline unrevealed fallback delivery.
   3. `pin_encrypted_blob`: Encrypted PIN vault allowing the online Admin Portal to send reminders without ever decrypting who the participant's recipient is.
-- **Outer Envelope Encryption**: The entire `DrawManifest` persisted in PostgreSQL, MongoDB, or Redis is wrapped in an authenticated `AES-256-GCM` outer envelope (`MANIFEST_ENVELOPE_AAD`).
+- **Focused At-Rest Encryption**: Pairing payloads and private registration contact fields remain AES-256-GCM encrypted in their target rows; status, campaign and settings rows store only the fields needed for atomic updates.
 
 <a id="feature-proof"></a>
 ### 🛡️ 2. Pre-Flight Zero-Knowledge Self-Test & Commitment Hashes
@@ -89,15 +88,15 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
   - **Zero Salt/Nonce Reuse & 100% Lock Decryptability**: Every user PIN lock, fallback lock, and PIN vault blob is test-decrypted and checked against `match_commitment_hash`.
 
 <a id="feature-multi-db"></a>
-### 🗄️ 3. Database Plugins (`PostgreSQL` / `MongoDB`) + Redis Stage Buffer
+### 🗄️ 3. Direct Database Plugins (`PostgreSQL` / `MongoDB`)
 - **One Primary Database per Deployment (`DATABASE_PLUGIN` + `DATABASE_URL`)**:
   - `postgres`: Stores the encrypted manifest, encrypted signups and the Outlook request queue in **PostgreSQL** (**Neon**, **Supabase**, Render Postgres) via the SQLAlchemy 2.1 async ORM and `asyncpg`.
   - `mongodb`: Stores the same data in **MongoDB** (for example **MongoDB Atlas**) via Beanie 2.2 documents on the PyMongo async client.
   - `DATABASE_PLUGIN` has no default. The web app, the organizer CLI and the container entrypoint refuse to start if it is missing or unknown, or if `DATABASE_URL` is empty or not valid for that plugin. Error messages never print the URL.
   - Draw writes are conditional (compare-and-set). A status commit only succeeds if the stored draw id and manifest hash still match; otherwise the write is refused instead of overwriting newer data.
-- **Stage-and-Commit Buffer (in memory by default, Redis with `REDIS_URL`)**:
-  - Reveals and dispatch answers are staged and committed in batches. With Redis, staged updates are encrypted and queued with `RPUSH secret_santa:{env}:tx_queue` next to an encrypted cached manifest.
-  - Staged updates are committed as one conditional write every `STORAGE_FLUSH_INTERVAL_SECONDS` (default `30`), on explicit flush, before organizer actions that need fresh data, and on graceful shutdown. A forced stop can still lose unflushed in-memory changes; with Redis, staged changes survive a restart and are committed once.
+- **Focused Direct Writes**:
+  - Reveals and dispatch answers update only the affected participant row. Campaign results, pairing rotations and settings use atomic conditional writes with no whole-manifest cache or background flush worker.
+  - Each successful request reads back from the selected primary database, so accepted mutations are durable and process restarts do not replay pending state.
 
 <a id="feature-online-admin"></a>
 ### 👑 4. Unified Online Admin Portal & Interactive Reveal Day Board
@@ -116,7 +115,7 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
 <a id="system-architecture"></a>
 ## 🏛️ System Architecture
 
-The platform runs as one Docker container: **Nginx** serves the built React portal on Render's `$PORT` and proxies `/api`, organizer downloads, `/health` and `/ping` to a single **Uvicorn** worker on `127.0.0.1:8001`. Email consumers run outside that request path and settle the same durable queue.
+The platform runs as one Docker container: **Nginx** serves the built React portal on Render's `$PORT` and proxies `/api`, organizer downloads, `/health` and `/ping` to a single **Uvicorn** worker on `127.0.0.1:8001`. Email consumers run outside that request path and settle the same durable queue stored in the selected database.
 
 ```mermaid
 flowchart TB
@@ -145,11 +144,10 @@ flowchart TB
         Crypto_Vault["AES-256-GCM Vault<br/>(210k PBKDF2 + 512B Padding + AAD)"]
     end
 
-    %% TIER 4: BUFFER, DATABASE & EMAIL QUEUE
-    subgraph Tier4 ["☁️ Tier 4: Stage Buffer, Database Plugin & Email Queue"]
+    %% TIER 4: DIRECT STORAGE & EMAIL QUEUE
+    subgraph Tier4 ["☁️ Tier 4: Direct Database Plugin & Durable Queue"]
         direction LR
-        Redis_Buf[("⚡ Stage-and-Commit Buffer<br/>(memory or Redis tx_queue)")]
-        DB_Engines[("💾 Active database plugin<br/>(PostgreSQL or MongoDB + email intents)")]
+        DB_Engines[("💾 Focused relational storage<br/>(PostgreSQL or MongoDB + email intents)")]
     end
 
     subgraph Tier5 ["✉️ Tier 5: Queue Consumers"]
@@ -171,11 +169,10 @@ flowchart TB
     Excel_IO --> Matcher
     Matcher --> Crypto_Vault
 
-    Public_Router <-->|Buffered Reveal| Redis_Buf
-    Admin_Guard <-->|Manage State| Redis_Buf
+    Public_Router <-->|Direct Targeted Writes| DB_Engines
+    Admin_Guard <-->|Atomic State Changes| DB_Engines
     Public_Router -->|Queue recovery intent| DB_Engines
     Admin_Guard -->|Queue campaign intent| DB_Engines
-    Redis_Buf <-->|Conditional Batched Commit| DB_Engines
     Apps_Script -->|Authenticated claim + finish| Consumer_API
     Consumer_API <-->|Lease and settle intent| DB_Engines
     Local_Worker <-->|Claim and settle intent| DB_Engines
@@ -197,32 +194,31 @@ flowchart LR
     B --> C["🔄 Hamiltonian Matcher<br/>Builds Single Closed Loop (N)"]
     C --> D["🔐 Triple-Lock Crypto<br/>512B Pad + AES-256-GCM"]
     D --> E["✅ Pre-Flight Self-Test<br/>Verifies All 6 ZK Invariants"]
-    E --> F["💾 Encrypted Envelope<br/>Saved to PostgreSQL or MongoDB"]
+    E --> F["💾 Focused Rows<br/>Saved Directly to PostgreSQL or MongoDB"]
 ```
 
 - **Step 1 (Dual-Mode Ingestion & Roster Lock)**:
   - **Self-Service Registration Form (`/register`)**: Before the draw is initialized, the home page shows **Registration is open** (or **Draw pending** once closed) with the signup count and a **Join the exchange** button. Teammates submit their `Name`, `Email-id`, `Address`, `Phone Number`, `Interests`, and `Please Avoid` notes directly into the encrypted vault in the active database (`PostgreSQL` or `MongoDB`).
   - **Close Registration & Lock Roster (`POST <ADMIN_SECRET_PATH>/api/toggle-registration`)**: The organizer can close `/register` in one click (late signups get `HTTP 403`). **Initialize from registrations** runs the draw from the signups. Initializing any draw also closes registration. When an active draw exists without web registrations (for example, one imported by Excel or the CLI), registration defaults to closed and the registration page shows the active draw's participant count.
   - **Spreadsheet Upload (`.xlsx` or `.csv`)**: Or upload an existing Excel/CSV sheet on the organizer **Setup** page (`<ADMIN_SECRET_PATH>/setup`).
-- **Step 2 (Single-Cycle Topology & Triple-Lock Proof)**: Shuffles participants using OS CSPRNG (`secrets.SystemRandom`) into a single closed Hamiltonian loop (`0 -> 1 -> ... -> N-1 -> 0`), encrypts each payload under the giver's Base62 PIN and `MASTER_ENCRYPTION_KEY`, encrypts the PIN into `pin_encrypted_blob`, and runs `run_preflight_zk_self_test()` before writing the outer encrypted envelope to storage.
+- **Step 2 (Single-Cycle Topology & Triple-Lock Proof)**: Shuffles participants using OS CSPRNG (`secrets.SystemRandom`) into a single closed Hamiltonian loop (`0 -> 1 -> ... -> N-1 -> 0`), encrypts each payload under the giver's Base62 PIN and `MASTER_ENCRYPTION_KEY`, encrypts the PIN into `pin_encrypted_blob`, and runs `run_preflight_zk_self_test()` before saving one focused draw and participant rows.
 
 ---
 
 <a id="pipeline-2"></a>
-### 2️⃣ Pipeline 2: Participant Unwrapping, Reminders & Write-Behind Buffering
+### 2️⃣ Pipeline 2: Participant Unwrapping, Reminders & Direct Persistence
 
 ```mermaid
 flowchart LR
     A["🎄 Participant<br/>Selects Name + Enters PIN"] --> B["🔑 PBKDF2-SHA256<br/>Derives 256-Bit Key (210k)"]
     B --> C["🛡️ AES-GCM + Commitment<br/>Verifies AAD & SHA-256 Hash"]
-    C --> D["⚡ Write-Behind Buffer<br/>Records Reveal (memory or Redis)"]
+    C --> D["💾 Targeted Participant Write<br/>Records Reveal in Primary DB"]
     D --> E["🎁 React Reveal View<br/>Unwrap Animation + Match Card"]
-    D -.-> F["⏱️ Background Worker<br/>Batched Flush to Primary DB"]
 ```
 
 - **Step 1 (Authenticated Decryption)**: Derives the AES-256 key from the submitted PIN and verifies the GCM authentication tag bound to `draw_id:giver_id`.
 - **Step 2 (Commitment Proof)**: Recomputes `SHA-256` over the canonical payload and verifies it in constant time (`hmac.compare_digest`), guaranteeing the exact same match on every visit.
-- **Step 3 (Buffered Persistence & Reveal Day)**: Updates `status = REVEALED` and increments `reveal_count` in the in-memory or Redis buffer, while the background worker flushes batched updates to the primary store. With `PAIRING_SWAPS_ENABLED=true`, the reveal is saved to the primary store before the match is shown.
+- **Step 3 (Direct Persistence & Reveal Day)**: Updates `status = REVEALED` and increments `reveal_count` on the participant row in the primary store before the match is shown. No process cache or background flush is required.
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -244,17 +240,16 @@ flowchart LR
 │   ├── settings.py                      # Typed Pydantic settings (TEST/LIVE fail-closed checks)
 │   ├── main.py                          # FastAPI app factory, security headers & lifespan hooks
 │   ├── models/domain.py                 # DrawManifest, EncryptedEntry, ProofReport & SHA-256 hashes
-│   ├── database/                        # Database boundary; routes, services, CLI and settings never import DB or Redis drivers (AST guard test)
-│   │   ├── interface.py                 # Storage contracts
-│   │   ├── registry.py                  # Validates DATABASE_PLUGIN / DATABASE_URL, imports only the selected plugin, wraps it in the stage buffer
-│   │   ├── envelopes.py                 # Shared AES-256-GCM envelope codec
+│   ├── database/                        # Database boundary; routes, services, CLI and settings never import database drivers (AST guard test)
+│   │   ├── interface.py                 # Focused storage contracts
+│   │   ├── repository.py                # Direct application repository over focused store operations
+│   │   ├── registry.py                  # Validates DATABASE_PLUGIN / DATABASE_URL and imports only the selected plugin
 │   │   ├── mutations.py, exceptions.py  # Manifest updates and storage errors
-│   │   ├── buffer/                      # in_memory.py and redis_stage.py stage-and-commit buffers
 │   │   └── plugins/
 │   │       ├── postgres/                # SQLAlchemy 2.x ORM + asyncpg (connection, models, operations, repository)
 │   │       └── mongodb/                 # Beanie 2.2 documents + PyMongo async client (connection, models, operations, repository)
 │   ├── security/
-│   │   ├── crypto.py                    # Base62 PINs, PBKDF2-SHA256, AES-256-GCM & envelope crypto
+│   │   ├── crypto.py                    # Base62 PINs, PBKDF2-SHA256 and focused AES-256-GCM crypto
 │   │   ├── mfa.py                       # Constant-time PIN check, TOTP anti-replay & signed sessions
 │   │   ├── dispatch_email.py            # Signed, expiring dispatch email links
 │   │   ├── rate_limit.py                # Sliding-window brute-force protection
@@ -279,7 +274,7 @@ flowchart LR
 │   └── vite.config.js                   # Dev server and API proxy
 ├── docker/                              # entrypoint.sh and nginx.conf.template
 ├── Dockerfile                           # Single image: React build + Nginx + one Uvicorn worker
-├── compose.yaml                         # Local container rehearsal (optional postgres, mongodb and redis profiles)
+├── compose.yaml                         # Local container rehearsal (postgres or mongodb profile)
 ├── Code.gs                              # Google Apps Script email queue consumer
 ├── cli.py                               # Local organizer CLI (draws, campaigns, retries, queue, pairings)
 ├── .env.example                         # Documented environment variable template
@@ -304,11 +299,11 @@ flowchart LR
 - **Multi-Factor Auth & Sessions**: [PyOTP](https://pyauth.github.io/pyotp/) (RFC 6238 TOTP) | [ItsDangerous](https://itsdangerous.palletsprojects.com/) (`TimestampSigner` sessions, signed dispatch links)
 - **Configuration & Validation**: [Pydantic v2](https://docs.pydantic.dev/) | [pydantic-settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/)
 
-### Database Plugins & Buffering
+### Database Plugins
 - **PostgreSQL Plugin**: [SQLAlchemy 2.1 Async](https://www.sqlalchemy.org/) | [asyncpg](https://github.com/MagicStack/asyncpg) (PostgreSQL / Neon / Supabase)
 - **MongoDB Plugin**: [Beanie 2.2](https://beanie-odm.dev/) | [PyMongo 4.20 Async](https://pymongo.readthedocs.io/) (`AsyncMongoClient` for MongoDB Atlas)
-- **Stage Buffer**: [redis-py Async](https://redis.readthedocs.io/) (`redis.asyncio`)
-- **HTTP Client**: [HTTPX Async](https://www.python-httpx.org/) (service clients, keep-alive and provider integrations)
+- **Writes**: Focused conditional row/document updates without a process cache or write-behind service.
+- **HTTP Client**: [HTTPX Async](https://www.python-httpx.org/) (consumer integrations and keep-alive)
 - **Tests Only**: [aiosqlite](https://aiosqlite.omnilib.dev/) (dev/test only; runs the PostgreSQL plugin tests offline)
 
 ### Frontend, Delivery, Spreadsheets & Quality Assurance
@@ -414,7 +409,7 @@ In TEST, email links default to `http://127.0.0.1:8000`, which has no pages. Set
 ---
 
 <a id="cloud-setup"></a>
-## 🗄️ Database Plugins, Redis Buffer & Email Queue Setup
+## 🗄️ Database Plugins & Email Queue Setup
 
 ### 1. Choosing Your Primary Database (`DATABASE_PLUGIN`)
 
@@ -424,22 +419,15 @@ In TEST, email links default to `http://127.0.0.1:8000`, which has no pages. Set
 The `DATABASE_URL` format for each plugin is in `.env.example`. Run `python cli.py check-env` to see which settings are required, and whether the web portal, the organizer CLI or both read them.
 
 - `DATABASE_PLUGIN` has no default, and each deployment uses exactly one primary database. The web app, the organizer CLI and the container entrypoint refuse to start if `DATABASE_PLUGIN` is missing or unknown, or if `DATABASE_URL` is empty or not valid for that plugin. Error messages never print the URL.
-- The relational layout keeps five durable business collections/tables, including `environments` and `emails`. Draw and signup secrets remain encrypted with `MASTER_ENCRYPTION_KEY`; email rows store only draw/giver/kind, queue state and timing/options, plus a SHA-256 digest for issued PIN links. Runtime worker heartbeat and provider state live on `environments`.
+- Focused state lives in the selected database: one row/document per draw, participant and registration, key/value settings, campaign state and email intent. Email queue data uses dedicated `emails` and `participant_email_requests` tables/collections; draw-specific worker heartbeats use `participant_email_worker`. Private payloads and signup contact details remain AES-256-GCM encrypted; no whole-manifest envelope is stored.
 - Missing tables or collections and queue indexes are created on startup. Existing ones are never altered or dropped.
-- **Older signup rows are not read**: signups stored as `"{env}:reg"` rows by the previous SQL/MongoDB layout are ignored. Finish or export an in-progress event before switching, then initialize the draw in the new database.
+- Every application mutation is written directly through a short transaction or atomic conditional operation.
 
-### 2. Enabling the Optional Redis Stage Buffer (`REDIS_URL`)
-
-Set `REDIS_URL` in `.env` to turn it on:
-- Bursts of participant updates (reveals, dispatch answers) are staged encrypted in Redis (`secret_santa:{env}:tx_queue`) next to the encrypted cached manifest. The app runs exactly one Uvicorn worker.
-- Staged updates are committed as one conditional (compare-and-set) write to the active database every `STORAGE_FLUSH_INTERVAL_SECONDS` (default `30`), on explicit flush, before organizer actions that need fresh data, and on graceful shutdown. Staged changes survive a restart and are committed once.
-- Without `REDIS_URL` the same batching happens in process memory, and a forced stop can lose unflushed changes.
-
-### 3. Free Google Apps Script Email Queue Consumer
+### 2. Free Google Apps Script Email Queue Consumer
 
 Free cloud hosts can block outbound SMTP, so [Code.gs](Code.gs) polls the hosted queue over **HTTPS (`port 443`)**. The portal never pushes participant mail to Apps Script. Add `PORTAL_BASE_URL` and `CONSUMER_SECRET` as script properties, run `installEmailQueueTrigger` once, and set the matching `GOOGLE_SCRIPT_SECRET` on the portal. Setup details are in `.env.example` and [DEPLOY.md](DEPLOY.md#17-participant-email-recovery).
 
-### 4. Local SMTP or Outlook Queue Consumers
+### 3. Local SMTP or Outlook Queue Consumers
 
 The portal queues mail even before a consumer has ever started. Configure `SMTP_*` on the sender machine and run `python cli.py watch-email-requests --smtp-send` (Windows/macOS/Linux), or use `--outlook-send` with Classic Outlook on Windows. The command claims the same queue rows used by Apps Script. The one-shot `process-email-requests` command processes available work and exits. Docker can run the SMTP consumer with `docker compose --profile email-worker up`. The dashboard shows whether the selected consumer has a fresh queue heartbeat.
 
@@ -457,7 +445,7 @@ The React portal serves the pages; FastAPI returns JSON only. In the container, 
 |---|---|---|
 | `GET` | `/api/` | Event, registration and draw state; participant name list once a draw exists |
 | `GET` | `/api/register` | Registration availability and count |
-| `POST` | `/api/register` | Validates, sanitizes, and encrypts a participant signup into the active database (PostgreSQL or MongoDB), staged in Redis when enabled |
+| `POST` | `/api/register` | Validates, sanitizes, and stores a participant signup directly in the active database (PostgreSQL or MongoDB) |
 | `POST` | `/api/reveal` | Checks the Base62 PIN, verifies `match_commitment_hash`, records the reveal, and returns the match card and dispatch check-in state |
 | `POST` | `/api/dispatch-status` | Records a `yes` / `no` gift dispatch answer, authenticated by the participant's PIN |
 | `GET`, `POST` | `/api/dispatch-confirm` | Preview a signed email choice. Only explicit confirmation updates the active draw. |
@@ -539,7 +527,7 @@ A concise summary of the core engineering work:
 
 - **Zero-Knowledge Applied Cryptography**: Engineered a triple-lock `AES-256-GCM` encryption pipeline (`PBKDF2-HMAC-SHA256` at `210,000` iterations) with uniform `512`-byte payload padding, Associated Authenticated Data (`AAD`) binding, and constant-time SHA-256 commitment verification so even database administrators cannot see who gifted whom.
 - **Graph-Theoretic Single-Cycle Matcher & Automated Proof Verifier**: Designed a Hamiltonian cycle generator verified by a 500-run randomized property test suite and a fail-closed pre-flight self-test that proves bijection, zero self-matches, and zero mutual swaps before any state is persisted.
-- **Stage-and-Commit Buffer & Database Plugins**: Built an async database boundary with **PostgreSQL** (`SQLAlchemy 2.1` + `asyncpg`) and **MongoDB** (`Beanie 2.2` + `PyMongo Async`) plugins selected by one setting, conditional compare-and-set draw writes, and an in-memory or optional **Redis** stage buffer (`redis.asyncio`) that commits staged updates as one write.
+- **Focused Relational Database Plugins**: Built an async database boundary with **PostgreSQL** (`SQLAlchemy 2.1` + `asyncpg`) and **MongoDB** (`Beanie 2.2` + `PyMongo Async`) plugins selected by one setting, using direct conditional participant, campaign, draw and settings writes without a process cache or write-behind service.
 - **Defense-in-Depth Stealth Organizer Console**: A hidden organizer console protected by constant-time PIN hashing, RFC 6238 TOTP MFA with 30-second window replay prevention, spreadsheet formula-injection sanitization, same-origin API checks, and Content Security Policy (`CSP`) headers.
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>

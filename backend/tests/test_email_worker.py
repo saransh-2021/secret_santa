@@ -18,7 +18,7 @@ from backend.constants import (
     ParticipantStatus,
     RecoveryKind,
 )
-from backend.database.buffer.in_memory import InMemoryStagedRepository
+from backend.database.repository import RelationalManifestRepository
 from backend.models.domain import DrawManifest, EnvironmentSettings
 from backend.services.email_worker import EmailQueueWorker
 from backend.services.matcher import generate_verified_draw
@@ -31,7 +31,7 @@ ITERATIONS = 1_000
 
 async def _draw(
     tmp_path: Path,
-) -> tuple[AppSettings, InMemoryDriver, InMemoryStagedRepository, DrawManifest]:
+) -> tuple[AppSettings, InMemoryDriver, RelationalManifestRepository, DrawManifest]:
     """Create one real encrypted draw with a small roster and in-memory persistence."""
     del tmp_path
     driver = InMemoryDriver()

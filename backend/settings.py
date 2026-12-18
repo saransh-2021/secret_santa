@@ -44,7 +44,6 @@ from backend.constants import (
     RENDER_EXTERNAL_URL_ENV,
     SELF_PING_INTERVAL_SECONDS,
     SHA256_HEX_LENGTH,
-    STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     TEST_PORTAL_BASE_URL,
     AppEnv,
     DatabasePluginName,
@@ -74,14 +73,9 @@ class AppSettings(BaseSettings):
 
     app_env: AppEnv = Field(default=AppEnv.TEST)
 
-    # The one primary database plugin (no default: deploys fail closed) + optional Redis buffer
+    # The one primary database plugin (no default: deploys fail closed)
     database_plugin: DatabasePluginName | None = Field(default=None)
     database_url: SecretStr = Field(default=SecretStr(""))
-    redis_url: SecretStr = Field(default=SecretStr(""))
-    storage_flush_interval_seconds: float = Field(
-        default=STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
-        gt=0.0,
-    )
 
     # Cryptographic master key for organizer unrevealed fallback & PIN vault decryption
     master_encryption_key: SecretStr = Field(

@@ -1,7 +1,8 @@
-"""In-memory doubles for the database plugin contract, Redis and sample draws."""
+"""In-memory doubles for focused database contracts and sample draws."""
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import time
@@ -19,7 +20,6 @@ from backend.constants import (
     RECOVERY_BATCH_SIZE,
     RECOVERY_CLAIM_SECONDS,
     RECOVERY_QUEUE_TTL_SECONDS,
-    STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     AppEnv,
     DatabasePluginName,
     EmailCampaignKind,
@@ -36,25 +36,25 @@ from backend.database import (
     DatabaseDriver,
     DatabasePluginSpec,
     EmailRequest,
-    LegacyCommittedManifestStore,
     ManifestOverwriteError,
     ManifestRepository,
     ManifestStorageError,
     QueueSummary,
     QueueUnavailableError,
     RecoveryQueueRepository,
-    StagedDatabase,
+    RelationalDatabase,
 )
-from backend.database.buffer.in_memory import InMemoryStagedRepository
-from backend.database.buffer.redis_stage import RedisStagedRepository
 from backend.database.exceptions import CLAIM_LOST_MESSAGE
 from backend.database.interface import EmailJobKind, pin_digest, utc_now_milliseconds
 from backend.database.mutations import (
     apply_dispatch_status_mutation,
     apply_fallback_sent_mutation,
+    apply_reset_status_mutation,
     apply_reveal_mutation,
     validate_update_preserves_immutability,
 )
+from backend.database.relational import canonical_settings_write
+from backend.database.repository import RelationalManifestRepository
 from backend.email import EmailPlugin, PartialDeliveryError
 from backend.models.domain import (
     CampaignDelivery,
@@ -65,6 +65,7 @@ from backend.models.domain import (
     EnvironmentSettings,
     ParticipantInput,
     ProofReport,
+    canonical_storage_datetime,
     compute_manifest_hash,
 )
 from backend.services.mailer import PreparedEmail
@@ -171,6 +172,7 @@ class FakeAsyncMongoCollection:
 
     def __init__(self) -> None:
         """Start with no documents and no recorded index requests."""
+        self.database: FakeAsyncMongoDatabase
         self.documents: dict[str, dict[str, Any]] = {}
         self.created_indexes: list[Any] = []
 
@@ -203,7 +205,25 @@ class FakeAsyncMongoCollection:
         """Imitate find: return a cursor over the matching documents."""
         return FakeAsyncMongoCursor(self._matching(query))
 
-    async def insert_one(self, document: dict[str, Any]) -> None:
+    @staticmethod
+    def _key(document_id: object) -> str:
+        """Return a hashable representation for string or compound MongoDB ids."""
+        return repr(document_id)
+
+    @staticmethod
+    def _set_field(document: dict[str, Any], field: str, value: object) -> None:
+        """Set a dotted MongoDB field path without changing the containing object."""
+        target = document
+        parts = field.split(".")
+        for part in parts[:-1]:
+            nested = target.get(part)
+            if not isinstance(nested, dict):
+                nested = {}
+                target[part] = nested
+            target = nested
+        target[parts[-1]] = copy.deepcopy(value)
+
+    async def insert_one(self, document: dict[str, Any], *, session: object | None = None) -> None:
         """Imitate insert_one: store a copy, or raise DuplicateKeyError if _id exists."""
         key = self._document_key(document[_MONGO_ID])
         if key in self.documents:
@@ -211,7 +231,12 @@ class FakeAsyncMongoCollection:
         self.documents[key] = copy.deepcopy(document)
 
     async def replace_one(
-        self, query: dict[str, Any], document: dict[str, Any], *, upsert: bool = False
+        self,
+        query: dict[str, Any],
+        document: dict[str, Any],
+        *,
+        upsert: bool = False,
+        session: object | None = None,
     ) -> _FakeUpdateResult:
         """Imitate replace_one: replace the match, or insert when upsert is set."""
         found = self._matching(query)
@@ -220,15 +245,47 @@ class FakeAsyncMongoCollection:
         return _FakeUpdateResult(len(found[:1]))
 
     async def update_one(
-        self, query: dict[str, Any], update: dict[str, Any], *, upsert: bool = False
+        self,
+        query: dict[str, Any],
+        update: dict[str, Any] | list[dict[str, Any]],
+        *,
+        upsert: bool = False,
+        session: object | None = None,
     ) -> _FakeUpdateResult:
-        """Imitate update_one with $set: update the first match, or upsert a new one."""
+        """Imitate focused $set/$inc and pipeline updates atomically."""
         found = self._matching(query)
         if found:
-            found[0].update(copy.deepcopy(update["$set"]))
+            target = found[0]
+            if isinstance(update, list):
+                for stage in update:
+                    values = stage["$set"]
+                    for field, expression in values.items():
+                        if isinstance(expression, dict) and "$ifNull" in expression:
+                            target[field] = target.get(field) or expression["$ifNull"][1]
+                        elif isinstance(expression, dict) and "$add" in expression:
+                            first, second = expression["$add"]
+                            left = target.get(field, 0) if first.startswith("$") else first
+                            right = (
+                                target.get(second[1:], 0)
+                                if isinstance(second, str) and second.startswith("$")
+                                else second
+                            )
+                            target[field] = left + right
+                        else:
+                            self._set_field(target, field, expression)
+            else:
+                for field, value in update.get("$set", {}).items():
+                    self._set_field(target, field, value)
+                for field, amount in update.get("$inc", {}).items():
+                    target[field] = target.get(field, 0) + amount
         elif upsert:
+            values = update if isinstance(update, dict) else {}
             key = self._document_key(query[_MONGO_ID])
-            self.documents[key] = {**query, **copy.deepcopy(update["$set"])}
+            self.documents[key] = {
+                **query,
+                **copy.deepcopy(values.get("$setOnInsert", {})),
+                **copy.deepcopy(values.get("$set", {})),
+            }
         return _FakeUpdateResult(len(found[:1]))
 
     async def find_one_and_update(
@@ -270,7 +327,9 @@ class FakeAsyncMongoDatabase:
 
     def __getitem__(self, name: str) -> FakeAsyncMongoCollection:
         """Return the named collection, creating an empty one on first use."""
-        return self.collections.setdefault(name, FakeAsyncMongoCollection())
+        collection = self.collections.setdefault(name, FakeAsyncMongoCollection())
+        collection.database = self
+        return collection
 
     async def command(self, command: dict[str, Any]) -> dict[str, Any]:
         """Imitate db.command: ignore the command and report a fixed server version."""
@@ -282,74 +341,7 @@ class FakeAsyncMongoDatabase:
         return list(self.collections)
 
 
-class InMemoryAsyncRedisClient:
-    """In-memory async Redis double: get, set, delete, rpush, llen, lrange, ltrim, aclose."""
-
-    def __init__(self) -> None:
-        """Start with empty key-value and list stores, not closed."""
-        self.kv: dict[str, str] = {}
-        self.lists: dict[str, list[str]] = {}
-        self.closed = False
-
-    async def get(self, key: str) -> str | None:
-        """Imitate Redis GET: return the stored string, or None."""
-        return self.kv.get(key)
-
-    async def set(self, key: str, value: str) -> bool:
-        """Imitate Redis SET: store the string and report success."""
-        self.kv[key] = value
-        return True
-
-    async def delete(self, *keys: str) -> int:
-        """Imitate Redis DEL: remove the keys and return how many were removed."""
-        deleted = 0
-        for k in keys:
-            if k in self.kv:
-                del self.kv[k]
-                deleted += 1
-            if k in self.lists:
-                del self.lists[k]
-                deleted += 1
-        return deleted
-
-    async def rpush(self, key: str, *values: str) -> int:
-        """Imitate Redis RPUSH: append the values and return the new list length."""
-        bucket = self.lists.setdefault(key, [])
-        bucket.extend(values)
-        return len(bucket)
-
-    async def llen(self, key: str) -> int:
-        """Imitate Redis LLEN: return the length of the list, or 0."""
-        return len(self.lists.get(key, []))
-
-    async def lrange(self, key: str, start: int, end: int) -> list[str]:
-        """Imitate Redis LRANGE: return the inclusive slice; end -1 means to the end."""
-        bucket = self.lists.get(key, [])
-        if not bucket:
-            return []
-        if end == -1:
-            return list(bucket[start:])
-        return list(bucket[start : end + 1])
-
-    async def ltrim(self, key: str, start: int, end: int) -> bool:
-        """Imitate Redis LTRIM: keep only the inclusive slice; end -1 means to the end."""
-        bucket = self.lists.get(key, [])
-        if not bucket:
-            return True
-        if start > len(bucket) or (end != -1 and start > end):
-            self.lists[key] = []
-        elif end == -1:
-            self.lists[key] = bucket[start:]
-        else:
-            self.lists[key] = bucket[start : end + 1]
-        return True
-
-    async def aclose(self) -> None:
-        """Imitate aclose: mark the client as closed."""
-        self.closed = True
-
-
-def sample_manifest(draw_id: str = "draw-redis-001", count: int = 5) -> DrawManifest:
+def sample_manifest(draw_id: str = "draw-direct-001", count: int = 5) -> DrawManifest:
     """Build a structurally valid manifest with synthetic ciphertext."""
     entries: list[EncryptedEntry] = []
     for idx in range(count):
@@ -410,8 +402,8 @@ def sample_manifest(draw_id: str = "draw-redis-001", count: int = 5) -> DrawMani
     )
 
 
-class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStore):
-    """Committed storage double with focused operations and legacy compatibility."""
+class InMemoryCommittedStore(CommittedManifestStore):
+    """Committed storage double with focused relational operations."""
 
     def __init__(self) -> None:
         """Start with no persisted rows and zero write counts."""
@@ -419,34 +411,79 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
         self.registrations: list[ParticipantInput] = []
         self.registration_open: bool | None = None
         self.environment_settings: EnvironmentSettings | None = None
+        self.relational_draws: dict[str, DrawManifest] = {}
+        self.active_draw_id: str | None = None
         self.manifest_writes = 0
         self.registration_writes = 0
         self.settings_writes = 0
+        self._row_lock = asyncio.Lock()
 
     async def read_active_draw(self) -> DrawManifest | None:
-        """Assemble the active draw from its committed rows."""
-        return await self.read_committed_manifest()
+        """Assemble the active relational draw without exposing inactive rows."""
+        if self.active_draw_id is None:
+            return None
+        stored = self.relational_draws.get(self.active_draw_id)
+        return stored.model_copy(deep=True) if stored is not None else None
 
     async def create_draw(
         self, manifest: DrawManifest, *, force_reinitialize: bool = False
     ) -> None:
-        """Create the active draw, allowing replacement only when requested."""
-        await self.write_committed_manifest(manifest, allow_overwrite=force_reinitialize)
+        """Insert all draw rows, then activate them in one final state change."""
+        expected_active_draw_id = self.active_draw_id
+        if expected_active_draw_id is not None and not force_reinitialize:
+            raise ManifestOverwriteError("Active DrawManifest already exists.")
+        self.relational_draws[manifest.draw_id] = manifest.model_copy(deep=True)
+        await self._activate_draw(manifest.draw_id, expected_active_draw_id=expected_active_draw_id)
+        self.manifest = manifest.model_copy(deep=True)
+
+    async def _activate_draw(self, draw_id: str, *, expected_active_draw_id: str | None) -> None:
+        """Conditionally publish one inactive draw as active."""
+        if self.active_draw_id != expected_active_draw_id:
+            raise ManifestOverwriteError("The active draw changed before activation.")
+        self.active_draw_id = draw_id
+
+    async def mark_fallback_sent(
+        self, draw_id: str, giver_ids: Sequence[str], sent_at_iso: str
+    ) -> None:
+        """Mark selected pending participants as fallback sent."""
+        async with self._row_lock:
+            current = await self.read_active_draw()
+            if current is None or current.draw_id != draw_id:
+                raise ManifestOverwriteError("The active draw changed before the status write.")
+            updated = apply_fallback_sent_mutation(current, giver_ids, sent_at_iso)
+            self.relational_draws[draw_id] = updated.model_copy(deep=True)
+            self.manifest = updated.model_copy(deep=True)
+
+    async def reset_participant_status(
+        self,
+        draw_id: str,
+        *,
+        giver_ids: Sequence[str] | None,
+        only_fallback_sent: bool,
+    ) -> None:
+        """Reset selected participant status fields without changing pairings."""
+        async with self._row_lock:
+            current = await self.read_active_draw()
+            if current is None or current.draw_id != draw_id:
+                raise ManifestOverwriteError("The active draw changed before the status reset.")
+            updated = apply_reset_status_mutation(
+                current, giver_ids=giver_ids, only_fallback_sent=only_fallback_sent
+            )
+            self.relational_draws[draw_id] = updated.model_copy(deep=True)
+            self.manifest = updated.model_copy(deep=True)
 
     async def record_reveal(
         self, draw_id: str, giver_id: str, revealed_at_iso: str
     ) -> EncryptedEntry:
         """Apply and conditionally persist one reveal."""
-        current = await self.read_committed_manifest()
-        if current is None or current.draw_id != draw_id:
-            raise ManifestOverwriteError("The active draw changed before the reveal write.")
-        updated, entry = apply_reveal_mutation(current, giver_id, revealed_at_iso)
-        await self.write_committed_manifest(
-            updated,
-            expected_draw_id=current.draw_id,
-            expected_manifest_hash=current.manifest_hash,
-        )
-        return entry
+        async with self._row_lock:
+            current = await self.read_active_draw()
+            if current is None or current.draw_id != draw_id:
+                raise ManifestOverwriteError("The active draw changed before the reveal write.")
+            updated, entry = apply_reveal_mutation(current, giver_id, revealed_at_iso)
+            self.manifest = updated
+            self.relational_draws[draw_id] = updated.model_copy(deep=True)
+            return entry
 
     async def record_dispatch(
         self,
@@ -457,23 +494,20 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
         updated_at_iso: str,
     ) -> EncryptedEntry:
         """Apply and conditionally persist one dispatch answer."""
-        current = await self.read_committed_manifest()
-        if current is None or current.draw_id != draw_id:
-            raise ManifestOverwriteError("The active draw changed before the dispatch write.")
-        updated, entry = apply_dispatch_status_mutation(
-            current,
-            giver_id,
-            dispatched=dispatched,
-            updated_at_iso=updated_at_iso,
-            email_draw_id=draw_id,
-        )
-        if updated is not current:
-            await self.write_committed_manifest(
-                updated,
-                expected_draw_id=current.draw_id,
-                expected_manifest_hash=current.manifest_hash,
+        async with self._row_lock:
+            current = await self.read_active_draw()
+            if current is None or current.draw_id != draw_id:
+                raise ManifestOverwriteError("The active draw changed before the dispatch write.")
+            updated, entry = apply_dispatch_status_mutation(
+                current,
+                giver_id,
+                dispatched=dispatched,
+                updated_at_iso=updated_at_iso,
             )
-        return entry
+            if updated is not current:
+                self.manifest = updated
+                self.relational_draws[draw_id] = updated.model_copy(deep=True)
+            return entry
 
     async def record_campaign_result(
         self,
@@ -485,36 +519,36 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
         manual: bool = False,
     ) -> None:
         """Persist campaign outcomes and the participant fields they control."""
-        current = await self.read_committed_manifest()
-        if current is None or current.draw_id != draw_id:
-            raise ManifestOverwriteError("The active draw changed before the campaign write.")
-        if previous is not None and current.deliveries.get(kind) != previous:
-            raise ManifestOverwriteError("The campaign changed before the result write.")
-        targets = set(delivery.sent)
-        if not targets.union(delivery.failed).issubset(entry.giver_id for entry in current.entries):
-            raise ManifestOverwriteError("The campaign audience changed.")
-        if kind == EmailCampaignKind.UNREVEALED_FALLBACK:
-            updated = apply_fallback_sent_mutation(current, delivery.sent, delivery.recorded_at)
-        else:
-            updated = current.model_copy(deep=True)
-        if kind in DISPATCH_KINDS:
-            request = DispatchRequest(
-                sent_at=delivery.recorded_at,
-                arrival_date_label=delivery.arrival_date_label,
-            )
-            for entry in updated.entries:
-                if entry.giver_id in targets:
-                    entry.dispatch_request = request
-        if not manual:
-            if previous is not None:
-                delivery = delivery.model_copy(update={"sent": previous.sent + delivery.sent})
-            updated.deliveries[kind] = delivery
-        validate_update_preserves_immutability(current, updated)
-        await self.write_committed_manifest(
-            updated,
-            expected_draw_id=current.draw_id,
-            expected_manifest_hash=current.manifest_hash,
-        )
+        async with self._row_lock:
+            current = await self.read_active_draw()
+            if current is None or current.draw_id != draw_id:
+                raise ManifestOverwriteError("The active draw changed before the campaign write.")
+            if previous is not None and current.deliveries.get(kind) != previous:
+                raise ManifestOverwriteError("The campaign changed before the result write.")
+            targets = set(delivery.sent)
+            if not targets.union(delivery.failed).issubset(
+                entry.giver_id for entry in current.entries
+            ):
+                raise ManifestOverwriteError("The campaign audience changed.")
+            if kind == EmailCampaignKind.UNREVEALED_FALLBACK:
+                updated = apply_fallback_sent_mutation(current, delivery.sent, delivery.recorded_at)
+            else:
+                updated = current.model_copy(deep=True)
+            if kind in DISPATCH_KINDS:
+                request = DispatchRequest(
+                    sent_at=delivery.recorded_at,
+                    arrival_date_label=delivery.arrival_date_label,
+                )
+                for entry in updated.entries:
+                    if entry.giver_id in targets:
+                        entry.dispatch_request = request
+            if not manual:
+                if previous is not None:
+                    delivery = delivery.model_copy(update={"sent": previous.sent + delivery.sent})
+                updated.deliveries[kind] = delivery
+            validate_update_preserves_immutability(current, updated)
+            self.manifest = updated
+            self.relational_draws[draw_id] = updated.model_copy(deep=True)
 
     async def swap_pairings(
         self,
@@ -522,24 +556,25 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
         updated: DrawManifest,
         selected: Sequence[str],
     ) -> None:
-        """Conditionally publish one verified pairing rotation."""
-        del selected
-        await self.write_committed_manifest(
-            updated,
-            expected_draw_id=original.draw_id,
-            expected_manifest_hash=original.manifest_hash,
-        )
+        """Atomically publish a verified rotation only from the exact reviewed state."""
+        async with self._row_lock:
+            current = await self.read_active_draw()
+            if current != original:
+                raise ManifestOverwriteError("The draw changed. Preview again.")
+            self.relational_draws[original.draw_id] = updated.model_copy(deep=True)
+            self.manifest = updated.model_copy(deep=True)
 
     async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
         """Return independent copies of signup rows and the open flag."""
-        participants, is_open = await self.read_committed_registrations()
-        return list(participants), is_open
+        return list(self.registrations), self.registration_open
 
     async def write_registrations(
         self, participants: Sequence[ParticipantInput], *, registration_open: bool
     ) -> None:
         """Replace signup rows and the open flag."""
-        await self.write_committed_registrations(participants, registration_open=registration_open)
+        self.registrations = list(participants)
+        self.registration_open = registration_open
+        self.registration_writes += 1
 
     async def read_environment_settings(self) -> EnvironmentSettings | None:
         """Return an independent environment-settings value, if one exists."""
@@ -556,75 +591,41 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
         expected_updated_at: datetime | None = None,
     ) -> None:
         """Store one typed environment-settings value, honoring compare-and-set."""
+        expected_version = (
+            canonical_storage_datetime(expected_updated_at)
+            if expected_updated_at is not None
+            else None
+        )
         if self.environment_settings is not None and (
-            expected_updated_at is None
-            or self.environment_settings.updated_at != expected_updated_at
+            expected_version is None or self.environment_settings.updated_at != expected_version
         ):
             raise ManifestOverwriteError("Environment settings changed concurrently.")
         if expected_updated_at is not None and self.environment_settings is None:
             raise ManifestOverwriteError("Environment settings changed concurrently.")
-        self.environment_settings = settings.model_copy(deep=True)
+        canonical = canonical_settings_write(settings, expected_updated_at)
+        self.environment_settings = canonical.model_copy(deep=True)
         self.settings_writes += 1
 
     async def check_in(self, plugin: EmailWorkerPlugin) -> None:
         """Refresh the in-memory environment worker heartbeat."""
-        if self.environment_settings is None:
+        current = await self.read_environment_settings()
+        if current is None:
             raise ManifestStorageError("Environment settings are unavailable.")
-        self.environment_settings = self.environment_settings.model_copy(
+        desired = current.model_copy(
             update={
                 "email_worker_plugin": plugin,
                 "email_worker_checked_at": utc_now_milliseconds(),
-                "updated_at": utc_now_milliseconds(),
             }
         )
-        self.settings_writes += 1
+        await self.write_environment_settings(desired, expected_updated_at=current.updated_at)
 
     async def check_out(self) -> None:
         """Clear the in-memory environment worker heartbeat."""
-        if self.environment_settings is None:
+        current = await self.read_environment_settings()
+        if current is None:
             raise ManifestStorageError("Environment settings are unavailable.")
-        self.environment_settings = self.environment_settings.model_copy(
-            update={"email_worker_checked_at": None, "updated_at": utc_now_milliseconds()}
-        )
-        self.settings_writes += 1
-
-    async def read_committed_manifest(self) -> DrawManifest | None:
-        """Return a copy of the stored manifest, or None."""
-        return self.manifest.model_copy(deep=True) if self.manifest is not None else None
-
-    async def write_committed_manifest(
-        self,
-        manifest: DrawManifest,
-        *,
-        expected_draw_id: str | None = None,
-        expected_manifest_hash: str | None = None,
-        allow_overwrite: bool = True,
-    ) -> None:
-        """Store a copy of the manifest, enforcing the overwrite checks, and count it."""
-        current = self.manifest
-        if expected_draw_id is not None and expected_manifest_hash is not None:
-            if (
-                current is None
-                or current.draw_id != expected_draw_id
-                or current.manifest_hash != expected_manifest_hash
-            ):
-                raise ManifestOverwriteError("Active DrawManifest changed concurrently.")
-        elif current is not None and not allow_overwrite:
-            raise ManifestOverwriteError("Active DrawManifest already exists.")
-        self.manifest = manifest.model_copy(deep=True)
-        self.manifest_writes += 1
-
-    async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
-        """Return the stored participants and the registration-open flag."""
-        return list(self.registrations), self.registration_open
-
-    async def write_committed_registrations(
-        self, participants: Sequence[ParticipantInput], *, registration_open: bool
-    ) -> None:
-        """Store the participants and the registration-open flag, and count the write."""
-        self.registrations = list(participants)
-        self.registration_open = registration_open
-        self.registration_writes += 1
+        desired = current.model_copy(update={"email_worker_checked_at": None})
+        await self.write_environment_settings(desired, expected_updated_at=current.updated_at)
 
 
 @dataclass
@@ -1099,9 +1100,9 @@ class InMemoryDriver(DatabaseDriver):
         self.open_calls = 0
         self.close_calls = 0
 
-    def fresh_repository(self) -> InMemoryStagedRepository:
-        """A new staged repository over the shared store, as a separate process would see."""
-        return InMemoryStagedRepository(self.store)
+    def fresh_repository(self) -> RelationalManifestRepository:
+        """A fresh direct repository over the shared relational store."""
+        return RelationalManifestRepository(self.store)
 
     @property
     def committed_store(self) -> InMemoryCommittedStore:
@@ -1122,27 +1123,12 @@ class InMemoryDriver(DatabaseDriver):
         self.close_calls += 1
 
 
-def make_staged_repository(
-    store: LegacyCommittedManifestStore,
-    *,
-    redis_client: InMemoryAsyncRedisClient | None = None,
-    flush_interval_seconds: float = STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
-) -> ManifestRepository:
-    """Wrap a committed store with the Redis or in-memory stage buffer."""
-    if redis_client is None:
-        return InMemoryStagedRepository(store, flush_interval_seconds=flush_interval_seconds)
-    return RedisStagedRepository(
-        store,
-        redis_url="redis://test",
-        environment=AppEnv.TEST,
-        master_encryption_key=TEST_MASTER_KEY,
-        redis_client=redis_client,
-        pbkdf2_iterations=TEST_PBKDF2_ITERATIONS,
-        flush_interval_seconds=flush_interval_seconds,
-    )
+def make_relational_repository(store: CommittedManifestStore) -> ManifestRepository:
+    """Build a direct relational repository."""
+    return RelationalManifestRepository(store)
 
 
-class InMemoryDatabasePlugin(StagedDatabase):
+class InMemoryDatabasePlugin(RelationalDatabase):
     """Fully in-memory DatabasePlugin for route, service and contract tests.
 
     Several plugins built on one driver behave like separate processes sharing a database.
@@ -1153,19 +1139,12 @@ class InMemoryDatabasePlugin(StagedDatabase):
         *,
         driver: InMemoryDriver | None = None,
         manifests: ManifestRepository | None = None,
-        redis_client: InMemoryAsyncRedisClient | None = None,
-        flush_interval_seconds: float = STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     ) -> None:
         """Build the driver and a staged repository over its store unless one is given."""
         self.driver = driver or InMemoryDriver()
         super().__init__(
             self.driver,
-            manifests
-            or make_staged_repository(
-                self.driver.store,
-                redis_client=redis_client,
-                flush_interval_seconds=flush_interval_seconds,
-            ),
+            manifests or make_relational_repository(self.driver.store),
         )
 
 

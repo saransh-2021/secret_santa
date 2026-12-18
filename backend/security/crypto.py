@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import json
 import os
 import random
 import secrets
-from collections.abc import Sequence
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
@@ -22,16 +20,20 @@ from backend.constants import (
     BASE62_PIN_LENGTH,
     COMMITMENT_SALT_BYTES,
     KDF_SALT_BYTES,
-    MANIFEST_ENVELOPE_AAD,
-    MANIFEST_ENVELOPE_VERSION,
     MIN_BASE62_PIN_LENGTH,
     PAYLOAD_LENGTH_HEADER_BYTES,
     PBKDF2_ITERATIONS,
     PIN_VAULT_AAD_SUFFIX,
-    REGISTRATIONS_ENVELOPE_AAD,
+    REGISTRATION_CONTACT_AAD,
     UNIFORM_PAYLOAD_BYTES,
+    AppEnv,
 )
-from backend.models.domain import DrawManifest, EncryptedBlob, ParticipantInput, RecipientPayload
+from backend.models.domain import (
+    EncryptedBlob,
+    ParticipantInput,
+    RecipientPayload,
+    RegistrationContact,
+)
 
 
 class CryptoDecryptionError(ValueError):
@@ -160,6 +162,54 @@ def _decrypt_bytes_blob(
         raise CryptoDecryptionError(msg) from exc
 
 
+def _registration_contact_aad(environment: AppEnv, giver_id: str) -> bytes:
+    """Bind one registration seal to its environment and giver row."""
+    return b":".join((REGISTRATION_CONTACT_AAD, environment.value.encode(), giver_id.encode()))
+
+
+def encrypt_registration_contact(
+    participant: ParticipantInput,
+    master_key: str,
+    *,
+    environment: AppEnv,
+    iterations: int = PBKDF2_ITERATIONS,
+) -> EncryptedBlob:
+    """Encrypt only non-identity signup contact fields for one relational row."""
+    contact = RegistrationContact.from_participant(participant)
+    padded = pad_uniform_bytes(
+        contact.to_canonical_json().encode(), target_len=UNIFORM_PAYLOAD_BYTES
+    )
+    return _encrypt_bytes_blob(
+        padded,
+        master_key,
+        iterations=iterations,
+        associated_data=_registration_contact_aad(environment, participant.giver_id),
+    )
+
+
+def decrypt_registration_contact(
+    blob: EncryptedBlob,
+    master_key: str,
+    *,
+    environment: AppEnv,
+    giver_id: str,
+    iterations: int = PBKDF2_ITERATIONS,
+) -> RegistrationContact:
+    """Authenticate and decrypt one relational registration contact seal."""
+    try:
+        padded = _decrypt_bytes_blob(
+            blob,
+            master_key,
+            iterations=iterations,
+            associated_data=_registration_contact_aad(environment, giver_id),
+        )
+        raw_json = unpad_uniform_bytes(padded, target_len=UNIFORM_PAYLOAD_BYTES).decode()
+        return RegistrationContact.model_validate_json(raw_json)
+    except (UnicodeDecodeError, ValueError, PayloadPaddingError, CryptoDecryptionError) as exc:
+        msg = "Authentication or decryption failed for the registration contact."
+        raise CryptoDecryptionError(msg) from exc
+
+
 def encrypt_recipient_payload(
     payload: RecipientPayload,
     secret: str,
@@ -275,181 +325,3 @@ def verify_match_commitment_hash(
         salt_hex=salt_hex,
     )
     return hmac.compare_digest(recomputed, expected_hash)
-
-
-def encrypt_json_envelope(
-    payload: object,
-    master_key: str,
-    *,
-    associated_data: bytes,
-    iterations: int = PBKDF2_ITERATIONS,
-) -> str:
-    """Serialize payload as canonical JSON and encrypt into a versioned AES-256-GCM envelope."""
-    plaintext_bytes = json.dumps(
-        payload,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    blob = _encrypt_bytes_blob(
-        plaintext_bytes,
-        master_key,
-        iterations=iterations,
-        associated_data=associated_data,
-    )
-    envelope = {
-        "v": MANIFEST_ENVELOPE_VERSION,
-        "salt_hex": blob.salt_hex,
-        "nonce_hex": blob.nonce_hex,
-        "ciphertext_hex": blob.ciphertext_hex,
-    }
-    return json.dumps(envelope, separators=(",", ":"))
-
-
-def decrypt_json_envelope(
-    raw_text: str,
-    master_key: str,
-    *,
-    associated_data: bytes,
-    iterations: int = PBKDF2_ITERATIONS,
-) -> object:
-    """Authenticate, decrypt, and JSON-decode a versioned AES-256-GCM outer envelope."""
-    try:
-        parsed = json.loads(raw_text)
-        if not isinstance(parsed, dict):
-            msg = "Encrypted envelope root must be a JSON object."
-            raise CryptoDecryptionError(msg)
-        version = parsed.get("v")
-        if (
-            not isinstance(version, int)
-            or isinstance(version, bool)
-            or version != MANIFEST_ENVELOPE_VERSION
-        ):
-            msg = "Unsupported encrypted envelope version."
-            raise CryptoDecryptionError(msg)
-
-        salt_hex = parsed.get("salt_hex")
-        nonce_hex = parsed.get("nonce_hex")
-        ciphertext_hex = parsed.get("ciphertext_hex")
-        if (
-            not isinstance(salt_hex, str)
-            or not isinstance(nonce_hex, str)
-            or not isinstance(ciphertext_hex, str)
-        ):
-            msg = "Encrypted envelope fields must be hex strings."
-            raise CryptoDecryptionError(msg)
-
-        plaintext_bytes = _decrypt_bytes_blob(
-            EncryptedBlob(
-                salt_hex=salt_hex,
-                nonce_hex=nonce_hex,
-                ciphertext_hex=ciphertext_hex,
-            ),
-            master_key,
-            iterations=iterations,
-            associated_data=associated_data,
-        )
-        return json.loads(plaintext_bytes.decode("utf-8"))
-    except (ValueError, TypeError, CryptoDecryptionError) as exc:
-        msg = "Failed to authenticate or decrypt outer JSON envelope."
-        raise CryptoDecryptionError(msg) from exc
-
-
-def encrypt_manifest_envelope(
-    manifest: DrawManifest,
-    master_key: str,
-    *,
-    iterations: int = PBKDF2_ITERATIONS,
-) -> str:
-    """Encrypt an entire DrawManifest JSON into an opaque AES-256-GCM outer envelope."""
-    return encrypt_json_envelope(
-        manifest.model_dump(mode="json"),
-        master_key,
-        associated_data=MANIFEST_ENVELOPE_AAD,
-        iterations=iterations,
-    )
-
-
-def decrypt_manifest_envelope(
-    raw_text: str,
-    master_key: str,
-    *,
-    iterations: int = PBKDF2_ITERATIONS,
-) -> DrawManifest:
-    """Authenticate and decrypt an outer envelope back into a DrawManifest."""
-    try:
-        decoded = decrypt_json_envelope(
-            raw_text,
-            master_key,
-            associated_data=MANIFEST_ENVELOPE_AAD,
-            iterations=iterations,
-        )
-        return DrawManifest.model_validate(decoded)
-    except (ValueError, TypeError, CryptoDecryptionError) as exc:
-        msg = "Failed to authenticate or decrypt DrawManifest outer envelope."
-        raise CryptoDecryptionError(msg) from exc
-
-
-def encrypt_registrations_envelope(
-    participants: Sequence[ParticipantInput],
-    master_key: str,
-    *,
-    registration_open: bool = True,
-    iterations: int = PBKDF2_ITERATIONS,
-) -> str:
-    """Encrypt collected participant registrations and lock state into an AES-256-GCM envelope."""
-    payload = {
-        "participants": [p.model_dump(mode="json") for p in participants],
-        "registration_open": registration_open,
-    }
-    return encrypt_json_envelope(
-        payload,
-        master_key,
-        associated_data=REGISTRATIONS_ENVELOPE_AAD,
-        iterations=iterations,
-    )
-
-
-def decrypt_registrations_state_envelope(
-    raw_text: str,
-    master_key: str,
-    *,
-    iterations: int = PBKDF2_ITERATIONS,
-) -> tuple[list[ParticipantInput], bool]:
-    """Authenticate and decrypt a registrations envelope into (participants, registration_open)."""
-    try:
-        decoded = decrypt_json_envelope(
-            raw_text,
-            master_key,
-            associated_data=REGISTRATIONS_ENVELOPE_AAD,
-            iterations=iterations,
-        )
-        if isinstance(decoded, list):
-            return [ParticipantInput.model_validate(item) for item in decoded], True
-        if isinstance(decoded, dict):
-            raw_items = decoded.get("participants")
-            if not isinstance(raw_items, list):
-                msg = "Decrypted registrations object must contain a 'participants' list."
-                raise CryptoDecryptionError(msg)
-            is_open = bool(decoded.get("registration_open", True))
-            return [ParticipantInput.model_validate(item) for item in raw_items], is_open
-        msg = "Decrypted registrations payload must be a JSON list or object."
-        raise CryptoDecryptionError(msg)
-    except (ValueError, TypeError, CryptoDecryptionError) as exc:
-        msg = "Failed to authenticate or decrypt registrations envelope."
-        raise CryptoDecryptionError(msg) from exc
-
-
-def decrypt_registrations_envelope(
-    raw_text: str,
-    master_key: str,
-    *,
-    iterations: int = PBKDF2_ITERATIONS,
-) -> list[ParticipantInput]:
-    """Authenticate and decrypt a registrations envelope into ParticipantInput records."""
-    participants, _ = decrypt_registrations_state_envelope(
-        raw_text,
-        master_key,
-        iterations=iterations,
-    )
-    return participants

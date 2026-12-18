@@ -11,6 +11,7 @@ from backend.database.exceptions import (
     ManifestStorageError,
     QueueUnavailableError,
     RegistrationClosedError,
+    TargetedWriteUnavailableError,
 )
 from backend.database.interface import (
     CommittedManifestStore,
@@ -18,12 +19,11 @@ from backend.database.interface import (
     DatabasePlugin,
     DatabasePluginSpec,
     EmailRequest,
-    LegacyCommittedManifestStore,
     ManifestRepository,
     QueueSummary,
     RecoveryQueueRepository,
 )
-from backend.database.registry import StagedDatabase, build_database, validate_plugin_settings
+from backend.database.registry import RelationalDatabase, build_database, validate_plugin_settings
 
 __all__ = [
     "CampaignConflictError",
@@ -33,7 +33,6 @@ __all__ = [
     "DatabasePlugin",
     "DatabasePluginSpec",
     "EmailRequest",
-    "LegacyCommittedManifestStore",
     "ManifestImmutabilityError",
     "ManifestNotFoundError",
     "ManifestOverwriteError",
@@ -43,7 +42,8 @@ __all__ = [
     "QueueUnavailableError",
     "RecoveryQueueRepository",
     "RegistrationClosedError",
-    "StagedDatabase",
+    "RelationalDatabase",
+    "TargetedWriteUnavailableError",
     "build_database",
     "validate_plugin_settings",
 ]

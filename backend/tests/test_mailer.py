@@ -33,7 +33,7 @@ from backend.constants import (
     OutlookMode,
     ParticipantStatus,
 )
-from backend.database.buffer.in_memory import InMemoryStagedRepository
+from backend.database.repository import RelationalManifestRepository
 from backend.email import EmailTransportError, PartialDeliveryError
 from backend.models.domain import DrawManifest, RecipientPayload
 from backend.security.dispatch_email import verify_dispatch_email_token
@@ -113,7 +113,7 @@ def _write_team_excel(path: Path) -> Path:
 
 async def _dispatch_draw(
     tmp_path: Path,
-) -> tuple[AppSettings, InMemoryStagedRepository, DrawManifest]:
+) -> tuple[AppSettings, RelationalManifestRepository, DrawManifest]:
     """Run a draft draw and mark one giver as dispatched and one as not."""
     repo = InMemoryDriver().fresh_repository()
     settings = AppSettings(

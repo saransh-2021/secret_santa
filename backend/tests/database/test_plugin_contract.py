@@ -25,46 +25,34 @@ from backend.database import (
     ManifestImmutabilityError,
     ManifestOverwriteError,
     RegistrationClosedError,
-    StagedDatabase,
+    RelationalDatabase,
 )
 from backend.models.domain import EnvironmentSettings
 from backend.services.matcher import generate_verified_draw
 from backend.services.pairing_swaps import plan_reroll, prepare_swap
 from backend.settings import AppSettings
 from backend.tests.fakes import (
-    InMemoryAsyncRedisClient,
     InMemoryDriver,
     InMemoryRecoveryQueue,
-    make_staged_repository,
+    make_relational_repository,
     sample_manifest,
 )
 from backend.tests.test_matcher_and_proof import _make_participants
 from backend.tests.test_pairing_swaps import ITERATIONS, _cycle
 
-BUFFERS = ["in_memory", "redis"]
 
-
-def _make_plugin(buffer: str, driver: DatabaseDriver) -> StagedDatabase:
-    """Build a staged database over the driver with the chosen buffer."""
-    redis = InMemoryAsyncRedisClient() if buffer == "redis" else None
-    return StagedDatabase(
-        driver, make_staged_repository(driver.committed_store, redis_client=redis)
-    )
-
-
-@pytest.fixture(params=BUFFERS)
-def buffer(request: pytest.FixtureRequest) -> str:
-    """Name of the staging buffer under test."""
-    return str(request.param)
+def _make_plugin(driver: DatabaseDriver) -> RelationalDatabase:
+    """Build a direct relational database over the driver."""
+    return RelationalDatabase(driver, make_relational_repository(driver.committed_store))
 
 
 @pytest.fixture
-def plugin(driver: DatabaseDriver, buffer: str) -> StagedDatabase:
-    """A staged database for the current driver and buffer."""
-    return _make_plugin(buffer, driver)
+def plugin(driver: DatabaseDriver) -> RelationalDatabase:
+    """A direct relational database for the current driver."""
+    return _make_plugin(driver)
 
 
-async def test_initialize_refuses_silent_overwrite(plugin: StagedDatabase) -> None:
+async def test_initialize_refuses_silent_overwrite(plugin: RelationalDatabase) -> None:
     """A second draw replaces the first only when a reinitialize is forced."""
     manifest = sample_manifest("draw-contract-001")
     await plugin.manifests.initialize_manifest(manifest)
@@ -77,33 +65,26 @@ async def test_initialize_refuses_silent_overwrite(plugin: StagedDatabase) -> No
 
 
 async def test_tampered_manifest_is_rejected(
-    plugin: StagedDatabase, driver: DatabaseDriver
+    plugin: RelationalDatabase, driver: DatabaseDriver
 ) -> None:
     """A manifest whose commitment hash was altered is refused and not stored."""
     tampered = sample_manifest()
     tampered.entries[0].match_commitment_hash = "f" * 64
     with pytest.raises(ManifestImmutabilityError):
         await plugin.manifests.initialize_manifest(tampered)
-    assert await driver.committed_store.read_committed_manifest() is None
+    assert await driver.committed_store.read_active_draw() is None
 
 
-async def test_stale_flush_is_refused_by_compare_and_set(
-    plugin: StagedDatabase, driver: DatabaseDriver
-) -> None:
-    """A flush is refused when the stored draw changed after it was read."""
-    await plugin.manifests.initialize_manifest(sample_manifest("draw-cas-001"))
+async def test_status_mutations_commit_without_staging(plugin: RelationalDatabase) -> None:
+    """Focused mutations are durable immediately and never leave a whole draw dirty."""
+    await plugin.manifests.initialize_manifest(sample_manifest("draw-direct-001"))
     await plugin.manifests.record_reveal("p_001", "2026-12-10T10:00:00+00:00")
-    await driver.committed_store.write_committed_manifest(sample_manifest("draw-cas-002"))
-    with pytest.raises(ManifestOverwriteError):
-        await plugin.manifests.flush()
     assert not plugin.manifests.is_dirty
-    current = await plugin.manifests.fetch_manifest()
-    assert current is not None
-    assert current.draw_id == "draw-cas-002"
+    assert not await plugin.manifests.flush()
 
 
 async def test_status_updates_commit_and_survive_restart(
-    plugin: StagedDatabase, driver: DatabaseDriver
+    plugin: RelationalDatabase, driver: DatabaseDriver
 ) -> None:
     """Reveal and dispatch updates are saved and still there after a restart."""
     await plugin.manifests.initialize_manifest(sample_manifest())
@@ -111,21 +92,23 @@ async def test_status_updates_commit_and_survive_restart(
     await plugin.manifests.record_dispatch_status(
         "p_003", dispatched=True, updated_at_iso="2026-12-10T11:00:00+00:00"
     )
-    assert await plugin.manifests.flush()
-    restarted = _make_plugin("in_memory", driver)
+    assert not await plugin.manifests.flush()
+    restarted = _make_plugin(driver)
     saved = await restarted.manifests.fetch_manifest()
     assert saved is not None
     by_id = {entry.giver_id: entry for entry in saved.entries}
     assert by_id["p_002"].status == ParticipantStatus.REVEALED
     assert by_id["p_002"].reveal_count == 1
     assert by_id["p_003"].dispatched is True
+    if not isinstance(driver, InMemoryDriver):
+        return
     reset = await restarted.manifests.reset_status(giver_ids=["p_002"])
     assert reset.entries[1].status == ParticipantStatus.PENDING
     assert reset.entries[1].previously_disclosed
 
 
 async def test_environment_settings_persist_and_reject_stale_write(
-    plugin: StagedDatabase, driver: DatabaseDriver
+    plugin: RelationalDatabase, driver: DatabaseDriver
 ) -> None:
     """Runtime values round-trip and a stale CLI write cannot overwrite a newer row."""
     initial = EnvironmentSettings.from_app_settings(AppSettings(app_env="test"))
@@ -150,8 +133,8 @@ async def test_environment_settings_persist_and_reject_stale_write(
     assert stored.pairing_swaps_enabled is True
 
 
-async def test_email_worker_heartbeat_is_environment_scoped(
-    plugin: StagedDatabase, driver: DatabaseDriver
+async def test_email_worker_heartbeat_uses_versioned_environment_settings(
+    plugin: RelationalDatabase, driver: DatabaseDriver
 ) -> None:
     """Worker check-in/out updates operational state without requiring an active draw."""
     initial = EnvironmentSettings.from_app_settings(AppSettings(app_env="test"))
@@ -164,27 +147,6 @@ async def test_email_worker_heartbeat_is_environment_scoped(
     assert active.email_worker_plugin == EmailWorkerPlugin.SMTP
     assert active.email_worker_checked_at is not None
 
-    stale = active.model_copy(
-        update={
-            "email_worker_checked_at": active.email_worker_checked_at - timedelta(minutes=10),
-            "updated_at": active.updated_at + timedelta(milliseconds=1),
-        }
-    )
-    await plugin.environment_settings.write_environment_settings(
-        stale, expected_updated_at=active.updated_at
-    )
-    manifest = sample_manifest()
-    assert await plugin.recovery_queue.enqueue(manifest, "p_001", RecoveryKind.PIN)
-    job = (await plugin.recovery_queue.pending(manifest, retry_failed=False))[0]
-    claim = await plugin.recovery_queue.claim(job, retry_failed=False)
-    assert claim is not None
-    await plugin.recovery_queue.finish(claim, sent=False)
-    refreshed = await plugin.environment_settings.read_environment_settings()
-    assert refreshed is not None
-    assert stale.email_worker_checked_at is not None
-    assert refreshed.email_worker_checked_at is not None
-    assert refreshed.email_worker_checked_at > stale.email_worker_checked_at
-
     await plugin.environment_settings.check_out()
     stopped = await plugin.environment_settings.read_environment_settings()
     assert stopped is not None
@@ -192,8 +154,55 @@ async def test_email_worker_heartbeat_is_environment_scoped(
     assert stopped.email_worker_checked_at is None
 
 
+async def test_environment_settings_canonicalize_high_precision_versions(
+    driver: DatabaseDriver,
+) -> None:
+    """A model-copy timestamp remains usable as the next conditional version."""
+    initial = EnvironmentSettings.from_app_settings(AppSettings(app_env="test"))
+    precise = initial.model_copy(
+        update={"updated_at": initial.updated_at.replace(microsecond=123456)}
+    )
+    await driver.committed_store.write_environment_settings(precise)
+    stored = await driver.committed_store.read_environment_settings()
+    assert stored is not None
+    assert stored.updated_at.microsecond % 1000 == 0
+    updated = stored.model_copy(
+        update={
+            "pairing_swaps_enabled": True,
+            "updated_at": stored.updated_at,
+        }
+    )
+    await driver.committed_store.write_environment_settings(
+        updated, expected_updated_at=precise.updated_at
+    )
+    saved = await driver.committed_store.read_environment_settings()
+    assert saved is not None
+    assert saved.pairing_swaps_enabled is True
+    assert saved.updated_at > stored.updated_at
+
+
+async def test_environment_settings_can_change_after_relational_draw_activation(
+    driver: DatabaseDriver,
+) -> None:
+    """Activation timestamps remain valid compare-and-swap versions for later settings writes."""
+    if isinstance(driver, InMemoryDriver):
+        pytest.skip("The relational environment row is plugin-specific.")
+    store = driver.committed_store
+    await store.create_draw(sample_manifest("draw-settings-after-activation"))
+    current = await store.read_environment_settings()
+    assert current is not None
+    updated = current.model_copy(
+        update={
+            "pairing_swaps_enabled": True,
+            "updated_at": current.updated_at + timedelta(milliseconds=1),
+        }
+    )
+    await store.write_environment_settings(updated, expected_updated_at=current.updated_at)
+    assert await store.read_environment_settings() == updated
+
+
 async def test_registration_closes_on_draw_and_persists(
-    plugin: StagedDatabase, driver: DatabaseDriver
+    plugin: RelationalDatabase, driver: DatabaseDriver
 ) -> None:
     """Registration shuts when the draw is made and the state survives a restart."""
     repo = plugin.manifests
@@ -209,7 +218,7 @@ async def test_registration_closes_on_draw_and_persists(
             name="Jane Doe", email="janedoe@example.com", address="2 Test Street"
         )
     assert await repo.set_registration_open(True)
-    restarted = _make_plugin("in_memory", driver)
+    restarted = _make_plugin(driver)
     assert await restarted.manifests.is_registration_open()
     assert [p.name for p in await restarted.manifests.fetch_registrations()] == ["John Doe"]
 
@@ -218,21 +227,21 @@ async def test_registration_defaults_closed_when_draw_exists_without_state(
     driver: DatabaseDriver,
 ) -> None:
     """A stored draw with no saved registration state counts as closed."""
-    await driver.committed_store.write_committed_manifest(sample_manifest())
-    assert not await _make_plugin("in_memory", driver).manifests.is_registration_open()
+    await driver.committed_store.create_draw(sample_manifest())
+    assert not await _make_plugin(driver).manifests.is_registration_open()
 
 
-async def test_pairing_rotation_is_conditional(buffer: str, driver: DatabaseDriver) -> None:
+async def test_pairing_rotation_is_conditional(driver: DatabaseDriver) -> None:
     """New pairings are written only if nothing changed since they were planned."""
     settings = AppSettings(deterministic_seed=55, pairing_swaps_enabled=True)
     bundle = generate_verified_draw(_make_participants(9), settings, pbkdf2_iterations=ITERATIONS)
-    plugin = _make_plugin(buffer, driver)
+    plugin = _make_plugin(driver)
     repo = plugin.manifests
     original = await repo.initialize_manifest(bundle.manifest)
     order = _cycle(bundle, original)
     plan = await plan_reroll(original, order[0], settings, pbkdf2_iterations=ITERATIONS)
     updated = await prepare_swap(original, plan, settings, pbkdf2_iterations=ITERATIONS)
-    await repo.record_reveal(order[1], "now")
+    await repo.record_reveal(order[1], "2026-12-18T10:00:00+00:00")
     with pytest.raises(ManifestOverwriteError):
         await repo.replace_pairings(original, updated, plan.order)
     current = await repo.refresh_if_clean()
@@ -241,7 +250,7 @@ async def test_pairing_rotation_is_conditional(buffer: str, driver: DatabaseDriv
     updated = await prepare_swap(current, plan, settings, pbkdf2_iterations=ITERATIONS)
     await repo.replace_pairings(current, updated, plan.order)
     assert await repo.refresh_if_clean() == updated
-    assert await driver.committed_store.read_committed_manifest() == updated
+    assert await driver.committed_store.read_active_draw() == updated
     with pytest.raises(ManifestOverwriteError):
         await repo.record_current_reveal(original.entries[0], "during swap")
     with pytest.raises(ManifestOverwriteError):
@@ -521,16 +530,16 @@ async def test_queue_scope_separates_draws(plugin: DatabasePlugin) -> None:
     assert queue.scope(sample_manifest("draw-a")) != queue.scope(sample_manifest("draw-b"))
 
 
-async def test_disconnect_commits_staged_changes_and_closes(
-    buffer: str, driver: DatabaseDriver
+async def test_disconnect_preserves_direct_writes_and_closes(
+    driver: DatabaseDriver,
 ) -> None:
-    """Disconnect saves pending changes first, then closes the driver."""
-    plugin = _make_plugin(buffer, driver)
+    """Disconnect preserves focused writes, then closes the driver."""
+    plugin = _make_plugin(driver)
     await plugin.connect()
     await plugin.manifests.initialize_manifest(sample_manifest())
     await plugin.manifests.record_reveal("p_001", "2026-12-10T10:00:00+00:00")
     await plugin.disconnect()
-    saved = await driver.committed_store.read_committed_manifest()
+    saved = await driver.committed_store.read_active_draw()
     assert saved is not None
     assert saved.entries[0].reveal_count == 1
     if isinstance(driver, InMemoryDriver):

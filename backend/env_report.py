@@ -70,8 +70,6 @@ SETTING_SECTIONS: dict[str, tuple[Setting, ...]] = {
     "Database and storage": (
         Setting("database_plugin", Need.REQUIRED, UsedBy.ALL),
         Setting("database_url", Need.REQUIRED, UsedBy.ALL),
-        Setting("redis_url", Need.OPTIONAL, UsedBy.ALL),
-        Setting("storage_flush_interval_seconds", Need.OPTIONAL, UsedBy.ALL),
     ),
     "Encryption and organizer sign-in": (
         Setting("master_encryption_key", Need.LIVE, UsedBy.ALL),

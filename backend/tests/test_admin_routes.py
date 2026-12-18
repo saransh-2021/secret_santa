@@ -67,7 +67,7 @@ from backend.constants import (
     ResetScope,
 )
 from backend.database import ManifestRepository, ManifestStorageError
-from backend.database.buffer.in_memory import InMemoryStagedRepository
+from backend.database.repository import RelationalManifestRepository
 from backend.main import create_app
 from backend.models.domain import EnvironmentSettings, ParticipantInput
 from backend.security.mfa import AdminAuthenticator, AdminSessionManager
@@ -129,7 +129,7 @@ def _database(repo: ManifestRepository) -> InMemoryDatabasePlugin:
 
 async def _build_admin_env(
     _tmp_path: Path,
-) -> tuple[AppSettings, InMemoryStagedRepository, DrawGenerationBundle]:
+) -> tuple[AppSettings, RelationalManifestRepository, DrawGenerationBundle]:
     """Build admin test settings, make a verified draw and store it in a fresh repository."""
     settings = AppSettings(
         app_env=AppEnv.TEST,
@@ -861,7 +861,7 @@ async def test_dispatch_delivery_storage_failure_reports_sent_without_opening_pa
         pbkdf2_iterations=1_000,
     )
     storage_err = ManifestStorageError("internal storage details", retryable=False)
-    monkeypatch.setattr(repo, "_write_manifest", AsyncMock(side_effect=storage_err))
+    monkeypatch.setattr(repo._store, "record_campaign_result", AsyncMock(side_effect=storage_err))
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=BASE_URL, headers=API_HEADERS
     ) as client:
@@ -1509,24 +1509,24 @@ async def test_admin_dashboard_zk_proof_zero_spoilers_and_xlsx_download(tmp_path
         assert (await client.get(unrevealed_download_url)).status_code == HTTPStatus.UNAUTHORIZED
 
 
-async def test_lifespan_shutdown_and_admin_routes_flush_batched_reveals(tmp_path: Path) -> None:
-    """Lifespan exit, Admin Dashboard, and .xlsx download all flush dirty reveals immediately."""
+async def test_lifespan_and_admin_routes_keep_targeted_reveals_committed(tmp_path: Path) -> None:
+    """Targeted reveals are committed immediately through dashboard and download flows."""
     settings, _, bundle = await _build_admin_env(tmp_path)
     driver = InMemoryDriver()
-    staged_repo = driver.fresh_repository()
-    await staged_repo.initialize_manifest(bundle.manifest)
+    repository = driver.fresh_repository()
+    await repository.initialize_manifest(bundle.manifest)
     store = driver.store
     store.manifest_writes = store.registration_writes = 0
 
-    def patch_count() -> int:
-        """Return the total number of manifest and registration writes so far."""
+    def legacy_write_count() -> int:
+        """Return whole-manifest and registration writes, which reveals must not use."""
         return store.manifest_writes + store.registration_writes
 
     fixed_ts = 1_765_445_400.0
     authenticator = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
     app = create_app(
         settings=settings,
-        database=InMemoryDatabasePlugin(driver=driver, manifests=staged_repo),
+        database=InMemoryDatabasePlugin(driver=driver, manifests=repository),
         admin_authenticator=authenticator,
         pbkdf2_iterations=1_000,
     )
@@ -1539,48 +1539,31 @@ async def test_lifespan_shutdown_and_admin_routes_flush_batched_reveals(tmp_path
             headers=API_HEADERS,
         ) as client,
     ):
-        r1 = await client.post(
-            f"{API_PREFIX}{ROUTE_REVEAL}",
-            data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]},
-        )
-        assert r1.status_code == HTTPStatus.OK
-        assert patch_count() == 0
-        assert staged_repo.is_dirty is True
+        for giver_id in ("p_001", "p_002", "p_003"):
+            response = await client.post(
+                f"{API_PREFIX}{ROUTE_REVEAL}",
+                data={"giver_id": giver_id, "pin": bundle.pins_by_giver_id[giver_id]},
+            )
+            assert response.status_code == HTTPStatus.OK
+            assert legacy_write_count() == 0
+            assert repository.is_dirty is False
 
-        totp_code = pyotp.TOTP(TEST_MFA_SECRET).at(int(fixed_ts))
         login_resp = await client.post(
             ADMIN_API,
-            data={"admin_pin": TEST_ADMIN_PIN, "totp_code": totp_code},
+            data={
+                "admin_pin": TEST_ADMIN_PIN,
+                "totp_code": pyotp.TOTP(TEST_MFA_SECRET).at(int(fixed_ts)),
+            },
         )
         assert login_resp.status_code == HTTPStatus.OK
-        dash_resp = await client.get(ADMIN_API)
-        assert dash_resp.status_code == HTTPStatus.OK
-        assert patch_count() == 1
-        assert staged_repo.is_dirty is False
+        assert (await client.get(ADMIN_API)).status_code == HTTPStatus.OK
+        download = await client.get(f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED}")
+        assert download.status_code == HTTPStatus.OK
+        assert legacy_write_count() == 0
+        assert repository.is_dirty is False
 
-        r2 = await client.post(
-            f"{API_PREFIX}{ROUTE_REVEAL}",
-            data={"giver_id": "p_002", "pin": bundle.pins_by_giver_id["p_002"]},
-        )
-        assert r2.status_code == HTTPStatus.OK
-        assert patch_count() == 1
-        assert staged_repo.is_dirty is True
-
-        dl_resp = await client.get(f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED}")
-        assert dl_resp.status_code == HTTPStatus.OK
-        assert patch_count() == 2
-        assert staged_repo.is_dirty is False
-
-        r3 = await client.post(
-            f"{API_PREFIX}{ROUTE_REVEAL}",
-            data={"giver_id": "p_003", "pin": bundle.pins_by_giver_id["p_003"]},
-        )
-        assert r3.status_code == HTTPStatus.OK
-        assert patch_count() == 2
-        assert staged_repo.is_dirty is True
-
-    assert patch_count() == 3
-    assert staged_repo.is_dirty is False
+    assert legacy_write_count() == 0
+    assert repository.is_dirty is False
 
 
 async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(

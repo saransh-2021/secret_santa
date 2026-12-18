@@ -141,6 +141,22 @@ class CommittedManifestStore(abc.ABC):
         """Conditionally publish one verified pairing rotation."""
 
     @abc.abstractmethod
+    async def mark_fallback_sent(
+        self, draw_id: str, giver_ids: Sequence[str], sent_at_iso: str
+    ) -> None:
+        """Mark only still-pending fallback participants as sent."""
+
+    @abc.abstractmethod
+    async def reset_participant_status(
+        self,
+        draw_id: str,
+        *,
+        giver_ids: Sequence[str] | None,
+        only_fallback_sent: bool,
+    ) -> None:
+        """Reset selected participant status fields without changing pairings."""
+
+    @abc.abstractmethod
     async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
         """Read signup rows and the persisted registration-open flag."""
 
@@ -155,50 +171,13 @@ class CommittedManifestStore(abc.ABC):
         """Read runtime event and feature settings for the configured environment."""
 
     @abc.abstractmethod
-    async def write_environment_settings(self, settings: EnvironmentSettings) -> None:
-        """Persist runtime event and feature settings for the configured environment."""
-
-
-class LegacyCommittedManifestStore(abc.ABC):
-    """Compatibility boundary for envelope plugins until their focused migrations land."""
-
-    @abc.abstractmethod
-    async def read_committed_manifest(self) -> DrawManifest | None:
-        """Return the committed draw for this environment, or None if there is none."""
-
-    @abc.abstractmethod
-    async def write_committed_manifest(
-        self,
-        manifest: DrawManifest,
-        *,
-        expected_draw_id: str | None = None,
-        expected_manifest_hash: str | None = None,
-        allow_overwrite: bool = True,
-    ) -> None:
-        """Write the draw; with expected values set, write only if they still match (CAS)."""
-
-    @abc.abstractmethod
-    async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
-        """Return signups and the open flag; None means the flag was never stored."""
-
-    @abc.abstractmethod
-    async def write_committed_registrations(
-        self, participants: Sequence[ParticipantInput], *, registration_open: bool
-    ) -> None:
-        """Replace the stored signups and open flag."""
-
-    @abc.abstractmethod
-    async def read_environment_settings(self) -> EnvironmentSettings | None:
-        """Read the typed runtime settings row for this environment."""
-
-    @abc.abstractmethod
     async def write_environment_settings(
         self,
         settings: EnvironmentSettings,
         *,
         expected_updated_at: datetime | None = None,
     ) -> None:
-        """Persist settings, conditionally refusing an update when the row changed."""
+        """Persist runtime settings, conditionally refusing an older version."""
 
     @abc.abstractmethod
     async def check_in(self, plugin: EmailWorkerPlugin) -> None:
@@ -210,12 +189,12 @@ class LegacyCommittedManifestStore(abc.ABC):
 
 
 class ManifestRepository(abc.ABC):
-    """Draw and signup operations the application uses, with staged writes."""
+    """Draw and signup operations the application uses."""
 
     @property
     @abc.abstractmethod
     def is_dirty(self) -> bool:
-        """Return True while staged changes wait to be committed."""
+        """Return True when any repository changes are not yet committed."""
 
     @abc.abstractmethod
     async def fetch_registrations(self) -> list[ParticipantInput]:
@@ -244,15 +223,15 @@ class ManifestRepository(abc.ABC):
 
     @abc.abstractmethod
     async def flush(self) -> bool:
-        """Commit staged changes in one write; return True if anything was written."""
+        """Commit pending changes if any; return True when a write occurred."""
 
     @abc.abstractmethod
     async def refresh_if_clean(self) -> DrawManifest | None:
-        """Reload committed state unless staged changes are pending."""
+        """Reload committed state when no repository changes are pending."""
 
     @abc.abstractmethod
     async def fetch_manifest(self) -> DrawManifest | None:
-        """Return the active draw, including staged changes."""
+        """Return the current active draw."""
 
     @abc.abstractmethod
     async def initialize_manifest(
@@ -274,7 +253,7 @@ class ManifestRepository(abc.ABC):
 
     @abc.abstractmethod
     async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
-        """Stage a participant reveal."""
+        """Persist a participant reveal and return the updated entry."""
 
     @abc.abstractmethod
     async def mark_dispatch_requested(
@@ -303,7 +282,7 @@ class ManifestRepository(abc.ABC):
         updated_at_iso: str,
         email_draw_id: str | None = None,
     ) -> EncryptedEntry:
-        """Stage a participant's gift dispatch answer."""
+        """Persist a participant's gift dispatch answer."""
 
     @abc.abstractmethod
     async def mark_fallback_sent(self, giver_ids: Sequence[str], sent_at_iso: str) -> DrawManifest:
@@ -317,15 +296,15 @@ class ManifestRepository(abc.ABC):
 
     @abc.abstractmethod
     async def start_background_sync(self) -> None:
-        """Start the periodic commit worker."""
+        """Start any repository-owned background synchronization."""
 
     @abc.abstractmethod
     async def stop_background_sync(self) -> None:
-        """Stop the worker, commit staged changes and release buffer resources."""
+        """Stop and finalize any repository-owned synchronization."""
 
     @abc.abstractmethod
     async def close(self) -> None:
-        """Release buffer resources."""
+        """Release repository-owned resources."""
 
 
 class RecoveryQueueRepository(abc.ABC):
@@ -351,8 +330,8 @@ class RecoveryQueueRepository(abc.ABC):
         return self._retention_seconds
 
     def scope(self, manifest: DrawManifest) -> str:
-        """Separate active draws and environments even in a shared database."""
-        key = f"{self.environment}:{manifest.draw_id}:{manifest.recovery_scope}"
+        """Separate active draws without storing deployment mode in queue identity."""
+        key = f"{manifest.draw_id}:{manifest.recovery_scope}"
         return hashlib.sha256(key.encode()).hexdigest()
 
     @staticmethod
@@ -517,8 +496,8 @@ class DatabaseDriver(abc.ABC):
 
     @property
     @abc.abstractmethod
-    def committed_store(self) -> LegacyCommittedManifestStore:
-        """Return the legacy envelope store while plugins migrate to focused operations."""
+    def committed_store(self) -> CommittedManifestStore:
+        """Return the focused relational store used by the application."""
 
     @property
     @abc.abstractmethod
@@ -540,12 +519,12 @@ class DatabasePlugin(abc.ABC):
     @property
     @abc.abstractmethod
     def manifests(self) -> ManifestRepository:
-        """Return the staged draw and signup repository."""
+        """Return the draw and signup repository."""
 
     @property
     @abc.abstractmethod
-    def environment_settings(self) -> LegacyCommittedManifestStore:
-        """Return the durable environment settings store."""
+    def environment_settings(self) -> CommittedManifestStore:
+        """Return the durable runtime settings store."""
 
     @property
     @abc.abstractmethod
@@ -554,11 +533,11 @@ class DatabasePlugin(abc.ABC):
 
     @abc.abstractmethod
     async def connect(self) -> None:
-        """Open the database and start the commit worker."""
+        """Open the database connection and initialize storage."""
 
     @abc.abstractmethod
     async def disconnect(self) -> None:
-        """Commit staged changes, then release every connection."""
+        """Finalize repository work and release every connection."""
 
 
 @dataclass(frozen=True)

@@ -229,15 +229,6 @@ class ResetScope(StrEnum):
     FALLBACK_ONLY = "fallback_only"
 
 
-class BufferTxOp(StrEnum):
-    """Kinds of change recorded in the Redis staged-change queue."""
-
-    REVEAL = "reveal"
-    DISPATCH_STATUS = "dispatch_status"
-    FALLBACK_SENT = "fallback_sent"
-    RESET_STATUS = "reset_status"
-
-
 OUTLOOK_OL_MAIL_ITEM = 0
 TRUTHY_FORM_VALUES: frozenset[str] = frozenset({"1", "true", "on", "yes"})
 TRUTHY_ENV_VALUES: frozenset[str] = frozenset({"1", "true", "yes"})
@@ -364,25 +355,19 @@ DEFAULT_RATE_LIMIT_MAX_KEYS = 4096
 MAX_PAIRINGS_CACHE_ENTRIES = 4
 MAX_DOWNLOAD_SLUG_LENGTH = 48
 
-# Encrypted envelope settings
-MANIFEST_ENVELOPE_VERSION = 1
-MANIFEST_ENVELOPE_AAD = b"secret-santa-manifest-envelope-v1"
-REGISTRATIONS_ENVELOPE_AAD = b"secret-santa-registrations-envelope-v1"
+# Registration-contact settings
+REGISTRATION_CONTACT_AAD = b"secret-santa-registration-contact-v1"
 PIN_VAULT_AAD_SUFFIX = ":pin"
 
-# Database plugin storage names and Redis stage-buffer keys
+# Database plugin storage names
 DEFAULT_DATABASE_NAME = "secret_santa"
-ENVIRONMENTS_TABLE = "environments"
+SETTINGS_TABLE = "settings"
+SETTINGS_REVISION_KEY = "settings_revision"
 DRAWS_TABLE = "draws"
 PARTICIPANTS_TABLE = "participants"
 RELATIONAL_REGISTRATIONS_TABLE = "registrations"
 EMAILS_TABLE = "emails"
-MANIFESTS_TABLE = "secret_santa_manifests"
-REGISTRATIONS_TABLE = "participant_registrations"
-ENVIRONMENT_KEY_LENGTH = 16
 DRAW_ID_MAX_LENGTH = 64
-TIMESTAMP_MAX_LENGTH = 64
-REDIS_KEY_PREFIX = "secret_santa"
 MIN_WEBHOOK_SECRET_LENGTH = 16
 DEFAULT_SMTP_PORT = 587
 ALLOWED_LIVE_SMTP_PORTS: frozenset[int] = frozenset({465, 587})
@@ -412,9 +397,6 @@ HTTP_POOL_TIMEOUT = 5.0
 DATABASE_CONNECT_TIMEOUT_SECONDS = HTTP_CONNECT_TIMEOUT
 DATABASE_COMMAND_TIMEOUT_SECONDS = HTTP_READ_TIMEOUT
 
-STORAGE_MAX_RETRIES = 3
-STORAGE_RETRY_BASE_DELAY_SECONDS = 0.15
-STORAGE_BATCH_FLUSH_INTERVAL_SECONDS = 30.0
 SELF_PING_INTERVAL_SECONDS = 600.0
 RENDER_PLATFORM_ENV = "RENDER"
 RENDER_EXTERNAL_URL_ENV = "RENDER_EXTERNAL_URL"

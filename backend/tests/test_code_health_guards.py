@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import logging
-from collections.abc import Sequence
 from http import HTTPStatus
 
 import httpx
@@ -19,7 +18,7 @@ from backend.constants import (
     AppEnv,
 )
 from backend.database import ManifestStorageError
-from backend.database.buffer.in_memory import InMemoryStagedRepository
+from backend.database.repository import RelationalManifestRepository
 from backend.email import EmailConfigurationError
 from backend.main import create_app
 from backend.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
@@ -121,13 +120,12 @@ def test_ast_guard_zero_catch_all_except_exception_and_logged_tracebacks() -> No
     assert log_violations == []
 
 
-_DRIVER_PACKAGES = frozenset({"sqlalchemy", "asyncpg", "beanie", "pymongo", "lazy_model", "redis"})
+_DRIVER_PACKAGES = frozenset({"sqlalchemy", "asyncpg", "beanie", "pymongo", "lazy_model"})
 _DATABASE_DIR = APP_DIR / "database"
 _EMAIL_DIR = APP_DIR / "email"
 _ALLOWED_DRIVERS = {
     _DATABASE_DIR / "plugins" / "postgres": frozenset({"sqlalchemy", "asyncpg"}),
     _DATABASE_DIR / "plugins" / "mongodb": frozenset({"beanie", "pymongo", "lazy_model"}),
-    _DATABASE_DIR / "buffer" / "redis_stage.py": frozenset({"redis"}),
 }
 
 
@@ -155,7 +153,7 @@ def test_ast_guard_database_drivers_stay_inside_their_plugin() -> None:
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for lineno, module in _imported_modules(tree):
             root = module.split(".")[0]
-            internal = module.startswith(("backend.database.plugins", "backend.database.buffer"))
+            internal = module.startswith("backend.database.plugins")
             if (root in _DRIVER_PACKAGES and root not in allowed) or (
                 internal and not inside_database
             ):
@@ -190,31 +188,12 @@ class _OutageStore(InMemoryCommittedStore):
 
     INTERNAL_LEAK_TOKEN = "postgres://db_admin:SuperSecretDbPass99@internal-pg.corp.local:5432"
 
-    async def read_committed_manifest(self) -> DrawManifest | None:
-        """Fail with the sensitive outage text."""
+    async def read_active_draw(self) -> DrawManifest | None:
+        """Fail the focused draw read with sensitive internal text."""
         raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
 
-    async def write_committed_manifest(
-        self,
-        manifest: DrawManifest,
-        *,
-        expected_draw_id: str | None = None,
-        expected_manifest_hash: str | None = None,
-        allow_overwrite: bool = True,
-    ) -> None:
-        """Fail with the sensitive outage text."""
-        _ = (manifest, expected_draw_id, expected_manifest_hash, allow_overwrite)
-        raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
-
-    async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
-        """Fail with the sensitive outage text."""
-        raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
-
-    async def write_committed_registrations(
-        self, participants: Sequence[ParticipantInput], *, registration_open: bool
-    ) -> None:
-        """Fail with the sensitive outage text."""
-        _ = (participants, registration_open)
+    async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
+        """Fail the focused signup read with sensitive internal text."""
         raise ManifestStorageError(self.INTERNAL_LEAK_TOKEN)
 
 
@@ -231,7 +210,7 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
     )
     fixed_ts = 1_765_500_000.0
     auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
-    outage_repo = InMemoryStagedRepository(_OutageStore(), max_retries=1)
+    outage_repo = RelationalManifestRepository(_OutageStore())
     app = create_app(
         settings=settings,
         database=InMemoryDatabasePlugin(manifests=outage_repo),
@@ -443,7 +422,7 @@ async def test_zero_pii_written_to_logs_across_end_to_end_flows(
         deterministic_seed=404,
     )
 
-    class TransientWriteErrorRepo(InMemoryStagedRepository):
+    class TransientWriteErrorRepo(RelationalManifestRepository):
         """Inject one transient reveal-write failure."""
 
         fail_next_reveal_write = False
@@ -456,7 +435,7 @@ async def test_zero_pii_written_to_logs_across_end_to_end_flows(
                 raise ManifestStorageError(msg)
             return await super().record_reveal(giver_id, revealed_at_iso)
 
-    repo = TransientWriteErrorRepo(InMemoryDriver().store, max_retries=1)
+    repo = TransientWriteErrorRepo(InMemoryDriver().store)
     fixed_ts = 1_765_510_000.0
     auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
     app = create_app(

@@ -36,6 +36,42 @@ if TYPE_CHECKING:
     from backend.settings import AppSettings
 
 
+def canonical_storage_datetime(value: datetime) -> datetime:
+    """Normalize one database version timestamp to timezone-aware millisecond precision."""
+    normalized = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    return normalized.replace(microsecond=(normalized.microsecond // 1000) * 1000)
+
+
+class RegistrationContact(BaseModel):
+    """Signup contact details encrypted in one relational registration row."""
+
+    model_config = ConfigDict(frozen=True)
+
+    address: str
+    phone: str
+    interests: str = ""
+    please_avoid: str = ""
+
+    @classmethod
+    def from_participant(cls, participant: ParticipantInput) -> RegistrationContact:
+        """Copy only the contact fields that are not stored as readable registration columns."""
+        return cls(
+            address=participant.address,
+            phone=participant.phone,
+            interests=participant.interests,
+            please_avoid=participant.please_avoid,
+        )
+
+    def to_canonical_json(self) -> str:
+        """Return deterministic canonical JSON for encryption."""
+        return json.dumps(
+            self.model_dump(exclude_none=True),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+
+
 class ParticipantInput(BaseModel):
     """Normalized, validated participant record parsed from the input Excel sheet."""
 
@@ -272,8 +308,7 @@ class EnvironmentSettings(BaseModel):
         """Treat timezone-less database timestamps as UTC."""
         if not isinstance(value, datetime):
             return value
-        normalized = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
-        return normalized.replace(microsecond=(normalized.microsecond // 1000) * 1000)
+        return canonical_storage_datetime(value)
 
     @model_validator(mode="after")
     def validate_event_dates(self) -> Self:

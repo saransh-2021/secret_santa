@@ -29,6 +29,10 @@ class ManifestNotFoundError(ManifestStorageError):
         super().__init__(message, retryable=False)
 
 
+class TargetedWriteUnavailableError(ManifestStorageError):
+    """The focused target row is unavailable for a required write."""
+
+
 class ManifestOverwriteError(ManifestStorageError):
     """Raised when attempting to overwrite an active DrawManifest without force flag."""
 

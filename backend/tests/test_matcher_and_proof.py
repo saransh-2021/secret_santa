@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 from pydantic import SecretStr
 
@@ -10,9 +12,7 @@ from backend.constants import (
     BASE62_ALPHABET,
     BASE62_PIN_LENGTH,
     KDF_SALT_BYTES,
-    MANIFEST_ENVELOPE_AAD,
     PBKDF2_ITERATIONS,
-    REGISTRATIONS_ENVELOPE_AAD,
     UNIFORM_PAYLOAD_BYTES,
     AppEnv,
 )
@@ -25,16 +25,12 @@ from backend.models.domain import (
 from backend.security.crypto import (
     CryptoDecryptionError,
     compute_match_commitment_hash,
-    decrypt_json_envelope,
-    decrypt_manifest_envelope,
     decrypt_participant_pin,
     decrypt_recipient_payload,
-    decrypt_registrations_envelope,
-    decrypt_registrations_state_envelope,
-    encrypt_json_envelope,
+    decrypt_registration_contact,
     encrypt_participant_pin,
     encrypt_recipient_payload,
-    encrypt_registrations_envelope,
+    encrypt_registration_contact,
     generate_base62_pin,
     verify_match_commitment_hash,
 )
@@ -62,6 +58,55 @@ def _make_participants(count: int) -> list[ParticipantInput]:
         )
         for i in range(1, count + 1)
     ]
+
+
+def test_generated_draw_timestamps_round_trip_through_bson_dates() -> None:
+    """Generated timestamps use millisecond precision before manifest hashing."""
+    settings = AppSettings(deterministic_seed=7)
+    bundle = generate_verified_draw(_make_participants(3), settings, pbkdf2_iterations=1_000)
+    created = datetime.fromisoformat(bundle.manifest.created_at)
+    verified = datetime.fromisoformat(bundle.manifest.proof_report.verified_at)
+    assert created.microsecond % 1000 == 0
+    assert verified.microsecond % 1000 == 0
+
+
+def test_registration_contact_is_sealed_and_bound_to_environment_and_giver() -> None:
+    """Relational signup contact fields remain opaque and cannot move between row keys."""
+    participant = _make_participants(1)[0]
+    master_key = "m" * 48
+    blob = encrypt_registration_contact(
+        participant,
+        master_key,
+        environment=AppEnv.TEST,
+        iterations=1_000,
+    )
+    packed = bytes.fromhex(blob.salt_hex + blob.nonce_hex + blob.ciphertext_hex)
+    for value in (
+        participant.address,
+        participant.phone,
+        participant.interests,
+        participant.please_avoid,
+        participant.name,
+        participant.email,
+    ):
+        if value:
+            assert value.encode() not in packed
+    contact = decrypt_registration_contact(
+        blob,
+        master_key,
+        environment=AppEnv.TEST,
+        giver_id=participant.giver_id,
+        iterations=1_000,
+    )
+    assert contact.model_dump() == participant.model_dump(exclude={"giver_id", "name", "email"})
+    with pytest.raises(CryptoDecryptionError):
+        decrypt_registration_contact(
+            blob,
+            master_key,
+            environment=AppEnv.TEST,
+            giver_id="p_other",
+            iterations=1_000,
+        )
 
 
 def test_base62_pin_and_full_210k_dual_lock_uniform_ciphertext() -> None:
@@ -379,50 +424,3 @@ def test_encrypted_pin_vault_and_backward_compatibility() -> None:
         update={"entries": legacy_entries, "manifest_hash": legacy_hash}
     )
     assert legacy_manifest.verify_integrity() is True
-
-
-def test_json_envelope_aad_isolation_and_legacy_registrations_compatibility() -> None:
-    """Shared JSON envelope helpers enforce domain AAD separation and legacy list formats."""
-    participants = _make_participants(3)
-    master_key = "k" * 40
-
-    reg_env = encrypt_registrations_envelope(
-        participants,
-        master_key,
-        registration_open=False,
-        iterations=1_000,
-    )
-    restored_list, is_open = decrypt_registrations_state_envelope(
-        reg_env,
-        master_key,
-        iterations=1_000,
-    )
-    assert restored_list == participants
-    assert is_open is False
-    assert decrypt_registrations_envelope(reg_env, master_key, iterations=1_000) == participants
-
-    # Cross-domain AAD swap (trying to decrypt registrations envelope as a manifest) fails closed
-    with pytest.raises(CryptoDecryptionError):
-        decrypt_manifest_envelope(reg_env, master_key, iterations=1_000)
-    with pytest.raises(CryptoDecryptionError):
-        decrypt_json_envelope(
-            reg_env,
-            master_key,
-            associated_data=MANIFEST_ENVELOPE_AAD,
-            iterations=1_000,
-        )
-
-    # Legacy registrations envelope storing a bare JSON list defaults registration_open=True
-    legacy_list_env = encrypt_json_envelope(
-        [p.model_dump(mode="json") for p in participants],
-        master_key,
-        associated_data=REGISTRATIONS_ENVELOPE_AAD,
-        iterations=1_000,
-    )
-    legacy_restored, legacy_open = decrypt_registrations_state_envelope(
-        legacy_list_env,
-        master_key,
-        iterations=1_000,
-    )
-    assert legacy_restored == participants
-    assert legacy_open is True
