@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -19,7 +20,7 @@ from backend.security.mfa import AdminAuthenticator
 from backend.services.keep_alive import SelfPingKeepAliveService
 from demo.database import DemoStagedDatabase, build_demo_database
 from demo.portal import PortalAssets, discover_portal_root, load_portal_assets
-from demo.scenarios import DEFAULT_SCENARIO, get_scenario
+from demo.scenarios import DEFAULT_SCENARIO, get_scenario, list_scenarios
 from demo.scenarios.contract import (
     ParticipantPass,
     ScenarioPayload,
@@ -41,9 +42,20 @@ class OrganizerPass(TypedDict):
 class SessionPayload(TypedDict):
     """Zero-spoiler values shown on the demo control page."""
 
+    csrf_token: str
+    draw_id: str | None
     scenario: ScenarioPayload
+    scenarios: list[ScenarioPayload]
     participant_passes: list[ParticipantPass]
     organizer: OrganizerPass
+
+
+@dataclass(frozen=True, slots=True)
+class DemoHelperCard:
+    """One trusted feature-branch helper card rendered on the local control page."""
+
+    title: str
+    body: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +64,11 @@ class SessionHooks:
 
     create_app_kwargs: Mapping[str, object] = field(default_factory=dict)
     routers: tuple[APIRouter, ...] = ()
+    cards: tuple[DemoHelperCard, ...] = ()
+
+
+class DemoSessionPreparationError(RuntimeError):
+    """The replacement demo could not be prepared; the active session is unchanged."""
 
 
 class DemoSession:
@@ -74,6 +91,7 @@ class DemoSession:
         self.hooks = hooks
         self.scenario = scenario
         self.pbkdf2_iterations = pbkdf2_iterations
+        self.csrf_token = secrets.token_urlsafe(32)
         self.seed_context = SeedContext(
             settings=settings,
             database=database,
@@ -93,13 +111,25 @@ class DemoSession:
             pbkdf2_iterations=pbkdf2_iterations,
             **hooks.create_app_kwargs,
         )
+        self.hook_app = FastAPI(
+            docs_url=None,
+            redoc_url=None,
+            openapi_url=None,
+        )
+        for router in self.hooks.routers:
+            self.hook_app.include_router(router)
 
     @asynccontextmanager
     async def run(self) -> AsyncIterator[None]:
         """Start the production backend, seed the selected scenario once, then drain it."""
         async with self.backend_app.router.lifespan_context(self.backend_app):
             if not self._seeded:
-                await self.scenario.seed(self.seed_context)
+                try:
+                    await self.scenario.seed(self.seed_context)
+                except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+                    raise DemoSessionPreparationError(
+                        "The selected demo starting point could not be prepared."
+                    ) from exc
                 self._seeded = True
             yield
 
@@ -111,8 +141,12 @@ class DemoSession:
         """Return current zero-spoiler participant passes and organizer sign-in material."""
         now = int(time.time())
         totp = pyotp.TOTP(self.settings.admin_mfa_secret.get_secret_value())
+        manifest = await self.database.manifests.fetch_manifest()
         return {
+            "csrf_token": self.csrf_token,
+            "draw_id": manifest.draw_id if manifest else None,
             "scenario": self.scenario.to_payload(),
+            "scenarios": [scenario.to_payload() for scenario in list_scenarios()],
             "participant_passes": await self.participant_passes(),
             "organizer": {
                 "pin": self.settings.admin_pin.get_secret_value(),

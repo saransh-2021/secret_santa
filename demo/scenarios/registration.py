@@ -57,5 +57,6 @@ SCENARIOS = (
         "Download the sample workbook, upload it, and retry one invalid row.",
         ScenarioAction("Open organizer setup", "/"),
         _empty,
+        sample_workbook=True,
     ),
 )

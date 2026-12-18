@@ -43,6 +43,7 @@ class ScenarioPayload(TypedDict):
     group: str
     summary: str
     try_text: str
+    sample_workbook: bool
     action: ScenarioActionPayload
 
 
@@ -60,6 +61,7 @@ class ScenarioSpec:
     try_text: str
     action: ScenarioAction
     seed: SeedFunction
+    sample_workbook: bool = False
     is_default: bool = False
 
     def to_payload(self) -> ScenarioPayload:
@@ -70,6 +72,7 @@ class ScenarioSpec:
             "group": self.group,
             "summary": self.summary,
             "try_text": self.try_text,
+            "sample_workbook": self.sample_workbook,
             "action": self.action.to_payload(),
         }
 

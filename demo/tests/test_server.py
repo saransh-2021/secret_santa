@@ -81,7 +81,10 @@ def test_demo_server_serves_real_portal_and_controls(tmp_path: Path) -> None:
         payload = helper.json()
         assert len(payload["participant_passes"]) == 6
         assert set(payload["participant_passes"][0]) == {"giver_id", "name", "pin"}
-        assert "address" not in helper.text.lower()
+        assert all(
+            set(participant) == {"giver_id", "name", "pin"}
+            for participant in payload["participant_passes"]
+        )
         assert "recipient" not in helper.text.lower()
 
         portal_data = client.get("/api/").json()
@@ -129,4 +132,4 @@ def test_demo_control_writes_require_loopback_origin(tmp_path: Path) -> None:
             "/__demo/reset",
             headers={"Origin": "http://127.0.0.1:54321", "X-Requested-With": "XMLHttpRequest"},
         )
-        assert missing.status_code == HTTPStatus.NOT_FOUND
+        assert missing.status_code == HTTPStatus.FORBIDDEN

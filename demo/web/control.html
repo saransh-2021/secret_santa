@@ -10,6 +10,7 @@
       --ink: #17201b;
       --paper: #f5f1e8;
       --green: #176b4d;
+      --rose: #a33c35;
       --line: #c9c5b9;
     }
     * { box-sizing: border-box; }
@@ -23,16 +24,27 @@
       border-bottom: 1px solid var(--line);
       padding-bottom: 18px;
     }
-    h1, h2 {
+    h1, h2, h3 {
       font-family: Impact, Haettenschweiler, sans-serif;
       font-weight: 400;
       letter-spacing: 0;
       margin: 0;
     }
-    h1 { font-size: clamp(2.5rem, 7vw, 5rem); color: var(--green); }
+    h1 { font-size: 4rem; color: var(--green); }
+    h2 { font-size: 1.6rem; }
     a { color: var(--green); font-weight: 700; }
-    .warning { margin: 18px 0 28px; font-family: Arial, sans-serif; }
-    .actions, .grid {
+    .warning, .group, .countdown, label, button, select { font-family: Arial, sans-serif; }
+    .warning { margin: 18px 0 28px; }
+    .scenario-band {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
+      gap: 24px;
+      padding: 24px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .group { color: #695f4c; font-size: .82rem; font-weight: 700; text-transform: uppercase; }
+    .try-text { max-width: 64ch; }
+    .actions, .grid, .reset-actions {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
       gap: 16px;
@@ -43,7 +55,9 @@
       background: #fffdf7;
       text-decoration: none;
     }
+    .grid { margin-top: 24px; }
     .panel { border-top: 4px solid var(--green); padding: 18px 0; }
+    .reset { border-top-color: var(--rose); }
     ul { list-style: none; margin: 0; padding: 0; }
     li {
       display: grid;
@@ -53,15 +67,23 @@
       border-bottom: 1px solid var(--line);
     }
     code { grid-column: 1 / -1; font-size: .95rem; overflow-wrap: anywhere; }
-    button {
+    button, select {
+      min-height: 42px;
       border: 1px solid var(--ink);
-      background: var(--ink);
-      color: white;
-      padding: 7px 10px;
-      cursor: pointer;
+      padding: 8px 10px;
+      font-size: .95rem;
     }
+    button { background: var(--ink); color: white; cursor: pointer; }
+    select { width: 100%; background: #fffdf7; color: var(--ink); }
+    label { display: grid; gap: 6px; font-size: .88rem; font-weight: 700; }
+    .danger { background: var(--rose); }
     .secret { font-size: 1.35rem; word-break: break-all; }
-    .countdown { font-family: Arial, sans-serif; color: #695f4c; }
+    .countdown { color: #695f4c; }
+    @media (max-width: 700px) {
+      h1 { font-size: 3rem; }
+      header, .scenario-band { grid-template-columns: 1fr; }
+      header { display: grid; }
+    }
   </style>
 </head>
 <body>
@@ -73,10 +95,19 @@
   <p class="warning">
     Fictional and shared on this computer. Everything is temporary and resets when this process exits.
   </p>
-  <div class="actions">
-    <a class="action" href="/reveal">Participant portal</a>
-    <a class="action" href="__ORGANIZER_PATH__">Organizer portal</a>
-  </div>
+  <section class="scenario-band" aria-labelledby="active-scenario">
+    <div>
+      <p class="group">__SCENARIO_GROUP__</p>
+      <h2 id="active-scenario">__SCENARIO_TITLE__</h2>
+      <p>__SCENARIO_SUMMARY__</p>
+      <p class="try-text"><strong>What to try:</strong> __SCENARIO_TRY_TEXT__</p>
+    </div>
+    <div class="actions">
+      <a class="action" href="/">Participant portal</a>
+      <a class="action" href="__ORGANIZER_PATH__">Organizer portal</a>
+      __SAMPLE_DOWNLOAD__
+    </div>
+  </section>
   <section class="grid">
     <div class="panel"><h2>Participant passes</h2><ul>__PASS_ROWS__</ul></div>
     <div class="panel">
@@ -88,22 +119,68 @@
       </p>
       <p class="countdown"><span id="countdown">__TOTP_SECONDS__</span>s remaining</p>
     </div>
+    __EXTENSION_CARDS__
+    <div class="panel reset">
+      <h2>Reset demo</h2>
+      <p>Confirming clears this draw for every open tab. Cancel leaves it unchanged.</p>
+      <div class="reset-actions">
+        <button id="restart-scenario">Restart this scenario</button>
+        <div>
+          <label for="scenario-picker">Choose another scenario</label>
+          <select id="scenario-picker">__SCENARIO_OPTIONS__</select>
+          <button id="choose-scenario" class="danger">Choose scenario</button>
+        </div>
+      </div>
+    </div>
   </section>
 </main>
 <script id="demo-data" type="application/json">__LIVE_PAYLOAD__</script>
 <script>
+  const initial = JSON.parse(document.querySelector('#demo-data').textContent);
+
   document.addEventListener('click', async (event) => {
     const button = event.target.closest('[data-value]');
     if (!button) return;
     await navigator.clipboard.writeText(button.dataset.value);
     button.textContent = 'Copied';
   });
+
+  async function resetDemo(scenarioId, action) {
+    if (!window.confirm(`${action}? This clears the current demo for every open tab.`)) return;
+    const body = new URLSearchParams({
+      scenario_id: scenarioId,
+      csrf_token: initial.csrf_token
+    });
+    const response = await fetch('/__demo/reset', {
+      method: 'POST',
+      headers: {'X-Requested-With': 'XMLHttpRequest'},
+      body
+    });
+    if (!response.ok) {
+      const data = await response.json();
+      window.alert(data.detail || 'The demo could not be reset.');
+      return;
+    }
+    location.reload();
+  }
+
+  document.querySelector('#restart-scenario').addEventListener('click', () => {
+    resetDemo(initial.scenario.id, 'Restart this scenario');
+  });
+  document.querySelector('#choose-scenario').addEventListener('click', () => {
+    resetDemo(document.querySelector('#scenario-picker').value, 'Choose this scenario');
+  });
+
   setInterval(async () => {
     const response = await fetch('/__demo/api/session', {
       headers: {'X-Requested-With': 'XMLHttpRequest'}
     });
     if (!response.ok) return;
     const data = await response.json();
+    if (data.csrf_token !== initial.csrf_token) {
+      location.reload();
+      return;
+    }
     document.querySelector('#organizer-pin').textContent = data.organizer.pin;
     document.querySelector('#organizer-totp').textContent = data.organizer.totp;
     document.querySelector('#countdown').textContent = data.organizer.seconds_remaining;

@@ -307,6 +307,7 @@ class DemoDatabaseDriver(DatabaseDriver):
         """Create one in-memory store and queue using session-owned settings."""
         self._store = DemoCommittedStore(settings, pbkdf2_iterations=pbkdf2_iterations)
         self._queue = DemoRecoveryQueue(settings)
+        self.closed = False
 
     @property
     def committed_store(self) -> DemoCommittedStore:
@@ -320,13 +321,23 @@ class DemoDatabaseDriver(DatabaseDriver):
 
     async def open(self) -> None:
         """Open the in-memory driver."""
+        self.closed = False
 
     async def close(self) -> None:
         """Release the in-memory driver; process memory is disposable."""
+        self.closed = True
 
 
 class DemoStagedDatabase(StagedDatabase):
     """Expose the staged repository plus its session-owned settings store."""
+
+    @property
+    def is_closed(self) -> bool:
+        """Report whether the session-owned driver has completed shutdown."""
+        driver = self._driver
+        if not isinstance(driver, DemoDatabaseDriver):
+            return False
+        return driver.closed
 
     @property
     def environment_settings(self) -> DemoCommittedStore:
