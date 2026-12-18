@@ -74,31 +74,50 @@ def build_check_in_email_router(
             return respond(
                 request, HTTPStatus.ACCEPTED, "Your request is queued for the next Outlook send."
             )
-        return respond(request, message="Check your inbox for fresh dispatch links.")
+        noun = "receipt" if purpose == CheckInPurpose.RECEIPT else "dispatch"
+        return respond(request, message=f"Check your inbox for fresh {noun} links.")
 
-    async def save(request: Request, draw_id: str, giver_id: str, dispatched: bool) -> Response:
-        """Record the confirmed dispatch answer and reply with a thank-you note."""
-        saved = await repository.record_dispatch_status(
-            giver_id,
-            email_draw_id=draw_id,
-            dispatched=dispatched,
-            updated_at_iso=datetime.now(UTC).isoformat(),
-        )
-        if getattr(saved, spec.status_attr) and not dispatched:
+    async def save(request: Request, draw_id: str, giver_id: str, answered_yes: bool) -> Response:
+        """Record one confirmed email answer and reply with purpose-specific copy."""
+        updated_at = datetime.now(UTC).isoformat()
+        if purpose == CheckInPurpose.DISPATCH:
+            saved = await repository.record_dispatch_status(
+                giver_id,
+                email_draw_id=draw_id,
+                dispatched=answered_yes,
+                updated_at_iso=updated_at,
+            )
+        else:
+            saved = await repository.record_receipt_status(
+                giver_id,
+                email_draw_id=draw_id,
+                received=answered_yes,
+                updated_at_iso=updated_at,
+            )
+        if getattr(saved, spec.status_attr) and not answered_yes:
+            noun = "dispatched" if purpose == CheckInPurpose.DISPATCH else "received"
             return respond(
                 request,
-                message=(
-                    "Your gift is already marked as dispatched. Use the portal for corrections."
-                ),
+                message=f"Your gift is already marked as {noun}. Use the portal for corrections.",
             )
-        message = (
-            "Thank you! Your gift is marked as dispatched."
-            if dispatched
-            else (
-                f"Thank you! When you send your gift, use {ParticipantText.DISPATCHED} "
-                "in the same email."
+        if purpose == CheckInPurpose.DISPATCH:
+            message = (
+                "Thank you! Your gift is marked as dispatched."
+                if answered_yes
+                else (
+                    f"Thank you! When you send your gift, use {ParticipantText.DISPATCHED} "
+                    "in the same email."
+                )
             )
-        )
+        else:
+            message = (
+                "Thank you! Your gift is marked as received."
+                if answered_yes
+                else (
+                    f"Thank you! When your gift arrives, use {ParticipantText.RECEIVED} "
+                    "in the same email."
+                )
+            )
         return respond(request, message=message)
 
     @router.get(spec.email_route)
@@ -151,16 +170,26 @@ def build_check_in_email_router(
                     "This link has expired. You can still use your PIN in the portal.",
                     expired_token=dispatch_token if recovery.enabled and eligible else None,
                 )
-            dispatched = link.answer == DispatchAnswer.YES
+            answered_yes = link.answer == DispatchAnswer.YES
             if confirm:
-                return await save(request, manifest.draw_id, entry.giver_id, dispatched)
-            message = (
-                "You have dispatched your gift."
-                if dispatched
-                else "You have not dispatched your gift yet."
-            )
+                return await save(request, manifest.draw_id, entry.giver_id, answered_yes)
+            if purpose == CheckInPurpose.DISPATCH:
+                message = (
+                    "You have dispatched your gift."
+                    if answered_yes
+                    else "You have not dispatched your gift yet."
+                )
+            else:
+                message = (
+                    "You have received your gift."
+                    if answered_yes
+                    else "You have not received your gift yet."
+                )
             return respond(
-                request, message=message, dispatch_token=dispatch_token, is_dispatched=dispatched
+                request,
+                message=message,
+                dispatch_token=dispatch_token,
+                is_dispatched=answered_yes,
             )
         except (ManifestStorageError, KeyError):
             logger.exception("Unable to process dispatch confirmation")

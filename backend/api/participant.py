@@ -42,6 +42,9 @@ class Match(Page):
     dispatched: bool | None
     dispatch_request: DispatchRequest | None
     dispatch_visible: bool
+    received: bool | None
+    receipt_request: DispatchRequest | None
+    receipt_visible: bool
     commitment_prefix: str
     draw_id: str
 

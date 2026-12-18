@@ -87,6 +87,30 @@ def test_email_link_rejects_altered_or_invalid_tokens(settings: AppSettings) -> 
         assert verify_dispatch_email_token(invalid, settings=settings, draw_id=DRAW_ID) is None
 
 
+def test_dispatch_and_receipt_email_tokens_are_not_interchangeable(settings: AppSettings) -> None:
+    """Receipt and dispatch email links use separate cryptographic domains."""
+    dispatch = urlsplit(_link(settings)).fragment
+    receipt_link = create_check_in_email_link(
+        settings=settings,
+        draw_id=DRAW_ID,
+        giver_id=GIVER_ID,
+        answer=DispatchAnswer.YES,
+        purpose=CheckInPurpose.RECEIPT,
+    )
+    receipt = urlsplit(receipt_link).fragment
+
+    assert (
+        verify_check_in_email_token(
+            dispatch,
+            settings=settings,
+            draw_id=DRAW_ID,
+            purpose=CheckInPurpose.RECEIPT,
+        )
+        is None
+    )
+    assert verify_dispatch_email_token(receipt, settings=settings, draw_id=DRAW_ID) is None
+
+
 def test_portal_and_email_tokens_are_not_interchangeable(settings: AppSettings) -> None:
     key = settings.admin_session_secret.get_secret_value()
     portal = create_dispatch_token(secret_key=key, draw_id=DRAW_ID, giver_id=GIVER_ID)

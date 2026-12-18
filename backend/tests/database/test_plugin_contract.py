@@ -257,6 +257,19 @@ async def test_pairing_rotation_is_conditional(buffer: str, driver: DatabaseDriv
         await repo.replace_pairings(current, updated, plan.order)
 
 
+async def test_receipt_recovery_queue_lifecycle(plugin: DatabasePlugin) -> None:
+    """Receipt resend requests use the same durable queue contract as PIN and dispatch."""
+    queue = plugin.recovery_queue
+    manifest = sample_manifest()
+    assert await queue.enqueue(manifest, "p_001", RecoveryKind.RECEIPT)
+    jobs = await queue.pending(manifest, retry_failed=False)
+    receipt_jobs = [job for job in jobs if job.kind == RecoveryKind.RECEIPT]
+    assert len(receipt_jobs) == 1
+    claim = await queue.claim(receipt_jobs[0], retry_failed=False)
+    assert claim is not None
+    await queue.finish(claim, sent=True)
+
+
 async def test_queue_claim_cooldown_and_single_use_consume(plugin: DatabasePlugin) -> None:
     """A recovery job is claimed once, then its token works only one time."""
     queue = plugin.recovery_queue

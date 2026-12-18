@@ -36,7 +36,7 @@ from backend.database import (
     RegistrationClosedError,
 )
 from backend.models.domain import CheckInRequest, DrawManifest, EncryptedEntry
-from backend.routes.dispatch_email import build_dispatch_email_router
+from backend.routes.dispatch_email import build_check_in_email_router
 from backend.routes.pin_recovery import build_pin_recovery_router
 from backend.security.crypto import (
     CryptoDecryptionError,
@@ -89,7 +89,14 @@ def build_public_api_router(
     """Create participant JSON API router mounted under /api."""
     router = APIRouter()
     recovery = RecoveryMailer(settings, recovery_queue)
-    router.include_router(build_dispatch_email_router(repository=repository, recovery=recovery))
+    for purpose in CHECK_IN_SPECS:
+        router.include_router(
+            build_check_in_email_router(
+                repository=repository,
+                recovery=recovery,
+                purpose=purpose,
+            )
+        )
     router.include_router(
         build_pin_recovery_router(
             repository=repository,
@@ -334,98 +341,125 @@ def build_public_api_router(
             dispatched=current_entry.dispatched,
             dispatch_request=current_entry.dispatch_request,
             dispatch_visible=current_entry.dispatch_request is not None,
+            received=current_entry.received,
+            receipt_request=current_entry.receipt_request,
+            receipt_visible=current_entry.receipt_request is not None,
             commitment_prefix=entry.match_commitment_hash[:COMMITMENT_DISPLAY_PREFIX_LENGTH],
             draw_id=manifest.draw_id,
         ).response()
 
-    check_in_spec = CHECK_IN_SPECS[CheckInPurpose.DISPATCH]
+    def add_check_in_status_route(purpose: CheckInPurpose) -> None:
+        """Mount one purpose-scoped status endpoint with separate token and answer fields."""
+        spec = CHECK_IN_SPECS[purpose]
 
-    @router.post(check_in_spec.status_route)
-    async def update_dispatch_status(
-        giver_id: str = Form(default=""),
-        dispatched: str = Form(default=""),
-        dispatch_token: str = Form(default=""),
-        pin: str = Form(default=""),
-    ) -> Response:
-        """Save whether the participant has dispatched their gift."""
-        cleaned_giver = giver_id.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
-        cleaned_answer = dispatched.strip().lower()[:MAX_DISPATCH_ANSWER_LENGTH]
-        cleaned_token = dispatch_token.strip()[:MAX_SIGNED_TOKEN_LENGTH]
-        cleaned_pin = pin.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
+        @router.post(spec.status_route, name=f"update_{purpose.value}_status")
+        async def update_check_in_status(
+            giver_id: str = Form(default=""),
+            answer: str = Form(default="", alias=spec.answer_form_field),
+            token: str = Form(default="", alias=spec.token_form_field),
+            pin: str = Form(default=""),
+        ) -> Response:
+            """Save one participant check-in answer after PIN or purpose-token auth."""
+            cleaned_giver = giver_id.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
+            cleaned_answer = answer.strip().lower()[:MAX_DISPATCH_ANSWER_LENGTH]
+            cleaned_token = token.strip()[:MAX_SIGNED_TOKEN_LENGTH]
+            cleaned_pin = pin.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
 
-        if cleaned_answer not in {DispatchAnswer.YES, DispatchAnswer.NO}:
-            return failure(
-                HTTPStatus.BAD_REQUEST,
-                "Please select Yes or No to update your gift dispatch status.",
+            if cleaned_answer not in {DispatchAnswer.YES, DispatchAnswer.NO}:
+                return failure(
+                    HTTPStatus.BAD_REQUEST,
+                    f"Please select Yes or No to update your gift {purpose.value} status.",
+                )
+
+            try:
+                manifest = await repository.fetch_manifest()
+            except ManifestStorageError:
+                logger.exception("Manifest store unreachable during POST %s", spec.status_route)
+                return failure(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    "The Secret Santa vault is temporarily unreachable. Please try again.",
+                )
+
+            if manifest is None:
+                return failure(
+                    HTTPStatus.NOT_FOUND,
+                    "The Secret Santa draw has not been initialized yet.",
+                )
+
+            authenticated_entry = await _authenticate_check_in_entry(
+                manifest,
+                cleaned_giver=cleaned_giver,
+                cleaned_token=cleaned_token,
+                cleaned_pin=cleaned_pin,
+                purpose=purpose,
+            )
+            request_record = (
+                cast(CheckInRequest | None, getattr(authenticated_entry, spec.request_attr))
+                if authenticated_entry is not None
+                else None
+            )
+            if authenticated_entry is None or request_record is None:
+                return failure(
+                    HTTPStatus.FORBIDDEN,
+                    "Session expired or unauthorized. Please enter your PIN again.",
+                )
+
+            answered_yes = cleaned_answer == DispatchAnswer.YES
+            updated_at = datetime.now(UTC).isoformat()
+            try:
+                if purpose == CheckInPurpose.DISPATCH:
+                    updated_entry = await repository.record_dispatch_status(
+                        authenticated_entry.giver_id,
+                        dispatched=answered_yes,
+                        updated_at_iso=updated_at,
+                    )
+                else:
+                    updated_entry = await repository.record_receipt_status(
+                        authenticated_entry.giver_id,
+                        received=answered_yes,
+                        updated_at_iso=updated_at,
+                    )
+            except ManifestStorageError:
+                logger.exception(
+                    "Failed to record %s status for giver_id=%s",
+                    purpose.value,
+                    authenticated_entry.giver_id,
+                )
+                return failure(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    f"Unable to save gift {purpose.value} status right now. Please try again.",
+                )
+
+            if purpose == CheckInPurpose.DISPATCH:
+                feedback = (
+                    "Saved! Your gift is marked as Dispatched (Yes) — thank you!"
+                    if answered_yes
+                    else (
+                        "Saved! Marked as Not Dispatched Yet (No). "
+                        f"Please deliver by {request_record.arrival_date_label}."
+                    )
+                )
+            else:
+                feedback = (
+                    "Saved! Your gift is marked as Received (Yes) — thank you!"
+                    if answered_yes
+                    else (
+                        "Saved! Marked as Not Received Yet (No). "
+                        f"Expected by {request_record.arrival_date_label}."
+                    )
+                )
+            return JSONResponse(
+                status_code=HTTPStatus.OK,
+                content={
+                    "status": "ok",
+                    "giver_id": updated_entry.giver_id,
+                    spec.status_attr: getattr(updated_entry, spec.status_attr),
+                    spec.status_at_attr: getattr(updated_entry, spec.status_at_attr),
+                    "message": feedback,
+                },
             )
 
-        try:
-            manifest = await repository.fetch_manifest()
-        except ManifestStorageError:
-            logger.exception("Manifest store unreachable during POST /api/dispatch-status")
-            return failure(
-                HTTPStatus.SERVICE_UNAVAILABLE,
-                "The Secret Santa vault is temporarily unreachable. Please try again.",
-            )
-
-        if manifest is None:
-            return failure(
-                HTTPStatus.NOT_FOUND,
-                "The Secret Santa draw has not been initialized yet.",
-            )
-
-        authenticated_entry = await _authenticate_check_in_entry(
-            manifest,
-            cleaned_giver=cleaned_giver,
-            cleaned_token=cleaned_token,
-            cleaned_pin=cleaned_pin,
-            purpose=check_in_spec.purpose,
-        )
-        request_record = (
-            cast(CheckInRequest | None, getattr(authenticated_entry, check_in_spec.request_attr))
-            if authenticated_entry is not None
-            else None
-        )
-        if authenticated_entry is None or request_record is None:
-            return failure(
-                HTTPStatus.FORBIDDEN,
-                "Session expired or unauthorized. Please enter your PIN again.",
-            )
-
-        is_dispatched = cleaned_answer == DispatchAnswer.YES
-        try:
-            updated_entry = await repository.record_dispatch_status(
-                authenticated_entry.giver_id,
-                dispatched=is_dispatched,
-                updated_at_iso=datetime.now(UTC).isoformat(),
-            )
-        except ManifestStorageError:
-            logger.exception(
-                "Failed to record dispatch status for giver_id=%s",
-                authenticated_entry.giver_id,
-            )
-            return failure(
-                HTTPStatus.SERVICE_UNAVAILABLE,
-                "Unable to save gift dispatch status right now. Please try again.",
-            )
-
-        feedback = (
-            "Saved! Your gift is marked as Dispatched (Yes) — thank you!"
-            if is_dispatched
-            else (
-                "Saved! Marked as Not Dispatched Yet (No). "
-                f"Please deliver by {request_record.arrival_date_label}."
-            )
-        )
-        return JSONResponse(
-            status_code=HTTPStatus.OK,
-            content={
-                "status": "ok",
-                "giver_id": updated_entry.giver_id,
-                check_in_spec.status_attr: getattr(updated_entry, check_in_spec.status_attr),
-                check_in_spec.status_at_attr: getattr(updated_entry, check_in_spec.status_at_attr),
-                "message": feedback,
-            },
-        )
+    for check_in_purpose in CHECK_IN_SPECS:
+        add_check_in_status_route(check_in_purpose)
 
     return router

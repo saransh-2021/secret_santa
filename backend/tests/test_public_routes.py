@@ -19,6 +19,7 @@ import cli
 from backend.constants import (
     ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
     API_PREFIX,
+    CHECK_IN_SPECS,
     HEADER_CACHE_CONTROL,
     HEADER_CSP,
     HEADER_REFERRER_POLICY,
@@ -26,9 +27,15 @@ from backend.constants import (
     HEADER_X_FRAME_OPTIONS,
     RECOVERY_POLL_SECONDS,
     ROUTE_DISPATCH_EMAIL,
+    ROUTE_DISPATCH_STATUS,
     ROUTE_FORGOT_PIN,
+    ROUTE_RECEIPT_EMAIL,
+    ROUTE_RECEIPT_STATUS,
     ROUTE_RESEND_DISPATCH,
+    ROUTE_RESEND_RECEIPT,
+    ROUTE_REVEAL,
     AppEnv,
+    CheckInPurpose,
     DispatchAnswer,
     OrganizerCommand,
     ParticipantStatus,
@@ -38,8 +45,13 @@ from backend.database import ManifestStorageError
 from backend.database.buffer.in_memory import InMemoryStagedRepository
 from backend.main import create_app
 from backend.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
-from backend.security.dispatch_email import create_dispatch_email_link
-from backend.security.mfa import create_dispatch_token, parse_dispatch_token, verify_dispatch_token
+from backend.security.dispatch_email import create_check_in_email_link, create_dispatch_email_link
+from backend.security.mfa import (
+    create_check_in_token,
+    create_dispatch_token,
+    parse_dispatch_token,
+    verify_dispatch_token,
+)
 from backend.services import mailer
 from backend.services.matcher import DrawGenerationBundle, generate_verified_draw
 from backend.settings import AppSettings
@@ -115,6 +127,23 @@ def _email_token(settings: AppSettings, manifest: DrawManifest, answer: Dispatch
     return urlsplit(link).fragment
 
 
+def _check_in_email_token(
+    settings: AppSettings,
+    manifest: DrawManifest,
+    answer: DispatchAnswer,
+    purpose: CheckInPurpose,
+) -> str:
+    """Return a purpose-scoped email token for the first giver."""
+    link = create_check_in_email_link(
+        settings=settings,
+        draw_id=manifest.draw_id,
+        giver_id="p_001",
+        answer=answer,
+        purpose=purpose,
+    )
+    return urlsplit(link).fragment
+
+
 @pytest.mark.parametrize(
     ("answer", "expected_choice"),
     [(DispatchAnswer.YES, True), (DispatchAnswer.NO, False)],
@@ -144,6 +173,131 @@ async def test_email_preview_never_records_an_answer(
         invalid = await client.post(route, data={"dispatch_token": "invalid"})
         assert invalid.status_code == HTTPStatus.FORBIDDEN
     assert await repo.fetch_manifest() == original
+
+
+async def test_receipt_status_supports_pin_and_one_way_email_confirmation(
+    tmp_path: Path,
+) -> None:
+    """The recipient can answer by PIN and email cannot downgrade a confirmed receipt."""
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    await repo.mark_receipt_requested(
+        draw_id=bundle.manifest.draw_id,
+        giver_ids=["p_001"],
+        arrival_date_label="Dec 24th",
+    )
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        revealed = await client.post(
+            API_PREFIX + ROUTE_REVEAL,
+            data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]},
+        )
+        assert revealed.status_code == HTTPStatus.OK
+        assert revealed.json()["receipt_visible"] is True
+        assert revealed.json()["receipt_request"]["arrival_date_label"] == "Dec 24th"
+
+        pin_result = await client.post(
+            API_PREFIX + ROUTE_RECEIPT_STATUS,
+            data={
+                "giver_id": "p_001",
+                "pin": bundle.pins_by_giver_id["p_001"],
+                "received": DispatchAnswer.NO,
+            },
+        )
+        assert pin_result.status_code == HTTPStatus.OK
+        assert pin_result.json()["received"] is False
+
+        yes = _check_in_email_token(
+            settings, bundle.manifest, DispatchAnswer.YES, CheckInPurpose.RECEIPT
+        )
+        no = _check_in_email_token(
+            settings, bundle.manifest, DispatchAnswer.NO, CheckInPurpose.RECEIPT
+        )
+        route = API_PREFIX + ROUTE_RECEIPT_EMAIL
+        preview = await client.post(route, data={"receipt_token": yes})
+        assert preview.status_code == HTTPStatus.OK
+        assert preview.json()["choice"] is True
+        confirmed = await client.post(route, data={"receipt_token": yes, "confirm": "1"})
+        assert confirmed.status_code == HTTPStatus.OK
+        downgraded = await client.post(route, data={"receipt_token": no, "confirm": "1"})
+        assert downgraded.status_code == HTTPStatus.OK
+        assert "already marked as received" in downgraded.json()["message"]
+
+    saved = await repo.fetch_manifest()
+    assert saved is not None
+    assert saved.entries[0].received is True
+    assert saved.entries[0].received_at
+
+
+async def test_dispatch_and_receipt_tokens_are_not_interchangeable(tmp_path: Path) -> None:
+    """Purpose-specific salts and prefixes reject cross-route authentication."""
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    for mark in (repo.mark_dispatch_requested, repo.mark_receipt_requested):
+        await mark(
+            draw_id=bundle.manifest.draw_id,
+            giver_ids=["p_001"],
+            arrival_date_label="Dec 24th",
+        )
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    key = settings.admin_session_secret.get_secret_value()
+    receipt_token = create_check_in_token(
+        secret_key=key,
+        draw_id=bundle.manifest.draw_id,
+        giver_id="p_001",
+        purpose=CheckInPurpose.RECEIPT,
+    )
+    dispatch_token = create_check_in_token(
+        secret_key=key,
+        draw_id=bundle.manifest.draw_id,
+        giver_id="p_001",
+        purpose=CheckInPurpose.DISPATCH,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        dispatch_on_receipt = await client.post(
+            API_PREFIX + ROUTE_RECEIPT_STATUS,
+            data={"giver_id": "p_001", "receipt_token": dispatch_token, "received": "yes"},
+        )
+        receipt_on_dispatch = await client.post(
+            API_PREFIX + ROUTE_DISPATCH_STATUS,
+            data={"giver_id": "p_001", "dispatch_token": receipt_token, "dispatched": "yes"},
+        )
+        assert dispatch_on_receipt.status_code == HTTPStatus.FORBIDDEN
+        assert receipt_on_dispatch.status_code == HTTPStatus.FORBIDDEN
+
+
+async def test_receipt_resend_requires_delivered_request_and_uses_generic_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Receipt resend cannot open the panel early and has the same response for every address."""
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    relay = _mock_relay(settings, monkeypatch)
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    route = API_PREFIX + ROUTE_RESEND_RECEIPT
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        blocked = await client.post(route, data={"email": "p_001@example.com"})
+        assert blocked.status_code == HTTPStatus.ACCEPTED
+        assert relay.await_count == 0
+
+        await repo.mark_receipt_requested(
+            draw_id=bundle.manifest.draw_id,
+            giver_ids=["p_001"],
+            arrival_date_label="Dec 24th",
+        )
+        accepted = await client.post(route, data={"email": bundle.manifest.entries[0].giver_email})
+        assert accepted.status_code == HTTPStatus.ACCEPTED
+        assert relay.await_count == 1
+        assert "dispatch" not in accepted.json()["message"].lower()
 
 
 async def test_email_expiry_between_preview_and_confirmation(
@@ -249,6 +403,9 @@ async def test_outlook_requests_survive_restart_and_redeem_once(
     await repo.mark_dispatch_requested(
         draw_id=bundle.manifest.draw_id, giver_ids=(entry.giver_id,), arrival_date_label="Dec 21st"
     )
+    await repo.mark_receipt_requested(
+        draw_id=bundle.manifest.draw_id, giver_ids=(entry.giver_id,), arrival_date_label="Dec 24th"
+    )
     await repo.flush()
     original = await repo.fetch_manifest()
     monkeypatch.setattr(
@@ -270,7 +427,11 @@ async def test_outlook_requests_survive_restart_and_redeem_once(
 
     for _ in range(2):
         async with portal() as client:
-            for route in (API_PREFIX + ROUTE_FORGOT_PIN, API_PREFIX + ROUTE_RESEND_DISPATCH):
+            for route in (
+                API_PREFIX + ROUTE_FORGOT_PIN,
+                API_PREFIX + ROUTE_RESEND_DISPATCH,
+                API_PREFIX + ROUTE_RESEND_RECEIPT,
+            ):
                 result = await client.post(route, data={"email": entry.giver_email})
                 assert result.status_code == HTTPStatus.ACCEPTED
                 assert "queued" in result.json()["message"]
@@ -281,12 +442,14 @@ async def test_outlook_requests_survive_restart_and_redeem_once(
     command = [OrganizerCommand.PROCESS_EMAIL_REQUESTS, "--outlook-send"]
     assert await asyncio.to_thread(cli.main, command) == 0
     assert await asyncio.to_thread(cli.main, command) == 0
-    assert outlook.await_count == 2
+    assert outlook.await_count == 3
     messages = [call.args[0][0] for call in outlook.await_args_list]
     assert all(message.to == entry.giver_email for message in messages)
     dispatch = next(msg for msg in messages if ROUTE_DISPATCH_EMAIL in msg.html_body)
     assert "Dec 21st" in dispatch.plain_body
-    recovery = next(msg for msg in messages if msg != dispatch)
+    receipt = next(msg for msg in messages if ROUTE_RECEIPT_EMAIL in msg.html_body)
+    assert "Dec 24th" in receipt.plain_body
+    recovery = next(msg for msg in messages if msg not in {dispatch, receipt})
     link = urlsplit(next(word for word in recovery.plain_body.split() if word.startswith("https:")))
     assert link.fragment
     pin = bundle.pins_by_giver_id[entry.giver_id]
@@ -382,9 +545,13 @@ async def test_outlook_queue_outage_does_not_confirm_eligibility(
     outlook.assert_not_awaited()
 
 
+@pytest.mark.parametrize("purpose", list(CheckInPurpose))
 @pytest.mark.parametrize("delivered", [True, False])
 async def test_expired_link_requests_fresh_choices_only_on_explicit_action(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delivered: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    delivered: bool,
+    purpose: CheckInPurpose,
 ) -> None:
     """An expired link sends fresh choices only on an explicit, rate-limited request."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
@@ -393,28 +560,37 @@ async def test_expired_link_requests_fresh_choices_only_on_explicit_action(
     app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
     now = 100
     monkeypatch.setattr(time, "time", lambda: now)
-    token = _email_token(settings, bundle.manifest, DispatchAnswer.NO)
-    route = API_PREFIX + ROUTE_DISPATCH_EMAIL
+    spec = CHECK_IN_SPECS[purpose]
+    token = _check_in_email_token(settings, bundle.manifest, DispatchAnswer.NO, purpose)
+    route = API_PREFIX + spec.email_route
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://testserver",
         headers=API_HEADERS,
     ) as client:
-        data = {"dispatch_token": token, "resend": "1", "email": "ignored@example.com"}
+        data = {spec.token_form_field: token, "resend": "1", "email": "ignored@example.com"}
         fresh = await client.post(route, data=data)
         assert fresh.status_code == HTTPStatus.BAD_REQUEST
-        now += settings.dispatch_email_max_age_seconds + 1
-        invalid = await client.post(route, data={**data, "dispatch_token": "bad"})
+        max_age = int(getattr(settings, spec.email_max_age_setting))
+        now += max_age + 1
+        invalid = await client.post(route, data={**data, spec.token_form_field: "bad"})
         assert invalid.status_code == HTTPStatus.FORBIDDEN
         blocked = await client.post(route, data=data)
         assert blocked.status_code == HTTPStatus.FORBIDDEN
-        await repo.mark_dispatch_requested(
-            draw_id=bundle.manifest.draw_id,
-            giver_ids=("p_001",),
-            arrival_date_label=settings.reveal_date_label,
-        )
+        if purpose == CheckInPurpose.DISPATCH:
+            await repo.mark_dispatch_requested(
+                draw_id=bundle.manifest.draw_id,
+                giver_ids=("p_001",),
+                arrival_date_label=settings.reveal_date_label,
+            )
+        else:
+            await repo.mark_receipt_requested(
+                draw_id=bundle.manifest.draw_id,
+                giver_ids=("p_001",),
+                arrival_date_label=settings.reveal_date_label,
+            )
         original = await repo.fetch_manifest()
-        preview = await client.post(route, data={"dispatch_token": token})
+        preview = await client.post(route, data={spec.token_form_field: token})
         assert preview.status_code == HTTPStatus.FORBIDDEN
         assert preview.json()["renewable"] is True
         relay.assert_not_awaited()
@@ -430,7 +606,7 @@ async def test_expired_link_requests_fresh_choices_only_on_explicit_action(
         assert relay.await_args is not None
         (email,) = relay.await_args.args[0]
         assert email.to == bundle.manifest.entries[0].giver_email
-        assert email.html_body.count(f"{ROUTE_DISPATCH_EMAIL}#") == 2
+        assert email.html_body.count(f"{spec.email_route}#") == 2
         assert token not in email.plain_body
         assert bundle.pins_by_giver_id["p_001"] not in email.html_body + email.plain_body
     assert await repo.fetch_manifest() == original
@@ -543,7 +719,7 @@ async def test_recovery_uses_configured_expiry_and_client_limit(
         assert relay.await_args is not None
         (message,) = relay.await_args.args[0]
         assert "2 minutes" in message.plain_body
-        response = await client.post("/api/forgot-pin", data=data)
+        response = await client.post(API_PREFIX + ROUTE_RESEND_RECEIPT, data=data)
         assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS
         link = urlsplit(
             next(word for word in message.plain_body.split() if word.startswith("https://"))

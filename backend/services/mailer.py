@@ -354,20 +354,41 @@ def prepare_check_in_email(
     purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
 ) -> PreparedEmail:
     """Build a purpose-scoped request or reminder without exposing the recipient's details."""
-    if purpose != CheckInPurpose.DISPATCH:
-        raise ValueError(f"Unsupported check-in email purpose: '{purpose}'.")
     spec = CHECK_IN_SPECS[purpose]
     arrival = settings.target_arrival(arrival_date_label)
-    title = ParticipantText.CHECK_IN if initial else ParticipantText.DISPATCH_REMINDER
     current_answer = cast(bool | None, getattr(entry, spec.status_attr))
-    if initial:
-        reminder = "Please let us know how your Secret Santa gift is coming along."
-    elif current_answer is False:
-        reminder = "You chose Not Dispatched Yet (No). Please send your gift as soon as possible."
-    elif entry.status == ParticipantStatus.REVEALED:
-        reminder = "We have not received your gift dispatch confirmation yet."
+    if purpose == CheckInPurpose.DISPATCH:
+        title = ParticipantText.CHECK_IN if initial else ParticipantText.DISPATCH_REMINDER
+        if initial:
+            reminder = "Please let us know how your Secret Santa gift is coming along."
+        elif current_answer is False:
+            reminder = (
+                "You chose Not Dispatched Yet (No). Please send your gift as soon as possible."
+            )
+        elif entry.status == ParticipantStatus.REVEALED:
+            reminder = "We have not received your gift dispatch confirmation yet."
+        else:
+            reminder = "You have not unwrapped your match or confirmed dispatch yet."
+        question = "Have you dispatched your gift?"
+        positive_label = ParticipantText.DISPATCHED
+        date_label = "Dispatch by"
+        date_value = settings.dispatch_date_label
+        arrival_label = "Target arrival"
     else:
-        reminder = "You have not unwrapped your match or confirmed dispatch yet."
+        title = ParticipantText.RECEIPT_CHECK_IN if initial else ParticipantText.RECEIPT_REMINDER
+        if initial:
+            reminder = "Please let us know whether your Secret Santa gift has arrived."
+        elif current_answer is False:
+            reminder = (
+                "You marked your gift as Not Received Yet (No). Let us know as soon as it arrives."
+            )
+        else:
+            reminder = "We have not heard whether your Secret Santa gift has arrived yet."
+        question = "Have you received your gift?"
+        positive_label = ParticipantText.RECEIVED
+        date_label = "Expected by"
+        date_value = arrival
+        arrival_label = "Reveal"
     actions = [
         (
             label,
@@ -382,11 +403,10 @@ def prepare_check_in_email(
             border,
         )
         for answer, label, background, border in (
-            (DispatchAnswer.YES, ParticipantText.DISPATCHED, DISPATCH_YES_BACKGROUND, BRAND_FOREST),
+            (DispatchAnswer.YES, positive_label, DISPATCH_YES_BACKGROUND, BRAND_FOREST),
             (DispatchAnswer.NO, ParticipantText.NOT_YET, DISPATCH_NO_BACKGROUND, BRAND_CRIMSON),
         )
     ]
-    question = "Have you dispatched your gift?"
     portal = settings.email_portal_url(ROUTE_INDEX)
     forgot_pin = settings.email_portal_url(ROUTE_FORGOT_PIN)
     seconds = int(getattr(settings, spec.email_max_age_setting))
@@ -399,8 +419,12 @@ def prepare_check_in_email(
     lines.extend(
         [
             "",
-            f"Dispatch by: {settings.dispatch_date_label}.",
-            f"Target arrival: {arrival}.",
+            f"{date_label}: {date_value}.",
+            (
+                f"{arrival_label}: {arrival}."
+                if purpose == CheckInPurpose.DISPATCH
+                else f"{arrival_label}: {settings.reveal_date_label}."
+            ),
             notice,
             "",
             fallback,
@@ -424,10 +448,12 @@ def prepare_check_in_email(
             "fallback": fallback,
             "forgot_pin": forgot_pin,
             "portal_url": portal,
-            "date_label": "Dispatch by",
-            "date_value": settings.dispatch_date_label,
-            "arrival_label": "Target arrival",
-            "arrival_date_label": arrival,
+            "date_label": date_label,
+            "date_value": date_value,
+            "arrival_label": arrival_label,
+            "arrival_date_label": (
+                arrival if purpose == CheckInPurpose.DISPATCH else settings.reveal_date_label
+            ),
         },
         settings=settings,
     )

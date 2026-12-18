@@ -35,7 +35,7 @@ def build_pin_recovery_router(
 ) -> APIRouter:
     """Mount PIN requests, purpose resends, and one-use PIN redemption endpoints."""
     router = APIRouter()
-    check_in_spec = CHECK_IN_SPECS[purpose]
+    resend_specs = {spec.resend_route: spec for spec in CHECK_IN_SPECS.values()}
     unavailable = "Email recovery is unavailable. Please contact your organizer."
 
     def respond(
@@ -52,7 +52,8 @@ def build_pin_recovery_router(
         ).response(status)
 
     @router.get(ROUTE_FORGOT_PIN)
-    @router.get(check_in_spec.resend_route)
+    @router.get(CHECK_IN_SPECS[CheckInPurpose.DISPATCH].resend_route)
+    @router.get(CHECK_IN_SPECS[CheckInPurpose.RECEIPT].resend_route)
     async def request_form() -> Response:
         """Show the email request form, or an error when email recovery is off."""
         if not recovery.enabled:
@@ -60,7 +61,8 @@ def build_pin_recovery_router(
         return respond(HTTPStatus.OK)
 
     @router.post(ROUTE_FORGOT_PIN)
-    @router.post(check_in_spec.resend_route)
+    @router.post(CHECK_IN_SPECS[CheckInPurpose.DISPATCH].resend_route)
+    @router.post(CHECK_IN_SPECS[CheckInPurpose.RECEIPT].resend_route)
     async def request_email(
         request: Request, tasks: BackgroundTasks, email: str = Form(default="")
     ) -> Response:
@@ -80,8 +82,11 @@ def build_pin_recovery_router(
         except ManifestStorageError:
             logger.exception("Storage unavailable during recovery request")
             return respond(HTTPStatus.SERVICE_UNAVAILABLE, unavailable)
-        check_in = request.url.path.endswith(check_in_spec.resend_route)
-        kind = check_in_spec.recovery_kind if check_in else RecoveryKind.PIN
+        check_in_spec = next(
+            (spec for route, spec in resend_specs.items() if request.url.path.endswith(route)),
+            None,
+        )
+        kind = check_in_spec.recovery_kind if check_in_spec else RecoveryKind.PIN
         if manifest is not None:
             matches = [entry for entry in manifest.entries if entry.giver_email.lower() == address]
             entry = matches[0] if len(matches) == 1 else None
@@ -94,8 +99,13 @@ def build_pin_recovery_router(
                     logger.exception("Unable to queue participant email")
                     return respond(HTTPStatus.SERVICE_UNAVAILABLE, unavailable)
             elif entry is not None:
-                if check_in:
-                    tasks.add_task(recovery.request_check_in, manifest, entry, purpose)
+                if check_in_spec:
+                    tasks.add_task(
+                        recovery.request_check_in,
+                        manifest,
+                        entry,
+                        check_in_spec.purpose,
+                    )
                 else:
                     tasks.add_task(recovery.request_pin, manifest, entry)
         if recovery.queue is not None:
@@ -104,11 +114,11 @@ def build_pin_recovery_router(
                 "Eligible requests are queued for the next Outlook send by your organizer. "
                 "If no email arrives, contact your organizer.",
             )
-        if check_in:
+        if check_in_spec:
             return respond(
                 HTTPStatus.ACCEPTED,
-                "If your organizer has already sent you a dispatch email, check your inbox "
-                "for fresh links. If they don't arrive, contact your organizer.",
+                f"If your organizer has already sent you a {check_in_spec.purpose.value} email, "
+                "check your inbox for fresh links. If they don't arrive, contact your organizer.",
             )
         return respond(
             HTTPStatus.ACCEPTED,
