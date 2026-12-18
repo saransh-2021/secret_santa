@@ -20,6 +20,14 @@ from backend.constants import (
     RecoveryKind,
 )
 from backend.database import RecoveryQueueRepository
+from backend.email import (
+    EmailConfigurationError,
+    EmailPlugin,
+    EmailTransportError,
+    PartialDeliveryError,
+    SeedBlocksMailError,
+    resolve_portal_email_state,
+)
 from backend.models.domain import DrawManifest, EncryptedEntry
 from backend.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
 from backend.services import mailer
@@ -75,9 +83,16 @@ def prepare_recovery_message(
 class RecoveryMailer:
     """Bound public mail requests independently of organizer campaigns."""
 
-    def __init__(self, settings: AppSettings, queue: RecoveryQueueRepository | None) -> None:
-        """Set up the queue, pending PIN store and per-client and per-recipient limiters."""
+    def __init__(
+        self,
+        settings: AppSettings,
+        queue: RecoveryQueueRepository | None,
+        *,
+        email: EmailPlugin | None = None,
+    ) -> None:
+        """Set up delivery, the queue, and bounded request limiters."""
         self.settings = settings
+        self._email = email
         self._queue_repository = queue
         self._pending: dict[bytes, _PendingPin] = {}
         self._clients = SlidingWindowRateLimiter(
@@ -90,23 +105,26 @@ class RecoveryMailer:
 
     @property
     def queue(self) -> RecoveryQueueRepository | None:
-        """Select the persistent Outlook queue from current runtime settings."""
-        if self.settings.outlook_recovery_enabled and not self.relay_enabled:
+        """Select the persistent Outlook queue when no immediate provider is active."""
+        if self._email is not None or self.relay_enabled:
+            return None
+        if self.settings.outlook_recovery_enabled:
             return self._queue_repository
         return None
 
     @property
     def enabled(self) -> bool:
         """Keep manual contact available when no delivery method is configured."""
-        return self.queue is not None or self.relay_enabled
+        return (
+            self.queue is not None
+            or resolve_portal_email_state(self.settings, injected=self._email).provider_ready
+        )
 
     @property
     def relay_enabled(self) -> bool:
-        """Prefer immediate delivery when the hosted relay is configured."""
-        return bool(
-            self.settings.google_script_webhook_url.strip()
-            and self.settings.google_script_secret.get_secret_value().strip()
-        )
+        """Report whether request-time portal state provides immediate delivery."""
+        state = resolve_portal_email_state(self.settings, injected=self._email)
+        return state.provider_ready and state.plugin is not None
 
     def allow_client(self, request: Request) -> bool:
         """Reserve one request before doing any mail or participant lookup work."""
@@ -131,14 +149,17 @@ class RecoveryMailer:
             message = await asyncio.to_thread(prepare)
         except (TemplateError, ValueError, OSError) as exc:
             raise RecoveryDeliveryError(f"Email rendering failed ({type(exc).__name__}).") from None
+        state = resolve_portal_email_state(self.settings, injected=self._email)
+        if not state.provider_ready or state.plugin is None:
+            raise RecoveryDeliveryError("No email provider is ready.")
         try:
-            mailer.ensure_mail_allowed(self.settings)
-            sent = await mailer.dispatch_messages_via_google_script(
-                [message],
-                webhook_url=self.settings.google_script_webhook_url,
-                webhook_secret=self.settings.google_script_secret.get_secret_value(),
-            )
-        except RuntimeError as exc:
+            sent = await state.plugin.send_messages([message])
+        except (
+            EmailConfigurationError,
+            EmailTransportError,
+            PartialDeliveryError,
+            SeedBlocksMailError,
+        ) as exc:
             raise RecoveryDeliveryError(f"Email relay failed ({type(exc).__name__}).") from None
         if sent != 1:
             raise RecoveryDeliveryError("Recovery delivery was not acknowledged.")

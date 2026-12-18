@@ -20,16 +20,13 @@ from backend.constants import (
 )
 from backend.database import ManifestStorageError
 from backend.database.buffer.in_memory import InMemoryStagedRepository
+from backend.email import EmailConfigurationError
 from backend.main import create_app
 from backend.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
 from backend.security.mfa import AdminAuthenticator
 from backend.security.rate_limit import extract_client_ip
 from backend.security.sanitize import validate_https_webhook_url
-from backend.services.mailer import (
-    WebhookConfigurationError,
-    dispatch_messages_via_google_script,
-    prepare_invite_pin_email,
-)
+from backend.services.mailer import dispatch_messages_via_google_script, prepare_invite_pin_email
 from backend.services.matcher import generate_verified_draw
 from backend.settings import AppSettings
 from backend.tests import APP_DIR, PROJECT_ROOT, web_sources
@@ -126,6 +123,7 @@ def test_ast_guard_zero_catch_all_except_exception_and_logged_tracebacks() -> No
 
 _DRIVER_PACKAGES = frozenset({"sqlalchemy", "asyncpg", "beanie", "pymongo", "lazy_model", "redis"})
 _DATABASE_DIR = APP_DIR / "database"
+_EMAIL_DIR = APP_DIR / "email"
 _ALLOWED_DRIVERS = {
     _DATABASE_DIR / "plugins" / "postgres": frozenset({"sqlalchemy", "asyncpg"}),
     _DATABASE_DIR / "plugins" / "mongodb": frozenset({"beanie", "pymongo", "lazy_model"}),
@@ -160,6 +158,28 @@ def test_ast_guard_database_drivers_stay_inside_their_plugin() -> None:
             internal = module.startswith(("backend.database.plugins", "backend.database.buffer"))
             if (root in _DRIVER_PACKAGES and root not in allowed) or (
                 internal and not inside_database
+            ):
+                violations.append(f"{rel}:{lineno} imports {module}")
+    assert violations == []
+
+
+def test_ast_guard_email_drivers_stay_inside_their_plugin() -> None:
+    """Only isolated email plugins may import their drivers or concrete providers."""
+    violations: list[str] = []
+    outlook_home = _EMAIL_DIR / "plugins" / "outlook"
+    smtp_home = _EMAIL_DIR / "plugins" / "smtp"
+    outlook_drivers = frozenset({"win32com", "pythoncom", "pywintypes"})
+    for py_file in (*APP_DIR.rglob("*.py"), CLI_FILE):
+        rel = py_file.relative_to(PROJECT_ROOT).as_posix()
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for lineno, module in _imported_modules(tree):
+            root = module.split(".")[0]
+            if root in outlook_drivers and not py_file.is_relative_to(outlook_home):
+                violations.append(f"{rel}:{lineno} imports {module}")
+            if root == "smtplib" and not py_file.is_relative_to(smtp_home):
+                violations.append(f"{rel}:{lineno} imports {module}")
+            if module.startswith("backend.email.plugins") and not py_file.is_relative_to(
+                _EMAIL_DIR
             ):
                 violations.append(f"{rel}:{lineno} imports {module}")
     assert violations == []
@@ -397,7 +417,7 @@ async def test_spoof_safe_client_ip_and_webhook_ssrf_guards() -> None:
         pin="AbCdEf12",
         settings=settings,
     )
-    with pytest.raises(WebhookConfigurationError, match="SSRF"):
+    with pytest.raises(EmailConfigurationError, match="SSRF"):
         await dispatch_messages_via_google_script(
             [prepared],
             webhook_url="https://script.google.com/macros/s/abc123/exec",

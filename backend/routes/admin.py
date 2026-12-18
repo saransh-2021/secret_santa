@@ -51,6 +51,14 @@ from backend.database import (
     QueueUnavailableError,
     RecoveryQueueRepository,
 )
+from backend.email import (
+    EmailConfigurationError,
+    EmailPlugin,
+    EmailTransportError,
+    PartialDeliveryError,
+    SeedBlocksMailError,
+    resolve_portal_email_state,
+)
 from backend.models.domain import CampaignDelivery, DrawManifest, ParticipantInput
 from backend.routes.pairing_editor import build_pairing_editor
 from backend.security.crypto import CryptoDecryptionError
@@ -71,15 +79,7 @@ from backend.services.excel_io import (
     generate_sample_template_bytes,
     read_participants_tabular_bytes,
 )
-from backend.services.mailer import (
-    PartialDeliveryError,
-    SeedBlocksMailError,
-    WebhookConfigurationError,
-    build_eml_zip_bytes,
-    dispatch_messages_via_google_script,
-    ensure_mail_allowed,
-    safe_filename_slug,
-)
+from backend.services.mailer import build_eml_zip_bytes, ensure_mail_allowed, safe_filename_slug
 from backend.services.matcher import (
     SingleCyclePairingError,
     UnsafeTestSeedError,
@@ -176,6 +176,7 @@ def build_admin_routers(
     recovery_queue: RecoveryQueueRepository,
     authenticator: AdminAuthenticator,
     rate_limiter: SlidingWindowRateLimiter,
+    email: EmailPlugin | None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> tuple[APIRouter, APIRouter]:
     """Return (downloads_router, api_router) mounted under settings.admin_secret_path."""
@@ -649,11 +650,17 @@ def build_admin_routers(
             request, submission_id, download=delivery_mode == EmailDeliveryMode.ZIP
         ):
             return rejected
+        email_state = resolve_portal_email_state(settings, injected=email)
         if delivery_mode == EmailDeliveryMode.WEBHOOK:
             try:
                 ensure_mail_allowed(settings)
             except SeedBlocksMailError as exc:
                 return failure(HTTPStatus.CONFLICT, str(exc))
+            if not email_state.provider_ready or email_state.plugin is None:
+                return failure(
+                    HTTPStatus.BAD_REQUEST,
+                    "Configure a valid Apps Script webhook before sending.",
+                )
 
         try:
             manifest = await _sync_and_get_live_manifest()
@@ -710,14 +717,13 @@ def build_admin_routers(
         if delivery_mode == EmailDeliveryMode.WEBHOOK:
             failed: frozenset[int] = frozenset()
             try:
+                assert email_state.plugin is not None
                 try:
-                    sent_count = await dispatch_messages_via_google_script(
-                        [prepared for _, prepared in batch.named_emails],
-                        webhook_url=settings.google_script_webhook_url,
-                        webhook_secret=settings.google_script_secret.get_secret_value(),
+                    sent_count = await email_state.plugin.send_messages(
+                        [prepared for _, prepared in batch.named_emails]
                     )
                 except PartialDeliveryError as partial:
-                    sent_count, failed = partial.sent, partial.failed
+                    sent_count, failed = partial.sent, partial.failed_indexes
                 await batch.record_delivery(repository, manifest.draw_id, sent_count, failed)
             except ManifestStorageError:
                 logger.exception("Failed to persist dispatch requests after delivery")
@@ -725,18 +731,14 @@ def build_admin_routers(
                     HTTPStatus.SERVICE_UNAVAILABLE,
                     "Mail sent. Portal update failed. Check before resending.",
                 )
-            except WebhookConfigurationError:
-                logger.warning(
-                    "Google Apps Script webhook configuration rejected.",
-                    exc_info=True,
-                )
+            except EmailConfigurationError:
+                logger.warning("Email provider configuration rejected.", exc_info=True)
                 return failure(
                     HTTPStatus.BAD_REQUEST,
-                    "Google Apps Script webhook URL and secret must both be validly "
-                    "configured over HTTPS.",
+                    "Configure a valid email provider before sending.",
                 )
-            except RuntimeError:
-                logger.exception("Google Apps Script webhook relay failed.")
+            except EmailTransportError:
+                logger.exception("Email provider delivery failed.")
                 return failure(
                     HTTPStatus.BAD_GATEWAY,
                     "Delivery could not be confirmed. Check sent mail before resending.",
@@ -749,7 +751,8 @@ def build_admin_routers(
             return _success(
                 request,
                 nav_urls["actions_page_url"],
-                f"Dispatched {sent_count} '{parsed_kind.value}' emails via Google Apps Script.",
+                f"Dispatched {sent_count} '{parsed_kind.value}' emails via "
+                f"{email_state.plugin.label}.",
             )
 
         zip_bytes = await asyncio.to_thread(build_eml_zip_bytes, batch.named_emails)

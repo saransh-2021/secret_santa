@@ -115,6 +115,8 @@ async def _dispatch_draw(
         master_encryption_key=SecretStr("m" * 40),
         test_safe_recipient_override="preview@example.com",
         portal_base_url="https://example.com",
+        google_script_webhook_url="https://script.google.com/macros/s/test/exec",
+        google_script_secret=SecretStr("test-webhook-secret"),
     )
     await run_init_draw(
         excel_path=_write_team_excel(tmp_path / "team.xlsx"),
@@ -741,6 +743,7 @@ async def test_eml_double_click_plus_desktop_outlook_drafts_and_send_modes(
     with pytest.raises(RuntimeError, match="Render"):
         await dispatch_messages_via_outlook(
             [msg],
+            settings=settings,
             mode=OutlookMode.SEND,
             app_factory=FakeOutlookApp,
         )

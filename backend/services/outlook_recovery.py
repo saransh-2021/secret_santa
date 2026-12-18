@@ -10,8 +10,9 @@ from jinja2 import TemplateError
 
 from backend.constants import PIN_RECOVERY_TOKEN_BYTES, RecoveryKind, RecoveryState
 from backend.database import ManifestRepository, RecoveryQueueRepository
+from backend.email import EmailConfigurationError, EmailTransportError, PartialDeliveryError
 from backend.models.domain import DrawManifest, EncryptedEntry
-from backend.services.mailer import PreparedEmail, outlook_errors
+from backend.services.mailer import PreparedEmail
 from backend.services.progress import report
 from backend.services.recovery import eligible_for_recovery, prepare_recovery_message
 from backend.settings import AppSettings
@@ -40,7 +41,12 @@ class OutlookRecoveryWorker:
         self._settings = settings
         self._queue = queue
         self._send = send
-        self._send_errors: tuple[type[Exception], ...] = (*outlook_errors(), TemplateError)
+        self._send_errors: tuple[type[Exception], ...] = (
+            EmailConfigurationError,
+            EmailTransportError,
+            PartialDeliveryError,
+            TemplateError,
+        )
 
     async def process(
         self, repository: ManifestRepository, *, retry_failed: bool = False

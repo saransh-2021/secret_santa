@@ -73,7 +73,7 @@ from backend.services.matcher import (
     verify_pairing_invariants,
 )
 from backend.settings import AppSettings
-from backend.tests.fakes import InMemoryDatabasePlugin, InMemoryDriver
+from backend.tests.fakes import InMemoryDatabasePlugin, InMemoryDriver, InMemoryEmailPlugin
 
 TEST_MFA_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
 TEST_ADMIN_PIN = "SantaAdmin#2026"
@@ -133,6 +133,8 @@ async def _build_admin_env(
         admin_mfa_secret=SecretStr(TEST_MFA_SECRET),
         admin_session_secret=SecretStr("s" * 48),
         master_encryption_key=SecretStr("m" * 48),
+        google_script_webhook_url="https://script.google.com/macros/s/test/exec",
+        google_script_secret=SecretStr("test-webhook-secret"),
     )
     bundle = generate_verified_draw(_participants(), settings, pbkdf2_iterations=1_000)
     repo = InMemoryDriver().fresh_repository()
@@ -303,6 +305,33 @@ async def test_dashboard_reports_outlook_backlog_and_worker(tmp_path: Path) -> N
         }
 
 
+async def test_admin_campaign_uses_injected_email_plugin(tmp_path: Path) -> None:
+    """An injected EmailPlugin delivers organizer campaigns without monkey-patching."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    auth = AdminAuthenticator(settings=settings)
+    email = InMemoryEmailPlugin()
+    app = create_app(
+        settings=settings,
+        database=_database(repo),
+        email=email,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        response = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.DISPATCH_REQUEST,
+                "delivery_mode": EmailDeliveryMode.WEBHOOK,
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+    assert response.status_code == HTTPStatus.OK
+    assert len(email.sent_batches) == 1
+    assert len(email.sent_batches[0]) == len(bundle.manifest.entries)
+
+
 async def test_admin_partial_campaign_and_manual_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -337,7 +366,7 @@ async def test_admin_partial_campaign_and_manual_fallback(
             transport=httpx.MockTransport(respond),
         )
 
-    monkeypatch.setattr("backend.routes.admin.dispatch_messages_via_google_script", relay)
+    monkeypatch.setattr("backend.services.mailer.dispatch_messages_via_google_script", relay)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=BASE_URL, headers=API_HEADERS
     ) as client:
@@ -406,7 +435,7 @@ async def test_dispatch_aside_opens_only_after_confirmed_admin_delivery(
         pbkdf2_iterations=1_000,
     )
     relay = AsyncMock(side_effect=RuntimeError("delivery failed"))
-    monkeypatch.setattr("backend.routes.admin.dispatch_messages_via_google_script", relay)
+    monkeypatch.setattr("backend.services.mailer.dispatch_messages_via_google_script", relay)
     pin = bundle.pins_by_giver_id["p_001"]
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=BASE_URL, headers=API_HEADERS
@@ -478,7 +507,7 @@ async def test_dispatch_delivery_storage_failure_reports_sent_without_opening_pa
         pbkdf2_iterations=1_000,
     )
     relay = AsyncMock(return_value=len(bundle.manifest.entries))
-    monkeypatch.setattr("backend.routes.admin.dispatch_messages_via_google_script", relay)
+    monkeypatch.setattr("backend.services.mailer.dispatch_messages_via_google_script", relay)
     storage_err = ManifestStorageError("internal storage details", retryable=False)
     monkeypatch.setattr(repo, "_write_manifest", AsyncMock(side_effect=storage_err))
     async with httpx.AsyncClient(
@@ -706,7 +735,7 @@ async def test_failed_admin_actions_keep_the_originating_page(
         pbkdf2_iterations=1_000,
     )
     relay = AsyncMock(side_effect=RuntimeError("delivery unavailable"))
-    monkeypatch.setattr("backend.routes.admin.dispatch_messages_via_google_script", relay)
+    monkeypatch.setattr("backend.services.mailer.dispatch_messages_via_google_script", relay)
     cases: list[tuple[str, str, dict[str, str], HTTPStatus]] = [
         (ADMIN_SUBROUTE_SETUP_PAGE, ADMIN_SUBROUTE_INIT_DRAW, {}, HTTPStatus.BAD_REQUEST),
         (
@@ -782,7 +811,7 @@ async def test_campaign_redirect_and_repeated_submission(
         pbkdf2_iterations=1_000,
     )
     relay = AsyncMock(return_value=len(bundle.manifest.entries))
-    monkeypatch.setattr("backend.routes.admin.dispatch_messages_via_google_script", relay)
+    monkeypatch.setattr("backend.services.mailer.dispatch_messages_via_google_script", relay)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url=BASE_URL,
@@ -902,7 +931,7 @@ async def test_expired_admin_browser_actions_return_to_login_without_repeating(
     auth = AdminAuthenticator(settings=settings, clock=lambda: now)
     app = create_app(settings=settings, database=_database(repo), admin_authenticator=auth)
     relay = AsyncMock()
-    monkeypatch.setattr("backend.routes.admin.dispatch_messages_via_google_script", relay)
+    monkeypatch.setattr("backend.services.mailer.dispatch_messages_via_google_script", relay)
     before = await repo.fetch_manifest()
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),

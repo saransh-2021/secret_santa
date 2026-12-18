@@ -18,6 +18,7 @@ from backend.constants import (
     SECURITY_RESPONSE_HEADERS,
 )
 from backend.database import DatabasePlugin, ManifestStorageError, build_database
+from backend.email import EmailPlugin
 from backend.routes.admin import build_admin_routers
 from backend.routes.public import build_probe_router, build_public_api_router
 from backend.security.mfa import AdminAuthenticator
@@ -31,6 +32,7 @@ def create_app(
     *,
     settings: AppSettings | None = None,
     database: DatabasePlugin | None = None,
+    email: EmailPlugin | None = None,
     admin_rate_limiter: SlidingWindowRateLimiter | None = None,
     admin_authenticator: AdminAuthenticator | None = None,
     keep_alive_service: SelfPingKeepAliveService | None = None,
@@ -99,6 +101,7 @@ def create_app(
         settings=active_settings,
         repository=active_database.manifests,
         recovery_queue=active_database.recovery_queue,
+        email=email,
         pbkdf2_iterations=pbkdf2_iterations,
     )
     admin_downloads, admin_api = build_admin_routers(
@@ -107,6 +110,7 @@ def create_app(
         recovery_queue=active_database.recovery_queue,
         authenticator=active_authenticator,
         rate_limiter=active_admin_limiter,
+        email=email,
         pbkdf2_iterations=pbkdf2_iterations,
     )
     app.include_router(probes)

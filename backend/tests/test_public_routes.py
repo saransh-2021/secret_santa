@@ -36,6 +36,7 @@ from backend.constants import (
 )
 from backend.database import ManifestStorageError
 from backend.database.buffer.in_memory import InMemoryStagedRepository
+from backend.email import EmailTransportError
 from backend.main import create_app
 from backend.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
 from backend.security.dispatch_email import create_dispatch_email_link
@@ -47,6 +48,7 @@ from backend.tests.fakes import (
     TEST_COOLDOWN_SECONDS,
     InMemoryDatabasePlugin,
     InMemoryDriver,
+    InMemoryEmailPlugin,
     InMemoryRecoveryQueue,
 )
 from backend.tests.test_admin_routes import _database
@@ -181,6 +183,31 @@ def _mock_relay(settings: AppSettings, monkeypatch: pytest.MonkeyPatch) -> Async
     relay = AsyncMock(return_value=1)
     monkeypatch.setattr(mailer, "dispatch_messages_via_google_script", relay)
     return relay
+
+
+async def test_forgot_pin_uses_injected_email_plugin(tmp_path: Path) -> None:
+    """Injected email delivery handles participant recovery without monkey-patching."""
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    settings.test_safe_recipient_override = ""
+    email = InMemoryEmailPlugin()
+    app = create_app(
+        settings=settings,
+        database=_database(repo),
+        email=email,
+        pbkdf2_iterations=1_000,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        response = await client.post(
+            API_PREFIX + ROUTE_FORGOT_PIN,
+            data={"email": bundle.manifest.entries[0].giver_email},
+        )
+    assert response.status_code == HTTPStatus.ACCEPTED
+    assert len(email.sent_batches) == 1
+    assert len(email.sent_batches[0]) == 1
 
 
 async def test_portal_dispatch_resend_requires_individual_delivery(
@@ -322,9 +349,7 @@ async def test_outlook_watch_failure_needs_explicit_retry(
     assert await queue.enqueue(manifest, first.giver_id, RecoveryKind.PIN)
     outlook.return_value = 0
     if com_failure:
-        outlook.side_effect = pytest.importorskip("pywintypes").com_error(
-            -1, "Outlook unavailable", None, None
-        )
+        outlook.side_effect = EmailTransportError("Outlook send failed.")
     command = [OrganizerCommand.PROCESS_EMAIL_REQUESTS, "--outlook-send"]
     with pytest.raises(SystemExit):
         cli.main([OrganizerCommand.WATCH_EMAIL_REQUESTS])

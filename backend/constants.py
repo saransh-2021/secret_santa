@@ -60,6 +60,27 @@ class DatabasePluginName(StrEnum):
     MONGODB = "mongodb"
 
 
+class EmailPluginName(StrEnum):
+    """Supported isolated email transport plugin names."""
+
+    APPS_SCRIPT = "apps_script"
+    OUTLOOK = "outlook"
+
+
+class EmailPluginLabel(StrEnum):
+    """Human-readable names for supported email transports."""
+
+    APPS_SCRIPT = "Google Apps Script"
+    OUTLOOK = "Outlook"
+
+
+class EmailPluginActionLabel(StrEnum):
+    """Organizer action labels for supported email transports."""
+
+    APPS_SCRIPT = "Send via Apps Script"
+    OUTLOOK = "Send via Outlook"
+
+
 class EnvironmentSettingName(StrEnum):
     """The fixed settings that may be stored in the environments table."""
 

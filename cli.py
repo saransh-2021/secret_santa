@@ -177,6 +177,7 @@ async def _deliver_cli_batch(
     draw_id: str,
     repository: ManifestRepository,
     output_dir: Path,
+    settings: AppSettings,
     effective_outlook: OutlookMode,
     outlook_app_factory: OutlookAppFactory | None,
 ) -> tuple[int, int]:
@@ -197,6 +198,7 @@ async def _deliver_cli_batch(
         try:
             outlook_count = await dispatch_messages_via_outlook(
                 [prepared for _, prepared in batch.named_emails],
+                settings=settings,
                 mode=effective_outlook,
                 app_factory=outlook_app_factory,
             )
@@ -253,6 +255,7 @@ async def run_init_draw(
             draw_id=bundle.manifest.draw_id,
             repository=repo,
             output_dir=output_dir,
+            settings=settings,
             effective_outlook=effective_outlook,
             outlook_app_factory=outlook_app_factory,
         )
@@ -302,6 +305,7 @@ async def run_send_unrevealed(
             draw_id=manifest.draw_id,
             repository=repo,
             output_dir=output_dir,
+            settings=settings,
             effective_outlook=effective_outlook,
             outlook_app_factory=outlook_app_factory,
         )
@@ -357,6 +361,7 @@ async def run_send_reminders(
             draw_id=manifest.draw_id,
             repository=repo,
             output_dir=output_dir,
+            settings=settings,
             effective_outlook=effective_outlook,
             outlook_app_factory=outlook_app_factory,
         )
@@ -406,6 +411,7 @@ async def run_send_dispatch_reminders(
             draw_id=manifest.draw_id,
             repository=repo,
             output_dir=output_dir,
+            settings=settings,
             effective_outlook=effective_outlook,
             outlook_app_factory=outlook_app_factory,
         )
@@ -428,7 +434,9 @@ async def _run_email_requests(settings: AppSettings, *, watch: bool, retry_faile
 
     async def send(message: PreparedEmail) -> int:
         """Send one prepared message through Outlook and return the count sent."""
-        return await dispatch_messages_via_outlook([message], mode=OutlookMode.SEND)
+        return await dispatch_messages_via_outlook(
+            [message], settings=settings, mode=OutlookMode.SEND
+        )
 
     async with _managed_database(settings) as database:
         if not settings.outlook_recovery_enabled:
@@ -476,6 +484,7 @@ async def _retry_campaign(settings: AppSettings, kind: EmailCampaignKind, output
             draw_id=manifest.draw_id,
             repository=repo,
             output_dir=output,
+            settings=settings,
             effective_outlook=OutlookMode.SEND,
             outlook_app_factory=None,
         )

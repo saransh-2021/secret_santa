@@ -22,6 +22,7 @@ from backend.constants import (
     AppEnv,
     DatabasePluginName,
     EmailCampaignKind,
+    EmailDeliveryMode,
     RecoveryKind,
     RecoveryState,
 )
@@ -49,6 +50,7 @@ from backend.database.mutations import (
     apply_reveal_mutation,
     validate_update_preserves_immutability,
 )
+from backend.email import EmailPlugin, PartialDeliveryError
 from backend.models.domain import (
     CampaignDelivery,
     DispatchRequest,
@@ -60,6 +62,7 @@ from backend.models.domain import (
     ProofReport,
     compute_manifest_hash,
 )
+from backend.services.mailer import PreparedEmail
 from backend.settings import AppSettings
 
 MEMORY_DATABASE_URL = "memory://secret-santa"
@@ -68,6 +71,29 @@ TEST_PBKDF2_ITERATIONS = 1_000
 TEST_COOLDOWN_SECONDS = 300
 _MONGO_ID = "_id"
 _FAKE_MONGO_VERSION = "7.0.0"
+
+
+class InMemoryEmailPlugin(EmailPlugin):
+    """In-memory immediate email double recording each submitted batch."""
+
+    name = "memory"
+    label = "In-memory email"
+    action_label = "Send via in-memory email"
+    delivery_mode = EmailDeliveryMode.WEBHOOK
+
+    def __init__(self, *, failed_indexes: Sequence[int] = ()) -> None:
+        """Start with an optional stable list of failed zero-based indexes."""
+        self.failed_indexes = tuple(failed_indexes)
+        self.sent_batches: list[tuple[PreparedEmail, ...]] = []
+
+    async def send_messages(self, messages: Sequence[PreparedEmail]) -> int:
+        """Record a batch and return or partially fail deterministically."""
+        batch = tuple(messages)
+        self.sent_batches.append(batch)
+        failed = [index for index in self.failed_indexes if 0 <= index < len(batch)]
+        if failed:
+            raise PartialDeliveryError(len(batch), failed)
+        return len(batch)
 
 
 def _mongo_matches(document: dict[str, Any], query: dict[str, Any]) -> bool:
