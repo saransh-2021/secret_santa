@@ -93,11 +93,14 @@ class ProofReport(BaseModel):
         )
 
 
-class DispatchRequest(BaseModel, frozen=True):
+class CheckInRequest(BaseModel, frozen=True):
     """Latest organizer check-in acknowledged by the delivery channel."""
 
     sent_at: str
     arrival_date_label: str = Field(min_length=1)
+
+
+DispatchRequest = CheckInRequest
 
 
 class EncryptedEntry(BaseModel):
@@ -118,7 +121,7 @@ class EncryptedEntry(BaseModel):
     last_revealed_at: str | None = Field(default=None)
     reveal_count: int = Field(default=0, ge=0)
     previously_disclosed: bool = False
-    dispatch_request: DispatchRequest | None = None
+    dispatch_request: CheckInRequest | None = None
     dispatched: bool | None = Field(default=None)
     dispatched_at: str | None = Field(default=None)
 

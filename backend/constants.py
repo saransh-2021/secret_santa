@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -35,6 +36,12 @@ class RecipientPreference(StrEnum):
 
     ANY = "any"
     SHORTLIST = "shortlist"
+
+
+class CheckInPurpose(StrEnum):
+    """Participant check-in workflow identity."""
+
+    DISPATCH = "dispatch"
 
 
 class RecoveryKind(StrEnum):
@@ -177,6 +184,32 @@ class BufferTxOp(StrEnum):
     DISPATCH_STATUS = "dispatch_status"
     FALLBACK_SENT = "fallback_sent"
     RESET_STATUS = "reset_status"
+
+
+@dataclass(frozen=True, slots=True)
+class CheckInSpec:
+    """Purpose-specific names and constants for one participant check-in workflow."""
+
+    purpose: CheckInPurpose
+    status_attr: str
+    status_at_attr: str
+    request_attr: str
+    answer_form_field: str
+    token_form_field: str
+    status_route: str
+    email_route: str
+    resend_route: str
+    portal_signer_salt: str
+    email_signer_salt: str
+    claim_prefix: str
+    claim_max_age_seconds: int
+    email_max_age_setting: str
+    request_campaign_kind: EmailCampaignKind
+    reminder_campaign_kind: EmailCampaignKind
+    recovery_kind: RecoveryKind
+    buffer_op: BufferTxOp
+    export_headers: tuple[str, ...]
+    export_sheet_name: str
 
 
 OUTLOOK_OL_MAIL_ITEM = 0
@@ -433,6 +466,31 @@ MAX_RECOVERY_REQUESTS_PER_CLIENT = 100
 PIN_RECOVERY_TOKEN_BYTES = 32
 MAX_RECOVERY_EMAIL_LENGTH = 254
 SESSION_NONCE_BYTES = 16
+
+CHECK_IN_SPECS: dict[CheckInPurpose, CheckInSpec] = {
+    CheckInPurpose.DISPATCH: CheckInSpec(
+        purpose=CheckInPurpose.DISPATCH,
+        status_attr="dispatched",
+        status_at_attr="dispatched_at",
+        request_attr="dispatch_request",
+        answer_form_field="dispatched",
+        token_form_field="dispatch_token",  # noqa: S106
+        status_route=ROUTE_DISPATCH_STATUS,
+        email_route=ROUTE_DISPATCH_EMAIL,
+        resend_route=ROUTE_RESEND_DISPATCH,
+        portal_signer_salt=DISPATCH_SIGNER_SALT,
+        email_signer_salt=DISPATCH_EMAIL_SIGNER_SALT,
+        claim_prefix=DISPATCH_CLAIM_PREFIX,
+        claim_max_age_seconds=DISPATCH_CLAIM_MAX_AGE_SECONDS,
+        email_max_age_setting="dispatch_email_max_age_seconds",
+        request_campaign_kind=EmailCampaignKind.DISPATCH_REQUEST,
+        reminder_campaign_kind=EmailCampaignKind.DISPATCH_REMINDERS,
+        recovery_kind=RecoveryKind.DISPATCH,
+        buffer_op=BufferTxOp.DISPATCH_STATUS,
+        export_headers=UNDISPATCHED_EXPORT_HEADERS,
+        export_sheet_name=UNDISPATCHED_SHEET_NAME,
+    )
+}
 
 TOTP_VALID_WINDOW = 1
 TOTP_INTERVAL_SECONDS = 30
