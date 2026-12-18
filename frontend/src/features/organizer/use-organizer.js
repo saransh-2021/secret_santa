@@ -47,7 +47,8 @@ export function useOrganizer({ path, revision, login, navigate, signIn }) {
       setNotice(result.message)
       if ('pairs' in result) return setView('board', result)
       if ('rows' in result) return setView('editor', result)
-      if (sourcePath === pages.overview) emailsLoadedRef.current = true
+      if (sourcePath === pages.overview || sourcePath === pages.activity)
+        emailsLoadedRef.current = true
       submissionsRef.current = { ...submissionsRef.current, ...result.submissions }
       setView('overview', mergeOverview(viewsRef.current.overview, result))
     },
@@ -65,7 +66,7 @@ export function useOrganizer({ path, revision, login, navigate, signIn }) {
       dirtyRef.current ||
       savedSwap ||
       !viewsRef.current[key] ||
-      (path === pages.overview && !emailsLoadedRef.current)
+      ((path === pages.overview || path === pages.activity) && !emailsLoadedRef.current)
     if (!needsFetch) return
     dirtyRef.current = false
     let current = true

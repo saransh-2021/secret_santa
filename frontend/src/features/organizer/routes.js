@@ -1,5 +1,6 @@
 export const pages = {
   overview: '',
+  activity: '/activity',
   setup: '/setup',
   actions: '/actions',
   board: '/pairings',

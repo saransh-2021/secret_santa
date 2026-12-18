@@ -5,6 +5,7 @@ import { prefetchOn } from '../../shared/ui/prefetch'
 import { SecretInput } from '../../shared/ui/secret-input'
 import { pages, actions } from './routes'
 import { loadBoard, loadEditor, useOrganizer, viewFor } from './use-organizer'
+import { Activity } from './activity'
 import { Dashboard } from './dashboard'
 import { Setup } from './setup'
 import { Actions } from './campaigns/actions'
@@ -58,6 +59,7 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
   const title = (activeView?.event ?? overview?.event)?.event_title ?? 'Organizer'
   const links = [
     [pages.overview, 'Overview'],
+    [pages.activity, 'Activity'],
     [pages.setup, 'Setup'],
     [pages.actions, 'Actions'],
   ]
@@ -135,8 +137,14 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
                   <Setup {...controls} data={activeView} />
                 ) : path === pages.actions ? (
                   <Actions {...controls} data={activeView} />
+                ) : path === pages.activity ? (
+                  <Activity {...controls} data={activeView} />
                 ) : (
-                  <Dashboard {...controls} data={activeView} />
+                  <Dashboard
+                    {...controls}
+                    data={activeView}
+                    onOpenActivity={() => navigate(root + pages.activity)}
+                  />
                 )}
               </Suspense>
             </fieldset>

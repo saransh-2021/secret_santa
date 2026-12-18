@@ -444,6 +444,7 @@ DEFAULT_ADMIN_SECRET_PATH = "/reveal_yourself/admin/superuser"  # noqa: S105
 ADMIN_SUBROUTE_LOGOUT = "/logout"
 ADMIN_SUBROUTE_SETUP_PAGE = "/setup"
 ADMIN_SUBROUTE_ACTIONS_PAGE = "/actions"
+ADMIN_SUBROUTE_ACTIVITY_PAGE = "/activity"
 ADMIN_SUBROUTE_PAIRINGS_PAGE = "/pairings"
 ADMIN_SUBROUTE_PAIRING_EDITOR = "/pairing-editor"
 ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED = "/download-unrevealed.xlsx"

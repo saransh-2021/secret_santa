@@ -18,6 +18,7 @@ from backend.constants import (
     ADMIN_SESSION_COOKIE_NAME,
     ADMIN_SESSION_MAX_AGE_SECONDS,
     ADMIN_SUBROUTE_ACTIONS_PAGE,
+    ADMIN_SUBROUTE_ACTIVITY_PAGE,
     ADMIN_SUBROUTE_CONFIRM_FALLBACK,
     ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS,
     ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS,
@@ -167,6 +168,7 @@ def _build_admin_urls(base_path: str) -> dict[str, str]:
         "dashboard_url": base_path,
         "setup_page_url": f"{base_path}{ADMIN_SUBROUTE_SETUP_PAGE}",
         "actions_page_url": f"{base_path}{ADMIN_SUBROUTE_ACTIONS_PAGE}",
+        "activity_page_url": f"{base_path}{ADMIN_SUBROUTE_ACTIVITY_PAGE}",
         "pairing_editor_url": f"{base_path}{ADMIN_SUBROUTE_PAIRING_EDITOR}",
         "init_draw_url": f"{base_path}{ADMIN_SUBROUTE_INIT_DRAW}",
         "init_from_reg_url": f"{base_path}{ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS}",
@@ -313,7 +315,15 @@ def build_admin_routers(
             return _storage_unavailable_json()
 
         summary = None
-        if queue is not None and manifest is not None and path == nav_urls["dashboard_url"]:
+        if (
+            queue is not None
+            and manifest is not None
+            and path
+            in {
+                nav_urls["dashboard_url"],
+                nav_urls["activity_page_url"],
+            }
+        ):
             try:
                 summary = await queue.summary(manifest)
             except QueueUnavailableError:
@@ -387,6 +397,7 @@ def build_admin_routers(
 
     @api_router.get(ADMIN_SUBROUTE_SETUP_PAGE)
     @api_router.get(ADMIN_SUBROUTE_ACTIONS_PAGE)
+    @api_router.get(ADMIN_SUBROUTE_ACTIVITY_PAGE)
     async def admin_section_page(request: Request) -> Response:
         """Show the organizer setup or actions page."""
         if not _is_authenticated(request):

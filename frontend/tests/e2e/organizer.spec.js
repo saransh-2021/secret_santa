@@ -117,7 +117,7 @@ test('setup keeps preview separate and submissions refresh safely', async ({ pag
   await expect(page.getByText('Draw integrity')).toBeVisible()
   expect(calls.at(-1)).toBe(actions.upload)
 })
-test('dashboard exposes independent receipt status and unreceived export', async ({ page }) => {
+test('overview stays concise and Activity exposes detailed receipt exports', async ({ page }) => {
   await setup(page)
   let downloaded = 0
   await page.route('**' + root + exportsByKind.receipt, (route) => {
@@ -128,6 +128,12 @@ test('dashboard exposes independent receipt status and unreceived export', async
     })
   })
   await page.goto(root)
+  await expect(page.getByRole('heading', { name: 'Draw overview' })).toBeVisible()
+  await expect(page.getByRole('table')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Unreceived' })).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Activity', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Participant activity' })).toBeVisible()
   await expect(page.getByRole('columnheader', { name: 'Received' })).toBeVisible()
   await expect(page.getByText('Received', { exact: true }).first()).toBeVisible()
   const download = page.waitForEvent('download')
@@ -357,6 +363,7 @@ test('formats UTC timestamps and shows active draw roster on Setup when form sig
       }),
   )
   await page.goto(root)
+  await page.getByRole('button', { name: 'Activity', exact: true }).click()
   await expect(page.getByText('Wed, 16 Dec 2026 at 22:24 UTC')).toBeVisible()
   const headerAligns = await page
     .locator('table th')
