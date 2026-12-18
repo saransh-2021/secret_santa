@@ -12,7 +12,12 @@ from pydantic import ValidationError
 from backend.constants import API_PREFIX, DispatchAnswer
 from backend.main import create_app
 from backend.settings import AppSettings
-from backend.tests import ORGANIZER_ROUTES_JS, PUBLIC_ROUTES_JS, browser_route_table
+from backend.tests import (
+    API_CLIENT_JS,
+    ORGANIZER_ROUTES_JS,
+    PUBLIC_ROUTES_JS,
+    browser_route_table,
+)
 from backend.tests.test_admin_routes import (
     TEST_ADMIN_PIN,
     TEST_MFA_SECRET,
@@ -175,3 +180,5 @@ async def test_browser_route_tables_have_handlers(tmp_path: Path) -> None:
     ]
 
     assert [call for call in expected if call not in handlers] == []
+    browser_prefix = f"\nexport const API_PREFIX = '{API_PREFIX}'\n"
+    assert browser_prefix in API_CLIENT_JS.read_text(encoding="utf-8")

@@ -3,14 +3,16 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { paths } from './src/app/router.js'
 import { pages, exportsByKind } from './src/features/organizer/routes.js'
+import { API_PREFIX } from './src/shared/api/client.js'
 const target = process.env.BACKEND_URL ?? 'http://127.0.0.1:8000'
 const root = process.env.ADMIN_SECRET_PATH?.replace(/\/+$/, '')
 const privatePaths = new Set(root ? Object.values(pages).map((suffix) => root + suffix) : [])
 const upstream = { target, changeOrigin: false }
-const proxy = { '/api/': upstream }
+const proxy = { [API_PREFIX + '/']: upstream }
 const PRELOADED_FONTS = /^assets\/(dm-sans|fraunces)-latin-wght-normal-[\w-]+\.woff2$/
 if (root)
-  for (const suffix of ['/api', ...Object.values(exportsByKind)]) proxy[root + suffix] = upstream
+  for (const suffix of [API_PREFIX, ...Object.values(exportsByKind)])
+    proxy[root + suffix] = upstream
 export default defineConfig({
   appType: 'mpa',
   build: { manifest: true },

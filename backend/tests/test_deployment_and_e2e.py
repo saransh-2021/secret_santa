@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import tomllib
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -52,6 +53,8 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
     ]
     assert len(req_lines) >= 10
     assert all("==" in line for line in req_lines)
+    project = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert sorted(req_lines) == sorted(project["project"]["dependencies"])
 
     # Validate render.yaml structure and secret sync: false flags
     blueprint = yaml.safe_load(render_yaml_path.read_text(encoding="utf-8"))

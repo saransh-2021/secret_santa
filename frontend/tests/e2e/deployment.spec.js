@@ -2,6 +2,7 @@ import { env } from 'node:process'
 import { expect, test } from '@playwright/test'
 import { paths, routes } from '../../src/app/router.js'
 import { exportsByKind, pages } from '../../src/features/organizer/routes.js'
+import { API_PREFIX } from '../../src/shared/api/client.js'
 
 const assetPrefix = '/assets/'
 const missingPath = '/deployment-smoke-missing'
@@ -32,7 +33,7 @@ test('public React pages and their built assets load through the proxy', async (
   request,
 }) => {
   for (const path of paths) {
-    const apiResponse = await openPage(page, path, '/api' + path)
+    const apiResponse = await openPage(page, path, API_PREFIX + path)
     expect(new URL(page.url()).pathname).toBe(path)
     expect(apiResponse.headers()['content-type']).toContain('application/json')
     await expect(page.locator('#root')).not.toBeEmpty()
@@ -73,7 +74,7 @@ test('organizer deep links require sign-in and downloads require a session', asy
     const apiResponse = await openPage(
       page,
       organizerPath + suffix,
-      organizerPath + '/api' + suffix,
+      organizerPath + API_PREFIX + suffix,
     )
     if (suffix === pages.editor && apiResponse.status() === 404) {
       await expect(page.getByRole('alert')).toHaveText('Not Found')
@@ -97,7 +98,7 @@ test('unknown pages, API routes and static files return 404', async ({ request }
   expect(ping.status()).toBe(200)
   expect(ping.headers()['content-type']).toContain('text/plain')
 
-  for (const path of [missingPath, `/api${missingPath}`, `${assetPrefix}missing-smoke.js`]) {
+  for (const path of [missingPath, API_PREFIX + missingPath, `${assetPrefix}missing-smoke.js`]) {
     const response = await request.get(path, noRedirect)
     expect(response.status(), path).toBe(404)
   }

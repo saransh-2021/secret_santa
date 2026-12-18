@@ -2,9 +2,10 @@ import { Buffer } from 'node:buffer'
 import { test, expect } from '@playwright/test'
 import { routes } from '../../src/app/router.js'
 import { actions, exportsByKind, pages } from '../../src/features/organizer/routes.js'
+import { API_PREFIX } from '../../src/shared/api/client.js'
 
 const root = '/test-organizer'
-const api = root + '/api'
+const api = root + API_PREFIX
 const entries = Array.from({ length: 3 }, (_, index) => ({
   giver_id: `id${index}`,
   giver_name: `Member ${index}`,

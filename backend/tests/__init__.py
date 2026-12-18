@@ -9,6 +9,7 @@ APP_DIR = TESTS_DIR.parent
 PROJECT_ROOT = APP_DIR.parent
 PUBLIC_ROUTES_JS = PROJECT_ROOT / "frontend" / "src" / "app" / "router.js"
 ORGANIZER_ROUTES_JS = PROJECT_ROOT / "frontend" / "src" / "features" / "organizer" / "routes.js"
+API_CLIENT_JS = PROJECT_ROOT / "frontend" / "src" / "shared" / "api" / "client.js"
 
 
 def browser_route_table(module: Path, name: str) -> dict[str, str]:

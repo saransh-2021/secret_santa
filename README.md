@@ -547,6 +547,7 @@ Run the frontend checks separately:
 cd frontend
 npm ci
 npx playwright install chromium --only-shell
+npm run format:check
 npm run lint
 npm test
 npm run e2e

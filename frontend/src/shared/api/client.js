@@ -3,6 +3,7 @@ const MAX_PRIMED_PATHS = 8
 const PRIME_TTL_MS = 2500
 const URL_RELEASE_MS = 1000
 const DOWNLOAD_NAME = /^[\w.-]+\.(xlsx|zip)$/i
+export const API_PREFIX = '/api'
 export const UNAUTHORIZED = 401
 export class ApiError extends Error {
   status
@@ -15,7 +16,7 @@ export class ApiError extends Error {
 }
 // Workbook GETs are served next to the API; every other request goes through it.
 function endpoint(root, path, body, binary) {
-  return `${root}${binary && !body ? '' : '/api'}${path}`
+  return `${root}${binary && !body ? '' : API_PREFIX}${path}`
 }
 async function readError(response) {
   const data = response.headers.get('content-type')?.includes('application/json')
