@@ -264,6 +264,8 @@ async def test_plugins_redact_transport_failures() -> None:
     assert sensitive not in str(apps_error.value)
 
     class _BrokenApplication:
+        """Simulate an Outlook application that fails during item creation."""
+
         def CreateItem(self, _item_type: int) -> _MailItem:  # noqa: N802
             """Raise an implementation-specific automation error."""
             raise RuntimeError("participant@example.com COM banner")

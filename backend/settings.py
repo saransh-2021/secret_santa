@@ -200,18 +200,22 @@ class AppSettings(BaseSettings):
 
     @property
     def email_worker_poll_seconds(self) -> int:
+        """Return the active worker poll interval in seconds."""
         return self._runtime_environment.email_worker_poll_seconds
 
     @email_worker_poll_seconds.setter
     def email_worker_poll_seconds(self, value: int) -> None:
+        """Set the active worker poll interval in runtime settings."""
         self._set_runtime_value(EnvironmentSettingName.EMAIL_WORKER_POLL_SECONDS, value)
 
     @property
     def email_worker_plugin(self) -> EmailWorkerPlugin | None:
+        """Return the active worker's last registered plugin, if any."""
         return self._runtime_environment.email_worker_plugin
 
     @property
     def email_worker_checked_at(self) -> datetime | None:
+        """Return the active worker's latest heartbeat time, if any."""
         return self._runtime_environment.email_worker_checked_at
 
     @property
