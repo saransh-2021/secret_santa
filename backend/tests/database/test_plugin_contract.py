@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from backend.constants import ParticipantStatus, RecoveryKind, RecoveryState
+from backend.constants import CheckInPurpose, ParticipantStatus, RecoveryKind, RecoveryState
 from backend.database import (
     DatabaseDriver,
     DatabasePlugin,
@@ -12,6 +12,10 @@ from backend.database import (
     ManifestOverwriteError,
     RegistrationClosedError,
     StagedDatabase,
+)
+from backend.database.mutations import (
+    apply_check_in_status_mutation,
+    apply_dispatch_status_mutation,
 )
 from backend.services.matcher import generate_verified_draw
 from backend.services.pairing_swaps import plan_reroll, prepare_swap
@@ -84,6 +88,38 @@ async def test_stale_flush_is_refused_by_compare_and_set(
     current = await plugin.manifests.fetch_manifest()
     assert current is not None
     assert current.draw_id == "draw-cas-002"
+
+
+def test_purpose_status_mutation_preserves_dispatch_behavior() -> None:
+    """The generic helper matches the existing dispatch wrapper for fresh and stale email writes."""
+    manifest = sample_manifest()
+    generic = apply_check_in_status_mutation(
+        manifest,
+        "p_003",
+        answer=True,
+        updated_at_iso="2026-12-10T11:00:00+00:00",
+        email_draw_id=manifest.draw_id,
+        purpose=CheckInPurpose.DISPATCH,
+    )
+    dispatch = apply_dispatch_status_mutation(
+        manifest,
+        "p_003",
+        dispatched=True,
+        updated_at_iso="2026-12-10T11:00:00+00:00",
+        email_draw_id=manifest.draw_id,
+    )
+    assert generic == dispatch
+
+    generic_duplicate = apply_check_in_status_mutation(
+        generic[0],
+        "p_003",
+        answer=False,
+        updated_at_iso="2026-12-10T12:00:00+00:00",
+        email_draw_id=manifest.draw_id,
+        purpose=CheckInPurpose.DISPATCH,
+    )
+    assert generic_duplicate[0] is generic[0]
+    assert generic_duplicate[1].dispatched is True
 
 
 async def test_status_updates_commit_and_survive_restart(

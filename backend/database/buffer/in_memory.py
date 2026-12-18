@@ -10,12 +10,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 from backend.constants import (
+    CHECK_IN_SPECS,
     DISPATCH_KINDS,
     PAIRING_SWAP_SIZE,
     STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     STORAGE_MAX_RETRIES,
     STORAGE_RETRY_BASE_DELAY_SECONDS,
     BufferTxOp,
+    CheckInPurpose,
     EmailCampaignKind,
 )
 from backend.database.exceptions import (
@@ -27,7 +29,7 @@ from backend.database.exceptions import (
 )
 from backend.database.interface import CommittedManifestStore, ManifestRepository
 from backend.database.mutations import (
-    apply_dispatch_status_mutation,
+    apply_check_in_status_mutation,
     apply_fallback_sent_mutation,
     apply_reset_status_mutation,
     apply_reveal_mutation,
@@ -481,25 +483,45 @@ class InMemoryStagedRepository(ManifestRepository):
     ) -> EncryptedEntry:
         """Stage a participant gift dispatch answer (<1 ms) for the next grouped commit."""
         async with self._lock:
-            current = await self._require_manifest_unlocked()
-            updated, matched_entry = apply_dispatch_status_mutation(
-                current,
+            return await self._record_check_in_status_unlocked(
                 giver_id,
-                dispatched=dispatched,
+                answer=dispatched,
                 updated_at_iso=updated_at_iso,
                 email_draw_id=email_draw_id,
+                purpose=CheckInPurpose.DISPATCH,
             )
-            if updated is current:
-                return matched_entry
-            await self._stage_unlocked(
-                updated,
-                {
-                    "op": BufferTxOp.DISPATCH_STATUS.value,
-                    "giver_id": giver_id,
-                    "dispatched": dispatched,
-                },
-            )
+
+    async def _record_check_in_status_unlocked(
+        self,
+        giver_id: str,
+        *,
+        answer: bool,
+        updated_at_iso: str,
+        email_draw_id: str | None,
+        purpose: CheckInPurpose,
+    ) -> EncryptedEntry:
+        """Stage one purpose-scoped check-in answer; the caller holds the lock."""
+        current = await self._require_manifest_unlocked()
+        updated, matched_entry = apply_check_in_status_mutation(
+            current,
+            giver_id,
+            answer=answer,
+            updated_at_iso=updated_at_iso,
+            email_draw_id=email_draw_id,
+            purpose=purpose,
+        )
+        if updated is current:
             return matched_entry
+        spec = CHECK_IN_SPECS[purpose]
+        await self._stage_unlocked(
+            updated,
+            {
+                "op": spec.buffer_op.value,
+                "giver_id": giver_id,
+                spec.status_attr: answer,
+            },
+        )
+        return matched_entry
 
     async def mark_fallback_sent(
         self,

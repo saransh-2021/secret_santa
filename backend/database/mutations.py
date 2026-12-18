@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hmac
 from collections.abc import Sequence
+from typing import cast
 
-from backend.constants import ParticipantStatus
+from backend.constants import CHECK_IN_SPECS, CheckInPurpose, ParticipantStatus
 from backend.database.exceptions import ManifestImmutabilityError, ManifestStorageError
 from backend.models.domain import DrawManifest, EncryptedEntry
 
@@ -77,6 +78,36 @@ def apply_fallback_sent_mutation(
     return updated_manifest
 
 
+def apply_check_in_status_mutation(
+    manifest: DrawManifest,
+    giver_id: str,
+    *,
+    answer: bool,
+    updated_at_iso: str,
+    email_draw_id: str | None = None,
+    purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
+) -> tuple[DrawManifest, EncryptedEntry]:
+    """Apply one purpose-scoped answer, suppressing duplicate or backward email writes."""
+    if email_draw_id is not None and email_draw_id != manifest.draw_id:
+        raise ManifestStorageError("The active draw has changed.", retryable=False)
+    spec = CHECK_IN_SPECS[purpose]
+    for index, current in enumerate(manifest.entries):
+        if current.giver_id != giver_id:
+            continue
+        current_answer = cast(bool | None, getattr(current, spec.status_attr))
+        if email_draw_id is not None and (current_answer or current_answer is answer):
+            return manifest, current.model_copy(deep=True)
+
+        updated = manifest.model_copy(deep=True)
+        entry = updated.entries[index]
+        setattr(entry, spec.status_attr, answer)
+        setattr(entry, spec.status_at_attr, updated_at_iso)
+        validate_update_preserves_immutability(manifest, updated)
+        return updated, entry.model_copy(deep=True)
+
+    raise KeyError(f"Unknown participant giver_id '{giver_id}'.")
+
+
 def apply_dispatch_status_mutation(
     manifest: DrawManifest,
     giver_id: str,
@@ -86,22 +117,14 @@ def apply_dispatch_status_mutation(
     email_draw_id: str | None = None,
 ) -> tuple[DrawManifest, EncryptedEntry]:
     """Return the original manifest for duplicate or backward email confirmations."""
-    if email_draw_id is not None and email_draw_id != manifest.draw_id:
-        raise ManifestStorageError("The active draw has changed.", retryable=False)
-    for index, current in enumerate(manifest.entries):
-        if current.giver_id != giver_id:
-            continue
-        if email_draw_id is not None and (current.dispatched or current.dispatched is dispatched):
-            return manifest, current.model_copy(deep=True)
-
-        updated = manifest.model_copy(deep=True)
-        entry = updated.entries[index]
-        entry.dispatched = dispatched
-        entry.dispatched_at = updated_at_iso
-        validate_update_preserves_immutability(manifest, updated)
-        return updated, entry.model_copy(deep=True)
-
-    raise KeyError(f"Unknown participant giver_id '{giver_id}'.")
+    return apply_check_in_status_mutation(
+        manifest,
+        giver_id,
+        answer=dispatched,
+        updated_at_iso=updated_at_iso,
+        email_draw_id=email_draw_id,
+        purpose=CheckInPurpose.DISPATCH,
+    )
 
 
 def apply_reset_status_mutation(
