@@ -1,24 +1,22 @@
-"""Select the single configured database plugin, fail closed, and wrap it in the stage buffer."""
+"""Select the single configured database plugin and direct relational repository."""
 
 from __future__ import annotations
 
 import importlib
-from typing import TYPE_CHECKING, Final
+from typing import Final
 
 from backend.constants import DATABASE_PLUGIN_CHOICES, DatabasePluginName
-from backend.database.buffer.in_memory import InMemoryStagedRepository
 from backend.database.exceptions import DatabaseConfigurationError
 from backend.database.interface import (
+    CommittedManifestStore,
     DatabaseDriver,
     DatabasePlugin,
     DatabasePluginSpec,
     ManifestRepository,
     RecoveryQueueRepository,
 )
+from backend.database.repository import RelationalManifestRepository
 from backend.settings import AppSettings
-
-if TYPE_CHECKING:
-    from backend.database.buffer.redis_stage import AsyncRedisClient
 
 PLUGIN_MODULES: Final[dict[DatabasePluginName, str]] = {
     DatabasePluginName.POSTGRES: "backend.database.plugins.postgres",
@@ -26,18 +24,23 @@ PLUGIN_MODULES: Final[dict[DatabasePluginName, str]] = {
 }
 
 
-class StagedDatabase(DatabasePlugin):
-    """The active plugin's driver behind the stage-and-commit buffer."""
+class RelationalDatabase(DatabasePlugin):
+    """The selected plugin behind a direct relational repository."""
 
     def __init__(self, driver: DatabaseDriver, manifests: ManifestRepository) -> None:
-        """Hold the plugin driver and the buffered repository that wraps it."""
+        """Hold the plugin driver and its direct relational repository."""
         self._driver = driver
         self._manifests = manifests
 
     @property
     def manifests(self) -> ManifestRepository:
-        """Return the staged draw and signup repository."""
+        """Return the direct draw and signup repository."""
         return self._manifests
+
+    @property
+    def environment_settings(self) -> CommittedManifestStore:
+        """Return the durable environment settings store."""
+        return self._driver.committed_store
 
     @property
     def recovery_queue(self) -> RecoveryQueueRepository:
@@ -45,16 +48,12 @@ class StagedDatabase(DatabasePlugin):
         return self._driver.recovery_queue
 
     async def connect(self) -> None:
-        """Open the database, then start the periodic commit worker."""
+        """Open the selected database driver."""
         await self._driver.open()
-        await self._manifests.start_background_sync()
 
     async def disconnect(self) -> None:
-        """Commit staged changes and close the buffer, then always close the database."""
-        try:
-            await self._manifests.stop_background_sync()
-        finally:
-            await self._driver.close()
+        """Release the database driver."""
+        await self._driver.close()
 
 
 def _load_plugin_spec(name: DatabasePluginName) -> DatabasePluginSpec:
@@ -91,34 +90,8 @@ def validate_plugin_settings(settings: AppSettings) -> DatabasePluginSpec:
     return spec
 
 
-def _build_manifests(
-    driver: DatabaseDriver,
-    settings: AppSettings,
-    redis_client: AsyncRedisClient | None,
-) -> ManifestRepository:
-    """Pick the Redis stage buffer when a Redis URL is set, else the in-memory buffer."""
-    redis_url = settings.redis_url.get_secret_value().strip()
-    if not redis_url:
-        return InMemoryStagedRepository(
-            driver.committed_store,
-            flush_interval_seconds=settings.storage_flush_interval_seconds,
-        )
-    from backend.database.buffer.redis_stage import RedisStagedRepository
-
-    return RedisStagedRepository(
-        driver.committed_store,
-        redis_url=redis_url,
-        environment=settings.app_env,
-        master_encryption_key=settings.master_encryption_key.get_secret_value(),
-        redis_client=redis_client,
-        flush_interval_seconds=settings.storage_flush_interval_seconds,
-    )
-
-
-def build_database(
-    settings: AppSettings, *, redis_client: AsyncRedisClient | None = None
-) -> DatabasePlugin:
-    """Build the one configured plugin; only that plugin's package is ever imported."""
+def build_database(settings: AppSettings) -> DatabasePlugin:
+    """Build the one configured plugin over a direct relational repository."""
     spec = validate_plugin_settings(settings)
     driver = spec.build_driver(settings)
-    return StagedDatabase(driver, _build_manifests(driver, settings, redis_client))
+    return RelationalDatabase(driver, RelationalManifestRepository(driver.committed_store))

@@ -17,11 +17,14 @@ from backend.constants import (
     PBKDF2_ITERATIONS,
     SECURITY_RESPONSE_HEADERS,
 )
-from backend.database import DatabasePlugin, build_database
+from backend.database import DatabasePlugin, ManifestStorageError, build_database
+from backend.email import EmailPlugin
 from backend.routes.admin import build_admin_routers
+from backend.routes.email_consumer import build_email_consumer_router
 from backend.routes.public import build_probe_router, build_public_api_router
 from backend.security.mfa import AdminAuthenticator
 from backend.security.rate_limit import SlidingWindowRateLimiter
+from backend.services.environment_settings import refresh_runtime_settings
 from backend.services.keep_alive import SelfPingKeepAliveService
 from backend.settings import AppSettings, get_settings
 
@@ -30,6 +33,7 @@ def create_app(
     *,
     settings: AppSettings | None = None,
     database: DatabasePlugin | None = None,
+    email: EmailPlugin | None = None,
     admin_rate_limiter: SlidingWindowRateLimiter | None = None,
     admin_authenticator: AdminAuthenticator | None = None,
     keep_alive_service: SelfPingKeepAliveService | None = None,
@@ -52,6 +56,7 @@ def create_app(
         """Connect the database and keep-alive on startup and stop them on shutdown."""
         await active_database.connect()
         try:
+            await refresh_runtime_settings(active_settings, active_database)
             await active_keep_alive.start()
             try:
                 yield
@@ -73,7 +78,11 @@ def create_app(
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
-        """Add the fixed security headers and the remaining admin session time."""
+        """Refresh runtime settings, then add security and session headers."""
+        try:
+            await refresh_runtime_settings(active_settings, active_database)
+        except ManifestStorageError:
+            return failure(HTTPStatus.SERVICE_UNAVAILABLE, "Runtime settings are unavailable.")
         response = await call_next(request)
         if session := getattr(request.state, "admin_session", None):
             response.headers["X-Session-Seconds"] = str(
@@ -89,10 +98,16 @@ def create_app(
         return failure(HTTPStatus.UNPROCESSABLE_ENTITY, "Check your form fields.")
 
     probes = build_probe_router(settings=active_settings)
+    email_consumer = build_email_consumer_router(
+        settings=active_settings,
+        database=active_database,
+        pbkdf2_iterations=pbkdf2_iterations,
+    )
     public_api = build_public_api_router(
         settings=active_settings,
         repository=active_database.manifests,
         recovery_queue=active_database.recovery_queue,
+        email=email,
         pbkdf2_iterations=pbkdf2_iterations,
     )
     admin_downloads, admin_api = build_admin_routers(
@@ -101,9 +116,11 @@ def create_app(
         recovery_queue=active_database.recovery_queue,
         authenticator=active_authenticator,
         rate_limiter=active_admin_limiter,
+        email=email,
         pbkdf2_iterations=pbkdf2_iterations,
     )
     app.include_router(probes)
+    app.include_router(email_consumer, prefix=API_PREFIX)
     app.include_router(public_api, prefix=API_PREFIX, dependencies=[Depends(browser_api)])
     app.include_router(admin_downloads, prefix=active_settings.admin_secret_path)
     app.include_router(

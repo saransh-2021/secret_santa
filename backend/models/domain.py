@@ -6,10 +6,73 @@ import hashlib
 import hmac
 import json
 from collections.abc import Sequence
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from typing import TYPE_CHECKING, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from backend.constants import AppEnv, EmailCampaignKind, ParticipantStatus
+from backend.constants import (
+    DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS,
+    DEFAULT_EMAIL_WORKER_POLL_SECONDS,
+    DEFAULT_EVENT_BUDGET,
+    DEFAULT_EVENT_CURRENCY,
+    DEFAULT_EVENT_NAME,
+    DEFAULT_PIN_RECOVERY_MINUTES,
+    DEFAULT_RECEIPT_EMAIL_MAX_AGE_SECONDS,
+    DEFAULT_RECEIPT_MIN_DISPATCHED_PERCENT,
+    DEFAULT_RECOVERY_EMAIL_COOLDOWN_SECONDS,
+    DEFAULT_RECOVERY_IP_MAX_REQUESTS,
+    MAX_EMAIL_WORKER_POLL_SECONDS,
+    MAX_PIN_RECOVERY_MINUTES,
+    MAX_RECEIPT_MIN_DISPATCHED_PERCENT,
+    MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS,
+    MAX_RECOVERY_REQUESTS_PER_CLIENT,
+    MIN_EMAIL_WORKER_POLL_SECONDS,
+    AppEnv,
+    EmailCampaignKind,
+    EmailWorkerPlugin,
+    ParticipantStatus,
+)
+
+if TYPE_CHECKING:
+    from backend.settings import AppSettings
+
+
+def canonical_storage_datetime(value: datetime) -> datetime:
+    """Normalize one database version timestamp to timezone-aware millisecond precision."""
+    normalized = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    return normalized.replace(microsecond=(normalized.microsecond // 1000) * 1000)
+
+
+class RegistrationContact(BaseModel):
+    """Signup contact details encrypted in one relational registration row."""
+
+    model_config = ConfigDict(frozen=True)
+
+    address: str
+    phone: str
+    interests: str = ""
+    please_avoid: str = ""
+
+    @classmethod
+    def from_participant(cls, participant: ParticipantInput) -> RegistrationContact:
+        """Copy only the contact fields that are not stored as readable registration columns."""
+        return cls(
+            address=participant.address,
+            phone=participant.phone,
+            interests=participant.interests,
+            please_avoid=participant.please_avoid,
+        )
+
+    def to_canonical_json(self) -> str:
+        """Return deterministic canonical JSON for encryption."""
+        return json.dumps(
+            self.model_dump(exclude_none=True),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
 
 
 class ParticipantInput(BaseModel):
@@ -198,7 +261,108 @@ class CampaignDelivery(BaseModel, frozen=True):
     sent: tuple[str, ...]
     failed: tuple[str, ...]
     arrival_date_label: str = ""
-    include_revealed: bool = False
+
+
+class EnvironmentSettings(BaseModel):
+    """Validated runtime state stored for one application environment."""
+
+    model_config = ConfigDict(frozen=True, validate_default=True)
+
+    environment: AppEnv
+    active_draw_id: str | None = None
+    registration_open: bool = True
+    reveal_day_pairings_enabled: bool = False
+    pairing_swaps_enabled: bool = False
+    email_worker_poll_seconds: int = Field(
+        default=DEFAULT_EMAIL_WORKER_POLL_SECONDS,
+        ge=MIN_EMAIL_WORKER_POLL_SECONDS,
+        le=MAX_EMAIL_WORKER_POLL_SECONDS,
+    )
+    email_worker_plugin: EmailWorkerPlugin | None = None
+    event_name: str = Field(default=DEFAULT_EVENT_NAME, pattern=r"\S")
+    event_budget: Decimal = Field(
+        default=Decimal(DEFAULT_EVENT_BUDGET), gt=0, max_digits=12, decimal_places=2
+    )
+    event_currency: str = Field(default=DEFAULT_EVENT_CURRENCY, min_length=3, max_length=3)
+    dispatch_date: date | None = None
+    reveal_date: date | None = None
+    dispatch_email_max_age_seconds: int = Field(
+        default=DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS, gt=0
+    )
+    receipt_email_max_age_seconds: int = Field(default=DEFAULT_RECEIPT_EMAIL_MAX_AGE_SECONDS, gt=0)
+    receipt_min_dispatched_percent: int = Field(
+        default=DEFAULT_RECEIPT_MIN_DISPATCHED_PERCENT,
+        ge=0,
+        le=MAX_RECEIPT_MIN_DISPATCHED_PERCENT,
+    )
+    pin_recovery_minutes: int = Field(
+        default=DEFAULT_PIN_RECOVERY_MINUTES, gt=0, le=MAX_PIN_RECOVERY_MINUTES
+    )
+    recovery_email_cooldown_seconds: int = Field(
+        default=DEFAULT_RECOVERY_EMAIL_COOLDOWN_SECONDS,
+        gt=0,
+        le=MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS,
+    )
+    recovery_ip_max_requests: int = Field(
+        default=DEFAULT_RECOVERY_IP_MAX_REQUESTS,
+        gt=0,
+        le=MAX_RECOVERY_REQUESTS_PER_CLIENT,
+    )
+    email_worker_checked_at: datetime | None = None
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("event_currency")
+    @classmethod
+    def normalize_currency(cls, value: str) -> str:
+        """Store event currency codes in canonical uppercase form."""
+        return value.strip().upper()
+
+    @field_validator("email_worker_checked_at", "updated_at", mode="before")
+    @classmethod
+    def normalize_utc_datetime(cls, value: object) -> object:
+        """Treat timezone-less database timestamps as UTC."""
+        if not isinstance(value, datetime):
+            return value
+        return canonical_storage_datetime(value)
+
+    @model_validator(mode="after")
+    def validate_event_dates(self) -> Self:
+        """Require dispatch to occur no later than reveal day."""
+        if (
+            self.dispatch_date is not None
+            and self.reveal_date is not None
+            and self.dispatch_date > self.reveal_date
+        ):
+            raise ValueError("dispatch_date must be on or before reveal_date.")
+        return self
+
+    @classmethod
+    def from_app_settings(cls, settings: AppSettings) -> EnvironmentSettings:
+        """Build one database row from the current settings defaults and event values."""
+        return cls(
+            environment=settings.app_env,
+            reveal_day_pairings_enabled=settings.reveal_day_pairings_enabled,
+            pairing_swaps_enabled=settings.pairing_swaps_enabled,
+            email_worker_poll_seconds=settings.email_worker_poll_seconds,
+            email_worker_plugin=settings.email_worker_plugin,
+            email_worker_checked_at=settings.email_worker_checked_at,
+            event_name=settings.event_name,
+            event_budget=settings.event_budget,
+            event_currency=settings.event_currency,
+            dispatch_date=settings.dispatch_date,
+            reveal_date=settings.reveal_date,
+            dispatch_email_max_age_seconds=settings.dispatch_email_max_age_seconds,
+            receipt_email_max_age_seconds=settings.receipt_email_max_age_seconds,
+            receipt_min_dispatched_percent=settings.receipt_min_dispatched_percent,
+            pin_recovery_minutes=settings.pin_recovery_minutes,
+            recovery_email_cooldown_seconds=settings.recovery_email_cooldown_seconds,
+            recovery_ip_max_requests=settings.recovery_ip_max_requests,
+        )
+
+    @classmethod
+    def defaults(cls, environment: AppEnv) -> EnvironmentSettings:
+        """Return the built-in defaults for one application environment."""
+        return cls(environment=environment)
 
 
 class DrawManifest(BaseModel):

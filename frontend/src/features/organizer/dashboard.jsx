@@ -99,12 +99,19 @@ export function Dashboard({ data, onOpenActivity }) {
       </section>
 
       {attention && (
-        <section className="organizer-overview-band organizer-attention-band">
+        <section
+          className="organizer-overview-band organizer-attention-band"
+          role={data.worker_stale ? 'alert' : undefined}
+        >
           <div className="flex min-w-0 items-start gap-3">
             <Mail className="mt-0.5 size-5 shrink-0 text-[#76551a]" aria-hidden="true" />
             <div className="min-w-0">
-              <h3>Email requests</h3>
-              <p className="mt-1 text-sm text-(--organizer-muted)">{attention.message}</p>
+              <h3>Email requests · {data.provider_label}</h3>
+              <p className="mt-1 text-sm text-(--organizer-muted)">
+                {data.worker_stale
+                  ? 'Queued mail is waiting for an active consumer.'
+                  : attention.message}
+              </p>
             </div>
           </div>
           <button

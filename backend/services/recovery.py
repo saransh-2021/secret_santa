@@ -22,9 +22,18 @@ from backend.constants import (
     ROUTE_CHECK_IN_EMAIL,
     ROUTE_FORGOT_PIN,
     CheckInPurpose,
+    EmailDeliveryMode,
     RecoveryKind,
 )
 from backend.database import RecoveryQueueRepository
+from backend.email import (
+    EmailConfigurationError,
+    EmailPlugin,
+    EmailTransportError,
+    PartialDeliveryError,
+    SeedBlocksMailError,
+    resolve_portal_email_state,
+)
 from backend.models.domain import CheckInRequest, DrawManifest, EncryptedEntry
 from backend.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
 from backend.services import mailer
@@ -163,10 +172,17 @@ def prepare_recovery_message(
 class RecoveryMailer:
     """Bound public mail requests independently of organizer campaigns."""
 
-    def __init__(self, settings: AppSettings, queue: RecoveryQueueRepository | None) -> None:
-        """Set up the queue, pending PIN store and per-client and per-recipient limiters."""
+    def __init__(
+        self,
+        settings: AppSettings,
+        queue: RecoveryQueueRepository | None,
+        *,
+        email: EmailPlugin | None = None,
+    ) -> None:
+        """Set up delivery, the queue, and bounded request limiters."""
         self.settings = settings
-        self.queue = queue if settings.outlook_recovery_enabled and not self.relay_enabled else None
+        self._email = email
+        self._queue_repository = queue
         self._pending: dict[bytes, _PendingPin] = {}
         self._clients = SlidingWindowRateLimiter(
             max_attempts=settings.recovery_ip_max_requests,
@@ -177,20 +193,44 @@ class RecoveryMailer:
         )
 
     @property
+    def queue(self) -> RecoveryQueueRepository | None:
+        """Select the active worker queue only when request-time state is ready."""
+        state = resolve_portal_email_state(self.settings, injected=self._email)
+        if (
+            state.provider_ready
+            and state.delivery_mode == EmailDeliveryMode.QUEUE
+            and state.plugin is None
+        ):
+            return self._queue_repository
+        return None
+
+    @property
+    def persistent_queue(self) -> RecoveryQueueRepository | None:
+        """Return durable token state unless an injected immediate transport is active."""
+        if self._email is not None:
+            return None
+        return self._queue_repository
+
+    @property
     def enabled(self) -> bool:
         """Keep manual contact available when no delivery method is configured."""
-        return self.queue is not None or self.relay_enabled
+        return (
+            self.queue is not None
+            or resolve_portal_email_state(self.settings, injected=self._email).provider_ready
+        )
 
     @property
     def relay_enabled(self) -> bool:
-        """Prefer immediate delivery when the hosted relay is configured."""
-        return bool(
-            self.settings.google_script_webhook_url.strip()
-            and self.settings.google_script_secret.get_secret_value().strip()
-        )
+        """Report whether request-time portal state provides immediate delivery."""
+        state = resolve_portal_email_state(self.settings, injected=self._email)
+        return state.provider_ready and state.plugin is not None
 
     def allow_client(self, request: Request) -> bool:
         """Reserve one request before doing any mail or participant lookup work."""
+        self._clients.configure(
+            max_attempts=self.settings.recovery_ip_max_requests,
+            window_seconds=self.settings.recovery_email_cooldown_seconds,
+        )
         key = extract_client_ip(request, trust_proxy_headers=self.settings.trust_proxy_headers)
         return self._reserve(self._clients, key)
 
@@ -208,14 +248,17 @@ class RecoveryMailer:
             message = await asyncio.to_thread(prepare)
         except (TemplateError, ValueError, OSError) as exc:
             raise RecoveryDeliveryError(f"Email rendering failed ({type(exc).__name__}).") from None
+        state = resolve_portal_email_state(self.settings, injected=self._email)
+        if not state.provider_ready or state.plugin is None:
+            raise RecoveryDeliveryError("No email provider is ready.")
         try:
-            mailer.ensure_mail_allowed(self.settings)
-            sent = await mailer.dispatch_messages_via_google_script(
-                [message],
-                webhook_url=self.settings.google_script_webhook_url,
-                webhook_secret=self.settings.google_script_secret.get_secret_value(),
-            )
-        except RuntimeError as exc:
+            sent = await state.plugin.send_messages([message])
+        except (
+            EmailConfigurationError,
+            EmailTransportError,
+            PartialDeliveryError,
+            SeedBlocksMailError,
+        ) as exc:
             raise RecoveryDeliveryError(f"Email relay failed ({type(exc).__name__}).") from None
         if sent != 1:
             raise RecoveryDeliveryError("Recovery delivery was not acknowledged.")
@@ -228,6 +271,10 @@ class RecoveryMailer:
     ) -> bool:
         """Send fresh purpose-specific choices, returning False during cooldown."""
         spec = CHECK_IN_SPECS[purpose]
+        self._recipients.configure(
+            max_attempts=1,
+            window_seconds=self.settings.recovery_email_cooldown_seconds,
+        )
         if not self._reserve(self._recipients, f"{spec.email_route}:{entry.giver_id}"):
             return False
         if self.queue is not None:
@@ -244,6 +291,10 @@ class RecoveryMailer:
         kind: RecoveryKind = RecoveryKind.CHECK_IN,
     ) -> bool:
         """Send the server-selected direct or combined check-in email."""
+        self._recipients.configure(
+            max_attempts=1,
+            window_seconds=self.settings.recovery_email_cooldown_seconds,
+        )
         if not self._reserve(self._recipients, f"{ROUTE_CHECK_IN_EMAIL}:{entry.giver_id}"):
             return False
         if self.queue is not None:
@@ -285,6 +336,10 @@ class RecoveryMailer:
 
     async def request_pin(self, manifest: DrawManifest, entry: EncryptedEntry) -> None:
         """Store only the token digest and remove it if delivery fails or is cancelled."""
+        self._recipients.configure(
+            max_attempts=1,
+            window_seconds=self.settings.recovery_email_cooldown_seconds,
+        )
         if not self._reserve(self._recipients, f"{ROUTE_FORGOT_PIN}:{entry.giver_id}"):
             return
         now = monotonic()
@@ -315,12 +370,13 @@ class RecoveryMailer:
                 self._pending.pop(digest, None)
 
     async def consume_pin(self, token: str, manifest: DrawManifest) -> EncryptedEntry | None:
-        """Resolve a one-time reference in the active delivery method's store."""
-        if self.queue is None:
+        """Resolve one-time recovery links from the transport that issued them."""
+        persistent_queue = self.persistent_queue
+        if persistent_queue is None:
             return self.redeem_pin(token, manifest)
         if not token or len(token) > MAX_SIGNED_TOKEN_LENGTH:
             return None
-        giver_id = await self.queue.consume(manifest, token)
+        giver_id = await persistent_queue.consume(manifest, token)
         return next((entry for entry in manifest.entries if entry.giver_id == giver_id), None)
 
     def redeem_pin(self, token: str, manifest: DrawManifest) -> EncryptedEntry | None:

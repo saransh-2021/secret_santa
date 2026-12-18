@@ -1,1 +1,1 @@
-"""Tests for the database plugins, stage buffer and registry."""
+"""Tests for database plugins, relational storage and registry behavior."""

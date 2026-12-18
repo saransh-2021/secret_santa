@@ -35,6 +35,7 @@ from backend.database import (
     RecoveryQueueRepository,
     RegistrationClosedError,
 )
+from backend.email import EmailPlugin
 from backend.models.domain import CheckInRequest, DrawManifest, EncryptedEntry
 from backend.routes.check_in_email import build_check_in_update_router
 from backend.routes.dispatch_email import build_check_in_email_router
@@ -85,11 +86,12 @@ def build_public_api_router(
     settings: AppSettings,
     repository: ManifestRepository,
     recovery_queue: RecoveryQueueRepository,
+    email: EmailPlugin | None,
     pbkdf2_iterations: int,
 ) -> APIRouter:
     """Create participant JSON API router mounted under /api."""
     router = APIRouter()
-    recovery = RecoveryMailer(settings, recovery_queue)
+    recovery = RecoveryMailer(settings, recovery_queue, email=email)
     router.include_router(build_check_in_update_router(repository=repository, recovery=recovery))
     for purpose in CHECK_IN_SPECS:
         router.include_router(

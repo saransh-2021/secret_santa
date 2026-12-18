@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from backend.database.exceptions import (
+    CampaignConflictError,
     DatabaseConfigurationError,
     ManifestImmutabilityError,
     ManifestNotFoundError,
@@ -10,6 +11,7 @@ from backend.database.exceptions import (
     ManifestStorageError,
     QueueUnavailableError,
     RegistrationClosedError,
+    TargetedWriteUnavailableError,
 )
 from backend.database.interface import (
     CommittedManifestStore,
@@ -21,9 +23,10 @@ from backend.database.interface import (
     QueueSummary,
     RecoveryQueueRepository,
 )
-from backend.database.registry import StagedDatabase, build_database, validate_plugin_settings
+from backend.database.registry import RelationalDatabase, build_database, validate_plugin_settings
 
 __all__ = [
+    "CampaignConflictError",
     "CommittedManifestStore",
     "DatabaseConfigurationError",
     "DatabaseDriver",
@@ -39,7 +42,8 @@ __all__ = [
     "QueueUnavailableError",
     "RecoveryQueueRepository",
     "RegistrationClosedError",
-    "StagedDatabase",
+    "RelationalDatabase",
+    "TargetedWriteUnavailableError",
     "build_database",
     "validate_plugin_settings",
 ]

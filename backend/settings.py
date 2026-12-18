@@ -5,11 +5,23 @@ from __future__ import annotations
 import base64
 import binascii
 import os
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from functools import lru_cache
+from pathlib import Path
+from typing import Any, Self, cast
 
-from pydantic import Field, HttpUrl, SecretStr, ValidationError, field_validator, model_validator
+from dotenv import dotenv_values
+from pydantic import (
+    Field,
+    HttpUrl,
+    PrivateAttr,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from backend.constants import (
@@ -18,38 +30,34 @@ from backend.constants import (
     DATABASE_PLUGIN_CHOICES,
     DEFAULT_ADMIN_SECRET_PATH,
     DEFAULT_ADMIN_SESSION_IDLE_SECONDS,
-    DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS,
     DEFAULT_DISPATCH_MONTH_DAY,
-    DEFAULT_EVENT_BUDGET,
-    DEFAULT_EVENT_CURRENCY,
-    DEFAULT_EVENT_NAME,
-    DEFAULT_PIN_RECOVERY_MINUTES,
-    DEFAULT_RECEIPT_EMAIL_MAX_AGE_SECONDS,
-    DEFAULT_RECEIPT_MIN_DISPATCHED_PERCENT,
-    DEFAULT_RECOVERY_EMAIL_COOLDOWN_SECONDS,
-    DEFAULT_RECOVERY_IP_MAX_REQUESTS,
+    DEFAULT_EMAIL_QUEUE_RETENTION_HOURS,
     DEFAULT_REVEAL_MONTH_DAY,
+    DEFAULT_SMTP_PORT,
     FORBIDDEN_ADMIN_PATHS,
-    MAX_PIN_RECOVERY_MINUTES,
-    MAX_RECEIPT_MIN_DISPATCHED_PERCENT,
-    MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS,
-    MAX_RECOVERY_REQUESTS_PER_CLIENT,
+    MAX_EMAIL_QUEUE_RETENTION_HOURS,
     MIN_ADMIN_PIN_LENGTH,
+    MIN_EMAIL_QUEUE_RETENTION_HOURS,
     MIN_MFA_SECRET_BASE32_LENGTH,
     MIN_SECRET_LENGTH,
     MIN_WEBHOOK_SECRET_LENGTH,
     RENDER_EXTERNAL_URL_ENV,
     SELF_PING_INTERVAL_SECONDS,
     SHA256_HEX_LENGTH,
-    STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     TEST_PORTAL_BASE_URL,
     AppEnv,
     DatabasePluginName,
+    EmailWorkerPlugin,
+    EnvironmentSettingName,
     OutlookMode,
 )
 from backend.event import arrival_label, budget_label, event_date_label
-from backend.models.domain import DrawManifest
-from backend.security.sanitize import validate_https_webhook_url
+from backend.models.domain import DrawManifest, EnvironmentSettings
+from backend.security.sanitize import (
+    validate_and_normalize_email,
+    validate_https_webhook_url,
+    validate_smtp_settings,
+)
 
 
 class AppSettings(BaseSettings):
@@ -65,14 +73,9 @@ class AppSettings(BaseSettings):
 
     app_env: AppEnv = Field(default=AppEnv.TEST)
 
-    # The one primary database plugin (no default: deploys fail closed) + optional Redis buffer
+    # The one primary database plugin (no default: deploys fail closed)
     database_plugin: DatabasePluginName | None = Field(default=None)
     database_url: SecretStr = Field(default=SecretStr(""))
-    redis_url: SecretStr = Field(default=SecretStr(""))
-    storage_flush_interval_seconds: float = Field(
-        default=STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
-        gt=0.0,
-    )
 
     # Cryptographic master key for organizer unrevealed fallback & PIN vault decryption
     master_encryption_key: SecretStr = Field(
@@ -90,40 +93,9 @@ class AppSettings(BaseSettings):
     admin_session_idle_seconds: int = Field(
         default=DEFAULT_ADMIN_SESSION_IDLE_SECONDS, gt=0, le=ADMIN_SESSION_MAX_AGE_SECONDS
     )
-    reveal_day_pairings_enabled: bool = Field(default=False)
-    pairing_swaps_enabled: bool = Field(default=False)
     trust_proxy_headers: bool = Field(default=False)
 
-    # Event metadata, portal link & Render keep-alive self-ping
-    event_name: str = Field(default=DEFAULT_EVENT_NAME, pattern=r"\S")
-    event_budget: Decimal = Field(default=Decimal(DEFAULT_EVENT_BUDGET), gt=0, max_digits=12)
-    event_currency: str = Field(default=DEFAULT_EVENT_CURRENCY)
-    dispatch_date: date | None = None
-    reveal_date: date | None = None
-    event_title: str = ""
-    budget_label: str = ""
-    dispatch_date_label: str = ""
-    dispatch_email_max_age_seconds: int = Field(
-        default=DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS, gt=0
-    )
-    receipt_email_max_age_seconds: int = Field(default=DEFAULT_RECEIPT_EMAIL_MAX_AGE_SECONDS, gt=0)
-    receipt_min_dispatched_percent: int = Field(
-        default=DEFAULT_RECEIPT_MIN_DISPATCHED_PERCENT,
-        ge=0,
-        le=MAX_RECEIPT_MIN_DISPATCHED_PERCENT,
-    )
-    reveal_date_label: str = ""
-    pin_recovery_minutes: int = Field(
-        default=DEFAULT_PIN_RECOVERY_MINUTES, gt=0, le=MAX_PIN_RECOVERY_MINUTES
-    )
-    recovery_email_cooldown_seconds: int = Field(
-        default=DEFAULT_RECOVERY_EMAIL_COOLDOWN_SECONDS,
-        gt=0,
-        le=MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS,
-    )
-    recovery_ip_max_requests: int = Field(
-        default=DEFAULT_RECOVERY_IP_MAX_REQUESTS, gt=0, le=MAX_RECOVERY_REQUESTS_PER_CLIENT
-    )
+    # Portal address & Render keep-alive self-ping
     portal_base_url: str = ""
     app_url: str = Field(default="")
     self_ping_interval_seconds: float = Field(
@@ -131,24 +103,74 @@ class AppSettings(BaseSettings):
         gt=0.0,
     )
 
-    # Optional Google Apps Script HTTPS mail relay (port 443)
+    # Optional Apps Script queue consumer identity and shared credential.
     google_script_webhook_url: str = Field(default="")
     google_script_secret: SecretStr = Field(default=SecretStr(""))
+
+    # Direct SMTP credentials remain deployment-local and never move to the database.
+    smtp_host: str = Field(default="")
+    smtp_port: int = Field(default=DEFAULT_SMTP_PORT, ge=1, le=65535)
+    smtp_sender_email: str = Field(default="")
+    smtp_app_password: SecretStr = Field(default=SecretStr(""))
+    email_queue_retention_hours: int = Field(
+        default=DEFAULT_EMAIL_QUEUE_RETENTION_HOURS,
+        ge=MIN_EMAIL_QUEUE_RETENTION_HOURS,
+        le=MAX_EMAIL_QUEUE_RETENTION_HOURS,
+    )
 
     # Optional deterministic seed (strictly TEST only)
     deterministic_seed: int | None = Field(default=None)
 
     # Local CLI Desktop Outlook settings (never used on Render)
     outlook_mode: OutlookMode = Field(default=OutlookMode.NONE)
-    outlook_recovery_enabled: bool = False
     test_safe_recipient_override: str = Field(default="")
 
-    @model_validator(mode="after")
-    def validate_outlook_queue(self) -> AppSettings:
-        """The portal and local sender need the same persistent database."""
-        if self.outlook_recovery_enabled and not self._has_database():
-            raise ValueError("Outlook recovery requires DATABASE_PLUGIN and DATABASE_URL.")
-        return self
+    _runtime_environment: EnvironmentSettings = PrivateAttr()
+    _event_title_override: str = PrivateAttr(default="")
+    _budget_label_override: str = PrivateAttr(default="")
+    _dispatch_date_label_override: str = PrivateAttr(default="")
+    _reveal_date_label_override: str = PrivateAttr(default="")
+
+    def __init__(self, **values: object) -> None:
+        """Load bootstrap settings, keeping runtime values in a typed private row."""
+        env_file_value = values.pop("_env_file", self.model_config.get("env_file"))
+        env_file = cast(str | Path | Sequence[str | Path] | None, env_file_value)
+        file_values: dict[str, str | None] = {}
+        env_paths = [env_file] if isinstance(env_file, (str, Path)) else list(env_file or ())
+        for env_path in env_paths:
+            file_values.update(dotenv_values(env_path))
+        runtime_values: dict[str, object] = {}
+        for setting_name in EnvironmentSettingName:
+            name = setting_name.value
+            key = name.upper()
+            if name in values:
+                runtime_values[name] = values.pop(name)
+            elif key in os.environ and os.environ[key] != "":
+                runtime_values[name] = os.environ[key]
+            elif file_values.get(key):
+                runtime_values[name] = file_values[key]
+        label_values: dict[str, object] = {}
+        for name in (
+            "event_title",
+            "budget_label",
+            "dispatch_date_label",
+            "reveal_date_label",
+        ):
+            key = name.upper()
+            if name in values:
+                label_values[name] = values.pop(name)
+            elif key in os.environ and os.environ[key] != "":
+                label_values[name] = os.environ[key]
+            elif file_values.get(key):
+                label_values[name] = file_values[key]
+        super().__init__(_env_file=env_file, **cast(dict[str, Any], values))
+        self._runtime_environment = EnvironmentSettings.model_validate(
+            {"environment": self.app_env, **runtime_values}
+        )
+        self._event_title_override = str(label_values.get("event_title", ""))
+        self._budget_label_override = str(label_values.get("budget_label", ""))
+        self._dispatch_date_label_override = str(label_values.get("dispatch_date_label", ""))
+        self._reveal_date_label_override = str(label_values.get("reveal_date_label", ""))
 
     def _has_database(self) -> bool:
         """Report whether both a database plugin and a database URL are set."""
@@ -156,50 +178,236 @@ class AppSettings(BaseSettings):
             self.database_url.get_secret_value().strip()
         )
 
-    @field_validator("dispatch_date", "reveal_date", mode="before")
-    @classmethod
-    def parse_event_date(cls, value: object) -> date | None:
-        """Accept dates or ISO calendar strings, not timestamps."""
-        if value is None or type(value) is date:
-            return value
-        if isinstance(value, str):
-            parsed = date.fromisoformat(value)
-            if parsed.isoformat() == value:
-                return parsed
-        raise ValueError("Event dates must use YYYY-MM-DD.")
+    def _set_runtime_value(self, name: EnvironmentSettingName, value: object) -> None:
+        """Validate and replace one value in the private runtime row."""
+        values = self._runtime_environment.model_dump()
+        values[name.value] = value
+        self._runtime_environment = EnvironmentSettings.model_validate(values)
 
-    @model_validator(mode="after")
-    def resolve_event(self) -> AppSettings:
-        """Prefer typed settings; keep legacy labels for existing installations."""
-        supplied = self.model_fields_set.copy()
-        year = (self.reveal_date or self.dispatch_date or datetime.now(UTC).date()).year
-        self.dispatch_date = self.dispatch_date or date(year, *DEFAULT_DISPATCH_MONTH_DAY)
-        self.reveal_date = self.reveal_date or date(year, *DEFAULT_REVEAL_MONTH_DAY)
-        if self.dispatch_date > self.reveal_date:
-            raise ValueError("DISPATCH_DATE must be on or before REVEAL_DATE.")
-        self.event_currency = self.event_currency.strip().upper()
-        if not self.event_title or supplied.intersection({"event_name", "reveal_date"}):
-            self.event_title = f"{self.event_name.strip()} {year}"
-        if not self.budget_label or supplied.intersection({"event_budget", "event_currency"}):
-            self.budget_label = budget_label(self.event_budget, self.event_currency)
-        if not self.dispatch_date_label or "dispatch_date" in supplied:
-            self.dispatch_date_label = event_date_label(self.dispatch_date)
-        if not self.reveal_date_label or "reveal_date" in supplied:
-            self.reveal_date_label = event_date_label(self.reveal_date)
+    @property
+    def reveal_day_pairings_enabled(self) -> bool:
+        return self._runtime_environment.reveal_day_pairings_enabled
+
+    @reveal_day_pairings_enabled.setter
+    def reveal_day_pairings_enabled(self, value: bool) -> None:
+        self._set_runtime_value(EnvironmentSettingName.REVEAL_DAY_PAIRINGS_ENABLED, value)
+
+    @property
+    def pairing_swaps_enabled(self) -> bool:
+        return self._runtime_environment.pairing_swaps_enabled
+
+    @pairing_swaps_enabled.setter
+    def pairing_swaps_enabled(self, value: bool) -> None:
+        self._set_runtime_value(EnvironmentSettingName.PAIRING_SWAPS_ENABLED, value)
+
+    @property
+    def email_worker_poll_seconds(self) -> int:
+        """Return the active worker poll interval in seconds."""
+        return self._runtime_environment.email_worker_poll_seconds
+
+    @email_worker_poll_seconds.setter
+    def email_worker_poll_seconds(self, value: int) -> None:
+        """Set the active worker poll interval in runtime settings."""
+        self._set_runtime_value(EnvironmentSettingName.EMAIL_WORKER_POLL_SECONDS, value)
+
+    @property
+    def email_queue_retention_seconds(self) -> int:
+        """Return the configured queue retention converted to seconds."""
+        return int(timedelta(hours=self.email_queue_retention_hours).total_seconds())
+
+    @property
+    def email_worker_plugin(self) -> EmailWorkerPlugin | None:
+        """Return the active worker's last registered plugin, if any."""
+        return self._runtime_environment.email_worker_plugin
+
+    @property
+    def email_worker_checked_at(self) -> datetime | None:
+        """Return the active worker's latest heartbeat time, if any."""
+        return self._runtime_environment.email_worker_checked_at
+
+    @property
+    def event_name(self) -> str:
+        return self._runtime_environment.event_name
+
+    @event_name.setter
+    def event_name(self, value: str) -> None:
+        self._set_runtime_value(EnvironmentSettingName.EVENT_NAME, value)
+
+    @property
+    def event_budget(self) -> Decimal:
+        return self._runtime_environment.event_budget
+
+    @event_budget.setter
+    def event_budget(self, value: Decimal) -> None:
+        self._set_runtime_value(EnvironmentSettingName.EVENT_BUDGET, value)
+
+    @property
+    def event_currency(self) -> str:
+        return self._runtime_environment.event_currency
+
+    @event_currency.setter
+    def event_currency(self, value: str) -> None:
+        self._set_runtime_value(EnvironmentSettingName.EVENT_CURRENCY, value)
+
+    @property
+    def dispatch_date(self) -> date:
+        if self._runtime_environment.dispatch_date is not None:
+            return self._runtime_environment.dispatch_date
+        return date(self._event_year, *DEFAULT_DISPATCH_MONTH_DAY)
+
+    @dispatch_date.setter
+    def dispatch_date(self, value: date | None) -> None:
+        self._set_runtime_value(EnvironmentSettingName.DISPATCH_DATE, value)
+
+    @property
+    def reveal_date(self) -> date:
+        if self._runtime_environment.reveal_date is not None:
+            return self._runtime_environment.reveal_date
+        return date(self._event_year, *DEFAULT_REVEAL_MONTH_DAY)
+
+    @reveal_date.setter
+    def reveal_date(self, value: date | None) -> None:
+        self._set_runtime_value(EnvironmentSettingName.REVEAL_DATE, value)
+
+    @property
+    def _event_year(self) -> int:
+        stored = self._runtime_environment.reveal_date or self._runtime_environment.dispatch_date
+        return (stored or datetime.now(UTC).date()).year
+
+    @property
+    def dispatch_email_max_age_seconds(self) -> int:
+        return self._runtime_environment.dispatch_email_max_age_seconds
+
+    @dispatch_email_max_age_seconds.setter
+    def dispatch_email_max_age_seconds(self, value: int) -> None:
+        self._set_runtime_value(EnvironmentSettingName.DISPATCH_EMAIL_MAX_AGE_SECONDS, value)
+
+    @property
+    def receipt_email_max_age_seconds(self) -> int:
+        return self._runtime_environment.receipt_email_max_age_seconds
+
+    @receipt_email_max_age_seconds.setter
+    def receipt_email_max_age_seconds(self, value: int) -> None:
+        self._set_runtime_value(EnvironmentSettingName.RECEIPT_EMAIL_MAX_AGE_SECONDS, value)
+
+    @property
+    def receipt_min_dispatched_percent(self) -> int:
+        return self._runtime_environment.receipt_min_dispatched_percent
+
+    @receipt_min_dispatched_percent.setter
+    def receipt_min_dispatched_percent(self, value: int) -> None:
+        self._set_runtime_value(EnvironmentSettingName.RECEIPT_MIN_DISPATCHED_PERCENT, value)
+
+    @property
+    def pin_recovery_minutes(self) -> int:
+        return self._runtime_environment.pin_recovery_minutes
+
+    @pin_recovery_minutes.setter
+    def pin_recovery_minutes(self, value: int) -> None:
+        self._set_runtime_value(EnvironmentSettingName.PIN_RECOVERY_MINUTES, value)
+
+    @property
+    def recovery_email_cooldown_seconds(self) -> int:
+        return self._runtime_environment.recovery_email_cooldown_seconds
+
+    @recovery_email_cooldown_seconds.setter
+    def recovery_email_cooldown_seconds(self, value: int) -> None:
+        self._set_runtime_value(EnvironmentSettingName.RECOVERY_EMAIL_COOLDOWN_SECONDS, value)
+
+    @property
+    def recovery_ip_max_requests(self) -> int:
+        return self._runtime_environment.recovery_ip_max_requests
+
+    @recovery_ip_max_requests.setter
+    def recovery_ip_max_requests(self, value: int) -> None:
+        self._set_runtime_value(EnvironmentSettingName.RECOVERY_IP_MAX_REQUESTS, value)
+
+    @property
+    def event_title(self) -> str:
+        return self._event_title_override or f"{self.event_name.strip()} {self._event_year}"
+
+    @event_title.setter
+    def event_title(self, value: str) -> None:
+        self._event_title_override = value
+
+    @property
+    def budget_label(self) -> str:
+        return self._budget_label_override or budget_label(self.event_budget, self.event_currency)
+
+    @budget_label.setter
+    def budget_label(self, value: str) -> None:
+        self._budget_label_override = value
+
+    @property
+    def dispatch_date_label(self) -> str:
+        return self._dispatch_date_label_override or event_date_label(self.dispatch_date)
+
+    @dispatch_date_label.setter
+    def dispatch_date_label(self, value: str) -> None:
+        self._dispatch_date_label_override = value
+
+    @property
+    def reveal_date_label(self) -> str:
+        return self._reveal_date_label_override or event_date_label(self.reveal_date)
+
+    @reveal_date_label.setter
+    def reveal_date_label(self, value: str) -> None:
+        self._reveal_date_label_override = value
+
+    def apply_environment_settings(self, environment: EnvironmentSettings) -> AppSettings:
+        """Overlay one validated database row on this settings object in place."""
+        if environment.environment != self.app_env:
+            raise ValueError("Environment settings do not match APP_ENV.")
+        self._runtime_environment = environment.model_copy(deep=True)
+        self._event_title_override = ""
+        self._budget_label_override = ""
+        self._dispatch_date_label_override = ""
+        self._reveal_date_label_override = ""
         return self
 
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> Self:
+        """Copy private runtime settings when callers update legacy public attributes."""
+        incoming = dict(update or {})
+        runtime_updates = {
+            name.value: incoming.pop(name.value)
+            for name in EnvironmentSettingName
+            if name.value in incoming
+        }
+        label_updates = {
+            name: incoming.pop(name)
+            for name in (
+                "event_title",
+                "budget_label",
+                "dispatch_date_label",
+                "reveal_date_label",
+            )
+            if name in incoming
+        }
+        result = super().model_copy(update=incoming, deep=deep)
+        if runtime_updates:
+            values = result._runtime_environment.model_dump()
+            for name, value in runtime_updates.items():
+                values[name] = value
+            result._runtime_environment = EnvironmentSettings.model_validate(values)
+        for label_name, label_value in label_updates.items():
+            setattr(result, label_name, str(label_value))
+        return result
+
     def for_draw(self, manifest: DrawManifest | None) -> AppSettings:
-        """Use the event saved with a draw, retaining the current deployment settings."""
+        """Use labels saved with a draw while retaining the current runtime settings."""
         if manifest is None:
             return self
-        return self.model_copy(
-            update={
-                "event_title": manifest.event_title,
-                "budget_label": manifest.budget_label,
-                "dispatch_date_label": manifest.dispatch_date_label,
-                "reveal_date_label": manifest.reveal_date_label,
-            }
-        )
+        result = self.model_copy(deep=True)
+        result.event_title = manifest.event_title
+        result.budget_label = manifest.budget_label
+        result.dispatch_date_label = manifest.dispatch_date_label
+        result.reveal_date_label = manifest.reveal_date_label
+        return result
 
     @model_validator(mode="after")
     def resolve_portal_url(self) -> AppSettings:
@@ -274,6 +482,28 @@ class AppSettings(BaseSettings):
             return ""
         return validate_https_webhook_url(cleaned)
 
+    @field_validator("smtp_sender_email")
+    @classmethod
+    def validate_smtp_sender(cls, value: str) -> str:
+        """Normalize the optional SMTP sender and reject header control characters."""
+        return validate_and_normalize_email(value) if value.strip() else ""
+
+    @model_validator(mode="after")
+    def validate_smtp_configuration(self) -> AppSettings:
+        """Validate optional SMTP values without requiring the local plugin everywhere."""
+        validated = validate_smtp_settings(
+            smtp_host=self.smtp_host,
+            smtp_port=self.smtp_port,
+            smtp_sender_email=self.smtp_sender_email,
+            smtp_app_password=self.smtp_app_password.get_secret_value(),
+            live=self.is_live,
+            require_complete=False,
+        )
+        self.smtp_host = validated.smtp_host
+        self.smtp_sender_email = validated.smtp_sender_email
+        self.smtp_app_password = SecretStr(validated.smtp_app_password)
+        return self
+
     def _validate_live_storage_and_webhook(self) -> None:
         """Require a database plugin and validate the optional HTTPS webhook in LIVE mode."""
         # Full URL checks need the plugin package; registry.validate_plugin_settings does them.
@@ -283,12 +513,11 @@ class AppSettings(BaseSettings):
         if not self.database_url.get_secret_value().strip():
             raise ValueError("DATABASE_URL is required in LIVE mode.")
 
-        if self.google_script_webhook_url and (
-            len(self.google_script_secret.get_secret_value().strip()) < MIN_WEBHOOK_SECRET_LENGTH
-        ):
+        consumer_secret = self.google_script_secret.get_secret_value().strip()
+        if consumer_secret and len(consumer_secret) < MIN_WEBHOOK_SECRET_LENGTH:
             msg = (
                 f"GOOGLE_SCRIPT_SECRET must be at least {MIN_WEBHOOK_SECRET_LENGTH} "
-                "characters when GOOGLE_SCRIPT_WEBHOOK_URL is configured in LIVE mode."
+                "characters when the Apps Script queue consumer is enabled in LIVE mode."
             )
             raise ValueError(msg)
 

@@ -27,6 +27,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_DOWNLOAD_UNRECEIVED,
     ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
     ADMIN_SUBROUTE_EMAIL_ACTION,
+    ADMIN_SUBROUTE_EMAIL_REVIEW,
     ADMIN_SUBROUTE_INIT_DRAW,
     ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
     ADMIN_SUBROUTE_LOGOUT,
@@ -43,16 +44,29 @@ from backend.constants import (
     TRUTHY_FORM_VALUES,
     EmailCampaignKind,
     EmailDeliveryMode,
+    EmailReviewAction,
     ParticipantStatus,
+    RecoveryKind,
     RegistrationAction,
     ResetScope,
 )
 from backend.database import (
+    CampaignConflictError,
     ManifestOverwriteError,
     ManifestRepository,
     ManifestStorageError,
     QueueUnavailableError,
     RecoveryQueueRepository,
+)
+from backend.email import (
+    EmailConfigurationError,
+    EmailPlugin,
+    EmailTransportError,
+    PartialDeliveryError,
+    SeedBlocksMailError,
+    email_consumer_active,
+    email_worker_active,
+    resolve_portal_email_state,
 )
 from backend.models.domain import CampaignDelivery, DrawManifest, ParticipantInput
 from backend.routes.pairing_editor import build_pairing_editor
@@ -66,7 +80,9 @@ from backend.services.campaigns import (
     build_retry_batch,
     decrypt_pairings_map,
     enforce_receipt_campaign_gate,
+    select_campaign_targets,
 )
+from backend.services.email_worker import resolve_email_review
 from backend.services.excel_io import (
     ExcelValidationError,
     export_pairings_excel_bytes,
@@ -77,15 +93,7 @@ from backend.services.excel_io import (
     generate_sample_template_bytes,
     read_participants_tabular_bytes,
 )
-from backend.services.mailer import (
-    PartialDeliveryError,
-    SeedBlocksMailError,
-    WebhookConfigurationError,
-    build_eml_zip_bytes,
-    dispatch_messages_via_google_script,
-    ensure_mail_allowed,
-    safe_filename_slug,
-)
+from backend.services.mailer import build_eml_zip_bytes, ensure_mail_allowed, safe_filename_slug
 from backend.services.matcher import (
     SingleCyclePairingError,
     UnsafeTestSeedError,
@@ -102,6 +110,12 @@ _STORAGE_UNAVAILABLE_MSG = (
 )
 _NO_MANIFEST_MSG = "No active draw manifest"
 _PAIRINGS_DISABLED_MSG = "Reveal day pairings feature flag is disabled"
+_CAMPAIGN_CHANGED_MSG = "Campaign changed. Refresh before retrying."
+_NO_FAILED_RECIPIENTS_MSG = "No failed recipients remain."
+
+
+class _CampaignQueueRequestError(RuntimeError):
+    """A stale or empty queue retry that should become a conflict response."""
 
 
 def _unauthorized_json() -> Response:
@@ -174,6 +188,7 @@ def _build_admin_urls(base_path: str) -> dict[str, str]:
         "init_from_reg_url": f"{base_path}{ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS}",
         "toggle_registration_url": f"{base_path}{ADMIN_SUBROUTE_TOGGLE_REGISTRATION}",
         "email_action_url": f"{base_path}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+        "email_review_url": f"{base_path}{ADMIN_SUBROUTE_EMAIL_REVIEW}",
         "confirm_fallback_url": f"{base_path}{ADMIN_SUBROUTE_CONFIRM_FALLBACK}",
         "reset_status_url": f"{base_path}{ADMIN_SUBROUTE_RESET_STATUS}",
     }
@@ -186,6 +201,7 @@ def build_admin_routers(
     recovery_queue: RecoveryQueueRepository,
     authenticator: AdminAuthenticator,
     rate_limiter: SlidingWindowRateLimiter,
+    email: EmailPlugin | None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> tuple[APIRouter, APIRouter]:
     """Return (downloads_router, api_router) mounted under settings.admin_secret_path."""
@@ -201,11 +217,12 @@ def build_admin_routers(
     action_pages = {
         nav_urls["actions_page_url"],
         nav_urls["email_action_url"],
+        nav_urls["email_review_url"],
         nav_urls["confirm_fallback_url"],
         nav_urls["reset_status_url"],
     }
     cached_pairings: dict[str, dict[str, str]] = {}
-    queue = recovery_queue if settings.outlook_recovery_enabled else None
+    queue = recovery_queue
 
     async def _resolve_pairings(manifest: DrawManifest) -> dict[str, str]:
         """Decrypt the pairings for a draw, reusing a bounded in-memory cache."""
@@ -266,17 +283,17 @@ def build_admin_routers(
         else:
             yield
 
-    if settings.pairing_swaps_enabled:
-        api_router.include_router(
-            build_pairing_editor(
-                settings=settings,
-                repository=repository,
-                authenticated=_is_authenticated,
-                editor_url=nav_urls["pairing_editor_url"],
-                pbkdf2_iterations=pbkdf2_iterations,
-            ),
-            dependencies=[Depends(serialize_assignments)],
-        )
+    api_router.include_router(
+        build_pairing_editor(
+            settings=settings,
+            repository=repository,
+            queue=queue,
+            authenticated=_is_authenticated,
+            editor_url=nav_urls["pairing_editor_url"],
+            pbkdf2_iterations=pbkdf2_iterations,
+        ),
+        dependencies=[Depends(serialize_assignments)],
+    )
 
     async def _sync_and_get_live_manifest() -> DrawManifest | None:
         """Fetch the current draw, saving pending changes first when there are any."""
@@ -291,6 +308,59 @@ def build_admin_routers(
                 )
             return manifest
         return await repository.refresh_if_clean()
+
+    async def _queue_campaign_request(
+        manifest: DrawManifest,
+        *,
+        kind: EmailCampaignKind,
+        arrival_date: str,
+        include_revealed: bool,
+        retry_at: str | None,
+        draw_id: str,
+    ) -> int:
+        """Queue a fresh campaign or conditionally requeue only its failed rows."""
+        if retry_at is None:
+            targets = select_campaign_targets(
+                manifest,
+                kind=kind,
+                include_revealed=include_revealed,
+            )
+            arrival_label = (
+                settings.for_draw(manifest).target_arrival(arrival_date)
+                if kind
+                in {
+                    EmailCampaignKind.REMINDERS,
+                    EmailCampaignKind.DISPATCH_REQUEST,
+                    EmailCampaignKind.DISPATCH_REMINDERS,
+                    EmailCampaignKind.RECEIPT_REQUEST,
+                    EmailCampaignKind.RECEIPT_REMINDERS,
+                }
+                else ""
+            )
+            return await queue.enqueue_campaign(
+                manifest,
+                giver_ids=targets.giver_ids,
+                kind=kind,
+                arrival_date_label=arrival_label,
+                include_revealed=include_revealed,
+            )
+
+        try:
+            retry_token = datetime.fromisoformat(retry_at.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise _CampaignQueueRequestError(_CAMPAIGN_CHANGED_MSG) from exc
+        latest = await queue.campaign_retry_at(manifest, kind)
+        if draw_id != manifest.draw_id or latest != retry_token:
+            raise _CampaignQueueRequestError(_CAMPAIGN_CHANGED_MSG)
+        failed_targets = await queue.failed_campaign_targets(manifest, kind)
+        if not failed_targets:
+            raise _CampaignQueueRequestError(_NO_FAILED_RECIPIENTS_MSG)
+        return await queue.retry_campaign(
+            manifest,
+            kind=kind,
+            giver_ids=failed_targets,
+            retry_at=retry_token,
+        )
 
     async def _live_manifest_for_export(export: str) -> DrawManifest | Response:
         """Fetch the live draw for a workbook export, or the error reply to send instead."""
@@ -315,20 +385,31 @@ def build_admin_routers(
             return _storage_unavailable_json()
 
         summary = None
-        if (
-            queue is not None
-            and manifest is not None
-            and path
-            in {
-                nav_urls["dashboard_url"],
-                nav_urls["activity_page_url"],
-            }
-        ):
+        delivery_progress = None
+        if manifest is not None and path in {
+            nav_urls["dashboard_url"],
+            nav_urls["activity_page_url"],
+            nav_urls["actions_page_url"],
+        }:
             try:
+                delivery_progress = await queue.campaign_progress(manifest)
                 summary = await queue.summary(manifest)
             except QueueUnavailableError:
-                logger.exception("Unable to read recovery queue summary")
+                logger.exception("Unable to read email queue summary")
                 return failure(HTTPStatus.SERVICE_UNAVAILABLE)
+        email_state = resolve_portal_email_state(settings, injected=email)
+        has_pending_email = bool(delivery_progress) and any(
+            item.get("queued_count", 0) or item.get("sending_count", 0)
+            for item in (delivery_progress or {}).values()
+        )
+        queue_checked_at = (
+            datetime.fromisoformat(summary.checked_at) if summary and summary.checked_at else None
+        )
+        consumer_active = email_consumer_active(settings, queue_checked_at) or email_worker_active(
+            settings
+        )
+        worker_stale = bool(has_pending_email) and not consumer_active
+        consumer_checked_at = summary.checked_at if summary else None
 
         return dashboard(
             settings,
@@ -339,6 +420,21 @@ def build_admin_routers(
             _manifest_counts(manifest),
             summary,
             notice,
+            email_provider=email_state.provider,
+            delivery_mode=email_state.delivery_mode.value,
+            provider_label=email_state.provider_label,
+            provider_ready=email_state.provider_ready,
+            provider_note=email_state.provider_note,
+            worker_checked_at=(
+                consumer_checked_at
+                or (
+                    settings.email_worker_checked_at.isoformat()
+                    if settings.email_worker_checked_at is not None
+                    else None
+                )
+            ),
+            worker_stale=worker_stale,
+            delivery_progress=delivery_progress,
             setup=path in setup_pages,
             actions=path in action_pages,
         ).response()
@@ -681,11 +777,34 @@ def build_admin_routers(
             request, submission_id, download=delivery_mode == EmailDeliveryMode.ZIP
         ):
             return rejected
-        if delivery_mode == EmailDeliveryMode.WEBHOOK:
+        try:
+            selected_mode = EmailDeliveryMode(delivery_mode)
+        except ValueError:
+            return failure(HTTPStatus.BAD_REQUEST, "Unsupported delivery mode.")
+        email_state = resolve_portal_email_state(settings, injected=email)
+        if selected_mode in {EmailDeliveryMode.WEBHOOK, EmailDeliveryMode.QUEUE}:
             try:
                 ensure_mail_allowed(settings)
             except SeedBlocksMailError as exc:
                 return failure(HTTPStatus.CONFLICT, str(exc))
+            if email_state.delivery_mode != selected_mode:
+                return failure(
+                    HTTPStatus.CONFLICT,
+                    "Email delivery configuration changed. Refresh before sending.",
+                )
+            if not email_state.provider_ready:
+                return failure(
+                    HTTPStatus.BAD_REQUEST
+                    if selected_mode == EmailDeliveryMode.WEBHOOK
+                    else HTTPStatus.CONFLICT,
+                    email_state.provider_note
+                    or "Email delivery is not ready. Refresh before sending.",
+                )
+            if selected_mode == EmailDeliveryMode.WEBHOOK and email_state.plugin is None:
+                return failure(
+                    HTTPStatus.CONFLICT,
+                    "Email provider is unavailable. Refresh before sending.",
+                )
 
         try:
             manifest = await _sync_and_get_live_manifest()
@@ -711,24 +830,50 @@ def build_admin_routers(
                 )
             except ReceiptCampaignGateError as exc:
                 return failure(HTTPStatus.CONFLICT, str(exc))
+        if selected_mode == EmailDeliveryMode.QUEUE:
+            try:
+                queued_count = await _queue_campaign_request(
+                    manifest,
+                    kind=parsed_kind,
+                    arrival_date=arrival_date,
+                    include_revealed=include_rev_flag,
+                    retry_at=retry_at,
+                    draw_id=draw_id,
+                )
+            except MissingPinVaultError as exc:
+                return failure(HTTPStatus.BAD_REQUEST, str(exc))
+            except _CampaignQueueRequestError as exc:
+                return failure(HTTPStatus.CONFLICT, str(exc))
+            except CampaignConflictError:
+                return failure(
+                    HTTPStatus.CONFLICT,
+                    "This campaign already has pending or actively sending email requests.",
+                )
+            except QueueUnavailableError:
+                logger.exception("Failed to queue organizer email campaign")
+                return failure(HTTPStatus.SERVICE_UNAVAILABLE, "Email queue is unavailable.")
+            return _success(
+                request,
+                nav_urls["actions_page_url"],
+                f"Queued {queued_count} '{parsed_kind.value}' emails for the mail consumer.",
+            )
+
         try:
             if retry_at is not None:
                 previous = manifest.deliveries.get(parsed_kind)
                 if (
-                    delivery_mode != EmailDeliveryMode.WEBHOOK
+                    selected_mode != EmailDeliveryMode.WEBHOOK
                     or draw_id != manifest.draw_id
                     or not previous
                     or previous.recorded_at != retry_at
                     or not previous.failed
                 ):
-                    return failure(
-                        HTTPStatus.CONFLICT, "Campaign changed. Refresh before retrying."
-                    )
+                    return failure(HTTPStatus.CONFLICT, _CAMPAIGN_CHANGED_MSG)
                 retry = await build_retry_batch(
                     manifest, parsed_kind, settings, pbkdf2_iterations=pbkdf2_iterations
                 )
                 if retry is None:
-                    return failure(HTTPStatus.CONFLICT, "No failed recipients remain.")
+                    return failure(HTTPStatus.CONFLICT, _NO_FAILED_RECIPIENTS_MSG)
                 batch = retry
             else:
                 batch = await build_campaign_batch(
@@ -751,14 +896,13 @@ def build_admin_routers(
         if delivery_mode == EmailDeliveryMode.WEBHOOK:
             failed: frozenset[int] = frozenset()
             try:
+                assert email_state.plugin is not None
                 try:
-                    sent_count = await dispatch_messages_via_google_script(
-                        [prepared for _, prepared in batch.named_emails],
-                        webhook_url=settings.google_script_webhook_url,
-                        webhook_secret=settings.google_script_secret.get_secret_value(),
+                    sent_count = await email_state.plugin.send_messages(
+                        [prepared for _, prepared in batch.named_emails]
                     )
                 except PartialDeliveryError as partial:
-                    sent_count, failed = partial.sent, partial.failed
+                    sent_count, failed = partial.sent, partial.failed_indexes
                 await batch.record_delivery(repository, manifest.draw_id, sent_count, failed)
             except ManifestStorageError:
                 logger.exception("Failed to persist dispatch requests after delivery")
@@ -766,18 +910,14 @@ def build_admin_routers(
                     HTTPStatus.SERVICE_UNAVAILABLE,
                     "Mail sent. Portal update failed. Check before resending.",
                 )
-            except WebhookConfigurationError:
-                logger.warning(
-                    "Google Apps Script webhook configuration rejected.",
-                    exc_info=True,
-                )
+            except EmailConfigurationError:
+                logger.warning("Email provider configuration rejected.", exc_info=True)
                 return failure(
                     HTTPStatus.BAD_REQUEST,
-                    "Google Apps Script webhook URL and secret must both be validly "
-                    "configured over HTTPS.",
+                    "Configure a valid email provider before sending.",
                 )
-            except RuntimeError:
-                logger.exception("Google Apps Script webhook relay failed.")
+            except EmailTransportError:
+                logger.exception("Email provider delivery failed.")
                 return failure(
                     HTTPStatus.BAD_GATEWAY,
                     "Delivery could not be confirmed. Check sent mail before resending.",
@@ -790,7 +930,8 @@ def build_admin_routers(
             return _success(
                 request,
                 nav_urls["actions_page_url"],
-                f"Dispatched {sent_count} '{parsed_kind.value}' emails via Google Apps Script.",
+                f"Dispatched {sent_count} '{parsed_kind.value}' emails via "
+                f"{email_state.plugin.label}.",
             )
 
         zip_bytes = await asyncio.to_thread(build_eml_zip_bytes, batch.named_emails)
@@ -798,6 +939,73 @@ def build_admin_routers(
             zip_bytes,
             filename=batch.zip_filename,
             media_type=_ZIP_MEDIA_TYPE,
+        )
+
+    @api_router.post(ADMIN_SUBROUTE_EMAIL_REVIEW, dependencies=[Depends(serialize_assignments)])
+    async def resolve_uncertain_email(
+        request: Request,
+        giver_id: str = Form(default=""),
+        email_kind: str = Form(default=""),
+        draw_id: str = Form(default=""),
+        review_action: str = Form(default=""),
+        submission_id: str = Form(default=""),
+    ) -> Response:
+        """Mark an uncertain send complete or explicitly return it to pending."""
+        if rejected := await _check_submission(request, submission_id):
+            return rejected
+        try:
+            action = EmailReviewAction(review_action.strip())
+        except ValueError:
+            return failure(HTTPStatus.BAD_REQUEST, "Unsupported email review action.")
+        try:
+            manifest = await _sync_and_get_live_manifest()
+            if manifest is None or manifest.draw_id != draw_id:
+                return failure(HTTPStatus.CONFLICT, "Campaign changed. Refresh before reviewing.")
+            jobs = await queue.review_jobs(manifest)
+        except (ManifestStorageError, QueueUnavailableError):
+            logger.exception("Unable to load uncertain email jobs")
+            return failure(HTTPStatus.SERVICE_UNAVAILABLE, "Email review is unavailable.")
+        try:
+            kind: RecoveryKind | EmailCampaignKind
+            try:
+                kind = RecoveryKind(email_kind.strip())
+            except ValueError:
+                kind = EmailCampaignKind(email_kind.strip())
+        except ValueError:
+            return failure(HTTPStatus.BAD_REQUEST, "Unsupported email kind.")
+        job = next(
+            (
+                candidate
+                for candidate in jobs
+                if candidate.giver_id == giver_id and candidate.kind == kind
+            ),
+            None,
+        )
+        if job is None:
+            return failure(HTTPStatus.CONFLICT, "Email review changed. Refresh and try again.")
+        try:
+            resolved = await resolve_email_review(
+                settings, repository, queue, manifest, job, action
+            )
+        except ManifestStorageError:
+            logger.exception("Failed to apply organizer review side effect")
+            return failure(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "Email review was claimed, but its portal update failed. Try again later.",
+            )
+        except QueueUnavailableError:
+            logger.exception("Failed to settle organizer email review")
+            return failure(HTTPStatus.CONFLICT, "Email review changed. Refresh and try again.")
+        if not resolved:
+            return failure(HTTPStatus.CONFLICT, "Email review changed. Refresh and try again.")
+        return _success(
+            request,
+            nav_urls["actions_page_url"],
+            (
+                f"Marked '{email_kind}' as sent for review."
+                if action == EmailReviewAction.MARK_SENT
+                else f"Queued '{email_kind}' again for retry."
+            ),
         )
 
     @api_router.post(

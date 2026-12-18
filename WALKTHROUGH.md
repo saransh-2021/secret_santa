@@ -77,7 +77,7 @@ When a participant opens the root portal (`GET /`) before the organizer has init
 
 ### Step 2: Self-Service Participant Registration Form (`GET & POST /register`)
 
-Clicking the registration CTA (or visiting `<PORTAL_BASE_URL>/register` directly) opens the self-service signup form. Each participant fills in their display name, email, delivery address, optional phone number, and optional gift hints (`Interests` and `Please Avoid`). Every submission is sanitized against formula injection and encrypted at rest using `AES-256-GCM` inside the active database (`PostgreSQL` or `MongoDB`, staged in `Redis` when enabled).
+Clicking the registration CTA (or visiting `<PORTAL_BASE_URL>/register` directly) opens the self-service signup form. Each participant fills in their display name, email, delivery address, optional phone number, and optional gift hints (`Interests` and `Please Avoid`). Every submission is sanitized against formula injection, and contact fields are encrypted at rest using `AES-256-GCM` in focused rows inside the active database (`PostgreSQL` or `MongoDB`).
 
 <div align="center">
   <img src="./Images/2.%20Participant%20Registration%20Form.png" alt="Self-Service Participant Registration Form" width="850" style="border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.4);" />
@@ -176,7 +176,7 @@ Upon submitting a valid PIN, the server derives the 256-bit key via `PBKDF2-HMAC
 
 #### Under the Hood:
 1. **Constant-Time Commitment Check**: `hmac.compare_digest` verifies `SHA256(draw_id + ":" + giver_id + ":" + canonical_recipient_json + ":" + salt)` to guarantee 100% immutable pairings across repeat visits.
-2. **Sub-Millisecond Write-Behind Buffer**: The participant's status transitions to `REVEALED` in `<1 ms` inside the Redis / in-memory transaction buffer and is committed to the active database (`PostgreSQL` or `MongoDB`) in batched, conditional writes.
+2. **Direct Conditional Status Write**: The participant's status transitions to `REVEALED` through one focused, conditional update in the active database (`PostgreSQL` or `MongoDB`). A stale participant or draw state refuses the write instead of publishing an unsafe update.
 
 ---
 
@@ -264,20 +264,20 @@ Finally, on the celebration day (`REVEAL_DAY_PAIRINGS_ENABLED=true`), the organi
 | Step | Screen / Artifact | Route / Template | Primary Objective | Security & Backend Primitives |
 |---|---|---|---|---|
 | **1** | **Vault Standby & Registration CTA** | `GET /` (`index.html`, pre-draw) | Guide early visitors directly to `/register` | Checks `draw_ready` & `registration_open` state |
-| **2** | **Participant Registration Form** | `GET & POST /register` (`register.html`) | Collect self-service team signups online | Formula sanitization, `AES-256-GCM` encrypted roster in PostgreSQL or MongoDB (staged in Redis when enabled) |
+| **2** | **Participant Registration Form** | `GET & POST /register` (`register.html`) | Collect self-service team signups online | Formula sanitization and per-contact `AES-256-GCM` encryption in PostgreSQL or MongoDB |
 | **3** | **Stealth Admin Login** | `GET <ADMIN_SECRET_PATH>` (`admin_login.html`) | Authenticate organizer at hidden route | Constant-time PIN hash + `pyotp` TOTP with anti-replay |
 | **4** | **Participant Setup & Lock** | `GET <ADMIN_SECRET_PATH>/setup` (`admin_setup.html`) | Close/reopen registration & initialize draw | Single-cycle Hamiltonian matcher + 6-point pre-flight ZK self-test |
-| **5** | **Registration Closed State** | `GET /register` (`register.html`, locked) | Block late signups (`HTTP 403`) once roster is locked | Encrypted `registration_open=False` state persisted across DB & Redis |
+| **5** | **Registration Closed State** | `GET /register` (`register.html`, locked) | Block late signups (`HTTP 403`) once roster is locked | `registration_open=False` persisted directly in the selected database |
 | **6** | **Email & Status Actions** | `GET <ADMIN_SECRET_PATH>/actions` (`admin_actions.html`) | Dispatch emails via Google Apps Script / `.zip` & reset status | Encrypted PIN vault decryption, immutable status transitions |
 | **7** | **Invite PIN Email** | `emails/invite_pin.html` | Deliver Base62 PIN & portal URL to team | Google Apps Script HTTPS relay / `.zip` `.eml` bundler |
 | **8** | **Active Participant Portal** | `GET /` (`index.html`, post-draw) | Select participant name & enter Base62 PIN | Jinja2 SSR, strict CSP headers, zero recipient leakage |
 | **9** | **Gift Box Unwrap Stage** | `POST /reveal` (`reveal.html`) | Over-the-shoulder privacy before showing match | `PBKDF2-HMAC-SHA256` (210k), `AES-256-GCM`, AAD check |
-| **10** | **Revealed Match Card** | `POST /reveal` (`reveal.html`) | View recipient details, hints & copy address | `hmac.compare_digest` commitment verification, Redis buffer |
-| **11** | **Live Status Dashboard** | `GET <ADMIN_SECRET_PATH>` (`admin_dashboard.html`) | Monitor live reveal counts & ZK proof without spoilers | Read/flush sync with zero recipient leakage |
+| **10** | **Revealed Match Card** | `POST /reveal` (`reveal.html`) | View recipient details, hints & copy address | `hmac.compare_digest` commitment verification and focused status write |
+| **11** | **Live Status Dashboard** | `GET <ADMIN_SECRET_PATH>` (`admin_dashboard.html`) | Monitor live reveal counts & ZK proof without spoilers | Direct relational reads with zero recipient leakage |
 | **12** | **Reminder Email** | `emails/reminder.html` | Mid-week individualistic nudge with PIN re-attached | Targets `PENDING` users without mutating reveal status |
 | **13** | **Direct Reveal Email** | `emails/direct_reveal.html` | Deadline fallback with full recipient card | Unlocks `fallback_encrypted_blob` & marks `FALLBACK_SENT` |
 | **14** | **Reveal Day Board** | `GET <ADMIN_SECRET_PATH>/pairings` (`admin_pairings.html`) | Click-to-reveal pairings live during team event | Feature-flag gated (`REVEAL_DAY_PAIRINGS_ENABLED`), fixed layout |
 
 ---
 
-*Return to [README.md](README.md) for system architecture, database plugin configuration (`PostgreSQL` or `MongoDB` + optional `Redis`), and deployment instructions.*
+*Return to [README.md](README.md) for system architecture, database plugin configuration (`PostgreSQL` or `MongoDB`), and deployment instructions.*

@@ -12,8 +12,18 @@ from fastapi import APIRouter, Form, Request, Response
 from backend.api import completed, failure
 from backend.api.pairing_editor import Editor
 from backend.api.participant import Event
-from backend.constants import ADMIN_SUBROUTE_PAIRING_EDITOR, RecipientPreference
-from backend.database import ManifestOverwriteError, ManifestRepository, ManifestStorageError
+from backend.constants import (
+    ADMIN_SUBROUTE_PAIRING_EDITOR,
+    EmailCampaignKind,
+    RecipientPreference,
+)
+from backend.database import (
+    ManifestOverwriteError,
+    ManifestRepository,
+    ManifestStorageError,
+    QueueUnavailableError,
+    RecoveryQueueRepository,
+)
 from backend.security.crypto import CryptoDecryptionError
 from backend.services.matcher import ZeroKnowledgeProofError
 from backend.services.pairing_swaps import (
@@ -33,6 +43,7 @@ def build_pairing_editor(
     *,
     settings: AppSettings,
     repository: ManifestRepository,
+    queue: RecoveryQueueRepository,
     authenticated: Callable[[Request], bool],
     editor_url: str,
     pbkdf2_iterations: int,
@@ -80,6 +91,13 @@ def build_pairing_editor(
                     pbkdf2_iterations=pbkdf2_iterations,
                 )
                 if confirmation is not None:
+                    if await queue.has_active_campaign(
+                        manifest, EmailCampaignKind.UNREVEALED_FALLBACK
+                    ):
+                        return failure(
+                            HTTPStatus.CONFLICT,
+                            "A direct reveal campaign is still pending or sending.",
+                        )
                     await confirm_swap(
                         repository,
                         manifest,
@@ -95,7 +113,12 @@ def build_pairing_editor(
             status, error = HTTPStatus.BAD_REQUEST, str(exc)
         except ManifestOverwriteError:
             status, error = HTTPStatus.CONFLICT, "The draw or selection changed. Preview again."
-        except (ManifestStorageError, CryptoDecryptionError, ZeroKnowledgeProofError):
+        except (
+            ManifestStorageError,
+            QueueUnavailableError,
+            CryptoDecryptionError,
+            ZeroKnowledgeProofError,
+        ):
             logger.exception("Unable to verify or save pairing changes")
             status = HTTPStatus.SERVICE_UNAVAILABLE
             error = "Could not verify the draw. Check its current state before trying again."

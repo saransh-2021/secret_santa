@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Download, Send, RefreshCw } from 'lucide-react'
+import { CheckCircle2, Download, Send, RefreshCw } from 'lucide-react'
 import { formatUtcActivity } from '../../../shared/time'
 import { StatusPill } from '../../../shared/ui/status-pill'
 import { actions } from '../routes'
@@ -13,7 +13,7 @@ const campaigns = {
   receipt_reminders: 'Receipt reminders',
   unrevealed_fallback: 'Direct reveals',
 }
-const delivery = { zip: 'zip', send: 'webhook' }
+const delivery = { zip: 'zip' }
 const scopes = { single: 'One participant', fallback_only: 'Fallback only', all: 'Everyone' }
 function ParticipantSelect({ entries }) {
   return (
@@ -63,8 +63,7 @@ export function Actions({ data, submit, download }) {
           <div className="space-y-1">
             <h2>Campaigns</h2>
             <p className="text-sm text-(--organizer-muted)">
-              Prepare Outlook <code>.eml</code> archives or send directly when Apps Script is
-              configured.
+              Prepare <code>.eml</code> archives or deliver through the available provider.
             </p>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -90,12 +89,17 @@ export function Actions({ data, submit, download }) {
                 onChange={(event) => setMode(event.target.value)}
               >
                 <option value={delivery.zip}>Download drafts (.zip)</option>
-                <option value={delivery.send} disabled={!data.relay}>
-                  Send via Apps Script
+                <option value={data.delivery_mode} disabled={!data.provider_ready}>
+                  {data.provider_label}
                 </option>
               </select>
             </label>
           </div>
+          {data.provider_note && (
+            <p className="text-sm text-wine" role="note">
+              {data.provider_note}
+            </p>
+          )}
           {(kind.startsWith('dispatch_') || receipt) && (
             <label>
               {receipt ? 'Expected arrival (optional)' : 'Target arrival (optional)'}
@@ -120,7 +124,7 @@ export function Actions({ data, submit, download }) {
               Include revealed participants
             </label>
           )}
-          <button>
+          <button disabled={!draft && !data.provider_ready}>
             {draft ? (
               <>
                 <Download />
@@ -129,7 +133,7 @@ export function Actions({ data, submit, download }) {
             ) : (
               <>
                 <Send />
-                Send campaign
+                {mode === 'queue' ? 'Queue campaign' : 'Send campaign'}
               </>
             )}
           </button>
@@ -139,6 +143,9 @@ export function Actions({ data, submit, download }) {
           <ul className="divide-y divide-rule rounded-lg border border-rule bg-cream/45 px-3.5">
             {Object.entries(campaigns).map(([key, title]) => {
               const record = data.deliveries[key]
+              const queued = record?.queued_count ?? 0
+              const sending = record?.sending_count ?? 0
+              const inProgress = queued + sending > 0
               return (
                 <li key={key} className="py-2.5 text-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -146,9 +153,18 @@ export function Actions({ data, submit, download }) {
                     {!record ? (
                       <span className="text-xs text-(--organizer-muted)">Not sent yet</span>
                     ) : (
-                      <StatusPill tone={record.failed.length ? 'rose' : 'good'}>
-                        {record.sent.length} sent
-                        {record.failed.length > 0 ? ` · ${record.failed.length} failed` : ''}
+                      <StatusPill
+                        tone={inProgress ? 'warm' : record.failed.length ? 'rose' : 'good'}
+                      >
+                        {inProgress
+                          ? sending > 0
+                            ? `Sending · ${sending} sending · ${queued} pending`
+                            : `Queued · ${queued} pending`
+                          : `${record.sent.length} sent`}
+                        {!inProgress && record.failed.length > 0
+                          ? ` · ${record.failed.length} failed`
+                          : ''}
+                        {record.skipped_count > 0 ? ` · ${record.skipped_count} skipped` : ''}
                       </StatusPill>
                     )}
                   </div>
@@ -165,11 +181,11 @@ export function Actions({ data, submit, download }) {
                           </span>
                           <button
                             className="secondary min-h-8 px-2.5 py-1 text-xs"
-                            disabled={!data.relay}
+                            disabled={!data.provider_ready || inProgress}
                             onClick={() => {
                               const form = new FormData()
                               form.set('email_kind', key)
-                              form.set('delivery_mode', delivery.send)
+                              form.set('delivery_mode', data.delivery_mode)
                               form.set('draw_id', draw)
                               form.set('retry_at', record.recorded_at)
                               submit(actions.email, form)
@@ -188,6 +204,62 @@ export function Actions({ data, submit, download }) {
           </ul>
         </div>
       </section>
+      {data.queue?.reviews?.length > 0 && (
+        <section
+          className="organizer-card space-y-3 border-[#ebbbbb]"
+          aria-labelledby="review-title"
+        >
+          <div>
+            <h2 id="review-title">Email outcomes need review</h2>
+            <p className="text-sm text-(--organizer-muted)">
+              The consumer lost contact after claiming these messages. Confirm only after checking
+              Sent Items or provider logs.
+            </p>
+          </div>
+          <ul className="divide-y divide-rule border-y border-rule">
+            {data.queue.reviews.map((review) => (
+              <li
+                key={`${review.kind}:${review.giver_id}`}
+                className="flex flex-wrap items-center justify-between gap-3 py-3"
+              >
+                <div className="text-sm">
+                  <strong>{review.giver_id}</strong>
+                  <span className="text-(--organizer-muted)"> · {review.kind}</span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    ['mark_sent', 'Mark sent', <CheckCircle2 key="mark" />],
+                    ['retry', 'Retry', <RefreshCw key="retry" />],
+                  ].map(([reviewAction, label, icon]) => (
+                    <button
+                      key={reviewAction}
+                      type="button"
+                      className="secondary min-h-8 px-2.5 py-1 text-xs"
+                      onClick={() => {
+                        const form = new FormData()
+                        form.set('giver_id', review.giver_id)
+                        form.set('email_kind', review.kind)
+                        form.set('draw_id', draw)
+                        form.set('review_action', reviewAction)
+                        submit(actions.review, form)
+                      }}
+                    >
+                      {icon}
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {data.worker_stale && (
+        <div role="alert" className="organizer-card border-[#ebbbbb] bg-[#fff5f5] text-wine">
+          Queued emails are waiting for an active consumer. Start the Apps Script trigger or local
+          worker.
+        </div>
+      )}
       <div className="grid items-start gap-6 lg:grid-cols-2">
         <form
           className="organizer-card content-start"

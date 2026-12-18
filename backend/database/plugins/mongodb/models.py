@@ -2,45 +2,206 @@
 
 from __future__ import annotations
 
-from typing import ClassVar
+from datetime import datetime
+from typing import ClassVar, Self
 
 from beanie import Document
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 from pymongo import ASCENDING, IndexModel
 
 from backend.constants import (
-    MANIFESTS_TABLE,
+    DRAWS_TABLE,
+    EMAIL_KIND_VALUES,
+    EMAIL_STATE_VALUES,
+    EMAILS_TABLE,
+    PARTICIPANT_STATUS_VALUES,
+    PARTICIPANTS_TABLE,
     RECOVERY_QUEUE_TABLE,
     RECOVERY_WORKER_TABLE,
-    REGISTRATIONS_TABLE,
+    RELATIONAL_REGISTRATIONS_TABLE,
+    SETTINGS_TABLE,
 )
 
 
-class ManifestDocument(Document):
-    """One encrypted active draw per environment (`_id` is the environment)."""
+def _choice(value: str, allowed: tuple[str, ...], field_name: str) -> str:
+    """Reject values outside a centralized database domain."""
+    if value not in allowed:
+        raise ValueError(f"Invalid {field_name}.")
+    return value
 
-    id: str  # type: ignore[assignment]
+
+class ParticipantDocumentId(BaseModel):
+    """MongoDB compound primary key for one participant in one draw."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
     draw_id: str
-    manifest_hash: str
-    encrypted_envelope: str
-    updated_at: str
-
-    class Settings:
-        """Beanie collection settings."""
-
-        name = MANIFESTS_TABLE
+    giver_id: str
 
 
-class RegistrationDocument(Document):
-    """Encrypted signups and the open flag (inside the envelope) per environment."""
+class EmailDocumentId(BaseModel):
+    """MongoDB compound primary key for one participant campaign or recovery email."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    draw_id: str
+    giver_id: str
+    kind: str
+
+
+class EnvironmentDocument(Document):
+    """One typed runtime setting stored as a key/value document."""
 
     id: str  # type: ignore[assignment]
-    encrypted_envelope: str
-    updated_at: str
+    value: object
+    updated_at: datetime
 
     class Settings:
         """Beanie collection settings."""
 
-        name = REGISTRATIONS_TABLE
+        name = SETTINGS_TABLE
+
+
+class DrawDocument(Document):
+    """One draw with grouped metadata, proof results and integrity seals."""
+
+    id: str  # type: ignore[assignment]
+    created_at: datetime
+    manifest_hash: str
+    initial_manifest_hash: str | None = None
+    details: dict[str, object]
+    proof: dict[str, object]
+
+    class Settings:
+        """Beanie collection settings."""
+
+        name = DRAWS_TABLE
+
+
+class ParticipantDocument(Document):
+    """One giver, pairing lock, reveal state and dispatch state in a draw."""
+
+    id: ParticipantDocumentId  # type: ignore[assignment]
+    draw_id: str
+    giver_id: str
+    name: str
+    email: str
+    pairing_for_giver: bytes
+    pairing_for_organizer: bytes
+    sealed_pin: bytes | None = None
+    commitment_salt: bytes
+    commitment_hash: str
+    status: str
+    reveal_count: int = Field(ge=0)
+    first_revealed_at: datetime | None = None
+    last_revealed_at: datetime | None = None
+    previously_disclosed: bool
+    dispatch_requested_at: datetime | None = None
+    dispatch_arrival_label: str | None = None
+    dispatched: bool | None = None
+    dispatched_at: datetime | None = None
+    receipt_requested_at: datetime | None = None
+    receipt_arrival_label: str | None = None
+    received: bool | None = None
+    received_at: datetime | None = None
+
+    @field_validator("status")
+    @classmethod
+    def validate_status(cls, value: str) -> str:
+        """Accept only reveal lifecycle states."""
+        return _choice(value, PARTICIPANT_STATUS_VALUES, "status")
+
+    @model_validator(mode="after")
+    def validate_compound_id(self) -> Self:
+        """Require the compound _id to match the readable participant key."""
+        expected = ParticipantDocumentId(draw_id=self.draw_id, giver_id=self.giver_id)
+        if self.id != expected:
+            raise ValueError("Participant compound _id does not match its readable key.")
+        return self
+
+    class Settings:
+        """Beanie collection settings and the draw-local email invariant."""
+
+        name = PARTICIPANTS_TABLE
+        indexes: ClassVar[list[IndexModel]] = [
+            IndexModel([("draw_id", ASCENDING), ("email", ASCENDING)], unique=True)
+        ]
+
+
+class RelationalRegistrationDocument(Document):
+    """One pre-draw signup with encrypted contact details."""
+
+    id: str  # type: ignore[assignment]
+    name: str
+    email: str
+    sealed_contact: bytes
+    registered_at: datetime
+
+    class Settings:
+        """Beanie collection settings and the email invariant."""
+
+        name = RELATIONAL_REGISTRATIONS_TABLE
+        indexes: ClassVar[list[IndexModel]] = [IndexModel([("email", ASCENDING)], unique=True)]
+
+
+class EmailDocument(Document):
+    """One participant email request or campaign outcome."""
+
+    id: EmailDocumentId  # type: ignore[assignment]
+    draw_id: str
+    giver_id: str
+    kind: str
+    state: str
+    queued_at: datetime
+    ready_at: datetime | None = None
+    expires_at: datetime | None = None
+    claim: str | None = None
+    token_digest: str | None = None
+    token_until: datetime | None = None
+    arrival_date_label: str | None = None
+    include_revealed: bool = False
+    sent_at: datetime | None = None
+    updated_at: datetime
+
+    @field_validator("kind")
+    @classmethod
+    def validate_kind(cls, value: str) -> str:
+        """Accept only supported recovery and campaign kinds."""
+        return _choice(value, EMAIL_KIND_VALUES, "kind")
+
+    @field_validator("state")
+    @classmethod
+    def validate_state(cls, value: str) -> str:
+        """Accept only supported email delivery states."""
+        return _choice(value, EMAIL_STATE_VALUES, "state")
+
+    @model_validator(mode="after")
+    def validate_compound_id(self) -> Self:
+        """Require the compound _id to match the readable email key."""
+        expected = EmailDocumentId(
+            draw_id=self.draw_id,
+            giver_id=self.giver_id,
+            kind=self.kind,
+        )
+        if self.id != expected:
+            raise ValueError("Email compound _id does not match its readable key.")
+        return self
+
+    class Settings:
+        """Beanie collection settings and queue lookup indexes."""
+
+        name = EMAILS_TABLE
+        indexes: ClassVar[list[IndexModel]] = [
+            IndexModel([("draw_id", ASCENDING), ("state", ASCENDING), ("ready_at", ASCENDING)]),
+            IndexModel([("claim", ASCENDING)]),
+            IndexModel([("draw_id", ASCENDING), ("kind", ASCENDING), ("token_digest", ASCENDING)]),
+        ]
 
 
 class RecoveryRequestDocument(Document):
@@ -81,8 +242,11 @@ class RecoveryWorkerDocument(Document):
 
 
 DOCUMENT_MODELS: list[type[Document]] = [
-    ManifestDocument,
-    RegistrationDocument,
+    EnvironmentDocument,
+    DrawDocument,
+    ParticipantDocument,
+    RelationalRegistrationDocument,
+    EmailDocument,
     RecoveryRequestDocument,
     RecoveryWorkerDocument,
 ]

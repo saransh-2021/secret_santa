@@ -26,7 +26,6 @@ from backend.constants import (
     UNDISPATCHED_SHEET_NAME,
     UNRECEIVED_EXPORT_HEADERS,
     UNRECEIVED_SHEET_NAME,
-    BufferTxOp,
     CheckInPurpose,
     DispatchCampaign,
     EmailCampaignKind,
@@ -57,7 +56,6 @@ def test_dispatch_check_in_spec_preserves_existing_values() -> None:
         "request_campaign_kind": EmailCampaignKind.DISPATCH_REQUEST,
         "reminder_campaign_kind": EmailCampaignKind.DISPATCH_REMINDERS,
         "recovery_kind": RecoveryKind.DISPATCH,
-        "buffer_op": BufferTxOp.DISPATCH_STATUS,
         "export_headers": UNDISPATCHED_EXPORT_HEADERS,
         "export_sheet_name": UNDISPATCHED_SHEET_NAME,
     }
@@ -89,7 +87,6 @@ def test_receipt_check_in_spec_has_separate_storage_and_security_values() -> Non
         "request_campaign_kind": EmailCampaignKind.RECEIPT_REQUEST,
         "reminder_campaign_kind": EmailCampaignKind.RECEIPT_REMINDERS,
         "recovery_kind": RecoveryKind.RECEIPT,
-        "buffer_op": BufferTxOp.RECEIPT_STATUS,
         "export_headers": UNRECEIVED_EXPORT_HEADERS,
         "export_sheet_name": UNRECEIVED_SHEET_NAME,
     }

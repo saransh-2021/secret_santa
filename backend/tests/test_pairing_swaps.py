@@ -9,7 +9,12 @@ import httpx
 import pytest
 
 import cli
-from backend.constants import ADMIN_SESSION_COOKIE_NAME, ParticipantStatus
+from backend.constants import (
+    ADMIN_SESSION_COOKIE_NAME,
+    EmailCampaignKind,
+    ParticipantStatus,
+    RecoveryState,
+)
 from backend.database import ManifestOverwriteError
 from backend.main import create_app
 from backend.models.domain import DrawManifest
@@ -18,7 +23,7 @@ from backend.security.mfa import AdminAuthenticator
 from backend.services.matcher import DrawGenerationBundle, generate_verified_draw
 from backend.services.pairing_swaps import SwapError, plan_reroll, prepare_swap
 from backend.settings import AppSettings
-from backend.tests.fakes import InMemoryAsyncRedisClient, InMemoryDatabasePlugin, InMemoryDriver
+from backend.tests.fakes import InMemoryDatabasePlugin, InMemoryDriver
 from backend.tests.test_matcher_and_proof import _make_participants
 
 ITERATIONS = 1_000
@@ -167,15 +172,12 @@ async def test_swap_rejects_invalid_or_opened_givers(
         await plan_reroll(manifest, order[0], settings, pbkdf2_iterations=ITERATIONS)
 
 
-@pytest.mark.parametrize("store", ["in_memory", "redis"])
 async def test_swap_write_is_conditional_and_future_reveals_persist(
-    draw: tuple[AppSettings, DrawGenerationBundle], store: str
+    draw: tuple[AppSettings, DrawGenerationBundle],
 ) -> None:
     """Saving a swap fails if the manifest changed, and later reveals still persist."""
     settings, bundle = draw
-    plugin = InMemoryDatabasePlugin(
-        redis_client=InMemoryAsyncRedisClient() if store == "redis" else None
-    )
+    plugin = InMemoryDatabasePlugin()
     repo = plugin.manifests
     try:
         original = await repo.initialize_manifest(bundle.manifest)
@@ -197,7 +199,7 @@ async def test_swap_write_is_conditional_and_future_reveals_persist(
         with pytest.raises(ManifestOverwriteError):
             await repo.replace_pairings(current, updated, plan.order)
         await repo.record_reveal(order[0], "later")
-        assert await repo.flush()
+        assert not await repo.flush()
         saved = await repo.refresh_if_clean()
         assert saved is not None
         assert saved.entries[0].reveal_count == 1
@@ -304,6 +306,61 @@ async def test_editor_requires_flag_and_admin_and_applies_preview_once(
         assert reveal.json()["recipient"]["name"] == recipient.giver_name
         assert (await client.post(route, data=data)).status_code == HTTPStatus.BAD_REQUEST
     await repo.close()
+
+
+async def test_pairing_confirmation_waits_for_direct_reveal_queue(
+    draw: tuple[AppSettings, DrawGenerationBundle], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """API and CLI pairing confirmation refuse active direct-reveal intent rows."""
+    settings, bundle = draw
+    driver = InMemoryDriver()
+    repo = driver.fresh_repository()
+    original = await repo.initialize_manifest(bundle.manifest)
+    order = _cycle(bundle, original)
+    await driver.queue.enqueue_campaign(
+        original,
+        giver_ids=(original.entries[0].giver_id,),
+        kind=EmailCampaignKind.UNREVEALED_FALLBACK,
+    )
+    database = InMemoryDatabasePlugin(driver=driver, manifests=repo)
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "build_database", lambda _settings: database)
+    monkeypatch.setattr(cli, "PBKDF2_ITERATIONS", ITERATIONS)
+
+    plan = await plan_reroll(original, order[0], settings, pbkdf2_iterations=ITERATIONS)
+    confirmation = ["pairings", "--reroll", order[0], "--confirm", plan.confirmation, "--exclusive"]
+    assert await asyncio.to_thread(cli.main, confirmation) == 1
+
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=database,
+        admin_authenticator=auth,
+        pbkdf2_iterations=ITERATIONS,
+    )
+    route = f"{settings.admin_secret_path}/api/pairing-editor"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Origin": "http://test", "X-Requested-With": "XMLHttpRequest"},
+    ) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        blocked = await client.post(
+            route,
+            data={
+                "giver_id": order[0],
+                "preference": "any",
+                "confirmation": plan.confirmation,
+            },
+        )
+    assert blocked.status_code == HTTPStatus.CONFLICT
+    assert await repo.refresh_if_clean() == original
+
+    jobs = await driver.queue.ready_jobs(original, retry_failed=False)
+    claim = await driver.queue.claim(jobs[0], retry_failed=False)
+    assert claim is not None
+    await driver.queue.finish(claim, sent=False, state=RecoveryState.SKIPPED)
+    assert await asyncio.to_thread(cli.main, confirmation) == 0
 
 
 async def test_cli_lists_previews_and_confirms_recipient_rerolls(

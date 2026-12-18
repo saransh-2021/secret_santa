@@ -27,6 +27,7 @@ function QueueDetails({ queue }) {
             <span>{row.sending} sending</span>
             <span>{row.sent} sent</span>
             <span>{row.failed} failed</span>
+            <span>{row.needs_review ?? 0} need review</span>
           </div>
         ))}
       </div>
@@ -132,7 +133,7 @@ export function Activity({ data, download }) {
         <section className="organizer-flat-section">
           <div className="flex items-center gap-2">
             <Mail className="size-4 text-(--organizer-muted)" aria-hidden="true" />
-            <h3>Email requests · Outlook</h3>
+            <h3>Email requests · {data.provider_label}</h3>
           </div>
           <div className="mt-3">
             <QueueDetails queue={data.queue} />

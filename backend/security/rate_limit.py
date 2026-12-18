@@ -32,6 +32,13 @@ class SlidingWindowRateLimiter:
         self._clock = clock
         self._buckets: dict[str, deque[float]] = {}
 
+    def configure(self, *, max_attempts: int, window_seconds: float) -> None:
+        """Apply validated runtime limits without discarding tracked request history."""
+        if max_attempts < 1 or window_seconds <= 0:
+            raise ValueError("Rate limits must be positive.")
+        self._max_attempts = max_attempts
+        self._window_seconds = window_seconds
+
     def _prune_bucket(self, key: str, now: float) -> deque[float]:
         bucket = self._buckets.get(key)
         if bucket is None:

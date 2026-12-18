@@ -72,7 +72,9 @@ def build_check_in_email_router(
             )
         if recovery.queue is not None:
             return respond(
-                request, HTTPStatus.ACCEPTED, "Your request is queued for the next Outlook send."
+                request,
+                HTTPStatus.ACCEPTED,
+                "Your request is queued for the active mail worker.",
             )
         noun = "receipt" if purpose == CheckInPurpose.RECEIPT else "dispatch"
         return respond(request, message=f"Check your inbox for fresh {noun} links.")

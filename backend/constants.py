@@ -66,12 +66,28 @@ CHECK_IN_RECOVERY_KINDS = frozenset(
 
 
 class RecoveryState(StrEnum):
-    """Durable Outlook request lifecycle."""
+    """Durable email queue lifecycle."""
 
     PENDING = "pending"
     SENDING = "sending"
     SENT = "sent"
     FAILED = "failed"
+    NEEDS_REVIEW = "needs_review"
+    SKIPPED = "skipped"
+
+
+class EmailReviewAction(StrEnum):
+    """Organizer decisions for an uncertain email outcome."""
+
+    MARK_SENT = "mark_sent"
+    RETRY = "retry"
+
+
+class EmailWorkerPlugin(StrEnum):
+    """Email transports that may run as an active local worker."""
+
+    SMTP = "smtp"
+    OUTLOOK = "outlook"
 
 
 class DatabasePluginName(StrEnum):
@@ -79,6 +95,49 @@ class DatabasePluginName(StrEnum):
 
     POSTGRES = "postgres"
     MONGODB = "mongodb"
+
+
+class EmailPluginName(StrEnum):
+    """Supported isolated email transport plugin names."""
+
+    APPS_SCRIPT = "apps_script"
+    OUTLOOK = "outlook"
+    SMTP = "smtp"
+
+
+class EmailPluginLabel(StrEnum):
+    """Human-readable names for supported email transports."""
+
+    APPS_SCRIPT = "Google Apps Script"
+    OUTLOOK = "Outlook"
+    SMTP = "SMTP"
+
+
+class EmailPluginActionLabel(StrEnum):
+    """Organizer action labels for supported email transports."""
+
+    APPS_SCRIPT = "Send via Apps Script"
+    OUTLOOK = "Send via Outlook"
+    SMTP = "Send via SMTP"
+
+
+class EnvironmentSettingName(StrEnum):
+    """The fixed settings that may be stored in the environments table."""
+
+    REVEAL_DAY_PAIRINGS_ENABLED = "reveal_day_pairings_enabled"
+    PAIRING_SWAPS_ENABLED = "pairing_swaps_enabled"
+    EMAIL_WORKER_POLL_SECONDS = "email_worker_poll_seconds"
+    EVENT_NAME = "event_name"
+    EVENT_BUDGET = "event_budget"
+    EVENT_CURRENCY = "event_currency"
+    DISPATCH_DATE = "dispatch_date"
+    REVEAL_DATE = "reveal_date"
+    DISPATCH_EMAIL_MAX_AGE_SECONDS = "dispatch_email_max_age_seconds"
+    RECEIPT_EMAIL_MAX_AGE_SECONDS = "receipt_email_max_age_seconds"
+    RECEIPT_MIN_DISPATCHED_PERCENT = "receipt_min_dispatched_percent"
+    PIN_RECOVERY_MINUTES = "pin_recovery_minutes"
+    RECOVERY_EMAIL_COOLDOWN_SECONDS = "recovery_email_cooldown_seconds"
+    RECOVERY_IP_MAX_REQUESTS = "recovery_ip_max_requests"
 
 
 DATABASE_PLUGIN_CHOICES = ", ".join(plugin.value for plugin in DatabasePluginName)
@@ -109,6 +168,7 @@ class OrganizerCommand(StrEnum):
     PAIRINGS = "pairings"
     WATCH_EMAIL_REQUESTS = "watch-email-requests"
     CHECK_ENV = "check-env"
+    SETTINGS = "settings"
 
 
 DRAFTS_DIR = Path("drafts")
@@ -207,6 +267,7 @@ class EmailDeliveryMode(StrEnum):
 
     ZIP = "zip"
     WEBHOOK = "webhook"
+    QUEUE = "queue"
 
 
 class ResetScope(StrEnum):
@@ -215,16 +276,6 @@ class ResetScope(StrEnum):
     SINGLE = "single"
     ALL = "all"
     FALLBACK_ONLY = "fallback_only"
-
-
-class BufferTxOp(StrEnum):
-    """Kinds of change recorded in the Redis staged-change queue."""
-
-    REVEAL = "reveal"
-    DISPATCH_STATUS = "dispatch_status"
-    RECEIPT_STATUS = "receipt_status"
-    FALLBACK_SENT = "fallback_sent"
-    RESET_STATUS = "reset_status"
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,7 +299,6 @@ class CheckInSpec:
     request_campaign_kind: EmailCampaignKind
     reminder_campaign_kind: EmailCampaignKind
     recovery_kind: RecoveryKind
-    buffer_op: BufferTxOp
     export_headers: tuple[str, ...]
     export_sheet_name: str
 
@@ -390,21 +440,23 @@ DEFAULT_RATE_LIMIT_MAX_KEYS = 4096
 MAX_PAIRINGS_CACHE_ENTRIES = 4
 MAX_DOWNLOAD_SLUG_LENGTH = 48
 
-# Encrypted envelope settings
-MANIFEST_ENVELOPE_VERSION = 1
-MANIFEST_ENVELOPE_AAD = b"secret-santa-manifest-envelope-v1"
-REGISTRATIONS_ENVELOPE_AAD = b"secret-santa-registrations-envelope-v1"
+# Registration-contact settings
+REGISTRATION_CONTACT_AAD = b"secret-santa-registration-contact-v1"
 PIN_VAULT_AAD_SUFFIX = ":pin"
 
-# Database plugin storage names and Redis stage-buffer keys
+# Database plugin storage names
 DEFAULT_DATABASE_NAME = "secret_santa"
-MANIFESTS_TABLE = "secret_santa_manifests"
-REGISTRATIONS_TABLE = "participant_registrations"
-ENVIRONMENT_KEY_LENGTH = 16
+SETTINGS_TABLE = "settings"
+SETTINGS_REVISION_KEY = "settings_revision"
+DRAWS_TABLE = "draws"
+PARTICIPANTS_TABLE = "participants"
+RELATIONAL_REGISTRATIONS_TABLE = "registrations"
+EMAILS_TABLE = "emails"
 DRAW_ID_MAX_LENGTH = 64
-TIMESTAMP_MAX_LENGTH = 64
-REDIS_KEY_PREFIX = "secret_santa"
 MIN_WEBHOOK_SECRET_LENGTH = 16
+DEFAULT_SMTP_PORT = 587
+ALLOWED_LIVE_SMTP_PORTS: frozenset[int] = frozenset({465, 587})
+SMTP_TIMEOUT_SECONDS = 30.0
 FORBIDDEN_WEBHOOK_HOSTNAMES: frozenset[str] = frozenset(
     {
         "localhost",
@@ -430,9 +482,6 @@ HTTP_POOL_TIMEOUT = 5.0
 DATABASE_CONNECT_TIMEOUT_SECONDS = HTTP_CONNECT_TIMEOUT
 DATABASE_COMMAND_TIMEOUT_SECONDS = HTTP_READ_TIMEOUT
 
-STORAGE_MAX_RETRIES = 3
-STORAGE_RETRY_BASE_DELAY_SECONDS = 0.15
-STORAGE_BATCH_FLUSH_INTERVAL_SECONDS = 30.0
 SELF_PING_INTERVAL_SECONDS = 600.0
 RENDER_PLATFORM_ENV = "RENDER"
 RENDER_EXTERNAL_URL_ENV = "RENDER_EXTERNAL_URL"
@@ -452,6 +501,8 @@ ROUTE_RESEND_CHECK_IN = "/resend-check-in"
 ROUTE_RESEND_DISPATCH = "/resend-dispatch"
 ROUTE_RESEND_RECEIPT = "/resend-receipt"
 ROUTE_RECOVER_PIN = "/recover-pin"
+ROUTE_EMAIL_CONSUMER_CLAIM = "/email-consumer/claim"
+ROUTE_EMAIL_CONSUMER_FINISH = "/email-consumer/finish"
 ROUTE_HEALTH = "/health"
 ROUTE_PING = "/ping"
 PING_RESPONSE_TEXT = "pong"
@@ -472,6 +523,7 @@ ADMIN_SUBROUTE_INIT_DRAW = "/init-draw"
 ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS = "/init-draw-from-registrations"
 ADMIN_SUBROUTE_TOGGLE_REGISTRATION = "/toggle-registration"
 ADMIN_SUBROUTE_EMAIL_ACTION = "/email-action"
+ADMIN_SUBROUTE_EMAIL_REVIEW = "/email-review"
 ADMIN_SUBROUTE_CONFIRM_FALLBACK = "/confirm-fallback"
 ADMIN_SUBROUTE_RESET_STATUS = "/reset-status"
 
@@ -527,18 +579,52 @@ MAX_RECEIPT_MIN_DISPATCHED_PERCENT = PERCENTAGE_SCALE
 DEFAULT_RECOVERY_EMAIL_COOLDOWN_SECONDS = 300
 RECOVERY_QUEUE_TABLE = "participant_email_requests"
 RECOVERY_WORKER_TABLE = "participant_email_worker"
-RECOVERY_QUEUE_TTL_SECONDS = int(timedelta(days=7).total_seconds())
+DEFAULT_EMAIL_QUEUE_RETENTION_HOURS = 7 * 24
+MIN_EMAIL_QUEUE_RETENTION_HOURS = 1
+MAX_EMAIL_QUEUE_RETENTION_HOURS = 30 * 24
+RECOVERY_QUEUE_TTL_SECONDS = int(
+    timedelta(hours=DEFAULT_EMAIL_QUEUE_RETENTION_HOURS).total_seconds()
+)
 RECOVERY_CLAIM_SECONDS = 300
 RECOVERY_POLL_SECONDS = 60
+MIN_EMAIL_WORKER_POLL_SECONDS = 5
+MAX_EMAIL_WORKER_POLL_SECONDS = 3600
+DEFAULT_EMAIL_WORKER_POLL_SECONDS = 60
+WORKER_STALE_MULTIPLIER = 3
+WORKER_MIN_ACTIVE_WINDOW_SECONDS = 180
+EMAIL_WORKER_QUEUE_LABELS = {
+    EmailWorkerPlugin.SMTP: "Queue for active worker (SMTP)",
+    EmailWorkerPlugin.OUTLOOK: "Queue for active worker (Outlook)",
+}
+EMAIL_WORKER_OFFLINE_LABELS = {
+    EmailWorkerPlugin.SMTP: "Queue for SMTP worker (offline)",
+    EmailWorkerPlugin.OUTLOOK: "Queue for Outlook worker (offline)",
+}
+EMAIL_WORKER_INACTIVE_LABEL = "Email queue (waiting for consumer)"
+EMAIL_WORKER_INACTIVE_NOTE = (
+    "Email requests will remain queued until an Apps Script, SMTP or Outlook consumer starts."
+)
+EMAIL_WORKER_OFFLINE_NOTE = (
+    "Email requests will remain queued until the registered local worker comes online."
+)
+EMAIL_WORKER_APPS_SCRIPT_LABEL = "Queue for Apps Script consumer"
+EMAIL_WORKER_APPS_SCRIPT_NOTE = (
+    "Email requests remain queued until the Apps Script polling trigger runs."
+)
 RECOVERY_BATCH_SIZE = 50
 DEFAULT_RECOVERY_IP_MAX_REQUESTS = 10
-DEFAULT_PIN_RECOVERY_MINUTES = 15
-MAX_PIN_RECOVERY_MINUTES = 60
+DEFAULT_PIN_RECOVERY_MINUTES = 60
+MAX_PIN_RECOVERY_MINUTES = 4 * 60
+EMAIL_KIND_VALUES = tuple(kind.value for kind in (*RecoveryKind, *EmailCampaignKind))
+EMAIL_STATE_VALUES = tuple(state.value for state in RecoveryState)
+PARTICIPANT_STATUS_VALUES = tuple(status.value for status in ParticipantStatus)
 MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS = 3600
 MAX_RECOVERY_REQUESTS_PER_CLIENT = 100
 PIN_RECOVERY_TOKEN_BYTES = 32
 MAX_RECOVERY_EMAIL_LENGTH = 254
 SESSION_NONCE_BYTES = 16
+EMAIL_CONSUMER_AUTH_HEADER = "X-Email-Consumer-Secret"
+EMAIL_CONSUMER_RECEIPT_SALT = "secret-santa-email-consumer-receipt-v1"
 
 CHECK_IN_SPECS: dict[CheckInPurpose, CheckInSpec] = {
     CheckInPurpose.DISPATCH: CheckInSpec(
@@ -559,7 +645,6 @@ CHECK_IN_SPECS: dict[CheckInPurpose, CheckInSpec] = {
         request_campaign_kind=EmailCampaignKind.DISPATCH_REQUEST,
         reminder_campaign_kind=EmailCampaignKind.DISPATCH_REMINDERS,
         recovery_kind=RecoveryKind.DISPATCH,
-        buffer_op=BufferTxOp.DISPATCH_STATUS,
         export_headers=UNDISPATCHED_EXPORT_HEADERS,
         export_sheet_name=UNDISPATCHED_SHEET_NAME,
     ),
@@ -581,7 +666,6 @@ CHECK_IN_SPECS: dict[CheckInPurpose, CheckInSpec] = {
         request_campaign_kind=EmailCampaignKind.RECEIPT_REQUEST,
         reminder_campaign_kind=EmailCampaignKind.RECEIPT_REMINDERS,
         recovery_kind=RecoveryKind.RECEIPT,
-        buffer_op=BufferTxOp.RECEIPT_STATUS,
         export_headers=UNRECEIVED_EXPORT_HEADERS,
         export_sheet_name=UNRECEIVED_SHEET_NAME,
     ),

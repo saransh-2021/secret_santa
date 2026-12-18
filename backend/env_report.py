@@ -13,8 +13,9 @@ from typing import NamedTuple, get_args
 from dotenv import dotenv_values
 from pydantic import ValidationError
 
-from backend.constants import AppEnv
+from backend.constants import AppEnv, EnvironmentSettingName
 from backend.database import DatabaseConfigurationError, validate_plugin_settings
+from backend.models.domain import EnvironmentSettings
 from backend.settings import AppSettings
 
 ENV_FILE = Path(str(AppSettings.model_config.get("env_file")))
@@ -26,6 +27,8 @@ _SHOWN_TEXT_FIELDS = frozenset(
 )
 _SOURCE_ENVIRONMENT = "environment"
 _SOURCE_DEFAULT = "default"
+_SOURCE_DATABASE = "database-backed default"
+_DATABASE_BACKED_FIELDS = frozenset(setting.value for setting in EnvironmentSettingName)
 REPORT_COLUMNS = ("SETTING", "VALUE", "NEEDED", "USED BY")
 _NEED_COLUMN = REPORT_COLUMNS.index("NEEDED")
 _APP_ENV_KEY = "app_env".upper()
@@ -67,8 +70,6 @@ SETTING_SECTIONS: dict[str, tuple[Setting, ...]] = {
     "Database and storage": (
         Setting("database_plugin", Need.REQUIRED, UsedBy.ALL),
         Setting("database_url", Need.REQUIRED, UsedBy.ALL),
-        Setting("redis_url", Need.OPTIONAL, UsedBy.ALL),
-        Setting("storage_flush_interval_seconds", Need.OPTIONAL, UsedBy.ALL),
     ),
     "Encryption and organizer sign-in": (
         Setting("master_encryption_key", Need.LIVE, UsedBy.ALL),
@@ -92,9 +93,14 @@ SETTING_SECTIONS: dict[str, tuple[Setting, ...]] = {
     "Email delivery": (
         Setting("google_script_webhook_url", Need.OPTIONAL, UsedBy.PORTAL),
         Setting("google_script_secret", Need.OPTIONAL, UsedBy.PORTAL),
+        Setting("smtp_host", Need.OPTIONAL, UsedBy.CLI),
+        Setting("smtp_port", Need.OPTIONAL, UsedBy.CLI),
+        Setting("smtp_sender_email", Need.OPTIONAL, UsedBy.CLI),
+        Setting("smtp_app_password", Need.OPTIONAL, UsedBy.CLI),
+        Setting("email_queue_retention_hours", Need.OPTIONAL, UsedBy.ALL),
         Setting("outlook_mode", Need.OPTIONAL, UsedBy.CLI),
-        Setting("outlook_recovery_enabled", Need.OPTIONAL, UsedBy.ALL),
         Setting("test_safe_recipient_override", Need.OPTIONAL, UsedBy.ALL),
+        Setting("email_worker_poll_seconds", Need.OPTIONAL, UsedBy.ALL),
     ),
     "Event details": (
         Setting("event_name", Need.OPTIONAL, UsedBy.ALL),
@@ -102,10 +108,6 @@ SETTING_SECTIONS: dict[str, tuple[Setting, ...]] = {
         Setting("event_currency", Need.OPTIONAL, UsedBy.ALL),
         Setting("dispatch_date", Need.OPTIONAL, UsedBy.ALL),
         Setting("reveal_date", Need.OPTIONAL, UsedBy.ALL),
-        Setting("event_title", Need.OPTIONAL, UsedBy.ALL),
-        Setting("budget_label", Need.OPTIONAL, UsedBy.ALL),
-        Setting("dispatch_date_label", Need.OPTIONAL, UsedBy.ALL),
-        Setting("reveal_date_label", Need.OPTIONAL, UsedBy.ALL),
     ),
     "Email links and recovery limits": (
         Setting("dispatch_email_max_age_seconds", Need.OPTIONAL, UsedBy.ALL),
@@ -174,10 +176,16 @@ class SettingsReport:
 
 
 def _describe(
-    setting: Setting, settings: AppSettings | None, sources: dict[str, tuple[str, str]]
+    setting: Setting,
+    settings: AppSettings | None,
+    sources: dict[str, tuple[str, str]],
+    *,
+    database_loaded: bool,
 ) -> Row:
     """Return one report row: values for safe kinds, only present or absent for the rest."""
-    field = AppSettings.model_fields[setting.name]
+    field = (
+        AppSettings.model_fields.get(setting.name) or EnvironmentSettings.model_fields[setting.name]
+    )
     key = setting.name.upper()
     raw, source = sources.get(key, ("", _SOURCE_DEFAULT))
     if not _is_shown(setting.name, field.annotation):
@@ -186,6 +194,8 @@ def _describe(
         state = f"{raw} ({source}, not validated)"
     else:
         value = getattr(settings, setting.name) if settings is not None else field.default
+        if setting.name in _DATABASE_BACKED_FIELDS and (database_loaded or not raw):
+            source = "database" if database_loaded else _SOURCE_DATABASE
         state = f"{_display(value)} ({source})"
     return key, state, str(setting.need), str(setting.used_by)
 
@@ -223,18 +233,29 @@ def format_report(report: SettingsReport, env_file: Path = ENV_FILE) -> str:
     return "\n".join(output)
 
 
-def settings_report(env_file: Path = ENV_FILE) -> SettingsReport:
-    """Describe the current settings by section without printing any secret value."""
+def settings_report(
+    env_file: Path = ENV_FILE,
+    *,
+    effective_settings: AppSettings | None = None,
+    database_loaded: bool = False,
+) -> SettingsReport:
+    """Describe bootstrap and database-backed settings without printing secrets."""
     file_values = dotenv_values(env_file) if env_file.is_file() else {}
     sources = _sources(file_values, env_file)
-    settings, problems = _load(env_file)
+    if effective_settings is None:
+        settings, problems = _load(env_file)
+    else:
+        settings, problems = effective_settings, []
     app_env = settings.app_env.value if settings else sources.get(_APP_ENV_KEY, ("", ""))[0]
     if app_env.strip().lower() == AppEnv.LIVE.value and _OVERRIDE_KEY in sources:
         problems.append(LIVE_IGNORES_OVERRIDE)
     sections = {
-        title: [_describe(setting, settings, sources) for setting in group]
+        title: [
+            _describe(setting, settings, sources, database_loaded=database_loaded)
+            for setting in group
+        ]
         for title, group in SETTING_SECTIONS.items()
     }
-    keys = {name.upper() for name in AppSettings.model_fields}
+    keys = {name.upper() for name in (*AppSettings.model_fields, *_DATABASE_BACKED_FIELDS)}
     unused = sorted(key for key in file_values if key.upper() not in keys)
     return SettingsReport(sections, problems, unused)

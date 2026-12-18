@@ -27,7 +27,6 @@ from backend.constants import (
     KDF_SALT_BYTES,
     PBKDF2_ITERATIONS,
     ROUTE_RECOVER_PIN,
-    STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     UNIFORM_PAYLOAD_BYTES,
     AppEnv,
     DatabasePluginName,
@@ -107,6 +106,9 @@ def test_public_portal_uses_host_only_when_not_explicit(
         ("EVENT_CURRENCY", "BADCODE"),
         ("EVENT_NAME", "   "),
         ("PIN_RECOVERY_MINUTES", "0"),
+        ("PIN_RECOVERY_MINUTES", "241"),
+        ("EMAIL_QUEUE_RETENTION_HOURS", "0"),
+        ("EMAIL_QUEUE_RETENTION_HOURS", "721"),
         ("RECOVERY_EMAIL_COOLDOWN_SECONDS", "0"),
         ("RECOVERY_IP_MAX_REQUESTS", "-1"),
         ("DISPATCH_DATE", "20271215"),
@@ -120,6 +122,21 @@ def test_invalid_event_or_recovery_settings_fail_closed(
     monkeypatch.setenv(key, value)
     with pytest.raises(ValidationError):
         AppSettings()
+
+
+def test_email_queue_retention_and_pin_defaults_are_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Queue retention defaults to seven days and PIN links to one hour."""
+    monkeypatch.chdir(tmp_path)
+    defaults = AppSettings()
+    assert defaults.email_queue_retention_hours == 168
+    assert defaults.email_queue_retention_seconds == 7 * 24 * 60 * 60
+    assert defaults.pin_recovery_minutes == 60
+
+    configured = AppSettings(email_queue_retention_hours=720, pin_recovery_minutes=240)
+    assert configured.email_queue_retention_seconds == 30 * 24 * 60 * 60
+    assert configured.pin_recovery_minutes == 240
 
 
 def test_old_event_labels_still_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -167,7 +184,6 @@ def test_constants_single_source_of_truth() -> None:
     assert HTTP_READ_TIMEOUT == 10.0
     assert HTTP_WRITE_TIMEOUT == 10.0
     assert ADMIN_SESSION_MAX_AGE_SECONDS == 3600
-    assert STORAGE_BATCH_FLUSH_INTERVAL_SECONDS == 30.0
     assert [m.value for m in OutlookMode] == ["none", "drafts", "send"]
     assert [p.value for p in DatabasePluginName] == ["postgres", "mongodb"]
     assert DEFAULT_DATABASE_NAME == "secret_santa"
@@ -184,14 +200,16 @@ def test_default_settings_use_safe_test_environment(
     assert settings.is_live is False
     assert settings.database_plugin is None
     assert settings.database_url.get_secret_value() == ""
-    assert settings.redis_url.get_secret_value() == ""
     for removed in ("storage_backend", "github_token", "mongodb_uri", "mongodb_database"):
         assert removed not in AppSettings.model_fields
     assert settings.google_script_webhook_url == ""
     assert settings.google_script_secret.get_secret_value() == ""
     assert settings.outlook_mode == OutlookMode.NONE
+    assert settings.smtp_host == ""
+    assert settings.smtp_port == 587
+    assert settings.smtp_sender_email == ""
+    assert settings.smtp_app_password.get_secret_value() == ""
     assert settings.reveal_day_pairings_enabled is False
-    assert settings.storage_flush_interval_seconds == 30.0
     assert settings.admin_secret_path == "/reveal_yourself/admin/superuser"
 
 
@@ -260,6 +278,42 @@ def test_live_mode_fails_closed_when_required_secrets_missing(
         )
 
 
+def test_smtp_settings_support_test_loopback_and_reject_unsafe_live_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TEST permits a local TLS relay, while LIVE restricts host and port policy."""
+    monkeypatch.chdir(tmp_path)
+    local = AppSettings(
+        smtp_host="127.0.0.1",
+        smtp_port=25_246,
+        smtp_sender_email="sender@example.com",
+        smtp_app_password=SecretStr(" app-password "),
+    )
+    assert local.smtp_host == "127.0.0.1"
+    assert local.smtp_port == 25_246
+    assert local.smtp_app_password.get_secret_value() == "app-password"
+
+    common_live = {
+        "app_env": AppEnv.LIVE,
+        "database_plugin": DatabasePluginName.POSTGRES,
+        "database_url": SecretStr("postgresql://user:pass@db.example.com/santa"),
+        "admin_pin": SecretStr("StrongAdminPin#99"),
+        "admin_mfa_secret": SecretStr("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"),
+        "admin_session_secret": SecretStr("s" * 40),
+        "master_encryption_key": SecretStr("m" * 40),
+    }
+    with pytest.raises(ValidationError, match="SMTP_PORT"):
+        AppSettings(smtp_port=25, **common_live)
+    with pytest.raises(ValidationError, match="SMTP_HOST"):
+        AppSettings(smtp_host="127.0.0.1", **common_live)
+    with pytest.raises(ValidationError, match="SMTP_HOST"):
+        AppSettings(smtp_host="smtp://smtp.example.com", **common_live)
+    with pytest.raises(ValidationError, match="Email-id"):
+        AppSettings(
+            smtp_sender_email="sender@example.com\r\nBcc: attack@example.com", **common_live
+        )
+
+
 def test_secrets_never_leak_in_repr_or_str(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Ensure repr() and str() mask all sensitive secrets and tokens."""
     monkeypatch.chdir(tmp_path)
@@ -297,15 +351,15 @@ def test_live_mode_requires_database_plugin_and_validates_webhook(
     postgres_url = SecretStr("postgresql://user:pass@ep-xyz.neon.tech/neondb")
 
     with pytest.raises(ValidationError, match="DATABASE_PLUGIN"):
-        AppSettings(database_url=postgres_url, **common_live)  # type: ignore[arg-type]
+        AppSettings(database_url=postgres_url, **common_live)
     with pytest.raises(ValidationError, match="DATABASE_URL"):
-        AppSettings(database_plugin=DatabasePluginName.POSTGRES, **common_live)  # type: ignore[arg-type]
+        AppSettings(database_plugin=DatabasePluginName.POSTGRES, **common_live)
 
     for plugin, url in (
         (DatabasePluginName.POSTGRES, postgres_url),
         (DatabasePluginName.MONGODB, SecretStr("mongodb+srv://user:pass@cluster0.mongodb.net/")),
     ):
-        live = AppSettings(database_plugin=plugin, database_url=url, **common_live)  # type: ignore[arg-type]
+        live = AppSettings(database_plugin=plugin, database_url=url, **common_live)
         assert live.database_plugin == plugin
 
     # Webhook URL in LIVE must use https:// and have a non-empty GOOGLE_SCRIPT_SECRET
@@ -315,7 +369,7 @@ def test_live_mode_requires_database_plugin_and_validates_webhook(
             database_url=postgres_url,
             google_script_webhook_url="http://insecure.example.com/webhook",
             google_script_secret=SecretStr("w" * 32),
-            **common_live,  # type: ignore[arg-type]
+            **common_live,
         )
 
     with pytest.raises(ValidationError, match="GOOGLE_SCRIPT_SECRET"):
@@ -324,5 +378,5 @@ def test_live_mode_requires_database_plugin_and_validates_webhook(
             database_url=postgres_url,
             google_script_webhook_url="https://script.google.com/macros/s/abc/exec",
             google_script_secret=SecretStr("short"),
-            **common_live,  # type: ignore[arg-type]
+            **common_live,
         )

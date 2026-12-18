@@ -68,7 +68,7 @@ def enforce_receipt_campaign_gate(
     required = required_receipt_dispatched_count(manifest, percent)
     delivered = any(
         kind in manifest.deliveries and manifest.deliveries[kind].sent for kind in RECEIPT_KINDS
-    )
+    ) or any(entry.receipt_request is not None for entry in manifest.entries)
     if force or delivered:
         return required
     dispatched = sum(entry.dispatched is True for entry in manifest.entries)
@@ -78,6 +78,67 @@ def enforce_receipt_campaign_gate(
             f"{dispatched} confirmed."
         )
     return required
+
+
+@dataclass(frozen=True)
+class CampaignTargetSelection:
+    """Eligible campaign IDs derived without decrypting PINs, addresses, or pairings."""
+
+    giver_ids: tuple[str, ...]
+    skipped_count: int = 0
+
+
+def select_campaign_targets(
+    manifest: DrawManifest,
+    *,
+    kind: EmailCampaignKind,
+    include_revealed: bool = False,
+    candidate_giver_ids: set[str] | None = None,
+    ordered_giver_ids: Sequence[str] | None = None,
+) -> CampaignTargetSelection:
+    """Select eligible giver IDs from public status/vault presence only."""
+    entry_by_id = {entry.giver_id: entry for entry in manifest.entries}
+    if candidate_giver_ids is not None and not candidate_giver_ids.issubset(entry_by_id):
+        raise ValueError("Campaign candidates must belong to the active draw.")
+    if ordered_giver_ids is not None:
+        requested = list(dict.fromkeys(ordered_giver_ids))
+        if any(giver_id not in entry_by_id for giver_id in requested):
+            raise ValueError("Campaign target must belong to the active draw.")
+    else:
+        requested = list(entry_by_id)
+
+    selected: list[str] = []
+    skipped = 0
+    for giver_id in requested:
+        if candidate_giver_ids is not None and giver_id not in candidate_giver_ids:
+            continue
+        entry = entry_by_id[giver_id]
+        eligible: bool
+        if kind == EmailCampaignKind.INVITES:
+            if entry.pin_encrypted_blob is None:
+                raise MissingPinVaultError("Manifest does not contain encrypted PIN vault blobs.")
+            eligible = True
+        elif kind == EmailCampaignKind.REMINDERS:
+            eligible = entry.status == ParticipantStatus.PENDING or (
+                include_revealed and entry.status == ParticipantStatus.REVEALED
+            )
+        elif kind == EmailCampaignKind.DISPATCH_REQUEST:
+            eligible = True
+        elif kind == EmailCampaignKind.DISPATCH_REMINDERS:
+            eligible = entry.dispatched is not True
+        elif kind == EmailCampaignKind.RECEIPT_REQUEST:
+            eligible = True
+        elif kind == EmailCampaignKind.RECEIPT_REMINDERS:
+            eligible = entry.received is not True
+        elif kind == EmailCampaignKind.UNREVEALED_FALLBACK:
+            eligible = entry.status == ParticipantStatus.PENDING
+        else:
+            raise ValueError(f"Unsupported email campaign kind: '{kind}'.")
+        if eligible:
+            selected.append(giver_id)
+        else:
+            skipped += 1
+    return CampaignTargetSelection(tuple(selected), skipped)
 
 
 @dataclass(frozen=True)
@@ -119,7 +180,6 @@ class CampaignBatch:
             sent=tuple(giver for index, giver in enumerate(self.giver_ids) if index not in failed),
             failed=tuple(self.giver_ids[index] for index in sorted(failed)),
             arrival_date_label=self.arrival_date_label,
-            include_revealed=self.include_revealed,
         )
         report("Saving delivery results")
         await repository.record_campaign(draw_id, self.kind, delivery, previous=self.previous)
@@ -341,16 +401,28 @@ async def build_campaign_batch(
     """Build a complete, commitment-verified campaign batch for Web (.zip/Webhook) or CLI."""
     report("Preparing emails")
     settings = settings.for_draw(manifest)
+    selection = select_campaign_targets(
+        manifest,
+        kind=kind,
+        include_revealed=include_revealed,
+        candidate_giver_ids=candidate_giver_ids,
+        ordered_giver_ids=ordered_giver_ids,
+    )
+    entry_by_id = {entry.giver_id: entry for entry in manifest.entries}
+    selected_manifest = manifest.model_copy(
+        update={"entries": [entry_by_id[giver_id] for giver_id in selection.giver_ids]}
+    )
     check_in_purpose = check_in_purpose_for_campaign(kind)
     if check_in_purpose is not None:
-        return await asyncio.to_thread(
+        batch = await asyncio.to_thread(
             _prepare_check_in_batch,
-            manifest,
+            selected_manifest,
             kind,
             settings,
             settings.target_arrival(arrival_date_label),
             check_in_purpose,
         )
+        return replace(batch, skipped_count=selection.skipped_count)
 
     master_key = settings.master_encryption_key.get_secret_value()
     draw_slug = safe_filename_slug(manifest.draw_id)
@@ -360,14 +432,14 @@ async def build_campaign_batch(
             dict(pins_override)
             if pins_override is not None
             else await resolve_manifest_pins(
-                manifest,
+                selected_manifest,
                 master_key=master_key,
                 invites_dir=invites_dir,
                 pbkdf2_iterations=pbkdf2_iterations,
             )
         )
         named_invites: list[tuple[str, PreparedEmail]] = []
-        for idx, entry in enumerate(track("Preparing invites", manifest.entries), start=1):
+        for idx, entry in enumerate(track("Preparing invites", selected_manifest.entries), start=1):
             pin = pins_by_giver_id.get(entry.giver_id)
             if not pin:
                 msg = "Manifest does not contain encrypted PIN vault blobs."
@@ -387,22 +459,11 @@ async def build_campaign_batch(
             kind=kind,
             zip_filename=f"{kind.value}_{draw_slug}.zip",
             named_emails=named_invites,
-            giver_ids=tuple(entry.giver_id for entry in manifest.entries),
+            giver_ids=selection.giver_ids,
         )
 
     if kind == EmailCampaignKind.REMINDERS:
-        to_remind: list[EncryptedEntry] = []
-        skipped_revealed = 0
-        for entry in manifest.entries:
-            if candidate_giver_ids is not None and entry.giver_id not in candidate_giver_ids:
-                continue
-            if entry.status != ParticipantStatus.PENDING and not (
-                include_revealed and entry.status == ParticipantStatus.REVEALED
-            ):
-                skipped_revealed += 1
-                continue
-            to_remind.append(entry)
-
+        to_remind = list(selected_manifest.entries)
         pins_by_giver_id = (
             dict(pins_override)
             if pins_override is not None
@@ -435,28 +496,11 @@ async def build_campaign_batch(
             giver_ids=tuple(entry.giver_id for entry in to_remind),
             include_revealed=include_revealed,
             arrival_date_label=settings.target_arrival(arrival_date_label),
-            skipped_count=skipped_revealed,
+            skipped_count=selection.skipped_count,
         )
 
     if kind == EmailCampaignKind.UNREVEALED_FALLBACK:
-        entry_by_id = {entry.giver_id: entry for entry in manifest.entries}
-        target_ids = (
-            list(ordered_giver_ids)
-            if ordered_giver_ids is not None
-            else [e.giver_id for e in manifest.entries]
-        )
-        pending_entries: list[EncryptedEntry] = []
-        skipped_non_pending = 0
-        for giver_id in target_ids:
-            found_entry = entry_by_id.get(giver_id)
-            if found_entry is None:
-                msg = f"Unknown giver_id '{giver_id}' in unrevealed Excel."
-                raise RuntimeError(msg)
-            if found_entry.status != ParticipantStatus.PENDING:
-                skipped_non_pending += 1
-                continue
-            pending_entries.append(found_entry)
-
+        pending_entries = list(selected_manifest.entries)
         decrypted_pairs = await asyncio.to_thread(
             _decrypt_fallback_entries_sync,
             manifest,
@@ -481,7 +525,7 @@ async def build_campaign_batch(
             zip_filename=f"{kind.value}_{draw_slug}.zip",
             named_emails=named_fallbacks,
             giver_ids=tuple(entry.giver_id for entry, _ in decrypted_pairs),
-            skipped_count=skipped_non_pending,
+            skipped_count=selection.skipped_count,
         )
 
     msg = f"Unsupported email campaign kind: '{kind}'."
@@ -510,12 +554,13 @@ async def build_retry_batch(
             and cast(bool | None, getattr(entry, CHECK_IN_SPECS[purpose].status_attr)) is True
         )
     ]
+    include_revealed = any(entry.status == ParticipantStatus.REVEALED for entry in entries)
     batch = await build_campaign_batch(
         manifest=manifest.model_copy(update={"entries": entries}),
         kind=kind,
         settings=settings,
         arrival_date_label=previous.arrival_date_label or None,
-        include_revealed=previous.include_revealed,
+        include_revealed=include_revealed,
         pbkdf2_iterations=pbkdf2_iterations,
     )
     return replace(batch, previous=previous)

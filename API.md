@@ -17,12 +17,12 @@ Page data includes `event` with saved title, budget, dispatch and reveal labels.
 | `/reveal` | POST giver_id, pin | authorized recipient, repeat state, independent dispatch and receipt visibility/answers from recorded requests; no drafts |
 | `/dispatch-status` | POST giver_id, pin, dispatched=yes/no | saved answer; changing Yes to No requires PIN |
 | `/dispatch-confirm` | GET or POST dispatch_token; optional confirm=1 or resend=1 | preview, explicit dispatch choice or renewal; never answer on renewal |
-| `/receipt-confirm` | GET or POST receipt_token; optional confirm=1 or resend=1 | preview, explicit receipt choice or renewal; no PIN required; never answer on renewal |
+| `/receipt-confirm` | GET or POST receipt_token; optional confirm=1 or resend=1 | preview, explicit receipt choice or renewal; never answer on renewal |
 | `/receipt-status` | POST giver_id, pin or receipt_token, received=yes/no | saved recipient-side receipt state, independent from dispatch |
-| `/check-in-confirm` | GET or POST check_in_token; optional check_in_purpose, answer, confirm=1 or resend=1 | preview the still-unresolved signed token purposes; `confirm=1` saves one explicit stage; `resend=1` renews only an expired link and preserves its original purpose set |
-| `/forgot-pin`, `/resend-dispatch`, `/resend-receipt` | GET or POST email | neutral acceptance for eligible relay or queued requests, provider availability and limits; the purpose-specific routes remain compatible with older links |
-| `/resend-check-in` | GET or POST email | server selects a purpose-specific direct email when one stage is unresolved, or one combined PIN-free email when both are unresolved; a fully complete participant receives no email |
-| `/recover-pin` | GET or POST token | explicitly redeem once; relay tokens expire on restart, queue tokens follow persistent SQL state |
+| `/check-in-confirm` | GET or POST check_in_token; optional check_in_purpose, answer, confirm=1 or resend=1 | preview unresolved signed purposes; `confirm=1` saves one explicit stage; `resend=1` renews only an expired link and preserves its original purpose set |
+| `/forgot-pin`, `/resend-dispatch`, `/resend-receipt` | GET or POST email | neutral durable queue acceptance, even when every consumer is offline; purpose-specific routes remain compatible |
+| `/resend-check-in` | GET or POST email | server selects direct dispatch/receipt mail when one stage is unresolved, combined mail when both are unresolved, and no mail when both are complete |
+| `/recover-pin` | GET or POST token | explicitly redeem once from persistent queue state |
 
 Keep original email fragment URLs. Capture and remove the fragment before rendering; send it only in the POST body. Opening a link cannot redeem a PIN or submit a dispatch or receipt answer. Never persist private state, including in history, caches, logs or analytics.
 
@@ -32,10 +32,11 @@ Keep original email fragment URLs. Capture and remove the fragment before render
 | --- | --- | --- |
 | empty | POST admin_pin, totp_code; GET | login or authenticated event, roster progress, integrity and queue summary by kind/state, oldest age and worker heartbeat (unavailable is not zero) |
 | `/logout` | POST | clear cookie and private state |
-| `/activity`, `/setup`, `/actions` | GET | registration state, draw, delivery history, feature permissions and `submissions: Record<suffix,string>`; Activity is the detailed participant/export view |
+| `/activity`, `/setup`, `/actions` | GET | registration state, draw, delivery history, `email_provider`, `delivery_mode`, `provider_label`, `provider_ready`, `provider_note`, worker heartbeat/stale state, feature permissions and `submissions: Record<suffix,string>` |
 | `/toggle-registration` | POST action=open/close | refreshed setup |
 | `/init-draw-from-registrations`, `/init-draw` | POST optional force_reinitialize; latter requires excel_file and optional sheet_name | verified draw; CSV/XLSX at most 5 MiB, 500 participants, XLSX 128 entries and 25 MiB expanded |
-| `/email-action` | POST email_kind, delivery_mode=zip/webhook, optional arrival_date, include_revealed, force_early, draw_id, retry_at | ZIP of drafts or updated results by recipient. Receipt requests/reminders are gated by confirmed dispatch percentage until the first delivered receipt campaign; `force_early` bypasses that gate. Only known eligible failures can be retried. Acknowledged is not inbox delivery. |
+| `/email-action` | POST email_kind, delivery_mode=zip/queue, optional arrival_date, include_revealed, force_early, draw_id, retry_at | ZIP of drafts or zero-decryption intent enqueue. Receipt requests/reminders are gated by confirmed dispatch percentage until the first delivered receipt campaign; `force_early` bypasses the gate. Queue retries require the latest campaign retry token. |
+| `/email-review` | POST giver_id, email_kind, draw_id, review_action=mark_sent/retry | atomically resolve an uncertain claim. Mark sent applies post-send side effects; retry returns it to pending. |
 | `/confirm-fallback` | POST draw_id, giver_id, confirmed | record external delivery without sending |
 | `/reset-status` | POST reset_scope=single/all/fallback_only; giver_id only for single | refreshed actions |
 | `/pairings` | GET | independently gated, read-only verified giver/recipient names |
@@ -43,10 +44,23 @@ Keep original email fragment URLs. Capture and remove the fragment before render
 
 Send `submission_id` for setup and action mutations, including sends, separately from origin protection. IDs are session-bound, consumed once for the exact action. ZIP and XLSX responses preserve attachment name and type. The private editor uses its own bound, single-use confirmation. Assignment rules, shortlist selection and proof verification stay server-side.
 
+Organizer delivery records include `queued_count`, `sending_count`, `sent`, `failed`, `needs_review`, `skipped_count`, `recorded_at`, `arrival_date_label` and `include_revealed`. Queue payloads also include `reviews` with server-authoritative giver, kind and draw identifiers. `needs_review` means the five-minute claim expired or settlement could not be confirmed. The organizer must inspect provider evidence and choose mark sent or retry; the worker never silently reclaims it. `worker_stale=true` means email work is pending or sending while no fresh queue-consumer heartbeat is active. Apps Script, SMTP and Outlook consumers claim and settle the same durable queue. The legacy `relay` field is retained for injected transports.
+
+## Email Consumer
+
+These endpoints are server-to-server and do not use browser Origin or `X-Requested-With` checks. Authenticate both with `X-Email-Consumer-Secret: GOOGLE_SCRIPT_SECRET` using the configured shared secret.
+
+| Path | Input | Result |
+| --- | --- | --- |
+| `/email-consumer/claim` | POST `{}` | atomically lease and freshly render a bounded batch; each row includes `claim`, `message` and a signed `settlement_receipt` |
+| `/email-consumer/finish` | POST `settlement_receipt`, `sent` | verify the signed receipt, apply post-send participant changes and settle the claim as `sent` or `failed` |
+
+Never expose claim messages or receipts in browser responses or logs. A finish request with an expired or lost claim returns a conflict. A lost acknowledgement remains an uncertain send and must be reconciled before retrying.
+
 ## Integration
 
 The React frontend uses JavaScript, JSX and Tailwind CSS. Inject the same-origin client at startup. Screens take page data and navigation callbacks. The client provides reads, form submissions and binary downloads with timeouts. FastAPI owns the typed response models. Keep hidden routing runtime-only. The application factory supplies shared repositories, session, rate limit, campaign and recovery services. Activity's split export control derives its primary action and newest-first menu from confirmed deliveries: Unrevealed, then Undispatched, then Unreceived. Draft downloads do not advance the phase.
 
 From `frontend/`, use `npm ci`, `npm run format:check`, `npm run lint`, `npm test`, `npm run e2e` and `npm run build`. Install Chromium once with `npx playwright install chromium --only-shell`. For development, run `npm run dev` with `BACKEND_URL` pointing to the local Uvicorn process (default `http://127.0.0.1:8000`) and the same server-side `ADMIN_SECRET_PATH` as the backend, set in the shell environment. Do not use a `VITE_` prefix for these settings. The dev server supplies the organizer root only on matching private pages. Public pages and the production bundle contain no configured organizer path.
 
-Redis success means accepted by the existing buffer, not a guarantee of primary persistence. Retain queued changes on flush failure and resume on restart. On Redis outage use the repository's supported primary fallback only; unavailable reads/writes return failure, never a fabricated empty roster. Reject stale draw updates. Keep existing encrypted envelopes, legacy optional fields and current dispatch_request, deliveries, previously_disclosed and initial_manifest_hash. Rotations preserve recovery_scope, PINs and unaffected entries. Exercise these invariants with the existing repository, proof, recovery and rotation tests.
+Writes go directly to the selected database through focused row or document operations. A successful response means the required update completed durably; unavailable reads and writes return failure, never a fabricated empty roster. Reject stale draw updates with conditional writes. Preserve current `dispatch_request`, `deliveries`, `previously_disclosed` and `initial_manifest_hash` values. Rotations preserve `recovery_scope`, PINs and unaffected entries. Exercise these invariants with the repository, proof, recovery and rotation tests.

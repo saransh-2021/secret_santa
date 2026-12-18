@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import io
+import logging
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -14,6 +15,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pyotp
+from pydantic import ValidationError
 
 from backend.constants import (
     DRAFT_STEMS,
@@ -21,13 +23,16 @@ from backend.constants import (
     INVITE_DIR,
     PARTICIPANT_TEMPLATE_PATH,
     PBKDF2_ITERATIONS,
-    RECOVERY_POLL_SECONDS,
     REMINDER_DIR,
     TOTP_ISSUER_NAME,
     UNREVEALED_DIR,
+    AppEnv,
     CheckInPurpose,
     DispatchCampaign,
     EmailCampaignKind,
+    EmailPluginName,
+    EmailWorkerPlugin,
+    EnvironmentSettingName,
     OrganizerCommand,
     OutlookMode,
     ReceiptCampaign,
@@ -41,8 +46,13 @@ from backend.database import (
     QueueUnavailableError,
     build_database,
 )
-from backend.env_report import format_report, settings_report
-from backend.models.domain import DrawManifest
+from backend.email import (
+    EmailConfigurationError,
+    EmailTransportError,
+    build_email_plugin,
+)
+from backend.env_report import SettingsReport, format_report, settings_report
+from backend.models.domain import DrawManifest, EnvironmentSettings
 from backend.security.crypto import CryptoDecryptionError
 from backend.services.campaigns import (
     CampaignBatch,
@@ -52,6 +62,8 @@ from backend.services.campaigns import (
     enforce_receipt_campaign_gate,
     validate_unrevealed_rows_for_manifest,
 )
+from backend.services.email_worker import EmailQueueWorker
+from backend.services.environment_settings import refresh_runtime_settings
 from backend.services.excel_io import (
     generate_sample_template_bytes,
     read_participants_excel,
@@ -60,7 +72,6 @@ from backend.services.excel_io import (
 from backend.services.mailer import (
     OutlookAppFactory,
     PartialDeliveryError,
-    PreparedEmail,
     SeedBlocksMailError,
     dispatch_messages_via_outlook,
     ensure_mail_allowed,
@@ -72,10 +83,11 @@ from backend.services.matcher import (
     ZeroKnowledgeProofError,
     generate_verified_draw,
 )
-from backend.services.outlook_recovery import OutlookRecoveryWorker
 from backend.services.pairing_swaps import SwapError, confirm_swap, pairing_rows, plan_reroll
 from backend.services.progress import announce, cli_progress, report
 from backend.settings import AppSettings, get_settings
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -87,6 +99,7 @@ class InitDrawResult:
     participant_count: int
     drafted_count: int
     outlook_count: int = 0
+    smtp_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -97,6 +110,7 @@ class SendRemindersResult:
     drafted_count: int
     skipped_revealed_count: int
     outlook_count: int = 0
+    smtp_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -107,6 +121,7 @@ class SendDispatchRemindersResult:
     drafted_count: int
     skipped_dispatched_count: int
     outlook_count: int = 0
+    smtp_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -117,6 +132,7 @@ class SendReceiptRemindersResult:
     drafted_count: int
     skipped_received_count: int
     outlook_count: int = 0
+    smtp_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -127,6 +143,7 @@ class _SendCheckInCampaignResult:
     drafted_count: int
     skipped_count: int
     outlook_count: int = 0
+    smtp_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -137,6 +154,7 @@ class SendUnrevealedResult:
     drafted_count: int
     skipped_already_revealed: int
     outlook_count: int = 0
+    smtp_count: int = 0
 
 
 def _resolve_outlook_mode(
@@ -154,12 +172,29 @@ def _resolve_outlook_mode(
     return mode
 
 
+def _resolve_cli_outlook_mode(
+    explicit_mode: OutlookMode | None,
+    settings: AppSettings,
+    *,
+    draft_only: bool,
+    smtp_send: bool,
+) -> OutlookMode:
+    """Resolve one mutually exclusive direct transport mode for organizer commands."""
+    if smtp_send:
+        if draft_only or explicit_mode is not None:
+            raise ValueError("Choose exactly one email delivery mode.")
+        ensure_mail_allowed(settings)
+        return OutlookMode.NONE
+    return _resolve_outlook_mode(explicit_mode, settings, draft_only=draft_only)
+
+
 @asynccontextmanager
 async def _managed_database(settings: AppSettings) -> AsyncGenerator[DatabasePlugin, None]:
     """Connect the configured plugin and always commit and disconnect on exit."""
     database = build_database(settings)
     await database.connect()
     try:
+        await refresh_runtime_settings(settings, database)
         yield database
     finally:
         await database.disconnect()
@@ -193,26 +228,41 @@ async def _deliver_cli_batch(
     draw_id: str,
     repository: ManifestRepository,
     output_dir: Path,
+    settings: AppSettings,
     effective_outlook: OutlookMode,
     outlook_app_factory: OutlookAppFactory | None,
-) -> tuple[int, int]:
-    """Write .eml drafts to output_dir and optionally dispatch via Desktop Outlook."""
+    smtp_send: bool,
+) -> tuple[int, int, int]:
+    """Write .eml drafts, then optionally send through Outlook or SMTP."""
     if not batch.named_emails:
         if batch.previous is not None:
             await batch.record_delivery(repository, draw_id, 0)
         announce("No eligible recipients. No drafts written.")
-        return 0, 0
+        return 0, 0, 0
     run = f"{batch.kind}_{datetime.now(UTC):%Y%m%dT%H%M%SZ}_{uuid4().hex[:8]}"
     directory = output_dir / safe_filename_slug(draw_id) / run
     await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=False)
     drafted = await write_prepared_eml_files(batch.named_emails, directory)
     announce(f"Drafts: {directory}")
     outlook_count = 0
-    if effective_outlook != OutlookMode.NONE:
+    smtp_count = 0
+    if smtp_send:
+        report("Connecting to SMTP")
+        plugin = build_email_plugin(EmailPluginName.SMTP, settings)
+        try:
+            smtp_count = await plugin.send_messages(
+                [prepared for _, prepared in batch.named_emails]
+            )
+        except PartialDeliveryError as partial:
+            await batch.record_delivery(repository, draw_id, partial.sent, partial.failed)
+            raise
+        await batch.record_delivery(repository, draw_id, smtp_count)
+    elif effective_outlook != OutlookMode.NONE:
         report("Connecting to Outlook")
         try:
             outlook_count = await dispatch_messages_via_outlook(
                 [prepared for _, prepared in batch.named_emails],
+                settings=settings,
                 mode=effective_outlook,
                 app_factory=outlook_app_factory,
             )
@@ -221,7 +271,7 @@ async def _deliver_cli_batch(
             raise
         if effective_outlook == OutlookMode.SEND:
             await batch.record_delivery(repository, draw_id, outlook_count)
-    return len(drafted), outlook_count
+    return len(drafted), outlook_count, smtp_count
 
 
 async def run_init_draw(
@@ -233,6 +283,7 @@ async def run_init_draw(
     force_reinitialize: bool = False,
     outlook_mode: OutlookMode | None = None,
     draft_only: bool = False,
+    smtp_send: bool = False,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     repository: ManifestRepository | None = None,
     outlook_app_factory: OutlookAppFactory | None = None,
@@ -245,7 +296,9 @@ async def run_init_draw(
         sheet_name=sheet_name,
     )
     report("Generating and verifying draw")
-    effective_outlook = _resolve_outlook_mode(outlook_mode, settings, draft_only=draft_only)
+    effective_outlook = _resolve_cli_outlook_mode(
+        outlook_mode, settings, draft_only=draft_only, smtp_send=smtp_send
+    )
     bundle = await asyncio.to_thread(
         generate_verified_draw,
         participants,
@@ -264,20 +317,22 @@ async def run_init_draw(
             pins_override=bundle.pins_by_giver_id,
             pbkdf2_iterations=pbkdf2_iterations,
         )
-        drafted_count, outlook_count = await _deliver_cli_batch(
+        drafted_count, outlook_count, smtp_count = await _deliver_cli_batch(
             batch,
             draw_id=bundle.manifest.draw_id,
             repository=repo,
             output_dir=output_dir,
+            settings=settings,
             effective_outlook=effective_outlook,
             outlook_app_factory=outlook_app_factory,
+            smtp_send=smtp_send,
         )
 
     announce(
         f"Initialized draw '{bundle.manifest.draw_id}' ({settings.app_env.value}) "
         f"for {len(participants)} participants | ZK Proof: PASSED | "
         f"Drafted {drafted_count} .eml files | "
-        f"Outlook ({effective_outlook.value}): {outlook_count}."
+        f"Outlook ({effective_outlook.value}): {outlook_count} | SMTP: {smtp_count}."
     )
     return InitDrawResult(
         draw_id=bundle.manifest.draw_id,
@@ -285,6 +340,7 @@ async def run_init_draw(
         participant_count=len(participants),
         drafted_count=drafted_count,
         outlook_count=outlook_count,
+        smtp_count=smtp_count,
     )
 
 
@@ -295,6 +351,7 @@ async def run_send_unrevealed(
     settings: AppSettings,
     outlook_mode: OutlookMode | None = None,
     draft_only: bool = False,
+    smtp_send: bool = False,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     repository: ManifestRepository | None = None,
     outlook_app_factory: OutlookAppFactory | None = None,
@@ -312,26 +369,31 @@ async def run_send_unrevealed(
             pbkdf2_iterations=pbkdf2_iterations,
         )
 
-        effective_outlook = _resolve_outlook_mode(outlook_mode, settings, draft_only=draft_only)
-        drafted_count, outlook_count = await _deliver_cli_batch(
+        effective_outlook = _resolve_cli_outlook_mode(
+            outlook_mode, settings, draft_only=draft_only, smtp_send=smtp_send
+        )
+        drafted_count, outlook_count, smtp_count = await _deliver_cli_batch(
             batch,
             draw_id=manifest.draw_id,
             repository=repo,
             output_dir=output_dir,
+            settings=settings,
             effective_outlook=effective_outlook,
             outlook_app_factory=outlook_app_factory,
+            smtp_send=smtp_send,
         )
 
     announce(
         f"Processed unrevealed fallback for draw '{manifest.draw_id}': "
         f"drafted={drafted_count}, outlook_{effective_outlook.value}={outlook_count}, "
-        f"skipped_already_revealed={batch.skipped_count}."
+        f"smtp={smtp_count}, skipped_already_revealed={batch.skipped_count}."
     )
     return SendUnrevealedResult(
         draw_id=manifest.draw_id,
         drafted_count=drafted_count,
         skipped_already_revealed=batch.skipped_count,
         outlook_count=outlook_count,
+        smtp_count=smtp_count,
     )
 
 
@@ -345,6 +407,7 @@ async def run_send_reminders(
     arrival_date_label: str | None = None,
     outlook_mode: OutlookMode | None = None,
     draft_only: bool = False,
+    smtp_send: bool = False,
     repository: ManifestRepository | None = None,
     outlook_app_factory: OutlookAppFactory | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
@@ -367,26 +430,31 @@ async def run_send_reminders(
             candidate_giver_ids=candidate_ids,
             pbkdf2_iterations=pbkdf2_iterations,
         )
-        effective_outlook = _resolve_outlook_mode(outlook_mode, settings, draft_only=draft_only)
-        drafted_count, outlook_count = await _deliver_cli_batch(
+        effective_outlook = _resolve_cli_outlook_mode(
+            outlook_mode, settings, draft_only=draft_only, smtp_send=smtp_send
+        )
+        drafted_count, outlook_count, smtp_count = await _deliver_cli_batch(
             batch,
             draw_id=manifest.draw_id,
             repository=repo,
             output_dir=output_dir,
+            settings=settings,
             effective_outlook=effective_outlook,
             outlook_app_factory=outlook_app_factory,
+            smtp_send=smtp_send,
         )
 
     announce(
         f"Processed individualistic reminders for draw '{manifest.draw_id}': "
         f"drafted={drafted_count}, outlook_{effective_outlook.value}={outlook_count}, "
-        f"skipped_non_pending={batch.skipped_count}."
+        f"smtp={smtp_count}, skipped_non_pending={batch.skipped_count}."
     )
     return SendRemindersResult(
         draw_id=manifest.draw_id,
         drafted_count=drafted_count,
         skipped_revealed_count=batch.skipped_count,
         outlook_count=outlook_count,
+        smtp_count=smtp_count,
     )
 
 
@@ -402,6 +470,7 @@ async def _run_send_check_in_campaign(
     arrival_date_label: str | None = None,
     outlook_mode: OutlookMode | None = None,
     draft_only: bool = False,
+    smtp_send: bool = False,
     repository: ManifestRepository | None = None,
     outlook_app_factory: OutlookAppFactory | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
@@ -422,29 +491,36 @@ async def _run_send_check_in_campaign(
             arrival_date_label=arrival_date_label,
             pbkdf2_iterations=pbkdf2_iterations,
         )
-        effective_outlook = _resolve_outlook_mode(
-            outlook_mode, settings, draft_only=draft_only or (initial and outlook_mode is None)
+        effective_draft_only = draft_only or (initial and outlook_mode is None and not smtp_send)
+        effective_outlook = _resolve_cli_outlook_mode(
+            outlook_mode,
+            settings,
+            draft_only=effective_draft_only,
+            smtp_send=smtp_send,
         )
-        drafted_count, outlook_count = await _deliver_cli_batch(
+        drafted_count, outlook_count, smtp_count = await _deliver_cli_batch(
             batch,
             draw_id=manifest.draw_id,
             repository=repo,
             output_dir=output_dir,
+            settings=settings,
             effective_outlook=effective_outlook,
             outlook_app_factory=outlook_app_factory,
+            smtp_send=smtp_send,
         )
 
     skipped_label = "dispatched" if purpose == CheckInPurpose.DISPATCH else "received"
     announce(
         f"Processed {campaign_name} for draw '{manifest.draw_id}': "
         f"drafted={drafted_count}, outlook_{effective_outlook.value}={outlook_count}, "
-        f"skipped_already_{skipped_label}={batch.skipped_count}."
+        f"smtp={smtp_count}, skipped_already_{skipped_label}={batch.skipped_count}."
     )
     return _SendCheckInCampaignResult(
         draw_id=manifest.draw_id,
         drafted_count=drafted_count,
         skipped_count=batch.skipped_count,
         outlook_count=outlook_count,
+        smtp_count=smtp_count,
     )
 
 
@@ -457,6 +533,7 @@ async def run_send_dispatch_reminders(
     arrival_date_label: str | None = None,
     outlook_mode: OutlookMode | None = None,
     draft_only: bool = False,
+    smtp_send: bool = False,
     repository: ManifestRepository | None = None,
     outlook_app_factory: OutlookAppFactory | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
@@ -473,6 +550,7 @@ async def run_send_dispatch_reminders(
         arrival_date_label=arrival_date_label,
         outlook_mode=outlook_mode,
         draft_only=draft_only,
+        smtp_send=smtp_send,
         repository=repository,
         outlook_app_factory=outlook_app_factory,
         pbkdf2_iterations=pbkdf2_iterations,
@@ -482,6 +560,7 @@ async def run_send_dispatch_reminders(
         drafted_count=result.drafted_count,
         skipped_dispatched_count=result.skipped_count,
         outlook_count=result.outlook_count,
+        smtp_count=result.smtp_count,
     )
 
 
@@ -494,6 +573,7 @@ async def run_send_receipt_reminders(
     force: bool = False,
     outlook_mode: OutlookMode | None = None,
     draft_only: bool = False,
+    smtp_send: bool = False,
     repository: ManifestRepository | None = None,
     outlook_app_factory: OutlookAppFactory | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
@@ -510,6 +590,7 @@ async def run_send_receipt_reminders(
         arrival_date_label=arrival_date_label,
         outlook_mode=outlook_mode,
         draft_only=draft_only,
+        smtp_send=smtp_send,
         repository=repository,
         outlook_app_factory=outlook_app_factory,
         pbkdf2_iterations=pbkdf2_iterations,
@@ -519,46 +600,67 @@ async def run_send_receipt_reminders(
         drafted_count=result.drafted_count,
         skipped_received_count=result.skipped_count,
         outlook_count=result.outlook_count,
+        smtp_count=result.smtp_count,
     )
 
 
-async def _run_email_requests(settings: AppSettings, *, watch: bool, retry_failed: bool) -> int:
-    """Process queued email requests once or in a watch loop; return the exit code."""
-    if not settings.outlook_recovery_enabled:
-        announce("Outlook recovery is disabled. Configure it on the portal and sender first.")
-        return 1
+async def _run_email_requests(
+    settings: AppSettings,
+    *,
+    watch: bool,
+    retry_failed: bool,
+    worker_plugin: EmailWorkerPlugin,
+) -> int:
+    """Process recovery and campaign intent rows through one active local transport."""
     ensure_mail_allowed(settings)
-
-    async def send(message: PreparedEmail) -> int:
-        """Send one prepared message through Outlook and return the count sent."""
-        return await dispatch_messages_via_outlook([message], mode=OutlookMode.SEND)
-
+    plugin_settings = (
+        settings.model_copy(update={"outlook_mode": OutlookMode.SEND})
+        if worker_plugin == EmailWorkerPlugin.OUTLOOK
+        else settings
+    )
+    email = build_email_plugin(EmailPluginName(worker_plugin.value), plugin_settings)
     async with _managed_database(settings) as database:
-        worker = OutlookRecoveryWorker(settings, database.recovery_queue, send)
-        repository = database.manifests
-        while True:
-            try:
-                counts = await worker.process(repository, retry_failed=retry_failed)
-            except (ManifestStorageError, QueueUnavailableError, RuntimeError):
-                announce("Cannot process email requests. Check the active draw and queue storage.")
-                if not watch:
-                    return 1
-            else:
-                announce(
-                    f"This pass: sent={counts.sent}, failed={counts.failed}. "
-                    f"Queue: pending={counts.pending}, awaiting_retry={counts.awaiting_retry}."
-                )
-                if counts.awaiting_retry:
-                    print("Check Outlook before manually using --retry-failed.")
-                if counts.pending and not watch:
-                    print("Pending requests remain. Run another pass.")
-                if not watch:
-                    return int(bool(counts.failed))
-            report(f"Watching queue (poll every {RECOVERY_POLL_SECONDS}s)")
-            await asyncio.sleep(RECOVERY_POLL_SECONDS)
+        if await database.environment_settings.read_environment_settings() is None:
+            await database.environment_settings.write_environment_settings(
+                EnvironmentSettings.from_app_settings(settings)
+            )
+        worker = EmailQueueWorker(settings, database=database, email=email)
+        try:
+            await database.environment_settings.check_in(worker_plugin)
+            while True:
+                await database.environment_settings.check_in(worker_plugin)
+                try:
+                    counts = await worker.process(retry_failed=retry_failed)
+                except (ManifestStorageError, QueueUnavailableError):
+                    announce(
+                        "Cannot process email requests. Check the active draw and queue storage."
+                    )
+                    if not watch:
+                        return 1
+                else:
+                    announce(
+                        f"This pass: sent={counts.sent}, failed={counts.failed}, "
+                        f"skipped={counts.skipped}. Queue: pending={counts.pending}, "
+                        f"awaiting_retry={counts.awaiting_retry}."
+                    )
+                    if counts.pending > 0:
+                        continue
+                    if not watch:
+                        return int(bool(counts.failed))
+                await refresh_runtime_settings(settings, database)
+                report(f"Watching queue (poll every {settings.email_worker_poll_seconds}s)")
+                await asyncio.sleep(settings.email_worker_poll_seconds)
+        finally:
+            await database.environment_settings.check_out()
 
 
-async def _retry_campaign(settings: AppSettings, kind: EmailCampaignKind, output: Path) -> int:
+async def _retry_campaign(
+    settings: AppSettings,
+    kind: EmailCampaignKind,
+    output: Path,
+    *,
+    smtp_send: bool,
+) -> int:
     """Resend only the messages that failed in an earlier campaign; return the exit code."""
     ensure_mail_allowed(settings)
     async with _managed_repository(settings, None) as repo:
@@ -570,23 +672,23 @@ async def _retry_campaign(settings: AppSettings, kind: EmailCampaignKind, output
         if batch is None:
             announce("No recorded failures for this campaign.")
             return 0
-        _, sent = await _deliver_cli_batch(
+        _, outlook_count, smtp_count = await _deliver_cli_batch(
             batch,
             draw_id=manifest.draw_id,
             repository=repo,
             output_dir=output,
-            effective_outlook=OutlookMode.SEND,
+            settings=settings,
+            effective_outlook=OutlookMode.NONE if smtp_send else OutlookMode.SEND,
             outlook_app_factory=None,
+            smtp_send=smtp_send,
         )
+        sent = outlook_count + smtp_count
         announce(f"Retried {kind}: sent={sent}.")
         return 0
 
 
 async def _run_pairings(args: argparse.Namespace, settings: AppSettings) -> int:
     """List pairings, or preview and confirm a three-way swap; return the exit code."""
-    if not settings.pairing_swaps_enabled:
-        announce("Pairing editor is disabled.")
-        return 1
     if args.reroll is None and (
         args.recipients or args.again is not None or args.confirm is not None
     ):
@@ -599,7 +701,11 @@ async def _run_pairings(args: argparse.Namespace, settings: AppSettings) -> int:
         announce("Use --exclusive only with --confirm PREVIEW_CODE.")
         return 1
     try:
-        async with _managed_repository(settings, None) as repo:
+        async with _managed_database(settings) as database:
+            repo = database.manifests
+            if not settings.pairing_swaps_enabled:
+                announce("Pairing editor is disabled.")
+                return 1
             manifest = await repo.refresh_if_clean()
             if manifest is None:
                 raise SwapError("No active draw.")
@@ -633,6 +739,11 @@ async def _run_pairings(args: argparse.Namespace, settings: AppSettings) -> int:
                     f"  Stop other writers, then apply: --confirm {plan.confirmation} --exclusive"
                 )
                 return 0
+            if await database.recovery_queue.has_active_campaign(
+                manifest, EmailCampaignKind.UNREVEALED_FALLBACK
+            ):
+                announce("A direct reveal campaign is still pending or sending.")
+                return 1
             await confirm_swap(
                 repo, manifest, plan, args.confirm, settings, pbkdf2_iterations=PBKDF2_ITERATIONS
             )
@@ -642,7 +753,12 @@ async def _run_pairings(args: argparse.Namespace, settings: AppSettings) -> int:
         announce(str(exc))
     except ManifestOverwriteError:
         announce("Draw or selection changed. Preview again.")
-    except (ManifestStorageError, CryptoDecryptionError, ZeroKnowledgeProofError):
+    except (
+        ManifestStorageError,
+        QueueUnavailableError,
+        CryptoDecryptionError,
+        ZeroKnowledgeProofError,
+    ):
         announce("Could not verify or save the draw. Check assignments before retrying.")
     return 1
 
@@ -681,10 +797,15 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Automatically send all invite emails via signed-in Desktop Outlook (MFA friendly)",
     )
-    init_cmd.add_argument(
+    init_outlook.add_argument(
+        "--smtp-send",
+        action="store_true",
+        help="Send invite emails over direct TLS SMTP",
+    )
+    init_outlook.add_argument(
         "--draft-only",
         action="store_true",
-        help="Write .eml files only without invoking Desktop Outlook",
+        help="Write .eml files only without invoking an email transport",
     )
 
     reminder_cmd = sub.add_parser(
@@ -731,10 +852,15 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Automatically send reminder emails via signed-in Desktop Outlook",
     )
-    reminder_cmd.add_argument(
+    rem_outlook.add_argument(
+        "--smtp-send",
+        action="store_true",
+        help="Send reminder emails over direct TLS SMTP",
+    )
+    rem_outlook.add_argument(
         "--draft-only",
         action="store_true",
-        help="Write .eml files only without invoking Desktop Outlook",
+        help="Write .eml files only without invoking an email transport",
     )
 
     for campaign in (*DispatchCampaign, *ReceiptCampaign):
@@ -753,6 +879,7 @@ def _build_parser() -> argparse.ArgumentParser:
         delivery = check_in.add_mutually_exclusive_group()
         delivery.add_argument("--outlook-drafts", action="store_true")
         delivery.add_argument("--outlook-send", action="store_true")
+        delivery.add_argument("--smtp-send", action="store_true")
         delivery.add_argument("--draft-only", action="store_true")
 
     fallback_cmd = sub.add_parser(
@@ -782,15 +909,22 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Automatically send direct-reveal emails via signed-in Desktop Outlook",
     )
-    fallback_cmd.add_argument(
+    fb_outlook.add_argument(
+        "--smtp-send",
+        action="store_true",
+        help="Send direct-reveal emails over direct TLS SMTP",
+    )
+    fb_outlook.add_argument(
         "--draft-only",
         action="store_true",
-        help="Write .eml files only without invoking Desktop Outlook",
+        help="Write .eml files only without invoking an email transport",
     )
 
     retry = sub.add_parser(OrganizerCommand.RETRY_CAMPAIGN, help="Retry only failed recipients")
     retry.add_argument("--kind", choices=list(EmailCampaignKind), required=True)
-    retry.add_argument("--outlook-send", action="store_true", required=True)
+    retry_delivery = retry.add_mutually_exclusive_group()
+    retry_delivery.add_argument("--outlook-send", action="store_true")
+    retry_delivery.add_argument("--smtp-send", action="store_true")
     retry.add_argument("--output-dir", type=Path, default=DRAFTS_DIR / "retries")
 
     for command, help_text in (
@@ -798,7 +932,9 @@ def _build_parser() -> argparse.ArgumentParser:
         (OrganizerCommand.WATCH_EMAIL_REQUESTS, "Poll for queued participant emails until stopped"),
     ):
         requests = sub.add_parser(command, help=help_text)
-        requests.add_argument("--outlook-send", required=True, action="store_true")
+        worker_delivery = requests.add_mutually_exclusive_group(required=True)
+        worker_delivery.add_argument("--outlook-send", action="store_true")
+        worker_delivery.add_argument("--smtp-send", action="store_true")
         if command == OrganizerCommand.PROCESS_EMAIL_REQUESTS:
             requests.add_argument(
                 "--retry-failed", action="store_true", help="Include failed and abandoned sends"
@@ -831,6 +967,23 @@ def _build_parser() -> argparse.ArgumentParser:
         help="List which settings are set; secrets and URLs show only present or absent",
     )
 
+    settings_cmd = sub.add_parser(
+        OrganizerCommand.SETTINGS, help="Show or change database-backed runtime settings"
+    )
+    settings_cmd.add_argument("--env", choices=list(AppEnv), default=None)
+    settings_action = settings_cmd.add_subparsers(dest="settings_action", required=True)
+    show_cmd = settings_action.add_parser(
+        "show", help="Show each setting and whether it is the default"
+    )
+    show_cmd.add_argument("--env", choices=list(AppEnv), default=argparse.SUPPRESS)
+    set_cmd = settings_action.add_parser("set", help="Validate and save one setting")
+    set_cmd.add_argument("--env", choices=list(AppEnv), default=argparse.SUPPRESS)
+    set_cmd.add_argument("name", choices=list(EnvironmentSettingName))
+    set_cmd.add_argument("value")
+    del_cmd = settings_action.add_parser("del", help="Restore one setting to its built-in default")
+    del_cmd.add_argument("--env", choices=list(AppEnv), default=argparse.SUPPRESS)
+    del_cmd.add_argument("name", choices=list(EnvironmentSettingName))
+
     tpl_cmd = sub.add_parser(
         OrganizerCommand.GENERATE_TEMPLATE, help="Generate a blank sample .xlsx workbook"
     )
@@ -844,9 +997,81 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _display_runtime_value(value: object) -> str:
+    """Render a safe runtime setting for CLI output."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return "not set" if value is None else str(value)
+
+
+async def _run_settings_command(args: argparse.Namespace, settings: AppSettings) -> int:
+    """Show or conditionally change database-backed runtime values."""
+    if settings.is_live and args.env != AppEnv.LIVE:
+        announce("LIVE settings changes require --env live.")
+        return 1
+    if args.env is not None and args.env != settings.app_env:
+        announce("--env must match APP_ENV.")
+        return 1
+    async with _managed_database(settings) as database:
+        stored = await database.environment_settings.read_environment_settings()
+        defaults = EnvironmentSettings.defaults(settings.app_env)
+        current = stored or defaults
+        action = args.settings_action
+        if action == "show":
+            for setting_name in EnvironmentSettingName:
+                value = getattr(current, setting_name.value)
+                marker = "default" if value == getattr(defaults, setting_name.value) else "stored"
+                print(f"{setting_name.value}=\t{_display_runtime_value(value)}\t{marker}")
+            return 0
+
+        setting_name = EnvironmentSettingName(args.name)
+        old_value = getattr(current, setting_name.value)
+        values = current.model_dump()
+        if action == "set":
+            values[setting_name.value] = args.value
+        else:
+            values[setting_name.value] = getattr(defaults, setting_name.value)
+        updated = EnvironmentSettings.model_validate({**values, "updated_at": datetime.now(UTC)})
+        await database.environment_settings.write_environment_settings(
+            updated,
+            expected_updated_at=stored.updated_at if stored is not None else None,
+        )
+        settings.apply_environment_settings(updated)
+        logger.info(
+            "Runtime setting changed: name=%s old=%s new=%s at=%s",
+            setting_name.value,
+            _display_runtime_value(old_value),
+            _display_runtime_value(getattr(updated, setting_name.value)),
+            updated.updated_at.isoformat(),
+        )
+        print(
+            f"{setting_name.value}=\t{_display_runtime_value(getattr(updated, setting_name.value))}"
+        )
+        return 0
+
+
+async def _load_settings_report() -> SettingsReport:
+    """Build a report from bootstrap settings plus the configured database row."""
+    static = settings_report()
+    if static.problems:
+        return static
+    settings = get_settings()
+    async with _managed_database(settings) as database:
+        await refresh_runtime_settings(settings, database)
+        stored = await database.environment_settings.read_environment_settings()
+        return settings_report(
+            effective_settings=settings,
+            database_loaded=stored is not None,
+        )
+
+
 def _print_settings_report() -> int:
-    """Print the settings report and return 1 when any setting is invalid."""
-    found = settings_report()
+    """Print bootstrap and database settings, returning 1 for any unsafe failure."""
+    try:
+        found = asyncio.run(_load_settings_report())
+    except (DatabaseConfigurationError, ManifestStorageError):
+        found = settings_report()
+        found.problems.append("DATABASE SETTINGS: unavailable; check the configured database.")
     if isinstance(sys.stdout, io.TextIOWrapper):
         # Redirected Windows output may lack symbols such as the rupee sign in BUDGET_LABEL.
         sys.stdout.reconfigure(errors="replace")
@@ -879,12 +1104,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == OrganizerCommand.CHECK_ENV:
         return _print_settings_report()
 
+    if args.command == OrganizerCommand.SETTINGS:
+        try:
+            return asyncio.run(_run_settings_command(args, get_settings()))
+        except (DatabaseConfigurationError, ManifestStorageError, ValidationError) as exc:
+            announce(str(exc))
+            return 1
+
     with cli_progress():
         report("Loading settings and draw")
         try:
             return _run_command(args, get_settings())
         except (
             DatabaseConfigurationError,
+            EmailConfigurationError,
+            EmailTransportError,
             UnsafeTestSeedError,
             SeedBlocksMailError,
             ReceiptCampaignGateError,
@@ -901,17 +1135,33 @@ def _run_command(args: argparse.Namespace, settings: AppSettings) -> int:
     if args.command == OrganizerCommand.PAIRINGS:
         return asyncio.run(_run_pairings(args, settings))
     if args.command == OrganizerCommand.RETRY_CAMPAIGN:
-        return asyncio.run(_retry_campaign(settings, EmailCampaignKind(args.kind), args.output_dir))
+        if (
+            not args.outlook_send
+            and not args.smtp_send
+            and settings.outlook_mode != OutlookMode.SEND
+        ):
+            announce("Choose --outlook-send or --smtp-send for retry-campaign.")
+            return 1
+        return asyncio.run(
+            _retry_campaign(
+                settings,
+                EmailCampaignKind(args.kind),
+                args.output_dir,
+                smtp_send=bool(args.smtp_send),
+            )
+        )
     if args.command in (
         OrganizerCommand.PROCESS_EMAIL_REQUESTS,
         OrganizerCommand.WATCH_EMAIL_REQUESTS,
     ):
+        selected_protocol = EmailWorkerPlugin.SMTP if args.smtp_send else EmailWorkerPlugin.OUTLOOK
         try:
             return asyncio.run(
                 _run_email_requests(
                     settings,
                     watch=args.command == OrganizerCommand.WATCH_EMAIL_REQUESTS,
                     retry_failed=getattr(args, "retry_failed", False),
+                    worker_plugin=selected_protocol,
                 )
             )
         except KeyboardInterrupt:
@@ -933,6 +1183,7 @@ def _run_command(args: argparse.Namespace, settings: AppSettings) -> int:
                 force_reinitialize=bool(args.force_reinitialize),
                 outlook_mode=cli_outlook_mode,
                 draft_only=bool(args.draft_only),
+                smtp_send=bool(args.smtp_send),
             )
         )
         return 0
@@ -948,6 +1199,7 @@ def _run_command(args: argparse.Namespace, settings: AppSettings) -> int:
                 arrival_date_label=args.arrival_date,
                 outlook_mode=cli_outlook_mode,
                 draft_only=bool(args.draft_only),
+                smtp_send=bool(args.smtp_send),
             )
         )
         return 0
@@ -961,6 +1213,7 @@ def _run_command(args: argparse.Namespace, settings: AppSettings) -> int:
                 arrival_date_label=args.arrival_date,
                 outlook_mode=cli_outlook_mode,
                 draft_only=bool(args.draft_only),
+                smtp_send=bool(args.smtp_send),
             )
         )
         return 0
@@ -975,6 +1228,7 @@ def _run_command(args: argparse.Namespace, settings: AppSettings) -> int:
                 force=bool(args.force),
                 outlook_mode=cli_outlook_mode,
                 draft_only=bool(args.draft_only),
+                smtp_send=bool(args.smtp_send),
             )
         )
         return 0
@@ -987,6 +1241,7 @@ def _run_command(args: argparse.Namespace, settings: AppSettings) -> int:
                 settings=settings,
                 outlook_mode=cli_outlook_mode,
                 draft_only=bool(args.draft_only),
+                smtp_send=bool(args.smtp_send),
             )
         )
         return 0

@@ -32,12 +32,14 @@ from backend.constants import (
     DispatchAnswer,
     DispatchCampaign,
     EmailCampaignKind,
+    OrganizerCommand,
     OutlookMode,
     ParticipantStatus,
     ReceiptCampaign,
 )
-from backend.database.buffer.in_memory import InMemoryStagedRepository
-from backend.models.domain import CampaignDelivery, DrawManifest, RecipientPayload
+from backend.database.repository import RelationalManifestRepository
+from backend.email import EmailTransportError, PartialDeliveryError
+from backend.models.domain import CampaignDelivery, CheckInRequest, DrawManifest, RecipientPayload
 from backend.security.dispatch_email import verify_dispatch_email_token
 from backend.services import mailer
 from backend.services.campaigns import (
@@ -46,6 +48,7 @@ from backend.services.campaigns import (
     build_campaign_batch,
     enforce_receipt_campaign_gate,
     required_receipt_dispatched_count,
+    select_campaign_targets,
 )
 from backend.services.excel_io import export_unrevealed_excel_bytes
 from backend.services.mailer import (
@@ -61,7 +64,12 @@ from backend.services.mailer import (
 from backend.services.recovery import RecoveryMailer
 from backend.settings import AppSettings
 from backend.tests import PROJECT_ROOT
-from backend.tests.fakes import InMemoryDatabasePlugin, InMemoryDriver, sample_manifest
+from backend.tests.fakes import (
+    InMemoryDatabasePlugin,
+    InMemoryDriver,
+    InMemoryEmailPlugin,
+    sample_manifest,
+)
 from cli import (
     run_init_draw,
     run_send_dispatch_reminders,
@@ -115,6 +123,23 @@ def test_receipt_email_has_recipient_safe_copy_and_dates(
     assert all(entry.giver_name not in content for entry in manifest.entries[1:])
     assert all(entry.giver_email not in content for entry in manifest.entries[1:])
     assert "p_" not in message.html_body
+
+
+def test_queue_receipt_marker_unlocks_later_reminders() -> None:
+    """A targeted receipt request written by the queue unlocks later campaigns."""
+    manifest = sample_manifest()
+    opened_entries = list(manifest.entries)
+    opened_entries[0] = opened_entries[0].model_copy(
+        update={
+            "receipt_request": CheckInRequest(
+                sent_at="2026-12-18T10:00:00+00:00",
+                arrival_date_label="Dec 24th",
+            )
+        }
+    )
+    opened = manifest.model_copy(update={"entries": tuple(opened_entries)})
+
+    assert enforce_receipt_campaign_gate(opened, percent=100) == len(opened.entries)
 
 
 def test_confirmed_receipt_delivery_unlocks_later_reminders() -> None:
@@ -225,7 +250,7 @@ def _write_team_excel(path: Path) -> Path:
 
 async def _dispatch_draw(
     tmp_path: Path,
-) -> tuple[AppSettings, InMemoryStagedRepository, DrawManifest]:
+) -> tuple[AppSettings, RelationalManifestRepository, DrawManifest]:
     """Run a draft draw and mark one giver as dispatched and one as not."""
     repo = InMemoryDriver().fresh_repository()
     settings = AppSettings(
@@ -233,6 +258,8 @@ async def _dispatch_draw(
         master_encryption_key=SecretStr("m" * 40),
         test_safe_recipient_override="preview@example.com",
         portal_base_url="https://example.com",
+        google_script_webhook_url="https://script.google.com/macros/s/test/exec",
+        google_script_secret=SecretStr("test-webhook-secret"),
     )
     await run_init_draw(
         excel_path=_write_team_excel(tmp_path / "team.xlsx"),
@@ -272,10 +299,11 @@ async def test_failed_pin_delivery_logs_context_without_message_contents(
 ) -> None:
     """A failed PIN send logs the giver id but never the email or error text."""
     settings, _, manifest = await _dispatch_draw(tmp_path)
-    recovery = RecoveryMailer(settings, None)
+    email = InMemoryEmailPlugin()
     entry = manifest.entries[0]
-    relay = AsyncMock(side_effect=RuntimeError(f"relay detail: {entry.giver_email}"))
-    monkeypatch.setattr(mailer, "dispatch_messages_via_google_script", relay)
+    relay = AsyncMock(side_effect=EmailTransportError(f"relay detail: {entry.giver_email}"))
+    monkeypatch.setattr(email, "send_messages", relay)
+    recovery = RecoveryMailer(settings, None, email=email)
     await recovery.request_pin(manifest, entry)
     assert relay.await_args is not None
     (message,) = relay.await_args.args[0]
@@ -291,9 +319,10 @@ async def test_cancelled_pin_delivery_discards_recovery_link(
 ) -> None:
     """A cancelled PIN send leaves no usable recovery link behind."""
     settings, _, manifest = await _dispatch_draw(tmp_path)
-    recovery = RecoveryMailer(settings, None)
+    email = InMemoryEmailPlugin()
     relay = AsyncMock(side_effect=asyncio.CancelledError)
-    monkeypatch.setattr(mailer, "dispatch_messages_via_google_script", relay)
+    monkeypatch.setattr(email, "send_messages", relay)
+    recovery = RecoveryMailer(settings, None, email=email)
     with pytest.raises(asyncio.CancelledError):
         await recovery.request_pin(manifest, manifest.entries[0])
     assert relay.await_args is not None
@@ -348,16 +377,122 @@ async def test_dispatch_and_recovery_render_outside_event_loop(
         return message
 
     monkeypatch.setattr(mailer, "_render_prepared_email", render)
-    monkeypatch.setattr(mailer, "dispatch_messages_via_google_script", AsyncMock(return_value=1))
     result = await run_send_dispatch_reminders(
         output_dir=tmp_path / "dispatch", settings=settings, draft_only=True, repository=repo
     )
-    recovery = RecoveryMailer(settings, None)
+    recovery = RecoveryMailer(settings, None, email=InMemoryEmailPlugin())
     entry = manifest.entries[0]
     assert await recovery.resend_dispatch(manifest, entry)
     await recovery.request_pin(manifest, entry)
     assert len(render_threads) == result.drafted_count + 2
     assert loop_thread not in render_threads
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        [OrganizerCommand.INIT_DRAW, "--excel", "team.xlsx", "--smtp-send"],
+        [OrganizerCommand.SEND_REMINDERS, "--smtp-send"],
+        [DispatchCampaign.REQUEST, "--smtp-send"],
+        [DispatchCampaign.REMINDERS, "--smtp-send"],
+        [OrganizerCommand.SEND_UNREVEALED, "--unrevealed-file", "pending.xlsx", "--smtp-send"],
+        [
+            OrganizerCommand.RETRY_CAMPAIGN,
+            "--kind",
+            EmailCampaignKind.INVITES,
+            "--smtp-send",
+        ],
+    ],
+)
+def test_organizer_commands_expose_mutually_exclusive_smtp_send(argv: list[str]) -> None:
+    """Every organizer campaign command selects SMTP independently from other modes."""
+    parsed = cli._build_parser().parse_args(argv)
+    assert parsed.smtp_send is True
+    assert parsed.outlook_send is False
+    with pytest.raises(SystemExit):
+        cli._build_parser().parse_args([*argv, "--outlook-send"])
+
+
+def test_retry_campaign_defaults_to_configured_outlook_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retry omission selects Outlook only when OUTLOOK_MODE is explicitly send."""
+    args = cli._build_parser().parse_args(
+        [OrganizerCommand.RETRY_CAMPAIGN, "--kind", EmailCampaignKind.INVITES]
+    )
+    retry = AsyncMock(return_value=0)
+    monkeypatch.setattr(cli, "_retry_campaign", retry)
+    assert cli._run_command(args, AppSettings(outlook_mode=OutlookMode.SEND)) == 0
+    assert retry.await_args is not None
+    assert retry.await_args.kwargs == {"smtp_send": False}
+
+    retry.reset_mock()
+    assert cli._run_command(args, AppSettings(outlook_mode=OutlookMode.NONE)) == 1
+    retry.assert_not_awaited()
+
+
+@pytest.mark.parametrize("kind", list(EmailCampaignKind))
+async def test_campaign_target_selection_never_decrypts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: EmailCampaignKind
+) -> None:
+    """Queue target selection uses status and sealed-vault presence without decryption."""
+    _, _, manifest = await _dispatch_draw(tmp_path)
+    pin_decrypt = AsyncMock(side_effect=AssertionError("PIN decryption must wait for a sender"))
+    fallback_decrypt = Mock(side_effect=AssertionError("Pairing decryption must wait for a sender"))
+    monkeypatch.setattr("backend.services.campaigns.resolve_manifest_pins", pin_decrypt)
+    monkeypatch.setattr(
+        "backend.services.campaigns._decrypt_fallback_entries_sync", fallback_decrypt
+    )
+
+    selected = select_campaign_targets(manifest, kind=kind, include_revealed=False)
+
+    assert selected.giver_ids
+    assert all(
+        entry_id in {entry.giver_id for entry in manifest.entries}
+        for entry_id in selected.giver_ids
+    )
+    pin_decrypt.assert_not_awaited()
+    fallback_decrypt.assert_not_called()
+
+
+async def test_campaign_builder_uses_shared_target_selector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rendering and queue preparation use the same eligibility selector."""
+    settings, _, manifest = await _dispatch_draw(tmp_path)
+    selector = Mock(wraps=select_campaign_targets)
+    monkeypatch.setattr("backend.services.campaigns.select_campaign_targets", selector)
+    await build_campaign_batch(
+        manifest=manifest,
+        kind=EmailCampaignKind.DISPATCH_REQUEST,
+        settings=settings,
+    )
+    selector.assert_called_once()
+
+
+async def test_dispatch_campaign_writes_drafts_then_sends_via_smtp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CLI SMTP delivery audits .eml files and records only acknowledged recipients."""
+    settings, repo, manifest = await _dispatch_draw(tmp_path)
+    email = InMemoryEmailPlugin()
+    monkeypatch.setattr(cli, "build_email_plugin", lambda *_args, **_kwargs: email)
+
+    result = await run_send_dispatch_reminders(
+        output_dir=tmp_path / "smtp-dispatch",
+        settings=settings,
+        repository=repo,
+        campaign=DispatchCampaign.REQUEST,
+        smtp_send=True,
+    )
+
+    assert result.smtp_count == len(manifest.entries)
+    assert result.outlook_count == 0
+    assert len(list((tmp_path / "smtp-dispatch").rglob("*.eml"))) == len(manifest.entries)
+    assert len(email.sent_batches) == 1
+    saved = await repo.refresh_if_clean()
+    assert saved is not None
+    assert all(entry.dispatch_request is not None for entry in saved.entries)
 
 
 def test_organizer_commands_preserve_existing_defaults() -> None:
@@ -415,6 +550,48 @@ async def test_initial_dispatch_cli_drafts_for_everyone(
     unchanged = await repo.fetch_manifest()
     assert unchanged is not None
     assert all(entry.dispatch_request is None for entry in unchanged.entries)
+
+
+async def test_partial_smtp_campaign_retries_only_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A partial SMTP campaign records failures and retries only those recipients."""
+    settings, repo, _ = await _dispatch_draw(tmp_path)
+    partial_email = InMemoryEmailPlugin(failed_indexes=[1])
+    monkeypatch.setattr(cli, "build_email_plugin", lambda *_args, **_kwargs: partial_email)
+    with pytest.raises(PartialDeliveryError):
+        await run_send_dispatch_reminders(
+            output_dir=tmp_path / "smtp-partial",
+            settings=settings,
+            repository=repo,
+            campaign=DispatchCampaign.REQUEST,
+            smtp_send=True,
+        )
+    saved = await repo.refresh_if_clean()
+    assert saved is not None
+    assert saved.deliveries[EmailCampaignKind.DISPATCH_REQUEST].failed == ("p_002",)
+
+    retry_email = InMemoryEmailPlugin()
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        cli, "build_database", lambda _settings: InMemoryDatabasePlugin(manifests=repo)
+    )
+    monkeypatch.setattr(cli, "build_email_plugin", lambda *_args, **_kwargs: retry_email)
+    result = await asyncio.to_thread(
+        cli.main,
+        [
+            "retry-campaign",
+            "--kind",
+            EmailCampaignKind.DISPATCH_REQUEST,
+            "--smtp-send",
+            "--output-dir",
+            str(tmp_path / "smtp-retry"),
+        ],
+    )
+    assert result == 0
+    assert len(retry_email.sent_batches) == 1
+    assert len(retry_email.sent_batches[0]) == 1
+    assert len(list((tmp_path / "smtp-retry").rglob("*.eml"))) == 1
 
 
 async def test_partial_outlook_campaign_retries_only_failures(
@@ -507,12 +684,11 @@ async def test_dispatch_outlook_send_records_only_confirmed_targets(
             assert entry.dispatch_request is not None
             assert entry.dispatch_request.arrival_date_label == "Dec 21st"
 
-    relay = AsyncMock(return_value=1)
-    monkeypatch.setattr(mailer, "dispatch_messages_via_google_script", relay)
+    email = InMemoryEmailPlugin()
     target = next(entry for entry in saved.entries if entry.dispatch_request is not None)
-    assert await RecoveryMailer(settings, None).resend_dispatch(saved, target)
-    assert relay.await_args is not None
-    (replacement,) = relay.await_args.args[0]
+    assert await RecoveryMailer(settings, None, email=email).resend_dispatch(saved, target)
+    assert len(email.sent_batches) == 1
+    (replacement,) = email.sent_batches[0]
     assert "Target arrival: Dec 21st" in replacement.plain_body
     assert f"Dispatch by: {settings.dispatch_date_label}" in replacement.plain_body
 
@@ -888,6 +1064,7 @@ async def test_eml_double_click_plus_desktop_outlook_drafts_and_send_modes(
     with pytest.raises(RuntimeError, match="Render"):
         await dispatch_messages_via_outlook(
             [msg],
+            settings=settings,
             mode=OutlookMode.SEND,
             app_factory=FakeOutlookApp,
         )
@@ -1084,8 +1261,12 @@ async def test_eml_zip_builder_and_google_apps_script_https_relay() -> None:
         return code_gs.read_text(encoding="utf-8")
 
     gs_text = await asyncio.to_thread(_read_code_gs)
-    assert "function doPost(e)" in gs_text
+    assert "function processEmailQueue()" in gs_text
+    assert "/api/email-consumer/claim" in gs_text
+    assert "/api/email-consumer/finish" in gs_text
+    assert "installEmailQueueTrigger" in gs_text
     assert "MailApp.sendEmail" in gs_text
+    assert "function doPost(e)" not in gs_text
 
 
 async def test_cli_send_dispatch_reminders_skips_yes_and_reminds_no_or_unanswered(

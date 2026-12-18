@@ -29,6 +29,10 @@ class ManifestNotFoundError(ManifestStorageError):
         super().__init__(message, retryable=False)
 
 
+class TargetedWriteUnavailableError(ManifestStorageError):
+    """The focused target row is unavailable for a required write."""
+
+
 class ManifestOverwriteError(ManifestStorageError):
     """Raised when attempting to overwrite an active DrawManifest without force flag."""
 
@@ -55,6 +59,10 @@ class RegistrationClosedError(ManifestStorageError):
 
 class QueueUnavailableError(RuntimeError):
     """Queue storage could not confirm the requested operation."""
+
+
+class CampaignConflictError(QueueUnavailableError):
+    """A campaign is already pending or actively sending."""
 
 
 CLAIM_LOST_MESSAGE = "Email request ownership changed."

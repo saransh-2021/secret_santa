@@ -135,7 +135,7 @@ def build_pin_recovery_router(
         if recovery.queue is not None:
             return respond(
                 HTTPStatus.ACCEPTED,
-                "Eligible requests are queued for the next Outlook send by your organizer. "
+                "Eligible requests are queued for your organizer's active mail worker. "
                 "If no email arrives, contact your organizer.",
             )
         if check_in_spec or unified_resend:

@@ -5,10 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from backend.constants import ROUTE_RECEIPT_EMAIL
+from backend.constants import ROUTE_RECEIPT_EMAIL, EnvironmentSettingName
 from backend.env_report import LIVE_IGNORES_OVERRIDE, SETTING_SECTIONS, Need
+from backend.models.domain import EnvironmentSettings
 from backend.settings import AppSettings
 from backend.tests import PROJECT_ROOT
+from backend.tests.fakes import InMemoryDatabasePlugin
 from cli import main
 
 SECTION_RULE = "# " + "=" * 78
@@ -19,6 +21,9 @@ SECRET_VALUES = {
     "MASTER_ENCRYPTION_KEY": "k" * 48,
     "ADMIN_SECRET_PATH": "/hidden-organizer",
     "PORTAL_BASE_URL": "https://santa.example.com",
+    "SMTP_HOST": "smtp.hidden.example",
+    "SMTP_SENDER_EMAIL": "sender-hidden@example.com",
+    "SMTP_APP_PASSWORD": "smtp-app-password-hidden",
 }
 
 
@@ -84,7 +89,8 @@ def test_receipt_settings_defaults_and_bounds_are_reported() -> None:
 def test_every_setting_has_one_section() -> None:
     """A new setting must be placed in a section before it shows in the report."""
     placed = [setting.name for group in SETTING_SECTIONS.values() for setting in group]
-    assert sorted(placed) == sorted(AppSettings.model_fields)
+    expected = [*AppSettings.model_fields, *(name.value for name in EnvironmentSettingName)]
+    assert sorted(placed) == sorted(expected)
 
 
 def test_env_example_follows_the_report_sections() -> None:
@@ -121,6 +127,11 @@ def test_report_prints_safe_values_and_hides_secrets(
     )
     before = (env_dir / ".env").read_bytes()
     monkeypatch.setenv("APP_ENV", "test")
+    settings = AppSettings(_env_file=env_dir / ".env")
+    database = InMemoryDatabasePlugin()
+    database.driver.store.environment_settings = EnvironmentSettings.from_app_settings(settings)
+    monkeypatch.setattr("cli.get_settings", lambda: settings)
+    monkeypatch.setattr("cli.build_database", lambda _settings: database)
 
     assert main(["check-env"]) == 0
     output = capsys.readouterr().out
@@ -134,10 +145,13 @@ def test_report_prints_safe_values_and_hides_secrets(
     assert report["DATABASE_PLUGIN"] == "postgres (.env)"
     assert report["DATABASE_URL"] == "present (.env)"
     assert report["ADMIN_SECRET_PATH"] == "present (.env)"
-    assert report["PAIRING_SWAPS_ENABLED"] == "on (.env)"
-    assert report["REVEAL_DAY_PAIRINGS_ENABLED"] == "off (default)"
-    assert report["REDIS_URL"] == "absent"
+    assert report["PAIRING_SWAPS_ENABLED"] == "on (database)"
+    assert report["REVEAL_DAY_PAIRINGS_ENABLED"] == "off (database)"
     assert report["ADMIN_SESSION_IDLE_SECONDS"] == "900 (default)"
+    assert report["SMTP_HOST"] == "present (.env)"
+    assert report["SMTP_PORT"] == "587 (default)"
+    assert report["SMTP_SENDER_EMAIL"] == "present (.env)"
+    assert report["SMTP_APP_PASSWORD"] == "present (.env)"
     assert output.count("| SETTING") == len(SETTING_SECTIONS)
     assert "Settings are valid." in output
 

@@ -9,8 +9,6 @@ services:
     envVars:
       - key: APP_ENV
         value: "live"
-      - key: REVEAL_DAY_PAIRINGS_ENABLED
-        value: "false"
       - key: DATABASE_PLUGIN
         value: "postgres"
       - key: DATABASE_URL
@@ -25,6 +23,5 @@ services:
         sync: false
       # Optional (can be set anytime later in Render -> Environment):
       # - DATABASE_PLUGIN=mongodb with an Atlas DATABASE_URL instead of PostgreSQL
-      # - REDIS_URL (stage-and-commit buffer)
       # - ADMIN_SECRET_PATH (defaults to built-in stealth path if omitted)
       # - APP_URL (self-ping auto-uses Render's RENDER_EXTERNAL_URL if omitted)
