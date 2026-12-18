@@ -5,7 +5,7 @@ import '@fontsource-variable/fraunces/index.css'
 import './style.css'
 import { App } from './app/App'
 import { ApiProvider } from './app/providers'
-import { currentPage, routes } from './app/router'
+import { checkInByPath, currentPage } from './app/router'
 import { pages, SAVED_SWAP_QUERY } from './features/organizer/routes'
 import { createClient } from './shared/api/client'
 const root = createRoot(document.getElementById('root'))
@@ -93,7 +93,7 @@ if (privateRoot) {
       ? suffix + location.search
       : suffix,
   )
-} else if (!(bootPage.path === routes.dispatch && bootPage.token)) {
+} else if (!(checkInByPath(bootPage.path) && bootPage.token)) {
   activeApi.prime(bootPage.path)
 }
 history.scrollRestoration = 'manual'
