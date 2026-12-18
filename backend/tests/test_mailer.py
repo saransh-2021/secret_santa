@@ -29,10 +29,12 @@ from backend.constants import (
     DispatchAnswer,
     DispatchCampaign,
     EmailCampaignKind,
+    OrganizerCommand,
     OutlookMode,
     ParticipantStatus,
 )
 from backend.database.buffer.in_memory import InMemoryStagedRepository
+from backend.email import PartialDeliveryError
 from backend.models.domain import DrawManifest, RecipientPayload
 from backend.security.dispatch_email import verify_dispatch_email_token
 from backend.services import mailer
@@ -50,7 +52,7 @@ from backend.services.mailer import (
 from backend.services.recovery import RecoveryMailer
 from backend.settings import AppSettings
 from backend.tests import PROJECT_ROOT
-from backend.tests.fakes import InMemoryDatabasePlugin, InMemoryDriver
+from backend.tests.fakes import InMemoryDatabasePlugin, InMemoryDriver, InMemoryEmailPlugin
 from cli import (
     run_init_draw,
     run_send_dispatch_reminders,
@@ -215,6 +217,74 @@ async def test_dispatch_and_recovery_render_outside_event_loop(
     assert loop_thread not in render_threads
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [
+        [OrganizerCommand.INIT_DRAW, "--excel", "team.xlsx", "--smtp-send"],
+        [OrganizerCommand.SEND_REMINDERS, "--smtp-send"],
+        [DispatchCampaign.REQUEST, "--smtp-send"],
+        [DispatchCampaign.REMINDERS, "--smtp-send"],
+        [OrganizerCommand.SEND_UNREVEALED, "--unrevealed-file", "pending.xlsx", "--smtp-send"],
+        [
+            OrganizerCommand.RETRY_CAMPAIGN,
+            "--kind",
+            EmailCampaignKind.INVITES,
+            "--smtp-send",
+        ],
+    ],
+)
+def test_organizer_commands_expose_mutually_exclusive_smtp_send(argv: list[str]) -> None:
+    """Every organizer campaign command selects SMTP independently from other modes."""
+    parsed = cli._build_parser().parse_args(argv)
+    assert parsed.smtp_send is True
+    assert parsed.outlook_send is False
+    with pytest.raises(SystemExit):
+        cli._build_parser().parse_args([*argv, "--outlook-send"])
+
+
+def test_retry_campaign_defaults_to_configured_outlook_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retry omission selects Outlook only when OUTLOOK_MODE is explicitly send."""
+    args = cli._build_parser().parse_args(
+        [OrganizerCommand.RETRY_CAMPAIGN, "--kind", EmailCampaignKind.INVITES]
+    )
+    retry = AsyncMock(return_value=0)
+    monkeypatch.setattr(cli, "_retry_campaign", retry)
+    assert cli._run_command(args, AppSettings(outlook_mode=OutlookMode.SEND)) == 0
+    assert retry.await_args is not None
+    assert retry.await_args.kwargs == {"smtp_send": False}
+
+    retry.reset_mock()
+    assert cli._run_command(args, AppSettings(outlook_mode=OutlookMode.NONE)) == 1
+    retry.assert_not_awaited()
+
+
+async def test_dispatch_campaign_writes_drafts_then_sends_via_smtp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CLI SMTP delivery audits .eml files and records only acknowledged recipients."""
+    settings, repo, manifest = await _dispatch_draw(tmp_path)
+    email = InMemoryEmailPlugin()
+    monkeypatch.setattr(cli, "build_email_plugin", lambda *_args, **_kwargs: email)
+
+    result = await run_send_dispatch_reminders(
+        output_dir=tmp_path / "smtp-dispatch",
+        settings=settings,
+        repository=repo,
+        campaign=DispatchCampaign.REQUEST,
+        smtp_send=True,
+    )
+
+    assert result.smtp_count == len(manifest.entries)
+    assert result.outlook_count == 0
+    assert len(list((tmp_path / "smtp-dispatch").rglob("*.eml"))) == len(manifest.entries)
+    assert len(email.sent_batches) == 1
+    saved = await repo.refresh_if_clean()
+    assert saved is not None
+    assert all(entry.dispatch_request is not None for entry in saved.entries)
+
+
 def test_organizer_commands_preserve_existing_defaults() -> None:
     """Organizer commands keep their default folders and account name."""
     parser = cli._build_parser()
@@ -270,6 +340,48 @@ async def test_initial_dispatch_cli_drafts_for_everyone(
     unchanged = await repo.fetch_manifest()
     assert unchanged is not None
     assert all(entry.dispatch_request is None for entry in unchanged.entries)
+
+
+async def test_partial_smtp_campaign_retries_only_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A partial SMTP campaign records failures and retries only those recipients."""
+    settings, repo, _ = await _dispatch_draw(tmp_path)
+    partial_email = InMemoryEmailPlugin(failed_indexes=[1])
+    monkeypatch.setattr(cli, "build_email_plugin", lambda *_args, **_kwargs: partial_email)
+    with pytest.raises(PartialDeliveryError):
+        await run_send_dispatch_reminders(
+            output_dir=tmp_path / "smtp-partial",
+            settings=settings,
+            repository=repo,
+            campaign=DispatchCampaign.REQUEST,
+            smtp_send=True,
+        )
+    saved = await repo.refresh_if_clean()
+    assert saved is not None
+    assert saved.deliveries[EmailCampaignKind.DISPATCH_REQUEST].failed == ("p_002",)
+
+    retry_email = InMemoryEmailPlugin()
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        cli, "build_database", lambda _settings: InMemoryDatabasePlugin(manifests=repo)
+    )
+    monkeypatch.setattr(cli, "build_email_plugin", lambda *_args, **_kwargs: retry_email)
+    result = await asyncio.to_thread(
+        cli.main,
+        [
+            "retry-campaign",
+            "--kind",
+            EmailCampaignKind.DISPATCH_REQUEST,
+            "--smtp-send",
+            "--output-dir",
+            str(tmp_path / "smtp-retry"),
+        ],
+    )
+    assert result == 0
+    assert len(retry_email.sent_batches) == 1
+    assert len(retry_email.sent_batches[0]) == 1
+    assert len(list((tmp_path / "smtp-retry").rglob("*.eml"))) == 1
 
 
 async def test_partial_outlook_campaign_retries_only_failures(
