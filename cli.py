@@ -57,11 +57,17 @@ from backend.services.mailer import (
     OutlookAppFactory,
     PartialDeliveryError,
     PreparedEmail,
+    SeedBlocksMailError,
     dispatch_messages_via_outlook,
+    ensure_mail_allowed,
     safe_filename_slug,
     write_prepared_eml_files,
 )
-from backend.services.matcher import ZeroKnowledgeProofError, generate_verified_draw
+from backend.services.matcher import (
+    UnsafeTestSeedError,
+    ZeroKnowledgeProofError,
+    generate_verified_draw,
+)
 from backend.services.outlook_recovery import OutlookRecoveryWorker
 from backend.services.pairing_swaps import SwapError, confirm_swap, pairing_rows, plan_reroll
 from backend.services.progress import announce, cli_progress, report
@@ -118,7 +124,10 @@ def _resolve_outlook_mode(
     """Pick the Outlook mode: none for draft-only, else the flag, else the setting."""
     if draft_only:
         return OutlookMode.NONE
-    return explicit_mode if explicit_mode is not None else settings.outlook_mode
+    mode = explicit_mode if explicit_mode is not None else settings.outlook_mode
+    if mode == OutlookMode.SEND:
+        ensure_mail_allowed(settings)
+    return mode
 
 
 @asynccontextmanager
@@ -212,6 +221,7 @@ async def run_init_draw(
         sheet_name=sheet_name,
     )
     report("Generating and verifying draw")
+    effective_outlook = _resolve_outlook_mode(outlook_mode, settings, draft_only=draft_only)
     bundle = await asyncio.to_thread(
         generate_verified_draw,
         participants,
@@ -230,7 +240,6 @@ async def run_init_draw(
             pins_override=bundle.pins_by_giver_id,
             pbkdf2_iterations=pbkdf2_iterations,
         )
-        effective_outlook = _resolve_outlook_mode(outlook_mode, settings, draft_only=draft_only)
         drafted_count, outlook_count = await _deliver_cli_batch(
             batch,
             draw_id=bundle.manifest.draw_id,
@@ -411,6 +420,7 @@ async def _run_email_requests(settings: AppSettings, *, watch: bool, retry_faile
     if not settings.outlook_recovery_enabled:
         announce("Outlook recovery is disabled. Configure it on the portal and sender first.")
         return 1
+    ensure_mail_allowed(settings)
 
     async def send(message: PreparedEmail) -> int:
         """Send one prepared message through Outlook and return the count sent."""
@@ -443,6 +453,7 @@ async def _run_email_requests(settings: AppSettings, *, watch: bool, retry_faile
 
 async def _retry_campaign(settings: AppSettings, kind: EmailCampaignKind, output: Path) -> int:
     """Resend only the messages that failed in an earlier campaign; return the exit code."""
+    ensure_mail_allowed(settings)
     async with _managed_repository(settings, None) as repo:
         manifest = await repo.refresh_if_clean()
         if manifest is None:
@@ -761,7 +772,7 @@ def main(argv: list[str] | None = None) -> int:
         report("Loading settings and draw")
         try:
             return _run_command(args, get_settings())
-        except DatabaseConfigurationError as exc:
+        except (DatabaseConfigurationError, UnsafeTestSeedError, SeedBlocksMailError) as exc:
             announce(str(exc))
             return 1
         except PartialDeliveryError as partial:

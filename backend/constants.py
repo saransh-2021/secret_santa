@@ -332,6 +332,11 @@ FORBIDDEN_WEBHOOK_HOST_SUFFIXES: tuple[str, ...] = (
     ".local",
     ".internal",
 )
+# Email domains reserved for testing (RFC 2606 / RFC 6761); mail to them never reaches a person.
+RESERVED_TEST_EMAIL_DOMAINS: frozenset[str] = frozenset(
+    {"example.com", "example.net", "example.org"}
+)
+RESERVED_TEST_EMAIL_SUFFIXES: tuple[str, ...] = (".example", ".test", ".invalid", ".localhost")
 
 HTTP_CONNECT_TIMEOUT = 5.0
 HTTP_READ_TIMEOUT = 10.0

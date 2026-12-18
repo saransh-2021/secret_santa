@@ -113,7 +113,6 @@ async def _dispatch_draw(
     settings = AppSettings(
         app_env=AppEnv.TEST,
         master_encryption_key=SecretStr("m" * 40),
-        deterministic_seed=2026,
         test_safe_recipient_override="preview@example.com",
         portal_base_url="https://example.com",
     )
@@ -509,6 +508,36 @@ def test_direct_reveal_email_renders_optional_hints_and_escapes_xss() -> None:
     assert "Please Avoid (Optional note)" not in html_min
 
 
+async def test_seed_blocks_sending_before_the_draw_is_saved(tmp_path: Path) -> None:
+    """With a seed, Outlook send is refused up front while drafts still work."""
+    settings = AppSettings(
+        app_env=AppEnv.TEST, master_encryption_key=SecretStr("m" * 40), deterministic_seed=5
+    )
+    repo = InMemoryDriver().fresh_repository()
+    excel_path = _write_team_excel(tmp_path / "team_seeded.xlsx")
+
+    with pytest.raises(mailer.SeedBlocksMailError, match="no email was sent"):
+        await run_init_draw(
+            excel_path=excel_path,
+            output_dir=tmp_path / "sent",
+            settings=settings,
+            outlook_mode=OutlookMode.SEND,
+            pbkdf2_iterations=1_000,
+            repository=repo,
+        )
+    assert await repo.fetch_manifest() is None
+
+    drafts = await run_init_draw(
+        excel_path=excel_path,
+        output_dir=tmp_path / "drafts",
+        settings=settings,
+        pbkdf2_iterations=1_000,
+        repository=repo,
+    )
+    assert drafts.drafted_count == 4
+    assert drafts.outlook_count == 0
+
+
 async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -661,7 +690,6 @@ async def test_eml_double_click_plus_desktop_outlook_drafts_and_send_modes(
     settings = AppSettings(
         app_env=AppEnv.TEST,
         master_encryption_key=SecretStr("m" * 40),
-        deterministic_seed=303,
         test_safe_recipient_override="my-outlook-test@example.com",
     )
 

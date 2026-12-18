@@ -29,6 +29,7 @@ from backend.security.crypto import (
     generate_commitment_salt_hex,
     verify_match_commitment_hash,
 )
+from backend.security.sanitize import is_reserved_test_email
 from backend.services.progress import track
 from backend.settings import AppSettings
 
@@ -39,6 +40,26 @@ class SingleCyclePairingError(RuntimeError):
 
 class ZeroKnowledgeProofError(RuntimeError):
     """Raised when pre-flight zero-knowledge self-test detects any invariant failure."""
+
+
+class UnsafeTestSeedError(RuntimeError):
+    """Raised when DETERMINISTIC_SEED would make a draw of real participants predictable."""
+
+
+def reject_seed_with_real_participants(
+    participants: Sequence[ParticipantInput], settings: AppSettings
+) -> None:
+    """Refuse a seeded draw unless every address is reserved for testing; report only a count."""
+    if settings.deterministic_seed is None:
+        return
+    real = sum(1 for person in participants if not is_reserved_test_email(person.email))
+    if real:
+        msg = (
+            f"DETERMINISTIC_SEED is set, but {real} participant email address(es) are not test "
+            "addresses (example.com, .test). A seeded draw is predictable, so nothing was "
+            "saved. Remove DETERMINISTIC_SEED and run the draw again."
+        )
+        raise UnsafeTestSeedError(msg)
 
 
 @dataclass(frozen=True)
@@ -307,6 +328,7 @@ def generate_verified_draw(
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> DrawGenerationBundle:
     """Create a dual-encrypted single-cycle DrawManifest verified by pre-flight ZK self-test."""
+    reject_seed_with_real_participants(participants, settings)
     pairs = build_single_cycle_pairs(
         participants,
         seed=settings.deterministic_seed,

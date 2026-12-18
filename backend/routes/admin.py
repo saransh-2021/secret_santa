@@ -73,13 +73,16 @@ from backend.services.excel_io import (
 )
 from backend.services.mailer import (
     PartialDeliveryError,
+    SeedBlocksMailError,
     WebhookConfigurationError,
     build_eml_zip_bytes,
     dispatch_messages_via_google_script,
+    ensure_mail_allowed,
     safe_filename_slug,
 )
 from backend.services.matcher import (
     SingleCyclePairingError,
+    UnsafeTestSeedError,
     ZeroKnowledgeProofError,
     generate_verified_draw,
 )
@@ -343,7 +346,7 @@ def build_admin_routers(
             )
         except ManifestOverwriteError as exc:
             return failure(HTTPStatus.CONFLICT, str(exc))
-        except (ExcelValidationError, SingleCyclePairingError) as exc:
+        except (ExcelValidationError, SingleCyclePairingError, UnsafeTestSeedError) as exc:
             return failure(HTTPStatus.BAD_REQUEST, str(exc))
         except ManifestStorageError:
             logger.exception("Storage failure during draw initialization.")
@@ -643,6 +646,11 @@ def build_admin_routers(
             request, submission_id, download=delivery_mode == EmailDeliveryMode.ZIP
         ):
             return rejected
+        if delivery_mode == EmailDeliveryMode.WEBHOOK:
+            try:
+                ensure_mail_allowed(settings)
+            except SeedBlocksMailError as exc:
+                return failure(HTTPStatus.CONFLICT, str(exc))
 
         try:
             manifest = await _sync_and_get_live_manifest()

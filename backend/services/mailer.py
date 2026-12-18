@@ -688,6 +688,20 @@ class WebhookConfigurationError(RuntimeError):
     """Raised when the Google Apps Script webhook URL or secret is missing or invalid."""
 
 
+class SeedBlocksMailError(RuntimeError):
+    """Raised when an email would be sent while DETERMINISTIC_SEED is set."""
+
+
+def ensure_mail_allowed(settings: AppSettings) -> None:
+    """Refuse any real send (Apps Script or Outlook) while a predictable seed is configured."""
+    if settings.deterministic_seed is not None:
+        raise SeedBlocksMailError(
+            "DETERMINISTIC_SEED is set, so no email was sent. Remove it to email a small "
+            "group of testers or TEST_SAFE_RECIPIENT_OVERRIDE. Drafts and .zip downloads "
+            "still work."
+        )
+
+
 async def _validate_webhook_request_hop(request: httpx.Request) -> None:
     """Enforce HTTPS + anti-SSRF host/IP rules on the initial POST and every redirect hop."""
     try:

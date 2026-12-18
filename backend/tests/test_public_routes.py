@@ -96,7 +96,6 @@ async def _setup_draw(
     settings = AppSettings(
         app_env=AppEnv.TEST,
         master_encryption_key=SecretStr("m" * 40),
-        deterministic_seed=99,
     )
     bundle = generate_verified_draw(
         participants or _sample_participants(),

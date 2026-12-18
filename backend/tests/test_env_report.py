@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.env_report import SETTING_SECTIONS, Need
+from backend.env_report import LIVE_IGNORES_OVERRIDE, SETTING_SECTIONS, Need
 from backend.settings import AppSettings
 from backend.tests import PROJECT_ROOT
 from cli import main
@@ -121,12 +121,15 @@ def test_report_lists_problems_without_values(
     """Invalid live settings fail by name and still never print a secret."""
     monkeypatch.setenv("APP_ENV", "live")
     monkeypatch.setenv("ADMIN_PIN", "hidden-pin-value")
+    monkeypatch.setenv("TEST_SAFE_RECIPIENT_OVERRIDE", "johndoe@example.com")
 
     assert main(["check-env"]) == 1
     output = capsys.readouterr().out
     report = _lines(output)
 
     assert "hidden-pin-value" not in output
+    assert "johndoe@example.com" not in output
+    assert LIVE_IGNORES_OVERRIDE in output
     assert report["APP_ENV"] == "live (environment, not validated)"
     assert report["ADMIN_PIN"] == "present (environment)"
     assert report["DATABASE_PLUGIN"] == "not set (default)"

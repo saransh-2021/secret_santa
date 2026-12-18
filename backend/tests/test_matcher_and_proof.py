@@ -39,6 +39,7 @@ from backend.security.crypto import (
     verify_match_commitment_hash,
 )
 from backend.services.matcher import (
+    UnsafeTestSeedError,
     ZeroKnowledgeProofError,
     build_single_cycle_pairs,
     generate_verified_draw,
@@ -215,6 +216,23 @@ def test_disjoint_subcycles_and_mutual_swaps_rejected_by_verifier() -> None:
     assert no_mutual6 is True
     assert single_cycle6 is False
     assert cycle_len6 == 3
+
+
+def test_seeded_draw_refuses_non_test_addresses_without_naming_them() -> None:
+    """A seed with real-looking addresses stops the draw; reserved test domains still work."""
+    participants = _make_participants(4)
+    participants[1] = participants[1].model_copy(update={"email": "johndoe@mail.santa"})
+    seeded = AppSettings(app_env=AppEnv.TEST, deterministic_seed=7)
+
+    with pytest.raises(UnsafeTestSeedError, match="1 participant") as refused:
+        generate_verified_draw(participants, seeded, pbkdf2_iterations=1_000)
+    assert "johndoe" not in str(refused.value)
+
+    participants[1] = participants[1].model_copy(update={"email": "johndoe@santa.test"})
+    assert generate_verified_draw(participants, seeded, pbkdf2_iterations=1_000).manifest
+    unseeded = AppSettings(app_env=AppEnv.TEST)
+    participants[1] = participants[1].model_copy(update={"email": "johndoe@mail.santa"})
+    assert generate_verified_draw(participants, unseeded, pbkdf2_iterations=1_000).manifest
 
 
 def test_generate_verified_draw_and_fail_closed_preflight_self_test() -> None:

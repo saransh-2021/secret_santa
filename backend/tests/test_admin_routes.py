@@ -133,7 +133,6 @@ async def _build_admin_env(
         admin_mfa_secret=SecretStr(TEST_MFA_SECRET),
         admin_session_secret=SecretStr("s" * 48),
         master_encryption_key=SecretStr("m" * 48),
-        deterministic_seed=777,
     )
     bundle = generate_verified_draw(_participants(), settings, pbkdf2_iterations=1_000)
     repo = InMemoryDriver().fresh_repository()
@@ -1801,6 +1800,17 @@ async def test_campaign_rejects_unknown_kind_and_unconfigured_webhook(tmp_path: 
         )
         assert unconfigured.status_code == HTTPStatus.BAD_REQUEST
         assert "webhook" in unconfigured.json()["detail"].lower()
+        settings.deterministic_seed = 1
+        seeded = await client.post(
+            url,
+            data={
+                "email_kind": EmailCampaignKind.INVITES,
+                "delivery_mode": EmailDeliveryMode.WEBHOOK,
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+        assert seeded.status_code == HTTPStatus.CONFLICT
+        assert "DETERMINISTIC_SEED" in seeded.json()["detail"]
     assert await repo.refresh_if_clean() == bundle.manifest
 
 

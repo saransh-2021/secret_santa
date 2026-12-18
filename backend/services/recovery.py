@@ -121,6 +121,7 @@ class RecoveryMailer:
         except (TemplateError, ValueError, OSError) as exc:
             raise RecoveryDeliveryError(f"Email rendering failed ({type(exc).__name__}).") from None
         try:
+            mailer.ensure_mail_allowed(self.settings)
             sent = await mailer.dispatch_messages_via_google_script(
                 [message],
                 webhook_url=self.settings.google_script_webhook_url,

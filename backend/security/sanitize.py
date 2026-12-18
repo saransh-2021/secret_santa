@@ -12,6 +12,8 @@ from backend.constants import (
     FORMULA_DANGEROUS_PREFIXES,
     MAX_PHONE_DIGITS,
     MIN_PHONE_DIGITS,
+    RESERVED_TEST_EMAIL_DOMAINS,
+    RESERVED_TEST_EMAIL_SUFFIXES,
 )
 
 _EMAIL_PATTERN = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
@@ -98,6 +100,12 @@ def validate_and_normalize_email(raw: object) -> str:
         raise ValueError(msg)
 
     return candidate
+
+
+def is_reserved_test_email(address: str) -> bool:
+    """Report whether an address uses a domain reserved for testing, so no real person gets it."""
+    domain = address.rpartition("@")[2].strip().lower()
+    return domain in RESERVED_TEST_EMAIL_DOMAINS or domain.endswith(RESERVED_TEST_EMAIL_SUFFIXES)
 
 
 def validate_https_webhook_url(raw_url: str) -> str:

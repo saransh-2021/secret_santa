@@ -13,6 +13,7 @@ from typing import NamedTuple, get_args
 from dotenv import dotenv_values
 from pydantic import ValidationError
 
+from backend.constants import AppEnv
 from backend.database import DatabaseConfigurationError, validate_plugin_settings
 from backend.settings import AppSettings
 
@@ -26,6 +27,13 @@ _SHOWN_TEXT_FIELDS = frozenset(
 _SOURCE_ENVIRONMENT = "environment"
 _SOURCE_DEFAULT = "default"
 REPORT_COLUMNS = ("SETTING", "VALUE", "NEEDED", "USED BY")
+_NEED_COLUMN = REPORT_COLUMNS.index("NEEDED")
+_APP_ENV_KEY = "app_env".upper()
+_OVERRIDE_KEY = "test_safe_recipient_override".upper()
+LIVE_IGNORES_OVERRIDE = (
+    f"{_OVERRIDE_KEY} is ignored in live; all mail goes to participants. "
+    f"Remove it, or use {_APP_ENV_KEY}={AppEnv.TEST.value}."
+)
 
 
 class Need(StrEnum):
@@ -180,9 +188,6 @@ def _describe(
     return key, state, str(setting.need), str(setting.used_by)
 
 
-_NEED_COLUMN = REPORT_COLUMNS.index("NEEDED")
-
-
 def format_report(report: SettingsReport, env_file: Path = ENV_FILE) -> str:
     """Render each section as an aligned | table, then unused keys and problems."""
     rows = [row for section in report.sections.values() for row in section]
@@ -221,6 +226,9 @@ def settings_report(env_file: Path = ENV_FILE) -> SettingsReport:
     file_values = dotenv_values(env_file) if env_file.is_file() else {}
     sources = _sources(file_values, env_file)
     settings, problems = _load(env_file)
+    app_env = settings.app_env.value if settings else sources.get(_APP_ENV_KEY, ("", ""))[0]
+    if app_env.strip().lower() == AppEnv.LIVE.value and _OVERRIDE_KEY in sources:
+        problems.append(LIVE_IGNORES_OVERRIDE)
     sections = {
         title: [_describe(setting, settings, sources) for setting in group]
         for title, group in SETTING_SECTIONS.items()
