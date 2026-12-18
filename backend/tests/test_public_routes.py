@@ -1016,9 +1016,19 @@ async def test_index_immediately_opens_after_external_cli_init_draw() -> None:
         headers=API_HEADERS,
     ) as client:
         before_resp = await client.get("/api/")
-        assert before_resp.status_code == 200
-        assert before_resp.json()["draw_ready"] is False
-        assert before_resp.json()["participants"] == []
+        assert before_resp.status_code == HTTPStatus.OK
+        home_fields = {
+            "event": {
+                "event_title": settings.event_title,
+                "budget_label": settings.budget_label,
+                "dispatch_date_label": settings.dispatch_date_label,
+                "reveal_date_label": settings.reveal_date_label,
+            },
+            "message": None,
+            "registration_open": True,
+            "registered_count": 0,
+        }
+        assert before_resp.json() == {**home_fields, "draw_ready": False, "participants": []}
 
         cli_repo = driver.fresh_repository()
         bundle = generate_verified_draw(
@@ -1029,13 +1039,16 @@ async def test_index_immediately_opens_after_external_cli_init_draw() -> None:
         await cli_repo.initialize_manifest(bundle.manifest)
 
         after_resp = await client.get("/api/")
-        assert after_resp.status_code == 200
-        assert after_resp.json()["draw_ready"] is True
-        assert [p["name"] for p in after_resp.json()["participants"]] == [
-            "johndoe",
-            "janedoe",
-            "alexroe",
-        ]
+        assert after_resp.status_code == HTTPStatus.OK
+        assert after_resp.json() == {
+            **home_fields,
+            "draw_ready": True,
+            "participants": [
+                {"giver_id": "p_001", "name": "johndoe"},
+                {"giver_id": "p_002", "name": "janedoe"},
+                {"giver_id": "p_003", "name": "alexroe"},
+            ],
+        }
 
 
 async def test_self_service_participant_registration_form() -> None:
@@ -1069,9 +1082,15 @@ async def test_self_service_participant_registration_form() -> None:
                 "please_avoid": "Allergic to peanuts",
             },
         )
-        assert r1.status_code == 200
-        assert "John Doe" in r1.json()["message"]
-        assert r1.json()["registered_count"] == 1
+        assert r1.status_code == HTTPStatus.OK
+        assert r1.json() == {
+            "event": get_resp.json()["event"],
+            "message": "You are registered, John Doe! (1 participant(s) in the encrypted vault).",
+            "participants": [],
+            "draw_ready": False,
+            "registration_open": True,
+            "registered_count": 1,
+        }
 
         r2 = await client.post(
             "/api/register",

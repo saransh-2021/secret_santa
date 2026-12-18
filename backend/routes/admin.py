@@ -129,19 +129,14 @@ def _attachment_response(
     )
 
 
+def _form_flag(value: str) -> bool:
+    """Read a checkbox-style form value as true or false."""
+    return value.strip().lower() in TRUTHY_FORM_VALUES
+
+
 def _manifest_counts(manifest: DrawManifest | None) -> dict[str, int]:
     """Count participants by reveal and dispatch state (all zeros without a draw)."""
-    if manifest is None:
-        return {
-            "total_count": 0,
-            "revealed_count": 0,
-            "pending_count": 0,
-            "fallback_count": 0,
-            "dispatched_yes_count": 0,
-            "dispatched_no_count": 0,
-            "not_dispatched_count": 0,
-        }
-    entries = manifest.entries
+    entries = manifest.entries if manifest is not None else []
     return {
         "total_count": len(entries),
         "revealed_count": sum(1 for entry in entries if entry.status == ParticipantStatus.REVEALED),
@@ -284,6 +279,15 @@ def build_admin_routers(
             return manifest
         return await repository.refresh_if_clean()
 
+    async def _live_manifest_for_export(export: str) -> DrawManifest | Response:
+        """Fetch the live draw for a workbook export, or the error reply to send instead."""
+        try:
+            manifest = await _sync_and_get_live_manifest()
+        except ManifestStorageError:
+            logger.exception("Storage read failed during %s .xlsx export.", export)
+            return _storage_unavailable_json()
+        return manifest if manifest is not None else _no_manifest_json()
+
     async def _dashboard_json(request: Request) -> Response:
         """Build the organizer dashboard reply for the requested page."""
         path = action_path(request, settings.admin_secret_path)
@@ -295,7 +299,7 @@ def build_admin_routers(
             registration_open = await repository.is_registration_open()
         except ManifestStorageError:
             logger.exception("Admin storage read failed during dashboard load.")
-            return failure(HTTPStatus.SERVICE_UNAVAILABLE, _STORAGE_UNAVAILABLE_MSG)
+            return _storage_unavailable_json()
 
         summary = None
         if queue is not None and manifest is not None and path == nav_urls["dashboard_url"]:
@@ -343,7 +347,7 @@ def build_admin_routers(
             return failure(HTTPStatus.BAD_REQUEST, str(exc))
         except ManifestStorageError:
             logger.exception("Storage failure during draw initialization.")
-            return failure(HTTPStatus.SERVICE_UNAVAILABLE, _STORAGE_UNAVAILABLE_MSG)
+            return _storage_unavailable_json()
         except (ValueError, RuntimeError):
             logger.exception("Draw generation failed pre-flight verification.")
             return failure(
@@ -371,15 +375,9 @@ def build_admin_routers(
         return await _dashboard_json(request)
 
     @api_router.get(ADMIN_SUBROUTE_SETUP_PAGE)
-    async def admin_setup_page(request: Request) -> Response:
-        """Show the organizer setup page."""
-        if not _is_authenticated(request):
-            return _unauthorized_json()
-        return await _dashboard_json(request)
-
     @api_router.get(ADMIN_SUBROUTE_ACTIONS_PAGE)
-    async def admin_actions_page(request: Request) -> Response:
-        """Show the organizer actions page."""
+    async def admin_section_page(request: Request) -> Response:
+        """Show the organizer setup or actions page."""
         if not _is_authenticated(request):
             return _unauthorized_json()
         return await _dashboard_json(request)
@@ -396,7 +394,7 @@ def build_admin_routers(
             manifest = await _sync_and_get_live_manifest()
         except ManifestStorageError:
             logger.exception("Storage read failed on admin pairings page.")
-            return failure(HTTPStatus.SERVICE_UNAVAILABLE, _STORAGE_UNAVAILABLE_MSG)
+            return _storage_unavailable_json()
 
         try:
             pairings_by_giver_id = await _resolve_pairings(manifest) if manifest is not None else {}
@@ -456,13 +454,9 @@ def build_admin_routers(
         """Download a workbook of participants who have not revealed yet."""
         if not _is_authenticated(request):
             return _unauthorized_json()
-        try:
-            manifest = await _sync_and_get_live_manifest()
-        except ManifestStorageError:
-            logger.exception("Storage read failed during unrevealed .xlsx export.")
-            return _storage_unavailable_json()
-        if manifest is None:
-            return _no_manifest_json()
+        manifest = await _live_manifest_for_export("unrevealed")
+        if isinstance(manifest, Response):
+            return manifest
 
         xlsx_bytes = await asyncio.to_thread(export_unrevealed_excel_bytes, manifest)
         return _attachment_response(
@@ -475,13 +469,9 @@ def build_admin_routers(
         """Download a workbook of participants not yet marked as dispatched."""
         if not _is_authenticated(request):
             return _unauthorized_json()
-        try:
-            manifest = await _sync_and_get_live_manifest()
-        except ManifestStorageError:
-            logger.exception("Storage read failed during undispatched .xlsx export.")
-            return _storage_unavailable_json()
-        if manifest is None:
-            return _no_manifest_json()
+        manifest = await _live_manifest_for_export("undispatched")
+        if isinstance(manifest, Response):
+            return manifest
 
         xlsx_bytes = await asyncio.to_thread(export_undispatched_excel_bytes, manifest)
         return _attachment_response(
@@ -496,13 +486,9 @@ def build_admin_routers(
             return _unauthorized_json()
         if not settings.reveal_day_pairings_enabled:
             return _pairings_disabled_json()
-        try:
-            manifest = await _sync_and_get_live_manifest()
-        except ManifestStorageError:
-            logger.exception("Storage read failed during pairings .xlsx export.")
-            return _storage_unavailable_json()
-        if manifest is None:
-            return _no_manifest_json()
+        manifest = await _live_manifest_for_export("pairings")
+        if isinstance(manifest, Response):
+            return manifest
 
         try:
             pairings_by_giver_id = await _resolve_pairings(manifest)
@@ -579,12 +565,12 @@ def build_admin_routers(
         """Create the draw from the people who registered themselves."""
         if rejected := await _check_submission(request, submission_id):
             return rejected
-        force_flag = force_reinitialize.strip().lower() in TRUTHY_FORM_VALUES
+        force_flag = _form_flag(force_reinitialize)
         try:
             registrations = await repository.fetch_registrations()
         except ManifestStorageError:
             logger.exception("Failed to fetch registrations for draw initialization.")
-            return failure(HTTPStatus.SERVICE_UNAVAILABLE, _STORAGE_UNAVAILABLE_MSG)
+            return _storage_unavailable_json()
         return await _initialize_draw_and_respond(
             request,
             registrations,
@@ -622,7 +608,7 @@ def build_admin_routers(
             )
 
         cleaned_sheet = sheet_name.strip() or None
-        force_flag = force_reinitialize.strip().lower() in TRUTHY_FORM_VALUES
+        force_flag = _form_flag(force_reinitialize)
 
         try:
             participants = await asyncio.to_thread(
@@ -662,7 +648,7 @@ def build_admin_routers(
             manifest = await _sync_and_get_live_manifest()
         except ManifestStorageError:
             logger.exception("Storage read failed during admin email action.")
-            return failure(HTTPStatus.SERVICE_UNAVAILABLE, _STORAGE_UNAVAILABLE_MSG)
+            return _storage_unavailable_json()
 
         if manifest is None:
             return failure(HTTPStatus.NOT_FOUND, "No active DrawManifest found.")
@@ -672,7 +658,7 @@ def build_admin_routers(
         except ValueError:
             return failure(HTTPStatus.BAD_REQUEST, "Unsupported email_kind.")
 
-        include_rev_flag = include_revealed.strip().lower() in TRUTHY_FORM_VALUES
+        include_rev_flag = _form_flag(include_revealed)
         try:
             if retry_at is not None:
                 previous = manifest.deliveries.get(parsed_kind)
@@ -801,7 +787,7 @@ def build_admin_routers(
             )
         except ManifestStorageError:
             logger.exception("Could not record manual fallback delivery")
-            return failure(HTTPStatus.SERVICE_UNAVAILABLE, _STORAGE_UNAVAILABLE_MSG)
+            return _storage_unavailable_json()
         return _success(
             request,
             nav_urls["actions_page_url"],
@@ -847,7 +833,7 @@ def build_admin_routers(
             )
         except ManifestStorageError:
             logger.exception("Storage failure during participant status reset.")
-            return failure(HTTPStatus.SERVICE_UNAVAILABLE, _STORAGE_UNAVAILABLE_MSG)
+            return _storage_unavailable_json()
 
         return _success(request, nav_urls["actions_page_url"], msg)
 

@@ -26,6 +26,7 @@ from backend.constants import (
     HTTP_WRITE_TIMEOUT,
     KDF_SALT_BYTES,
     PBKDF2_ITERATIONS,
+    ROUTE_RECOVER_PIN,
     STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     UNIFORM_PAYLOAD_BYTES,
     AppEnv,
@@ -94,6 +95,9 @@ def test_public_portal_uses_host_only_when_not_explicit(
     assert AppSettings().portal_base_url == "https://season.example.com"
     custom = AppSettings(portal_base_url="https://custom.example.com/team")
     assert custom.portal_base_url == "https://custom.example.com/team"
+    assert custom.email_portal_url(ROUTE_RECOVER_PIN) == (
+        "https://custom.example.com/team" + ROUTE_RECOVER_PIN
+    )
 
 
 @pytest.mark.parametrize(

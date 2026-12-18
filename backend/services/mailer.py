@@ -142,7 +142,7 @@ def prepare_invite_pin_email(
     settings: AppSettings,
 ) -> PreparedEmail:
     """Prepare a participant's initial PIN invitation email."""
-    portal_url = settings.email_portal_base() + ROUTE_INDEX
+    portal_url = settings.email_portal_url(ROUTE_INDEX)
     plain_body = (
         f"Hi {giver_name},\n\n"
         f"Welcome to {settings.event_title}!\n"
@@ -254,7 +254,7 @@ def prepare_reminder_email(
 ) -> PreparedEmail:
     """Prepare an individualistic Secret Santa reminder email."""
     arrival = settings.target_arrival(arrival_date_label)
-    portal_url = settings.email_portal_base() + ROUTE_INDEX
+    portal_url = settings.email_portal_url(ROUTE_INDEX)
     lines = [f"Hi {giver_name},", ""]
     if has_revealed:
         lines.extend(
@@ -328,7 +328,7 @@ def prepare_pin_recovery_email(
     *, entry: EncryptedEntry, token: str, settings: AppSettings
 ) -> PreparedEmail:
     """Prepare a one-use recovery URL, never the participant's PIN or match."""
-    link = f"{settings.email_portal_base()}{ROUTE_RECOVER_PIN}#{token}"
+    link = f"{settings.email_portal_url(ROUTE_RECOVER_PIN)}#{token}"
     minutes = settings.pin_recovery_minutes
     notice = (
         f"This link works once and expires in {minutes} minute{'s' if minutes != 1 else ''}. "
@@ -378,9 +378,8 @@ def prepare_dispatch_email(
         )
     ]
     question = "Have you dispatched your gift?"
-    base = settings.email_portal_base()
-    portal = base + ROUTE_INDEX
-    forgot_pin = base + ROUTE_FORGOT_PIN
+    portal = settings.email_portal_url(ROUTE_INDEX)
+    forgot_pin = settings.email_portal_url(ROUTE_FORGOT_PIN)
     seconds = settings.dispatch_email_max_age_seconds
     days, remainder = divmod(seconds, SECONDS_PER_DAY)
     lifetime = f"{seconds} seconds" if remainder else f"{days} day{'s' if days != 1 else ''}"

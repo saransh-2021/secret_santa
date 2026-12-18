@@ -75,7 +75,11 @@ class CampaignBatch:
             or sent_count + len(failed) != len(self.giver_ids)
             or not failed.issubset(range(len(self.giver_ids)))
         ):
-            raise RuntimeError("Incomplete delivery count. Check sent mail before retrying.")
+            raise RuntimeError(
+                f"Incomplete delivery count: sent={sent_count!r}, failed={len(failed)}, "
+                f"recipients={len(self.giver_ids)}, emails={len(self.named_emails)}. "
+                "Check sent mail before retrying."
+            )
         if not self.giver_ids and self.previous is None:
             return
         delivery = CampaignDelivery(

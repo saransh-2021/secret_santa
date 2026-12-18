@@ -1844,6 +1844,15 @@ async def test_admin_reads_fail_closed_without_leaking_storage_details(
         assert empty.status_code == HTTPStatus.OK
         assert empty.json()["draw_id"] is None
         assert empty.json()["entries"] == []
+        assert empty.json()["counts"] == {
+            "total_count": 0,
+            "revealed_count": 0,
+            "pending_count": 0,
+            "fallback_count": 0,
+            "dispatched_yes_count": 0,
+            "dispatched_no_count": 0,
+            "not_dispatched_count": 0,
+        }
         board = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_PAIRINGS_PAGE}")
         assert board.status_code == HTTPStatus.OK
         assert board.json()["pairs"] == []

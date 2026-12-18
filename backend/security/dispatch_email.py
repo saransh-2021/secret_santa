@@ -43,7 +43,7 @@ def create_dispatch_email_link(
     *, settings: AppSettings, draw_id: str, giver_id: str, answer: DispatchAnswer
 ) -> str:
     """Build a link whose signed fragment stays out of the initial HTTP request."""
-    base = settings.email_portal_base()
+    link = settings.email_portal_url(ROUTE_DISPATCH_EMAIL)
     claim = DispatchEmailClaim(
         giver_id=giver_id,
         answer=answer,
@@ -52,7 +52,7 @@ def create_dispatch_email_link(
     token = _serializer(settings, draw_id).dumps(claim.model_dump(mode="json"))
     if len(token) > MAX_SIGNED_TOKEN_LENGTH:
         raise ValueError("Dispatch email link exceeds the allowed token length.")
-    return f"{base}{ROUTE_DISPATCH_EMAIL}#{token}"
+    return f"{link}#{token}"
 
 
 @dataclass(frozen=True)

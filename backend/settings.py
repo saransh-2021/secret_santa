@@ -219,6 +219,10 @@ class AppSettings(BaseSettings):
             raise ValueError("Invalid portal base URL for participant links.")
         return str(base).rstrip("/")
 
+    def email_portal_url(self, route: str) -> str:
+        """Build a participant link to a portal page under the validated public origin."""
+        return self.email_portal_base() + route
+
     @property
     def pin_recovery_seconds(self) -> float:
         """Use the same duration for redemption and the participant notice."""

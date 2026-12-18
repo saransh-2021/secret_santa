@@ -5,9 +5,7 @@ from http import HTTPStatus
 from fastapi import Response
 from pydantic import BaseModel, ConfigDict
 
-from backend.api import failure
 from backend.models.domain import DispatchRequest, RecipientPayload
-from backend.settings import AppSettings
 
 
 class Event(BaseModel):
@@ -51,26 +49,3 @@ class Match(Page):
 class Link(Page):
     pin: str | None = None
     choice: bool | None = None
-
-
-def portal(
-    settings: AppSettings,
-    status: int,
-    error: str | None,
-    success: str | None,
-    registration_open: bool,
-    registered_count: int | None,
-    participants: list[dict[str, str]] | None = None,
-    *,
-    draw_ready: bool | None = None,
-) -> Response:
-    if status >= HTTPStatus.BAD_REQUEST:
-        return failure(status, error)
-    return Portal(
-        event=Event.model_validate(settings),
-        message=success,
-        registration_open=registration_open,
-        registered_count=registered_count,
-        draw_ready=participants is not None if draw_ready is None else draw_ready,
-        participants=[Choice.model_validate(row) for row in participants or []],
-    ).response(status)

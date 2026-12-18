@@ -36,7 +36,7 @@ from backend.database.buffer.in_memory import InMemoryStagedRepository
 from backend.models.domain import DrawManifest, RecipientPayload
 from backend.security.dispatch_email import verify_dispatch_email_token
 from backend.services import mailer
-from backend.services.campaigns import build_campaign_batch
+from backend.services.campaigns import CampaignBatch, build_campaign_batch
 from backend.services.excel_io import export_unrevealed_excel_bytes
 from backend.services.mailer import (
     build_direct_reveal_email,
@@ -57,6 +57,17 @@ from cli import (
     run_send_reminders,
     run_send_unrevealed,
 )
+
+
+async def test_incomplete_delivery_count_is_reported_and_not_recorded() -> None:
+    """A provider count that does not cover every recipient is refused with the numbers."""
+    repository = AsyncMock()
+    batch = CampaignBatch(
+        kind=EmailCampaignKind.INVITES, zip_filename="invites.zip", named_emails=[], giver_ids=()
+    )
+    with pytest.raises(RuntimeError, match=r"sent=1, failed=0, recipients=0, emails=0\."):
+        await batch.record_delivery(repository, "draw", 1)
+    repository.record_campaign.assert_not_awaited()
 
 
 def _extract_html_body(eml_bytes: bytes) -> str:

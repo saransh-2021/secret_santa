@@ -12,7 +12,7 @@ from fastapi import APIRouter, Form, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from backend.api import failure
-from backend.api.participant import Event, Match, portal
+from backend.api.participant import Choice, Event, Match, Portal
 from backend.constants import (
     COMMITMENT_DISPLAY_PREFIX_LENGTH,
     MAX_CREDENTIAL_INPUT_LENGTH,
@@ -50,11 +50,11 @@ from backend.settings import AppSettings
 logger = logging.getLogger(__name__)
 
 
-def _participant_options(manifest: DrawManifest | None) -> list[dict[str, str]]:
+def _participant_options(manifest: DrawManifest | None) -> list[Choice]:
     """List each giver's id and name for the participant picker."""
     if manifest is None:
         return []
-    return [{"giver_id": entry.giver_id, "name": entry.giver_name} for entry in manifest.entries]
+    return [Choice(giver_id=entry.giver_id, name=entry.giver_name) for entry in manifest.entries]
 
 
 def build_probe_router(*, settings: AppSettings) -> APIRouter:
@@ -160,15 +160,13 @@ def build_public_api_router(
                 "The Secret Santa vault is temporarily unreachable. Please try again.",
             )
 
-        return portal(
-            settings.for_draw(manifest),
-            HTTPStatus.OK,
-            None,
-            None,
-            registration_open,
-            registered_count,
-            _participant_options(manifest) if manifest else None,
-        )
+        return Portal(
+            event=Event.model_validate(settings.for_draw(manifest)),
+            registration_open=registration_open,
+            registered_count=registered_count,
+            draw_ready=manifest is not None,
+            participants=_participant_options(manifest),
+        ).response()
 
     @router.get(ROUTE_REGISTER)
     async def register_page() -> Response:
@@ -189,15 +187,13 @@ def build_public_api_router(
             if registrations
             else (len(manifest.entries) if manifest is not None else 0)
         )
-        return portal(
-            settings.for_draw(manifest),
-            HTTPStatus.OK,
-            None,
-            None,
-            registration_open,
-            effective_count,
+        return Portal(
+            event=Event.model_validate(settings.for_draw(manifest)),
+            registration_open=registration_open,
+            registered_count=effective_count,
             draw_ready=manifest is not None,
-        )
+            participants=[],
+        ).response()
 
     @router.post(ROUTE_REGISTER)
     async def submit_registration(
@@ -229,17 +225,17 @@ def build_public_api_router(
                 "Registration vault is temporarily unreachable. Try again.",
             )
 
-        return portal(
-            settings,
-            HTTPStatus.OK,
-            None,
-            (
+        return Portal(
+            event=Event.model_validate(settings),
+            message=(
                 f"You are registered, {name.strip()}! "
                 f"({len(updated_roster)} participant(s) in the encrypted vault)."
             ),
-            True,
-            len(updated_roster),
-        )
+            registration_open=True,
+            registered_count=len(updated_roster),
+            draw_ready=False,
+            participants=[],
+        ).response()
 
     @router.post(ROUTE_REVEAL)
     async def reveal_match(

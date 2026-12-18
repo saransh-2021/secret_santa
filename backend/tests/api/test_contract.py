@@ -64,9 +64,14 @@ async def test_portal(browser: tuple[httpx.AsyncClient, str]) -> None:
     assert pin not in revealed.text
     register_state = await client.get("/api/register")
     assert register_state.status_code == HTTPStatus.OK
-    assert register_state.json()["registration_open"] is False
-    assert register_state.json()["draw_ready"] is True
-    assert register_state.json()["registered_count"] == 3
+    assert register_state.json() == {
+        "event": response.json()["event"],
+        "message": None,
+        "participants": [],
+        "registration_open": False,
+        "draw_ready": True,
+        "registered_count": 3,
+    }
 
 
 async def test_origin_and_session(browser: tuple[httpx.AsyncClient, str]) -> None:

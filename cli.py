@@ -37,6 +37,7 @@ from backend.database import (
     QueueUnavailableError,
     build_database,
 )
+from backend.models.domain import DrawManifest
 from backend.security.crypto import CryptoDecryptionError
 from backend.services.campaigns import (
     CampaignBatch,
@@ -139,6 +140,15 @@ async def _managed_repository(
         return
     async with _managed_database(settings) as database:
         yield database.manifests
+
+
+async def _require_manifest(repo: ManifestRepository) -> DrawManifest:
+    """Fetch the active draw, or fail when none has been initialized."""
+    manifest = await repo.fetch_manifest()
+    if manifest is None:
+        msg = "No active DrawManifest found in repository."
+        raise RuntimeError(msg)
+    return manifest
 
 
 async def _deliver_cli_batch(
@@ -256,11 +266,7 @@ async def run_send_unrevealed(
     """Decrypt still-PENDING rows from unrevealed .xlsx and draft/send direct-reveal mails."""
     imported_rows = await asyncio.to_thread(read_unrevealed_excel, unrevealed_excel_path)
     async with _managed_repository(settings, repository) as repo:
-        manifest = await repo.fetch_manifest()
-        if manifest is None:
-            msg = "No active DrawManifest found in repository."
-            raise RuntimeError(msg)
-
+        manifest = await _require_manifest(repo)
         ordered_ids = validate_unrevealed_rows_for_manifest(imported_rows, manifest)
         batch = await build_campaign_batch(
             manifest=manifest,
@@ -309,11 +315,7 @@ async def run_send_reminders(
 ) -> SendRemindersResult:
     """Draft/send individualistic reminder emails without decrypting matches or altering status."""
     async with _managed_repository(settings, repository) as repo:
-        manifest = await repo.fetch_manifest()
-        if manifest is None:
-            msg = "No active DrawManifest found in repository."
-            raise RuntimeError(msg)
-
+        manifest = await _require_manifest(repo)
         candidate_ids: set[str] | None = None
         if unrevealed_excel_path is not None:
             imported_rows = await asyncio.to_thread(read_unrevealed_excel, unrevealed_excel_path)
@@ -368,11 +370,7 @@ async def run_send_dispatch_reminders(
     """Draft requests or follow-ups. Legacy invites_dir is accepted but never read."""
     initial = campaign == DispatchCampaign.REQUEST
     async with _managed_repository(settings, repository) as repo:
-        manifest = await repo.fetch_manifest()
-        if manifest is None:
-            msg = "No active DrawManifest found in repository."
-            raise RuntimeError(msg)
-
+        manifest = await _require_manifest(repo)
         batch = await build_campaign_batch(
             manifest=manifest,
             kind=campaign.kind,
