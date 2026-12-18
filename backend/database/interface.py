@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from backend.constants import (
     RECOVERY_QUEUE_TTL_SECONDS,
     AppEnv,
+    CheckInPurpose,
     DatabasePluginName,
     EmailCampaignKind,
     RecoveryKind,
@@ -213,6 +214,44 @@ class ManifestRepository(abc.ABC):
         email_draw_id: str | None = None,
     ) -> EncryptedEntry:
         """Stage a participant's gift-receipt answer."""
+
+    async def record_check_in_status(
+        self,
+        giver_id: str,
+        *,
+        answer: bool,
+        updated_at_iso: str,
+        purpose: CheckInPurpose,
+        email_draw_id: str | None = None,
+    ) -> EncryptedEntry:
+        """Route one purpose through its backward-compatible repository status method."""
+        if purpose == CheckInPurpose.DISPATCH:
+            if email_draw_id is None:
+                return await self.record_dispatch_status(
+                    giver_id,
+                    dispatched=answer,
+                    updated_at_iso=updated_at_iso,
+                )
+            return await self.record_dispatch_status(
+                giver_id,
+                dispatched=answer,
+                updated_at_iso=updated_at_iso,
+                email_draw_id=email_draw_id,
+            )
+        if purpose == CheckInPurpose.RECEIPT:
+            if email_draw_id is None:
+                return await self.record_receipt_status(
+                    giver_id,
+                    received=answer,
+                    updated_at_iso=updated_at_iso,
+                )
+            return await self.record_receipt_status(
+                giver_id,
+                received=answer,
+                updated_at_iso=updated_at_iso,
+                email_draw_id=email_draw_id,
+            )
+        raise ValueError(f"Unsupported check-in purpose: '{purpose}'.")
 
     @abc.abstractmethod
     async def mark_fallback_sent(self, giver_ids: Sequence[str], sent_at_iso: str) -> DrawManifest:

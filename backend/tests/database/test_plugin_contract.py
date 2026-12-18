@@ -140,6 +140,30 @@ def test_purpose_status_mutation_preserves_dispatch_behavior() -> None:
     assert generic_duplicate[1].dispatched is True
 
 
+async def test_repository_routes_check_in_status_by_purpose(plugin: StagedDatabase) -> None:
+    """The generic repository method selects the matching legacy status writer."""
+    await plugin.manifests.initialize_manifest(sample_manifest())
+
+    dispatch = await plugin.manifests.record_check_in_status(
+        "p_001",
+        answer=True,
+        updated_at_iso="dispatch-time",
+        purpose=CheckInPurpose.DISPATCH,
+    )
+    receipt = await plugin.manifests.record_check_in_status(
+        "p_001",
+        answer=False,
+        updated_at_iso="receipt-time",
+        purpose=CheckInPurpose.RECEIPT,
+    )
+
+    assert dispatch.dispatched is True
+    assert dispatch.dispatched_at == "dispatch-time"
+    assert receipt.received is False
+    assert receipt.received_at == "receipt-time"
+    assert receipt.dispatched is True
+
+
 async def test_dispatch_and_receipt_statuses_are_independent_and_reset_safe(
     plugin: StagedDatabase, driver: DatabaseDriver
 ) -> None:

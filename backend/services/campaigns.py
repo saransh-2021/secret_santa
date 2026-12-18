@@ -13,6 +13,7 @@ from backend.constants import (
     CHECK_IN_SPECS,
     DRAFT_STEMS,
     PBKDF2_ITERATIONS,
+    PERCENTAGE_SCALE,
     RECEIPT_KINDS,
     CheckInPurpose,
     EmailCampaignKind,
@@ -57,7 +58,7 @@ class ReceiptCampaignGateError(RuntimeError):
 
 def required_receipt_dispatched_count(manifest: DrawManifest, percent: int) -> int:
     """Round the configured dispatched percentage up for every group size."""
-    return (len(manifest.entries) * percent + 99) // 100
+    return (len(manifest.entries) * percent + PERCENTAGE_SCALE - 1) // PERCENTAGE_SCALE
 
 
 def enforce_receipt_campaign_gate(

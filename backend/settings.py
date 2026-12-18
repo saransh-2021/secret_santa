@@ -31,6 +31,7 @@ from backend.constants import (
     DEFAULT_REVEAL_MONTH_DAY,
     FORBIDDEN_ADMIN_PATHS,
     MAX_PIN_RECOVERY_MINUTES,
+    MAX_RECEIPT_MIN_DISPATCHED_PERCENT,
     MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS,
     MAX_RECOVERY_REQUESTS_PER_CLIENT,
     MIN_ADMIN_PIN_LENGTH,
@@ -107,7 +108,9 @@ class AppSettings(BaseSettings):
     )
     receipt_email_max_age_seconds: int = Field(default=DEFAULT_RECEIPT_EMAIL_MAX_AGE_SECONDS, gt=0)
     receipt_min_dispatched_percent: int = Field(
-        default=DEFAULT_RECEIPT_MIN_DISPATCHED_PERCENT, ge=0, le=100
+        default=DEFAULT_RECEIPT_MIN_DISPATCHED_PERCENT,
+        ge=0,
+        le=MAX_RECEIPT_MIN_DISPATCHED_PERCENT,
     )
     reveal_date_label: str = ""
     pin_recovery_minutes: int = Field(

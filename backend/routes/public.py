@@ -407,18 +407,12 @@ def build_public_api_router(
             answered_yes = cleaned_answer == DispatchAnswer.YES
             updated_at = datetime.now(UTC).isoformat()
             try:
-                if purpose == CheckInPurpose.DISPATCH:
-                    updated_entry = await repository.record_dispatch_status(
-                        authenticated_entry.giver_id,
-                        dispatched=answered_yes,
-                        updated_at_iso=updated_at,
-                    )
-                else:
-                    updated_entry = await repository.record_receipt_status(
-                        authenticated_entry.giver_id,
-                        received=answered_yes,
-                        updated_at_iso=updated_at,
-                    )
+                updated_entry = await repository.record_check_in_status(
+                    authenticated_entry.giver_id,
+                    answer=answered_yes,
+                    updated_at_iso=updated_at,
+                    purpose=purpose,
+                )
             except ManifestStorageError:
                 logger.exception(
                     "Failed to record %s status for giver_id=%s",

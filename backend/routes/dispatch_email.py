@@ -80,20 +80,13 @@ def build_check_in_email_router(
     async def save(request: Request, draw_id: str, giver_id: str, answered_yes: bool) -> Response:
         """Record one confirmed email answer and reply with purpose-specific copy."""
         updated_at = datetime.now(UTC).isoformat()
-        if purpose == CheckInPurpose.DISPATCH:
-            saved = await repository.record_dispatch_status(
-                giver_id,
-                email_draw_id=draw_id,
-                dispatched=answered_yes,
-                updated_at_iso=updated_at,
-            )
-        else:
-            saved = await repository.record_receipt_status(
-                giver_id,
-                email_draw_id=draw_id,
-                received=answered_yes,
-                updated_at_iso=updated_at,
-            )
+        saved = await repository.record_check_in_status(
+            giver_id,
+            answer=answered_yes,
+            updated_at_iso=updated_at,
+            purpose=purpose,
+            email_draw_id=draw_id,
+        )
         if getattr(saved, spec.status_attr) and not answered_yes:
             noun = "dispatched" if purpose == CheckInPurpose.DISPATCH else "received"
             return respond(
