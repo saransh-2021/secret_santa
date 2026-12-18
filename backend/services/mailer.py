@@ -46,6 +46,7 @@ from backend.constants import (
     ParticipantText,
 )
 from backend.models.domain import EncryptedEntry, RecipientPayload
+from backend.security.check_in_email import create_check_in_update_link
 from backend.security.dispatch_email import create_check_in_email_link
 from backend.security.sanitize import validate_https_webhook_url
 from backend.services.outbound_http import outbound_timeout
@@ -484,6 +485,71 @@ def prepare_check_in_email(
             "date_value": copy.date_value,
             "arrival_label": copy.arrival_label,
             "arrival_date_label": copy.arrival_value,
+        },
+        settings=settings,
+    )
+
+
+def prepare_check_in_update_email(
+    *,
+    entry: EncryptedEntry,
+    draw_id: str,
+    settings: AppSettings,
+    purposes: tuple[CheckInPurpose, ...],
+    arrival_date_label: str | None = None,
+) -> PreparedEmail:
+    """Build one signed update email for the unresolved dispatch/receipt stages."""
+    if not purposes:
+        raise ValueError("At least one unresolved check-in is required.")
+    arrival = settings.target_arrival(arrival_date_label)
+    link = create_check_in_update_link(
+        settings=settings,
+        draw_id=draw_id,
+        giver_id=entry.giver_id,
+        purposes=purposes,
+    )
+    labels = [
+        "Gift receipt" if purpose == CheckInPurpose.RECEIPT else "Gift dispatch"
+        for purpose in purposes
+    ]
+    seconds = min(
+        int(getattr(settings, CHECK_IN_SPECS[purpose].email_max_age_setting))
+        for purpose in purposes
+    )
+    days, remainder = divmod(seconds, SECONDS_PER_DAY)
+    lifetime = f"{seconds} seconds" if remainder else f"{days} day{'s' if days != 1 else ''}"
+    notice = f"Links expire after {lifetime}. Please do not forward this email."
+    fallback = "For corrections or expired links, use your original invitation PIN in the portal."
+    portal = settings.email_portal_url(ROUTE_INDEX)
+    forgot_pin = settings.email_portal_url(ROUTE_FORGOT_PIN)
+    plain_lines = [
+        f"Hi {entry.giver_name},",
+        "",
+        "Please update the remaining Secret Santa gift status items.",
+        f"Open updates: {', '.join(labels)}.",
+        "",
+        f"Review and confirm updates: {link}",
+        f"Expected by: {arrival}.",
+        notice,
+        "",
+        fallback,
+        f"{ParticipantText.PORTAL}: {portal}",
+        f"{ParticipantText.FORGOT_PIN} {forgot_pin}",
+    ]
+    return _render_prepared_email(
+        giver_email=entry.giver_email,
+        subject_suffix=ParticipantText.CHECK_IN_UPDATE,
+        plain_body="\n".join(plain_lines),
+        template_name="emails/check_in_update.html",
+        context={
+            "giver_name": entry.giver_name,
+            "open_labels": labels,
+            "link": link,
+            "arrival_date_label": arrival,
+            "notice": notice,
+            "fallback": fallback,
+            "forgot_pin": forgot_pin,
+            "portal_url": portal,
         },
         settings=settings,
     )

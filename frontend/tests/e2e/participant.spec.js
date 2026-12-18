@@ -26,6 +26,9 @@ test('participant login offers one phase-aware resend action', async ({ page }) 
   await expect(page.getByRole('button', { name: 'Resend check-in email' })).toBeVisible()
   await expect(page.getByRole('button', { name: /resend dispatch email/i })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /resend receipt email/i })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Resend check-in email' }).click()
+  await expect(page.getByLabel('Gift update')).toBeVisible()
+  await expect(page.getByLabel('Gift update')).toHaveValue('open')
 })
 
 test('background snow falls without blocking controls and respects reduced motion', async ({
@@ -131,6 +134,51 @@ test('receipt panel stays hidden until a confirmed request and submits independe
   await expect.poll(() => submissions.length).toBe(1)
   expect(submissions[0]).toContain('received=yes')
   await expect(page.getByText('Received', { exact: true })).toBeVisible()
+})
+
+test('combined update link selects an unanswered stage before confirmation', async ({ page }) => {
+  const submissions = []
+  await page.route('**' + API_PREFIX + routes.checkInEmail, (route) => {
+    submissions.push(route.request().postData() ?? '')
+    return route.fulfill({
+      json: {
+        event,
+        purposes: ['dispatch', 'receipt'],
+        message: 'Choose the gift update to submit.',
+      },
+    })
+  })
+  await page.goto(routes.checkInEmail + '#combined-token')
+  await expect(page.getByLabel('Gift update')).toHaveValue('receipt')
+  await page.getByLabel('Gift update').selectOption('dispatch')
+  await page.getByRole('button', { name: 'Dispatched!' }).click()
+  await expect.poll(() => submissions.length).toBe(2)
+  expect(submissions[1]).toContain('name="check_in_purpose"')
+  expect(submissions[1]).toContain('dispatch')
+  expect(submissions[1]).toContain('name="answer"')
+  expect(submissions[1]).toContain('yes')
+  expect(submissions[1]).toContain('name="confirm"')
+})
+
+test('expired combined update link renews without requesting an email', async ({ page }) => {
+  let renewal = ''
+  await page.route('**' + API_PREFIX + routes.checkInEmail, (route) => {
+    renewal = route.request().postData() ?? ''
+    if (renewal.includes('name="resend"')) {
+      return route.fulfill({ json: { message: 'A fresh gift update link is on its way.' } })
+    }
+    return route.fulfill({
+      status: 410,
+      json: { detail: 'This link has expired.', renewable: true },
+    })
+  })
+  await page.goto(routes.checkInEmail + '#expired-combined-token')
+  await expect(page.getByRole('button', { name: 'Renew link' })).toBeVisible()
+  await expect(page.getByLabel('Registered email')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Renew link' }).click()
+  await expect.poll(() => renewal).toContain('name="resend"')
+  expect(renewal).toContain('expired-combined-token')
+  expect(renewal).not.toContain('name="email"')
 })
 
 test('receipt email preview requires confirmation and clears the fragment', async ({ page }) => {

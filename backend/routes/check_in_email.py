@@ -1,0 +1,195 @@
+"""Preview, renew, and explicitly confirm combined participant check-in links."""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+from http import HTTPStatus
+from typing import Literal
+
+from fastapi import APIRouter, Form, Request, Response
+
+from backend.api import failure
+from backend.api.participant import CheckInLink, Event
+from backend.constants import (
+    CHECK_IN_SPECS,
+    ROUTE_CHECK_IN_EMAIL,
+    CheckInPurpose,
+    DispatchAnswer,
+    ParticipantText,
+)
+from backend.database import ManifestRepository, ManifestStorageError, QueueUnavailableError
+from backend.security.check_in_email import ExpiredCheckInUpdateLink, read_check_in_update_link
+from backend.services.recovery import (
+    RecoveryDeliveryError,
+    RecoveryMailer,
+    combined_check_in_recovery_kind,
+    open_check_in_purposes,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def build_check_in_update_router(
+    *, repository: ManifestRepository, recovery: RecoveryMailer
+) -> APIRouter:
+    """Mount one safe preview-and-confirm flow for all unresolved check-ins."""
+    router = APIRouter()
+
+    def respond(
+        request: Request,
+        status: HTTPStatus = HTTPStatus.OK,
+        message: str = "",
+        *,
+        purposes: tuple[CheckInPurpose, ...] = (),
+        expired_token: str | None = None,
+    ) -> Response:
+        if status >= HTTPStatus.BAD_REQUEST:
+            return failure(status, message, renewable=bool(expired_token))
+        return CheckInLink(
+            event=Event.model_validate(getattr(request.state, "event_settings", recovery.settings)),
+            message=message,
+            purposes=tuple(purpose.value for purpose in purposes),
+        ).response(status)
+
+    @router.get(ROUTE_CHECK_IN_EMAIL)
+    async def check_in_landing(request: Request) -> Response:
+        """Show the combined update page without a token fragment submission."""
+        return respond(request)
+
+    @router.post(ROUTE_CHECK_IN_EMAIL)
+    async def check_in_response(
+        request: Request,
+        check_in_token: str = Form(default=""),
+        check_in_purpose: str = Form(default=""),
+        answer: str = Form(default=""),
+        confirm: Literal["1"] | None = Form(default=None),
+        resend: Literal["1"] | None = Form(default=None),
+    ) -> Response:
+        """Preview current options, save one explicit choice, or renew an expired link."""
+        if resend and not recovery.allow_client(request):
+            return respond(
+                request,
+                HTTPStatus.TOO_MANY_REQUESTS,
+                "Please wait a few minutes before requesting another email.",
+            )
+        try:
+            manifest = await repository.fetch_manifest()
+            if manifest is None:
+                return respond(request, HTTPStatus.NOT_FOUND, "There is no active draw.")
+            request.state.event_settings = recovery.settings.for_draw(manifest)
+            link = read_check_in_update_link(
+                check_in_token,
+                settings=recovery.settings,
+                draw_id=manifest.draw_id,
+            )
+            if link is None:
+                return respond(
+                    request,
+                    HTTPStatus.FORBIDDEN,
+                    "This link is invalid. Request fresh check-in links from the portal.",
+                )
+            entry = next(
+                (item for item in manifest.entries if item.giver_id == link.giver_id),
+                None,
+            )
+            if entry is None:
+                return respond(request, HTTPStatus.FORBIDDEN, "This link is invalid.")
+            current = open_check_in_purposes(entry)
+            allowed = tuple(purpose for purpose in link.purposes if purpose in current)
+            if resend:
+                if confirm or not isinstance(link, ExpiredCheckInUpdateLink):
+                    return respond(
+                        request,
+                        HTTPStatus.BAD_REQUEST,
+                        "Only expired links can be renewed.",
+                    )
+                if not allowed or not recovery.enabled:
+                    return respond(request, HTTPStatus.FORBIDDEN, "Please contact your organizer.")
+                try:
+                    if not await recovery.resend_check_in_updates(
+                        manifest,
+                        entry,
+                        combined_check_in_recovery_kind(allowed),
+                    ):
+                        return respond(
+                            request,
+                            HTTPStatus.TOO_MANY_REQUESTS,
+                            "Please wait a few minutes before requesting another email.",
+                        )
+                except (RecoveryDeliveryError, QueueUnavailableError):
+                    logger.exception(
+                        "Combined check-in renewal failed for giver_id=%s", entry.giver_id
+                    )
+                    return respond(
+                        request,
+                        HTTPStatus.SERVICE_UNAVAILABLE,
+                        "Email unavailable. Use the portal or contact your organizer.",
+                    )
+                return respond(
+                    request,
+                    HTTPStatus.ACCEPTED,
+                    "Your request is queued. Check your inbox for fresh gift update links.",
+                )
+            if isinstance(link, ExpiredCheckInUpdateLink):
+                return respond(
+                    request,
+                    HTTPStatus.FORBIDDEN,
+                    "This link has expired. Request a fresh gift update link.",
+                    expired_token=check_in_token if allowed and recovery.enabled else None,
+                )
+            if not allowed:
+                return respond(
+                    request,
+                    HTTPStatus.CONFLICT,
+                    "These updates are already complete. No further answer is needed.",
+                )
+            if not confirm:
+                return respond(
+                    request,
+                    message="Choose the gift update to submit.",
+                    purposes=allowed,
+                )
+            try:
+                purpose = CheckInPurpose(check_in_purpose)
+            except ValueError:
+                return respond(request, HTTPStatus.BAD_REQUEST, "Choose a gift update to submit.")
+            if purpose not in allowed:
+                return respond(request, HTTPStatus.FORBIDDEN, "This gift update is no longer open.")
+            cleaned_answer = answer.strip().lower()
+            if cleaned_answer not in {DispatchAnswer.YES, DispatchAnswer.NO}:
+                return respond(request, HTTPStatus.BAD_REQUEST, "Choose Yes or Not yet.")
+            saved = await repository.record_check_in_status(
+                entry.giver_id,
+                answer=cleaned_answer == DispatchAnswer.YES,
+                updated_at_iso=datetime.now(UTC).isoformat(),
+                purpose=purpose,
+                email_draw_id=manifest.draw_id,
+            )
+            if getattr(saved, CHECK_IN_SPECS[purpose].status_attr) and cleaned_answer == "no":
+                return respond(
+                    request,
+                    message="This update is already confirmed. Use the portal for corrections.",
+                    purposes=allowed,
+                )
+            positive = (
+                ParticipantText.DISPATCHED
+                if purpose == CheckInPurpose.DISPATCH
+                else ParticipantText.RECEIVED
+            )
+            message = (
+                f"Thank you! Your update is saved as {positive}."
+                if cleaned_answer == DispatchAnswer.YES
+                else "Thank you! Your Not yet update is saved."
+            )
+            remaining = tuple(item for item in allowed if item != purpose)
+            return respond(request, message=message, purposes=remaining)
+        except (ManifestStorageError, KeyError):
+            logger.exception("Unable to process combined check-in update")
+            return respond(
+                request,
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "Please reopen your gift update link later.",
+            )
+
+    return router

@@ -51,6 +51,17 @@ class RecoveryKind(StrEnum):
     PIN = "pin"
     DISPATCH = "dispatch"
     RECEIPT = "receipt"
+    CHECK_IN = "check_in"
+    CHECK_IN_DISPATCH = "check_in_dispatch"
+    CHECK_IN_RECEIPT = "check_in_receipt"
+
+
+class CheckInScope(StrEnum):
+    """Participant-selected recovery scope for one or all open check-ins."""
+
+    OPEN = "open"
+    DISPATCH = "dispatch"
+    RECEIPT = "receipt"
 
 
 class RecoveryState(StrEnum):
@@ -164,6 +175,7 @@ class ParticipantText(StrEnum):
     NOT_YET = "Not Yet"
     CHECK_IN = "Gift Dispatch Check-in"
     RECEIPT_CHECK_IN = "Gift Receipt Check-in"
+    CHECK_IN_UPDATE = "Gift Status Update"
     DISPATCH_REMINDER = "Urgent Gift Dispatch Reminder"
     RECEIPT_REMINDER = "Gift Receipt Reminder"
     REMINDER = "Secret Santa Reminder"
@@ -433,6 +445,7 @@ ROUTE_DISPATCH_STATUS = "/dispatch-status"
 ROUTE_DISPATCH_EMAIL = "/dispatch-confirm"
 ROUTE_RECEIPT_STATUS = "/receipt-status"
 ROUTE_RECEIPT_EMAIL = "/receipt-confirm"
+ROUTE_CHECK_IN_EMAIL = "/check-in-confirm"
 ROUTE_FORGOT_PIN = "/forgot-pin"
 ROUTE_RESEND_CHECK_IN = "/resend-check-in"
 ROUTE_RESEND_DISPATCH = "/resend-dispatch"
@@ -473,6 +486,7 @@ FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
         ROUTE_DISPATCH_EMAIL,
         ROUTE_RECEIPT_STATUS,
         ROUTE_RECEIPT_EMAIL,
+        ROUTE_CHECK_IN_EMAIL,
         ROUTE_FORGOT_PIN,
         ROUTE_RESEND_CHECK_IN,
         ROUTE_RESEND_DISPATCH,
@@ -502,6 +516,7 @@ RECEIPT_SIGNER_SALT = "secret-santa-receipt-signer-v1"
 RECEIPT_CLAIM_PREFIX = "receipt"
 RECEIPT_CLAIM_MAX_AGE_SECONDS = 3600
 RECEIPT_EMAIL_SIGNER_SALT = "secret-santa-receipt-email-v1"
+CHECK_IN_EMAIL_SIGNER_SALT = "secret-santa-check-in-email-v1"
 SECONDS_PER_DAY = int(timedelta(days=1).total_seconds())
 DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS = 7 * SECONDS_PER_DAY
 DEFAULT_RECEIPT_EMAIL_MAX_AGE_SECONDS = 7 * SECONDS_PER_DAY

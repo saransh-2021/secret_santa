@@ -16,6 +16,7 @@ from backend.constants import (
     ROUTE_RECOVER_PIN,
     ROUTE_RESEND_CHECK_IN,
     CheckInPurpose,
+    CheckInScope,
     RecoveryKind,
 )
 from backend.database import ManifestRepository, ManifestStorageError, QueueUnavailableError
@@ -67,7 +68,10 @@ def build_pin_recovery_router(
     @router.post(CHECK_IN_SPECS[CheckInPurpose.DISPATCH].resend_route)
     @router.post(CHECK_IN_SPECS[CheckInPurpose.RECEIPT].resend_route)
     async def request_email(
-        request: Request, tasks: BackgroundTasks, email: str = Form(default="")
+        request: Request,
+        tasks: BackgroundTasks,
+        email: str = Form(default=""),
+        check_in_scope: str = Form(default=CheckInScope.OPEN),
     ) -> Response:
         """Ask for a PIN or dispatch email, with the same reply for every address."""
         if not recovery.enabled:
@@ -90,21 +94,23 @@ def build_pin_recovery_router(
             None,
         )
         unified_resend = request.url.path.endswith(ROUTE_RESEND_CHECK_IN)
-        kind = check_in_spec.recovery_kind if check_in_spec else RecoveryKind.PIN
+        if unified_resend:
+            try:
+                scope = CheckInScope(check_in_scope)
+            except ValueError:
+                return respond(HTTPStatus.BAD_REQUEST, "Choose a valid gift update.")
+            if scope == CheckInScope.DISPATCH:
+                kind = RecoveryKind.CHECK_IN_DISPATCH
+            elif scope == CheckInScope.RECEIPT:
+                kind = RecoveryKind.CHECK_IN_RECEIPT
+            else:
+                kind = RecoveryKind.CHECK_IN
+            check_in_spec = None
+        else:
+            kind = check_in_spec.recovery_kind if check_in_spec else RecoveryKind.PIN
         if manifest is not None:
             matches = [entry for entry in manifest.entries if entry.giver_email.lower() == address]
             entry = matches[0] if len(matches) == 1 else None
-            if entry is not None and unified_resend:
-                for candidate in (
-                    CHECK_IN_SPECS[CheckInPurpose.RECEIPT],
-                    CHECK_IN_SPECS[CheckInPurpose.DISPATCH],
-                ):
-                    if eligible_for_recovery(entry, candidate.recovery_kind):
-                        check_in_spec = candidate
-                        kind = candidate.recovery_kind
-                        break
-                else:
-                    entry = None
             if entry is not None and not eligible_for_recovery(entry, kind):
                 entry = None
             if recovery.queue is not None:
@@ -114,7 +120,9 @@ def build_pin_recovery_router(
                     logger.exception("Unable to queue participant email")
                     return respond(HTTPStatus.SERVICE_UNAVAILABLE, unavailable)
             elif entry is not None:
-                if check_in_spec:
+                if unified_resend:
+                    tasks.add_task(recovery.request_check_in_updates, manifest, entry, kind)
+                elif check_in_spec:
                     tasks.add_task(
                         recovery.request_check_in,
                         manifest,

@@ -36,6 +36,10 @@ export function App({ path, token, revision, navigate }) {
         return {
           link: await api.submit(path, new URLSearchParams({ [checkIn.tokenField]: token })),
         }
+      if (path === routes.checkInEmail && token)
+        return {
+          link: await api.submit(path, new URLSearchParams({ check_in_token: token })),
+        }
       return { link: await api.read(path) }
     }
     load().then(

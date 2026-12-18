@@ -7,6 +7,7 @@ export const routes = {
   resendReceipt: '/resend-receipt',
   dispatch: '/dispatch-confirm',
   receipt: '/receipt-confirm',
+  checkInEmail: '/check-in-confirm',
   recover: '/recover-pin',
 }
 export const actions = {
@@ -80,7 +81,7 @@ export function checkInByResendPath(path) {
   return Object.values(checkIns).find((checkIn) => checkIn.resendPath === path)
 }
 export function linkRouteRequiresToken(path) {
-  return path === routes.recover || Boolean(checkInByPath(path))
+  return path === routes.recover || path === routes.checkInEmail || Boolean(checkInByPath(path))
 }
 export function currentPage() {
   const path = location.pathname

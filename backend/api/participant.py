@@ -52,3 +52,7 @@ class Match(Page):
 class Link(Page):
     pin: str | None = None
     choice: bool | None = None
+
+
+class CheckInLink(Page):
+    purposes: tuple[str, ...]

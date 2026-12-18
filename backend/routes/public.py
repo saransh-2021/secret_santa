@@ -36,6 +36,7 @@ from backend.database import (
     RegistrationClosedError,
 )
 from backend.models.domain import CheckInRequest, DrawManifest, EncryptedEntry
+from backend.routes.check_in_email import build_check_in_update_router
 from backend.routes.dispatch_email import build_check_in_email_router
 from backend.routes.pin_recovery import build_pin_recovery_router
 from backend.security.crypto import (
@@ -89,6 +90,7 @@ def build_public_api_router(
     """Create participant JSON API router mounted under /api."""
     router = APIRouter()
     recovery = RecoveryMailer(settings, recovery_queue)
+    router.include_router(build_check_in_update_router(repository=repository, recovery=recovery))
     for purpose in CHECK_IN_SPECS:
         router.include_router(
             build_check_in_email_router(

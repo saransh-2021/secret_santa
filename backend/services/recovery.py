@@ -17,6 +17,7 @@ from backend.constants import (
     MAX_PARTICIPANTS,
     MAX_SIGNED_TOKEN_LENGTH,
     PIN_RECOVERY_TOKEN_BYTES,
+    ROUTE_CHECK_IN_EMAIL,
     ROUTE_FORGOT_PIN,
     CheckInPurpose,
     RecoveryKind,
@@ -51,11 +52,68 @@ def check_in_purpose_for_recovery(kind: RecoveryKind) -> CheckInPurpose | None:
     return None
 
 
+def open_check_in_purposes(entry: EncryptedEntry) -> tuple[CheckInPurpose, ...]:
+    """Return requested check-ins whose current answer is not a confirmed true."""
+    return tuple(
+        purpose
+        for purpose, spec in CHECK_IN_SPECS.items()
+        if getattr(entry, spec.request_attr) is not None
+        and getattr(entry, spec.status_attr) is not True
+    )
+
+
+COMBINED_CHECK_IN_KINDS: dict[CheckInPurpose, RecoveryKind] = {
+    CheckInPurpose.DISPATCH: RecoveryKind.CHECK_IN_DISPATCH,
+    CheckInPurpose.RECEIPT: RecoveryKind.CHECK_IN_RECEIPT,
+}
+
+
+def combined_check_in_purposes(
+    entry: EncryptedEntry, kind: RecoveryKind
+) -> tuple[CheckInPurpose, ...]:
+    """Resolve the unresolved purposes represented by a combined queue request."""
+    if kind == RecoveryKind.CHECK_IN:
+        return open_check_in_purposes(entry)
+    requested = next(
+        (
+            purpose
+            for purpose, combined_kind in COMBINED_CHECK_IN_KINDS.items()
+            if combined_kind == kind
+        ),
+        None,
+    )
+    if requested is None:
+        return ()
+    return (requested,) if requested in open_check_in_purposes(entry) else ()
+
+
+def combined_check_in_recovery_kind(
+    purposes: tuple[CheckInPurpose, ...],
+) -> RecoveryKind:
+    """Return the narrowest combined recovery kind for the signed purposes."""
+    unique_purposes = tuple(dict.fromkeys(purposes))
+    if not unique_purposes:
+        raise ValueError("At least one check-in purpose is required.")
+    if len(unique_purposes) == 1:
+        return COMBINED_CHECK_IN_KINDS[unique_purposes[0]]
+    return RecoveryKind.CHECK_IN
+
+
 def eligible_for_recovery(entry: EncryptedEntry, kind: RecoveryKind) -> bool:
     """Do not open a check-in panel or create a PIN through a resend request."""
+    if kind in {
+        RecoveryKind.CHECK_IN,
+        RecoveryKind.CHECK_IN_DISPATCH,
+        RecoveryKind.CHECK_IN_RECEIPT,
+    }:
+        return bool(combined_check_in_purposes(entry, kind))
     purpose = check_in_purpose_for_recovery(kind)
     if purpose is not None:
-        return getattr(entry, CHECK_IN_SPECS[purpose].request_attr) is not None
+        spec = CHECK_IN_SPECS[purpose]
+        return (
+            getattr(entry, spec.request_attr) is not None
+            and getattr(entry, spec.status_attr) is not True
+        )
     return entry.pin_encrypted_blob is not None
 
 
@@ -73,6 +131,20 @@ def prepare_recovery_message(
         if not token:
             raise ValueError("Missing recovery token.")
         return mailer.prepare_pin_recovery_email(entry=entry, token=token, settings=event)
+    if kind in {
+        RecoveryKind.CHECK_IN,
+        RecoveryKind.CHECK_IN_DISPATCH,
+        RecoveryKind.CHECK_IN_RECEIPT,
+    }:
+        purposes = combined_check_in_purposes(entry, kind)
+        if not purposes:
+            raise ValueError("No unresolved check-ins are open for this participant.")
+        return mailer.prepare_check_in_update_email(
+            entry=entry,
+            draw_id=manifest.draw_id,
+            settings=event,
+            purposes=purposes,
+        )
     purpose = check_in_purpose_for_recovery(kind)
     if purpose is None:
         raise ValueError(f"Unsupported recovery kind: '{kind}'.")
@@ -164,6 +236,32 @@ class RecoveryMailer:
             lambda: prepare_recovery_message(self.settings, manifest, entry, spec.recovery_kind)
         )
         return True
+
+    async def resend_check_in_updates(
+        self,
+        manifest: DrawManifest,
+        entry: EncryptedEntry,
+        kind: RecoveryKind = RecoveryKind.CHECK_IN,
+    ) -> bool:
+        """Send one combined email for the selected unresolved check-in scope."""
+        if not self._reserve(self._recipients, f"{ROUTE_CHECK_IN_EMAIL}:{entry.giver_id}"):
+            return False
+        if self.queue is not None:
+            return await self.queue.enqueue(manifest, entry.giver_id, kind)
+        await self._deliver(lambda: prepare_recovery_message(self.settings, manifest, entry, kind))
+        return True
+
+    async def request_check_in_updates(
+        self,
+        manifest: DrawManifest,
+        entry: EncryptedEntry,
+        kind: RecoveryKind = RecoveryKind.CHECK_IN,
+    ) -> None:
+        """Keep a background combined resend failure private."""
+        try:
+            await self.resend_check_in_updates(manifest, entry, kind)
+        except RecoveryDeliveryError:
+            logger.exception("Combined check-in recovery failed for giver_id=%s", entry.giver_id)
 
     async def resend_dispatch(self, manifest: DrawManifest, entry: EncryptedEntry) -> bool:
         """Send fresh dispatch choices, returning False during cooldown."""

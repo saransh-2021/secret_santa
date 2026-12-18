@@ -1,0 +1,19 @@
+{% extends "emails/base_email.html" %}
+{% block email_title %}{{ event_title }} — {{ ParticipantText.CHECK_IN_UPDATE }}{% endblock %}
+{% block email_header %}
+  <p style="margin:0;color:#fff;">{{ event_title }}</p>
+  <h1 style="margin:10px 0 4px;font-size:22px;color:#fff;">{{ ParticipantText.CHECK_IN_UPDATE }}</h1>
+{% endblock %}
+{% block email_body %}
+  <p>Hi <strong>{{ giver_name }}</strong>,</p>
+  <p>Please update the remaining part{{ 's' if open_labels|length > 1 else '' }} of your Secret Santa gift status.</p>
+  <p><strong>Open updates:</strong> {{ open_labels|join(', ') }}</p>
+  <p style="text-align:center;">
+    <a href="{{ link }}" style="display:inline-block;padding:13px 22px;border:1px solid {{ brand_forest }};border-radius:6px;background:{{ brand_forest }};color:#fff;font-weight:bold;text-decoration:none;">Review and confirm updates</a>
+  </p>
+  <p>Expected by: <strong>{{ arrival_date_label }}</strong></p>
+  <p style="font-size:13px;">{{ notice }}</p>
+  <p style="border-top:1px solid #cbb799;padding-top:16px;">{{ fallback }}</p>
+  <a href="{{ portal_url }}" style="color:{{ brand_forest }};font-weight:bold;">{{ ParticipantText.PORTAL }}</a>
+  <p><a href="{{ forgot_pin }}" style="color:{{ brand_crimson }};">{{ ParticipantText.FORGOT_PIN }}</a></p>
+{% endblock %}

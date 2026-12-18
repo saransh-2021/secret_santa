@@ -26,6 +26,7 @@ from backend.constants import (
     HEADER_X_CONTENT_TYPE_OPTIONS,
     HEADER_X_FRAME_OPTIONS,
     RECOVERY_POLL_SECONDS,
+    ROUTE_CHECK_IN_EMAIL,
     ROUTE_DISPATCH_EMAIL,
     ROUTE_DISPATCH_STATUS,
     ROUTE_FORGOT_PIN,
@@ -46,6 +47,7 @@ from backend.database import ManifestStorageError
 from backend.database.buffer.in_memory import InMemoryStagedRepository
 from backend.main import create_app
 from backend.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
+from backend.security.check_in_email import create_check_in_update_link
 from backend.security.dispatch_email import create_check_in_email_link, create_dispatch_email_link
 from backend.security.mfa import (
     create_check_in_token,
@@ -273,10 +275,64 @@ async def test_dispatch_and_receipt_tokens_are_not_interchangeable(tmp_path: Pat
         assert receipt_on_dispatch.status_code == HTTPStatus.FORBIDDEN
 
 
-async def test_unified_resend_uses_latest_open_check_in_request(
+async def test_combined_update_link_previews_both_stages_and_confirms_one(
+    tmp_path: Path,
+) -> None:
+    """A combined fragment preview is read-only and requires an explicit stage and answer."""
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    entry = bundle.manifest.entries[0]
+    await repo.mark_dispatch_requested(
+        draw_id=bundle.manifest.draw_id,
+        giver_ids=[entry.giver_id],
+        arrival_date_label="Dec 21st",
+    )
+    await repo.mark_receipt_requested(
+        draw_id=bundle.manifest.draw_id,
+        giver_ids=[entry.giver_id],
+        arrival_date_label="Dec 24th",
+    )
+    link = create_check_in_update_link(
+        settings=settings,
+        draw_id=bundle.manifest.draw_id,
+        giver_id=entry.giver_id,
+        purposes=(CheckInPurpose.DISPATCH, CheckInPurpose.RECEIPT),
+    )
+    token = urlsplit(link).fragment
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        route = API_PREFIX + ROUTE_CHECK_IN_EMAIL
+        preview = await client.post(route, data={"check_in_token": token})
+        assert preview.status_code == HTTPStatus.OK
+        assert preview.json()["purposes"] == ["dispatch", "receipt"]
+        unchanged = await repo.fetch_manifest()
+        assert unchanged is not None
+        assert unchanged.entries[0].dispatched is None
+        assert unchanged.entries[0].received is None
+
+        confirm = await client.post(
+            route,
+            data={
+                "check_in_token": token,
+                "check_in_purpose": CheckInPurpose.RECEIPT,
+                "answer": DispatchAnswer.YES,
+                "confirm": "1",
+            },
+        )
+        assert confirm.status_code == HTTPStatus.OK
+        saved = await repo.fetch_manifest()
+        assert saved is not None
+        assert saved.entries[0].dispatched is None
+        assert saved.entries[0].received is True
+
+
+async def test_expired_combined_link_renews_only_its_original_scope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One resend action selects receipt once opened, otherwise it uses dispatch."""
+    """An expired receipt-only token cannot widen renewal to include dispatch."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     relay = _mock_relay(settings, monkeypatch)
     entry = bundle.manifest.entries[0]
@@ -284,6 +340,56 @@ async def test_unified_resend_uses_latest_open_check_in_request(
         draw_id=bundle.manifest.draw_id,
         giver_ids=[entry.giver_id],
         arrival_date_label="Dec 21st",
+    )
+    await repo.mark_receipt_requested(
+        draw_id=bundle.manifest.draw_id,
+        giver_ids=[entry.giver_id],
+        arrival_date_label="Dec 24th",
+    )
+    with monkeypatch.context() as clock_patch:
+        clock_patch.setattr("backend.security.check_in_email.time.time", lambda: 1)
+        link = create_check_in_update_link(
+            settings=settings,
+            draw_id=bundle.manifest.draw_id,
+            giver_id=entry.giver_id,
+            purposes=(CheckInPurpose.RECEIPT,),
+        )
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        route = API_PREFIX + ROUTE_CHECK_IN_EMAIL
+        token = urlsplit(link).fragment
+        preview = await client.post(route, data={"check_in_token": token})
+        assert preview.status_code == HTTPStatus.FORBIDDEN
+        assert preview.json()["renewable"] is True
+
+        renewed = await client.post(route, data={"check_in_token": token, "resend": "1"})
+        assert renewed.status_code == HTTPStatus.ACCEPTED
+        assert relay.await_args is not None
+        message = relay.await_args.args[0][0]
+        assert "Gift receipt" in message.plain_body
+        assert "Gift dispatch" not in message.plain_body
+
+
+async def test_unified_resend_sends_one_link_for_only_unanswered_check_ins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One update email includes only open questions whose answer is not true."""
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    relay = _mock_relay(settings, monkeypatch)
+    entry = bundle.manifest.entries[0]
+    await repo.mark_dispatch_requested(
+        draw_id=bundle.manifest.draw_id,
+        giver_ids=[entry.giver_id],
+        arrival_date_label="Dec 21st",
+    )
+    await repo.mark_receipt_requested(
+        draw_id=bundle.manifest.draw_id,
+        giver_ids=[entry.giver_id],
+        arrival_date_label="Dec 24th",
     )
     app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
     async with httpx.AsyncClient(
@@ -295,19 +401,41 @@ async def test_unified_resend_uses_latest_open_check_in_request(
         dispatch = await client.post(route, data={"email": entry.giver_email})
         assert dispatch.status_code == HTTPStatus.ACCEPTED
         assert relay.await_args is not None
-        assert ROUTE_DISPATCH_EMAIL in relay.await_args.args[0][0].html_body
+        message = relay.await_args.args[0][0]
+        assert message.html_body.count(f"{ROUTE_CHECK_IN_EMAIL}#") == 1
+        assert "Gift dispatch" in message.plain_body
+        assert "Gift receipt" in message.plain_body
+        assert ROUTE_DISPATCH_EMAIL not in message.html_body
 
-        relay.reset_mock()
-        await repo.mark_receipt_requested(
-            draw_id=bundle.manifest.draw_id,
-            giver_ids=[entry.giver_id],
-            arrival_date_label="Dec 24th",
-        )
+    relay.reset_mock()
+    await repo.record_dispatch_status(
+        entry.giver_id, dispatched=True, updated_at_iso="dispatch-yes"
+    )
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
         receipt = await client.post(route, data={"email": entry.giver_email})
         assert receipt.status_code == HTTPStatus.ACCEPTED
         assert relay.await_args is not None
-        assert ROUTE_RECEIPT_EMAIL in relay.await_args.args[0][0].html_body
-        assert ROUTE_DISPATCH_EMAIL not in relay.await_args.args[0][0].html_body
+        message = relay.await_args.args[0][0]
+        assert message.html_body.count(f"{ROUTE_CHECK_IN_EMAIL}#") == 1
+        assert "Gift receipt" in message.plain_body
+        assert "Gift dispatch" not in message.plain_body
+
+    relay.reset_mock()
+    await repo.record_receipt_status(entry.giver_id, received=True, updated_at_iso="receipt-yes")
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        complete = await client.post(route, data={"email": entry.giver_email})
+        assert complete.status_code == HTTPStatus.ACCEPTED
+        relay.assert_not_awaited()
 
 
 async def test_receipt_resend_requires_delivered_request_and_uses_generic_reply(
