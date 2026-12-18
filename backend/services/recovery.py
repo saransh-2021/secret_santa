@@ -78,7 +78,7 @@ class RecoveryMailer:
     def __init__(self, settings: AppSettings, queue: RecoveryQueueRepository | None) -> None:
         """Set up the queue, pending PIN store and per-client and per-recipient limiters."""
         self.settings = settings
-        self.queue = queue if settings.outlook_recovery_enabled and not self.relay_enabled else None
+        self._queue_repository = queue
         self._pending: dict[bytes, _PendingPin] = {}
         self._clients = SlidingWindowRateLimiter(
             max_attempts=settings.recovery_ip_max_requests,
@@ -87,6 +87,13 @@ class RecoveryMailer:
         self._recipients = SlidingWindowRateLimiter(
             max_attempts=1, window_seconds=settings.recovery_email_cooldown_seconds
         )
+
+    @property
+    def queue(self) -> RecoveryQueueRepository | None:
+        """Select the persistent Outlook queue from current runtime settings."""
+        if self.settings.outlook_recovery_enabled and not self.relay_enabled:
+            return self._queue_repository
+        return None
 
     @property
     def enabled(self) -> bool:
@@ -103,6 +110,10 @@ class RecoveryMailer:
 
     def allow_client(self, request: Request) -> bool:
         """Reserve one request before doing any mail or participant lookup work."""
+        self._clients.configure(
+            max_attempts=self.settings.recovery_ip_max_requests,
+            window_seconds=self.settings.recovery_email_cooldown_seconds,
+        )
         key = extract_client_ip(request, trust_proxy_headers=self.settings.trust_proxy_headers)
         return self._reserve(self._clients, key)
 
@@ -134,6 +145,10 @@ class RecoveryMailer:
 
     async def resend_dispatch(self, manifest: DrawManifest, entry: EncryptedEntry) -> bool:
         """Send fresh choices to the original participant, returning False during cooldown."""
+        self._recipients.configure(
+            max_attempts=1,
+            window_seconds=self.settings.recovery_email_cooldown_seconds,
+        )
         if not self._reserve(self._recipients, f"{ROUTE_DISPATCH_EMAIL}:{entry.giver_id}"):
             return False
         if self.queue is not None:
@@ -152,6 +167,10 @@ class RecoveryMailer:
 
     async def request_pin(self, manifest: DrawManifest, entry: EncryptedEntry) -> None:
         """Store only the token digest and remove it if delivery fails or is cancelled."""
+        self._recipients.configure(
+            max_attempts=1,
+            window_seconds=self.settings.recovery_email_cooldown_seconds,
+        )
         if not self._reserve(self._recipients, f"{ROUTE_FORGOT_PIN}:{entry.giver_id}"):
             return
         now = monotonic()

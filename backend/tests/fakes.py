@@ -6,6 +6,7 @@ import copy
 import time
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
@@ -496,8 +497,20 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
             else None
         )
 
-    async def write_environment_settings(self, settings: EnvironmentSettings) -> None:
-        """Store one typed environment-settings value."""
+    async def write_environment_settings(
+        self,
+        settings: EnvironmentSettings,
+        *,
+        expected_updated_at: datetime | None = None,
+    ) -> None:
+        """Store one typed environment-settings value, honoring compare-and-set."""
+        if self.environment_settings is not None and (
+            expected_updated_at is None
+            or self.environment_settings.updated_at != expected_updated_at
+        ):
+            raise ManifestOverwriteError("Environment settings changed concurrently.")
+        if expected_updated_at is not None and self.environment_settings is None:
+            raise ManifestOverwriteError("Environment settings changed concurrently.")
         self.environment_settings = settings.model_copy(deep=True)
         self.settings_writes += 1
 

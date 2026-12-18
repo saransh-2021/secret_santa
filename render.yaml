@@ -9,8 +9,6 @@ services:
     envVars:
       - key: APP_ENV
         value: "live"
-      - key: REVEAL_DAY_PAIRINGS_ENABLED
-        value: "false"
       - key: DATABASE_PLUGIN
         value: "postgres"
       - key: DATABASE_URL

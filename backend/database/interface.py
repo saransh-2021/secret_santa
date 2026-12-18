@@ -171,6 +171,19 @@ class LegacyCommittedManifestStore(abc.ABC):
     ) -> None:
         """Replace the stored signups and open flag."""
 
+    @abc.abstractmethod
+    async def read_environment_settings(self) -> EnvironmentSettings | None:
+        """Read the typed runtime settings row for this environment."""
+
+    @abc.abstractmethod
+    async def write_environment_settings(
+        self,
+        settings: EnvironmentSettings,
+        *,
+        expected_updated_at: datetime | None = None,
+    ) -> None:
+        """Persist settings, conditionally refusing an update when the row changed."""
+
 
 class ManifestRepository(abc.ABC):
     """Draw and signup operations the application uses, with staged writes."""
@@ -379,6 +392,11 @@ class DatabasePlugin(abc.ABC):
     @abc.abstractmethod
     def manifests(self) -> ManifestRepository:
         """Return the staged draw and signup repository."""
+
+    @property
+    @abc.abstractmethod
+    def environment_settings(self) -> LegacyCommittedManifestStore:
+        """Return the durable environment settings store."""
 
     @property
     @abc.abstractmethod

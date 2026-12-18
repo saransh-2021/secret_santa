@@ -195,7 +195,7 @@ def build_admin_routers(
         nav_urls["reset_status_url"],
     }
     cached_pairings: dict[str, dict[str, str]] = {}
-    queue = recovery_queue if settings.outlook_recovery_enabled else None
+    queue = recovery_queue
 
     async def _resolve_pairings(manifest: DrawManifest) -> dict[str, str]:
         """Decrypt the pairings for a draw, reusing a bounded in-memory cache."""
@@ -256,17 +256,16 @@ def build_admin_routers(
         else:
             yield
 
-    if settings.pairing_swaps_enabled:
-        api_router.include_router(
-            build_pairing_editor(
-                settings=settings,
-                repository=repository,
-                authenticated=_is_authenticated,
-                editor_url=nav_urls["pairing_editor_url"],
-                pbkdf2_iterations=pbkdf2_iterations,
-            ),
-            dependencies=[Depends(serialize_assignments)],
-        )
+    api_router.include_router(
+        build_pairing_editor(
+            settings=settings,
+            repository=repository,
+            authenticated=_is_authenticated,
+            editor_url=nav_urls["pairing_editor_url"],
+            pbkdf2_iterations=pbkdf2_iterations,
+        ),
+        dependencies=[Depends(serialize_assignments)],
+    )
 
     async def _sync_and_get_live_manifest() -> DrawManifest | None:
         """Fetch the current draw, saving pending changes first when there are any."""
@@ -305,7 +304,11 @@ def build_admin_routers(
             return _storage_unavailable_json()
 
         summary = None
-        if queue is not None and manifest is not None and path == nav_urls["dashboard_url"]:
+        if (
+            settings.outlook_recovery_enabled
+            and manifest is not None
+            and path == nav_urls["dashboard_url"]
+        ):
             try:
                 summary = await queue.summary(manifest)
             except QueueUnavailableError:

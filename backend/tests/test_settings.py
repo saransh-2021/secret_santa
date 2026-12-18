@@ -297,15 +297,15 @@ def test_live_mode_requires_database_plugin_and_validates_webhook(
     postgres_url = SecretStr("postgresql://user:pass@ep-xyz.neon.tech/neondb")
 
     with pytest.raises(ValidationError, match="DATABASE_PLUGIN"):
-        AppSettings(database_url=postgres_url, **common_live)  # type: ignore[arg-type]
+        AppSettings(database_url=postgres_url, **common_live)
     with pytest.raises(ValidationError, match="DATABASE_URL"):
-        AppSettings(database_plugin=DatabasePluginName.POSTGRES, **common_live)  # type: ignore[arg-type]
+        AppSettings(database_plugin=DatabasePluginName.POSTGRES, **common_live)
 
     for plugin, url in (
         (DatabasePluginName.POSTGRES, postgres_url),
         (DatabasePluginName.MONGODB, SecretStr("mongodb+srv://user:pass@cluster0.mongodb.net/")),
     ):
-        live = AppSettings(database_plugin=plugin, database_url=url, **common_live)  # type: ignore[arg-type]
+        live = AppSettings(database_plugin=plugin, database_url=url, **common_live)
         assert live.database_plugin == plugin
 
     # Webhook URL in LIVE must use https:// and have a non-empty GOOGLE_SCRIPT_SECRET
@@ -315,7 +315,7 @@ def test_live_mode_requires_database_plugin_and_validates_webhook(
             database_url=postgres_url,
             google_script_webhook_url="http://insecure.example.com/webhook",
             google_script_secret=SecretStr("w" * 32),
-            **common_live,  # type: ignore[arg-type]
+            **common_live,
         )
 
     with pytest.raises(ValidationError, match="GOOGLE_SCRIPT_SECRET"):
@@ -324,5 +324,5 @@ def test_live_mode_requires_database_plugin_and_validates_webhook(
             database_url=postgres_url,
             google_script_webhook_url="https://script.google.com/macros/s/abc/exec",
             google_script_secret=SecretStr("short"),
-            **common_live,  # type: ignore[arg-type]
+            **common_live,
         )

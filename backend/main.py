@@ -17,11 +17,12 @@ from backend.constants import (
     PBKDF2_ITERATIONS,
     SECURITY_RESPONSE_HEADERS,
 )
-from backend.database import DatabasePlugin, build_database
+from backend.database import DatabasePlugin, ManifestStorageError, build_database
 from backend.routes.admin import build_admin_routers
 from backend.routes.public import build_probe_router, build_public_api_router
 from backend.security.mfa import AdminAuthenticator
 from backend.security.rate_limit import SlidingWindowRateLimiter
+from backend.services.environment_settings import refresh_runtime_settings
 from backend.services.keep_alive import SelfPingKeepAliveService
 from backend.settings import AppSettings, get_settings
 
@@ -52,6 +53,7 @@ def create_app(
         """Connect the database and keep-alive on startup and stop them on shutdown."""
         await active_database.connect()
         try:
+            await refresh_runtime_settings(active_settings, active_database)
             await active_keep_alive.start()
             try:
                 yield
@@ -73,7 +75,11 @@ def create_app(
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
-        """Add the fixed security headers and the remaining admin session time."""
+        """Refresh runtime settings, then add security and session headers."""
+        try:
+            await refresh_runtime_settings(active_settings, active_database)
+        except ManifestStorageError:
+            return failure(HTTPStatus.SERVICE_UNAVAILABLE, "Runtime settings are unavailable.")
         response = await call_next(request)
         if session := getattr(request.state, "admin_session", None):
             response.headers["X-Session-Seconds"] = str(

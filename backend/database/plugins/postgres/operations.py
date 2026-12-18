@@ -13,6 +13,7 @@ from sqlalchemy.sql import ColumnElement
 
 from backend.constants import RECOVERY_BATCH_SIZE, RecoveryKind, RecoveryState
 from backend.database.plugins.postgres.models import (
+    EnvironmentRecord,
     ManifestRecord,
     RecoveryRequestRecord,
     RecoveryWorkerRecord,
@@ -26,6 +27,41 @@ def _insert(conn: AsyncConnection, model: type[Any]) -> Any:
     """Dialect insert supporting ON CONFLICT; SQLite is used only by offline tests."""
     builder = sqlite_insert if conn.dialect.name == _SQLITE_DIALECT else postgres_insert
     return builder(model)
+
+
+# Runtime environment settings
+
+
+async def read_environment_settings(
+    conn: AsyncConnection, environment: str
+) -> dict[str, Any] | None:
+    """Return the stored environment settings row mapping, or None."""
+    result = await conn.execute(
+        select(EnvironmentRecord.__table__).where(EnvironmentRecord.environment == environment)
+    )
+    row = result.mappings().one_or_none()
+    return dict(row) if row is not None else None
+
+
+async def write_environment_settings(
+    conn: AsyncConnection,
+    values: dict[str, Any],
+    *,
+    expected_updated_at: object,
+) -> bool:
+    """Insert or conditionally update one environment settings row."""
+    statement = _insert(conn, EnvironmentRecord).values(**values)
+    if expected_updated_at is None:
+        statement = statement.on_conflict_do_nothing(index_elements=[EnvironmentRecord.environment])
+    else:
+        changes = {key: value for key, value in values.items() if key != "environment"}
+        statement = statement.on_conflict_do_update(
+            index_elements=[EnvironmentRecord.environment],
+            set_=changes,
+            where=EnvironmentRecord.updated_at == expected_updated_at,
+        )
+    result = await conn.execute(statement.returning(EnvironmentRecord.environment))
+    return result.scalar_one_or_none() is not None
 
 
 # Draws

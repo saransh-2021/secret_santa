@@ -6,9 +6,11 @@ from typing import Any
 
 from pymongo import ASCENDING, ReturnDocument
 from pymongo.asynchronous.collection import AsyncCollection
+from pymongo.errors import DuplicateKeyError
 
 from backend.constants import RECOVERY_BATCH_SIZE, RecoveryKind, RecoveryState
 from backend.database.plugins.mongodb.models import (
+    EnvironmentDocument,
     ManifestDocument,
     RecoveryRequestDocument,
     RecoveryWorkerDocument,
@@ -24,6 +26,33 @@ def _collection(model: type[Any]) -> Collection:
     """Return the raw PyMongo collection that backs a Beanie document."""
     collection: Collection = model.get_pymongo_collection()
     return collection
+
+
+# Runtime environment settings
+
+
+async def read_environment_settings(environment: str) -> EnvironmentDocument | None:
+    """Return the stored environment settings document, or None."""
+    raw = await _collection(EnvironmentDocument).find_one({_ID: environment})
+    return EnvironmentDocument.model_validate(raw) if raw else None
+
+
+async def write_environment_settings(
+    document: EnvironmentDocument, *, expected_updated_at: Any
+) -> bool:
+    """Insert or conditionally replace one environment settings document."""
+    query: dict[str, Any] = {_ID: document.id}
+    if expected_updated_at is None:
+        try:
+            await _collection(EnvironmentDocument).insert_one(document.model_dump(by_alias=True))
+        except DuplicateKeyError:
+            return False
+        return True
+    query["updated_at"] = expected_updated_at
+    result = await _collection(EnvironmentDocument).replace_one(
+        query, document.model_dump(by_alias=True), upsert=False
+    )
+    return result.matched_count == 1
 
 
 # Draws

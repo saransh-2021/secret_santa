@@ -60,6 +60,23 @@ class DatabasePluginName(StrEnum):
     MONGODB = "mongodb"
 
 
+class EnvironmentSettingName(StrEnum):
+    """The fixed settings that may be stored in the environments table."""
+
+    REVEAL_DAY_PAIRINGS_ENABLED = "reveal_day_pairings_enabled"
+    PAIRING_SWAPS_ENABLED = "pairing_swaps_enabled"
+    OUTLOOK_RECOVERY_ENABLED = "outlook_recovery_enabled"
+    EVENT_NAME = "event_name"
+    EVENT_BUDGET = "event_budget"
+    EVENT_CURRENCY = "event_currency"
+    DISPATCH_DATE = "dispatch_date"
+    REVEAL_DATE = "reveal_date"
+    DISPATCH_EMAIL_MAX_AGE_SECONDS = "dispatch_email_max_age_seconds"
+    PIN_RECOVERY_MINUTES = "pin_recovery_minutes"
+    RECOVERY_EMAIL_COOLDOWN_SECONDS = "recovery_email_cooldown_seconds"
+    RECOVERY_IP_MAX_REQUESTS = "recovery_ip_max_requests"
+
+
 DATABASE_PLUGIN_CHOICES = ", ".join(plugin.value for plugin in DatabasePluginName)
 
 
@@ -86,6 +103,7 @@ class OrganizerCommand(StrEnum):
     PAIRINGS = "pairings"
     WATCH_EMAIL_REQUESTS = "watch-email-requests"
     CHECK_ENV = "check-env"
+    SETTINGS = "settings"
 
 
 DRAFTS_DIR = Path("drafts")

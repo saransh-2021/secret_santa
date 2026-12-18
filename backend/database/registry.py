@@ -12,6 +12,7 @@ from backend.database.interface import (
     DatabaseDriver,
     DatabasePlugin,
     DatabasePluginSpec,
+    LegacyCommittedManifestStore,
     ManifestRepository,
     RecoveryQueueRepository,
 )
@@ -38,6 +39,11 @@ class StagedDatabase(DatabasePlugin):
     def manifests(self) -> ManifestRepository:
         """Return the staged draw and signup repository."""
         return self._manifests
+
+    @property
+    def environment_settings(self) -> LegacyCommittedManifestStore:
+        """Return the durable environment settings store."""
+        return self._driver.committed_store
 
     @property
     def recovery_queue(self) -> RecoveryQueueRepository:

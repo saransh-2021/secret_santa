@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import asdict
+from datetime import datetime
 from functools import partial
 from typing import Any
 from uuid import uuid4
@@ -28,6 +29,7 @@ from backend.database.envelope_store import (
 from backend.database.envelopes import EnvelopeCodec
 from backend.database.exceptions import (
     CLAIM_LOST_MESSAGE,
+    ManifestOverwriteError,
     ManifestStorageError,
     QueueUnavailableError,
     translate_queue_errors,
@@ -43,12 +45,13 @@ from backend.database.interface import (
 from backend.database.plugins.mongodb import operations
 from backend.database.plugins.mongodb.models import (
     DOCUMENT_MODELS,
+    EnvironmentDocument,
     ManifestDocument,
     RecoveryRequestDocument,
     RegistrationDocument,
     request_id,
 )
-from backend.models.domain import DrawManifest
+from backend.models.domain import DrawManifest, EnvironmentSettings
 
 _TRANSIENT_ERRORS = (PyMongoError, OSError, TimeoutError)
 _storage_errors = partial(
@@ -69,6 +72,34 @@ def _manifest_document(values: ManifestValues) -> ManifestDocument:
 
 class MongoCommittedStore(EnvelopeManifestStore):
     """Stores only AES-256-GCM envelopes; writes are conditional where the buffer asks."""
+
+    async def read_environment_settings(self) -> EnvironmentSettings | None:
+        """Read and validate the stored runtime settings for this environment."""
+        async with _storage_errors():
+            document = await operations.read_environment_settings(self._environment)
+        if document is None:
+            return None
+        values = document.model_dump()
+        values["environment"] = document.id
+        values["event_budget"] = document.event_budget
+        values.pop("id", None)
+        return EnvironmentSettings.model_validate(values)
+
+    async def write_environment_settings(
+        self,
+        settings: EnvironmentSettings,
+        *,
+        expected_updated_at: datetime | None = None,
+    ) -> None:
+        """Insert or conditionally replace runtime settings without racing newer values."""
+        values = settings.model_dump()
+        document = EnvironmentDocument(id=values.pop("environment"), **values)
+        async with _storage_errors():
+            written = await operations.write_environment_settings(
+                document, expected_updated_at=expected_updated_at
+            )
+        if not written:
+            raise ManifestOverwriteError("Environment settings changed concurrently.")
 
     async def _read_manifest_envelope(self) -> str | None:
         """Return the stored draw envelope, or None if there is none."""

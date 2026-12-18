@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 
 from backend.constants import ParticipantStatus, RecoveryKind, RecoveryState
@@ -13,6 +15,7 @@ from backend.database import (
     RegistrationClosedError,
     StagedDatabase,
 )
+from backend.models.domain import EnvironmentSettings
 from backend.services.matcher import generate_verified_draw
 from backend.services.pairing_swaps import plan_reroll, prepare_swap
 from backend.settings import AppSettings
@@ -106,6 +109,32 @@ async def test_status_updates_commit_and_survive_restart(
     reset = await restarted.manifests.reset_status(giver_ids=["p_002"])
     assert reset.entries[1].status == ParticipantStatus.PENDING
     assert reset.entries[1].previously_disclosed
+
+
+async def test_environment_settings_persist_and_reject_stale_write(
+    plugin: StagedDatabase, driver: DatabaseDriver
+) -> None:
+    """Runtime values round-trip and a stale CLI write cannot overwrite a newer row."""
+    initial = EnvironmentSettings.from_app_settings(AppSettings(app_env="test"))
+    await driver.committed_store.write_environment_settings(initial)
+    assert await driver.committed_store.read_environment_settings() == initial
+
+    newer = initial.model_copy(
+        update={
+            "pairing_swaps_enabled": True,
+            "updated_at": initial.updated_at + timedelta(milliseconds=1),
+        }
+    )
+    await driver.committed_store.write_environment_settings(
+        newer, expected_updated_at=initial.updated_at
+    )
+    with pytest.raises(ManifestOverwriteError):
+        await driver.committed_store.write_environment_settings(
+            initial, expected_updated_at=initial.updated_at
+        )
+    stored = await plugin.environment_settings.read_environment_settings()
+    assert stored is not None
+    assert stored.pairing_swaps_enabled is True
 
 
 async def test_registration_closes_on_draw_and_persists(

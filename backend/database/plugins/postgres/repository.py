@@ -7,6 +7,7 @@ import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import asdict
+from datetime import datetime
 from functools import partial
 from uuid import uuid4
 
@@ -27,6 +28,7 @@ from backend.database.envelope_store import (
 from backend.database.envelopes import EnvelopeCodec
 from backend.database.exceptions import (
     CLAIM_LOST_MESSAGE,
+    ManifestOverwriteError,
     ManifestStorageError,
     QueueUnavailableError,
     translate_queue_errors,
@@ -41,7 +43,7 @@ from backend.database.interface import (
 )
 from backend.database.plugins.postgres import operations
 from backend.database.plugins.postgres.models import Base
-from backend.models.domain import DrawManifest
+from backend.models.domain import DrawManifest, EnvironmentSettings
 
 _TRANSIENT_ERRORS = (SQLAlchemyError, OSError, TimeoutError)
 _storage_errors = partial(
@@ -70,6 +72,28 @@ class PostgresCommittedStore(EnvelopeManifestStore):
         """Bind the store to an engine, an environment and an envelope codec."""
         super().__init__(environment, codec)
         self._engine = engine
+
+    async def read_environment_settings(self) -> EnvironmentSettings | None:
+        """Read and validate the stored runtime settings for this environment."""
+        async with _transaction(self._engine, _storage_errors) as conn:
+            row = await operations.read_environment_settings(conn, self._environment)
+        return EnvironmentSettings.model_validate(row) if row else None
+
+    async def write_environment_settings(
+        self,
+        settings: EnvironmentSettings,
+        *,
+        expected_updated_at: datetime | None = None,
+    ) -> None:
+        """Insert or conditionally replace runtime settings without racing newer values."""
+        async with _transaction(self._engine, _storage_errors) as conn:
+            written = await operations.write_environment_settings(
+                conn,
+                settings.model_dump(),
+                expected_updated_at=expected_updated_at,
+            )
+        if not written:
+            raise ManifestOverwriteError("Environment settings changed concurrently.")
 
     async def _read_manifest_envelope(self) -> str | None:
         """Return the stored draw envelope, or None if there is none."""

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import io
+import logging
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -14,6 +15,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pyotp
+from pydantic import ValidationError
 
 from backend.constants import (
     DRAFT_STEMS,
@@ -25,8 +27,10 @@ from backend.constants import (
     REMINDER_DIR,
     TOTP_ISSUER_NAME,
     UNREVEALED_DIR,
+    AppEnv,
     DispatchCampaign,
     EmailCampaignKind,
+    EnvironmentSettingName,
     OrganizerCommand,
     OutlookMode,
 )
@@ -39,8 +43,8 @@ from backend.database import (
     QueueUnavailableError,
     build_database,
 )
-from backend.env_report import format_report, settings_report
-from backend.models.domain import DrawManifest
+from backend.env_report import SettingsReport, format_report, settings_report
+from backend.models.domain import DrawManifest, EnvironmentSettings
 from backend.security.crypto import CryptoDecryptionError
 from backend.services.campaigns import (
     CampaignBatch,
@@ -48,6 +52,7 @@ from backend.services.campaigns import (
     build_retry_batch,
     validate_unrevealed_rows_for_manifest,
 )
+from backend.services.environment_settings import refresh_runtime_settings
 from backend.services.excel_io import (
     generate_sample_template_bytes,
     read_participants_excel,
@@ -72,6 +77,8 @@ from backend.services.outlook_recovery import OutlookRecoveryWorker
 from backend.services.pairing_swaps import SwapError, confirm_swap, pairing_rows, plan_reroll
 from backend.services.progress import announce, cli_progress, report
 from backend.settings import AppSettings, get_settings
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -136,6 +143,7 @@ async def _managed_database(settings: AppSettings) -> AsyncGenerator[DatabasePlu
     database = build_database(settings)
     await database.connect()
     try:
+        await refresh_runtime_settings(settings, database)
         yield database
     finally:
         await database.disconnect()
@@ -417,16 +425,16 @@ async def run_send_dispatch_reminders(
 
 async def _run_email_requests(settings: AppSettings, *, watch: bool, retry_failed: bool) -> int:
     """Process queued email requests once or in a watch loop; return the exit code."""
-    if not settings.outlook_recovery_enabled:
-        announce("Outlook recovery is disabled. Configure it on the portal and sender first.")
-        return 1
-    ensure_mail_allowed(settings)
 
     async def send(message: PreparedEmail) -> int:
         """Send one prepared message through Outlook and return the count sent."""
         return await dispatch_messages_via_outlook([message], mode=OutlookMode.SEND)
 
     async with _managed_database(settings) as database:
+        if not settings.outlook_recovery_enabled:
+            announce("Outlook recovery is disabled. Configure it on the portal and sender first.")
+            return 1
+        ensure_mail_allowed(settings)
         worker = OutlookRecoveryWorker(settings, database.recovery_queue, send)
         repository = database.manifests
         while True:
@@ -477,9 +485,6 @@ async def _retry_campaign(settings: AppSettings, kind: EmailCampaignKind, output
 
 async def _run_pairings(args: argparse.Namespace, settings: AppSettings) -> int:
     """List pairings, or preview and confirm a three-way swap; return the exit code."""
-    if not settings.pairing_swaps_enabled:
-        announce("Pairing editor is disabled.")
-        return 1
     if args.reroll is None and (
         args.recipients or args.again is not None or args.confirm is not None
     ):
@@ -493,6 +498,9 @@ async def _run_pairings(args: argparse.Namespace, settings: AppSettings) -> int:
         return 1
     try:
         async with _managed_repository(settings, None) as repo:
+            if not settings.pairing_swaps_enabled:
+                announce("Pairing editor is disabled.")
+                return 1
             manifest = await repo.refresh_if_clean()
             if manifest is None:
                 raise SwapError("No active draw.")
@@ -720,6 +728,23 @@ def _build_parser() -> argparse.ArgumentParser:
         help="List which settings are set; secrets and URLs show only present or absent",
     )
 
+    settings_cmd = sub.add_parser(
+        OrganizerCommand.SETTINGS, help="Show or change database-backed runtime settings"
+    )
+    settings_cmd.add_argument("--env", choices=list(AppEnv), default=None)
+    settings_action = settings_cmd.add_subparsers(dest="settings_action", required=True)
+    show_cmd = settings_action.add_parser(
+        "show", help="Show each setting and whether it is the default"
+    )
+    show_cmd.add_argument("--env", choices=list(AppEnv), default=argparse.SUPPRESS)
+    set_cmd = settings_action.add_parser("set", help="Validate and save one setting")
+    set_cmd.add_argument("--env", choices=list(AppEnv), default=argparse.SUPPRESS)
+    set_cmd.add_argument("name", choices=list(EnvironmentSettingName))
+    set_cmd.add_argument("value")
+    del_cmd = settings_action.add_parser("del", help="Restore one setting to its built-in default")
+    del_cmd.add_argument("--env", choices=list(AppEnv), default=argparse.SUPPRESS)
+    del_cmd.add_argument("name", choices=list(EnvironmentSettingName))
+
     tpl_cmd = sub.add_parser(
         OrganizerCommand.GENERATE_TEMPLATE, help="Generate a blank sample .xlsx workbook"
     )
@@ -733,9 +758,81 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _display_runtime_value(value: object) -> str:
+    """Render a safe runtime setting for CLI output."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return "not set" if value is None else str(value)
+
+
+async def _run_settings_command(args: argparse.Namespace, settings: AppSettings) -> int:
+    """Show or conditionally change database-backed runtime values."""
+    if settings.is_live and args.env != AppEnv.LIVE:
+        announce("LIVE settings changes require --env live.")
+        return 1
+    if args.env is not None and args.env != settings.app_env:
+        announce("--env must match APP_ENV.")
+        return 1
+    async with _managed_database(settings) as database:
+        stored = await database.environment_settings.read_environment_settings()
+        defaults = EnvironmentSettings.defaults(settings.app_env)
+        current = stored or defaults
+        action = args.settings_action
+        if action == "show":
+            for setting_name in EnvironmentSettingName:
+                value = getattr(current, setting_name.value)
+                marker = "default" if value == getattr(defaults, setting_name.value) else "stored"
+                print(f"{setting_name.value}=\t{_display_runtime_value(value)}\t{marker}")
+            return 0
+
+        setting_name = EnvironmentSettingName(args.name)
+        old_value = getattr(current, setting_name.value)
+        values = current.model_dump()
+        if action == "set":
+            values[setting_name.value] = args.value
+        else:
+            values[setting_name.value] = getattr(defaults, setting_name.value)
+        updated = EnvironmentSettings.model_validate({**values, "updated_at": datetime.now(UTC)})
+        await database.environment_settings.write_environment_settings(
+            updated,
+            expected_updated_at=stored.updated_at if stored is not None else None,
+        )
+        settings.apply_environment_settings(updated)
+        logger.info(
+            "Runtime setting changed: name=%s old=%s new=%s at=%s",
+            setting_name.value,
+            _display_runtime_value(old_value),
+            _display_runtime_value(getattr(updated, setting_name.value)),
+            updated.updated_at.isoformat(),
+        )
+        print(
+            f"{setting_name.value}=\t{_display_runtime_value(getattr(updated, setting_name.value))}"
+        )
+        return 0
+
+
+async def _load_settings_report() -> SettingsReport:
+    """Build a report from bootstrap settings plus the configured database row."""
+    static = settings_report()
+    if static.problems:
+        return static
+    settings = get_settings()
+    async with _managed_database(settings) as database:
+        await refresh_runtime_settings(settings, database)
+        stored = await database.environment_settings.read_environment_settings()
+        return settings_report(
+            effective_settings=settings,
+            database_loaded=stored is not None,
+        )
+
+
 def _print_settings_report() -> int:
-    """Print the settings report and return 1 when any setting is invalid."""
-    found = settings_report()
+    """Print bootstrap and database settings, returning 1 for any unsafe failure."""
+    try:
+        found = asyncio.run(_load_settings_report())
+    except (DatabaseConfigurationError, ManifestStorageError):
+        found = settings_report()
+        found.problems.append("DATABASE SETTINGS: unavailable; check the configured database.")
     if isinstance(sys.stdout, io.TextIOWrapper):
         # Redirected Windows output may lack symbols such as the rupee sign in BUDGET_LABEL.
         sys.stdout.reconfigure(errors="replace")
@@ -767,6 +864,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == OrganizerCommand.CHECK_ENV:
         return _print_settings_report()
+
+    if args.command == OrganizerCommand.SETTINGS:
+        try:
+            return asyncio.run(_run_settings_command(args, get_settings()))
+        except (DatabaseConfigurationError, ManifestStorageError, ValidationError) as exc:
+            announce(str(exc))
+            return 1
 
     with cli_progress():
         report("Loading settings and draw")

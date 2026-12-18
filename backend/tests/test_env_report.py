@@ -5,9 +5,12 @@ from pathlib import Path
 
 import pytest
 
+from backend.constants import EnvironmentSettingName
 from backend.env_report import LIVE_IGNORES_OVERRIDE, SETTING_SECTIONS, Need
+from backend.models.domain import EnvironmentSettings
 from backend.settings import AppSettings
 from backend.tests import PROJECT_ROOT
+from backend.tests.fakes import InMemoryDatabasePlugin
 from cli import main
 
 SECTION_RULE = "# " + "=" * 78
@@ -57,7 +60,8 @@ def _lines(output: str) -> dict[str, str]:
 def test_every_setting_has_one_section() -> None:
     """A new setting must be placed in a section before it shows in the report."""
     placed = [setting.name for group in SETTING_SECTIONS.values() for setting in group]
-    assert sorted(placed) == sorted(AppSettings.model_fields)
+    expected = [*AppSettings.model_fields, *(name.value for name in EnvironmentSettingName)]
+    assert sorted(placed) == sorted(expected)
 
 
 def test_env_example_follows_the_report_sections() -> None:
@@ -94,6 +98,11 @@ def test_report_prints_safe_values_and_hides_secrets(
     )
     before = (env_dir / ".env").read_bytes()
     monkeypatch.setenv("APP_ENV", "test")
+    settings = AppSettings(_env_file=env_dir / ".env")
+    database = InMemoryDatabasePlugin()
+    database.driver.store.environment_settings = EnvironmentSettings.from_app_settings(settings)
+    monkeypatch.setattr("cli.get_settings", lambda: settings)
+    monkeypatch.setattr("cli.build_database", lambda _settings: database)
 
     assert main(["check-env"]) == 0
     output = capsys.readouterr().out
@@ -107,8 +116,8 @@ def test_report_prints_safe_values_and_hides_secrets(
     assert report["DATABASE_PLUGIN"] == "postgres (.env)"
     assert report["DATABASE_URL"] == "present (.env)"
     assert report["ADMIN_SECRET_PATH"] == "present (.env)"
-    assert report["PAIRING_SWAPS_ENABLED"] == "on (.env)"
-    assert report["REVEAL_DAY_PAIRINGS_ENABLED"] == "off (default)"
+    assert report["PAIRING_SWAPS_ENABLED"] == "on (database)"
+    assert report["REVEAL_DAY_PAIRINGS_ENABLED"] == "off (database)"
     assert report["REDIS_URL"] == "absent"
     assert report["ADMIN_SESSION_IDLE_SECONDS"] == "900 (default)"
     assert output.count("| SETTING") == len(SETTING_SECTIONS)

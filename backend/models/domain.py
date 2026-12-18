@@ -6,12 +6,30 @@ import hashlib
 import hmac
 import json
 from collections.abc import Sequence
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import TYPE_CHECKING, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from backend.constants import AppEnv, EmailCampaignKind, ParticipantStatus
+from backend.constants import (
+    DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS,
+    DEFAULT_EVENT_BUDGET,
+    DEFAULT_EVENT_CURRENCY,
+    DEFAULT_EVENT_NAME,
+    DEFAULT_PIN_RECOVERY_MINUTES,
+    DEFAULT_RECOVERY_EMAIL_COOLDOWN_SECONDS,
+    DEFAULT_RECOVERY_IP_MAX_REQUESTS,
+    MAX_PIN_RECOVERY_MINUTES,
+    MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS,
+    MAX_RECOVERY_REQUESTS_PER_CLIENT,
+    AppEnv,
+    EmailCampaignKind,
+    ParticipantStatus,
+)
+
+if TYPE_CHECKING:
+    from backend.settings import AppSettings
 
 
 class ParticipantInput(BaseModel):
@@ -196,26 +214,92 @@ class CampaignDelivery(BaseModel, frozen=True):
     arrival_date_label: str = ""
 
 
-class EnvironmentSettings(BaseModel, frozen=True):
-    """Readable runtime state stored for one application environment."""
+class EnvironmentSettings(BaseModel):
+    """Validated runtime state stored for one application environment."""
+
+    model_config = ConfigDict(frozen=True, validate_default=True)
 
     environment: AppEnv
-    active_draw_id: str | None
-    registration_open: bool
-    reveal_day_pairings_enabled: bool
-    pairing_swaps_enabled: bool
-    outlook_recovery_enabled: bool
-    event_name: str
-    event_budget: Decimal
-    event_currency: str
-    dispatch_date: date | None
-    reveal_date: date | None
-    dispatch_email_max_age_seconds: int
-    pin_recovery_minutes: int
-    recovery_email_cooldown_seconds: int
-    recovery_ip_max_requests: int
-    email_worker_checked_at: datetime | None
-    updated_at: datetime
+    active_draw_id: str | None = None
+    registration_open: bool = True
+    reveal_day_pairings_enabled: bool = False
+    pairing_swaps_enabled: bool = False
+    outlook_recovery_enabled: bool = False
+    event_name: str = Field(default=DEFAULT_EVENT_NAME, pattern=r"\S")
+    event_budget: Decimal = Field(
+        default=Decimal(DEFAULT_EVENT_BUDGET), gt=0, max_digits=12, decimal_places=2
+    )
+    event_currency: str = Field(default=DEFAULT_EVENT_CURRENCY, min_length=3, max_length=3)
+    dispatch_date: date | None = None
+    reveal_date: date | None = None
+    dispatch_email_max_age_seconds: int = Field(
+        default=DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS, gt=0
+    )
+    pin_recovery_minutes: int = Field(
+        default=DEFAULT_PIN_RECOVERY_MINUTES, gt=0, le=MAX_PIN_RECOVERY_MINUTES
+    )
+    recovery_email_cooldown_seconds: int = Field(
+        default=DEFAULT_RECOVERY_EMAIL_COOLDOWN_SECONDS,
+        gt=0,
+        le=MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS,
+    )
+    recovery_ip_max_requests: int = Field(
+        default=DEFAULT_RECOVERY_IP_MAX_REQUESTS,
+        gt=0,
+        le=MAX_RECOVERY_REQUESTS_PER_CLIENT,
+    )
+    email_worker_checked_at: datetime | None = None
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("event_currency")
+    @classmethod
+    def normalize_currency(cls, value: str) -> str:
+        """Store event currency codes in canonical uppercase form."""
+        return value.strip().upper()
+
+    @field_validator("email_worker_checked_at", "updated_at", mode="before")
+    @classmethod
+    def normalize_utc_datetime(cls, value: object) -> object:
+        """Treat timezone-less database timestamps as UTC."""
+        if not isinstance(value, datetime):
+            return value
+        normalized = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        return normalized.replace(microsecond=(normalized.microsecond // 1000) * 1000)
+
+    @model_validator(mode="after")
+    def validate_event_dates(self) -> Self:
+        """Require dispatch to occur no later than reveal day."""
+        if (
+            self.dispatch_date is not None
+            and self.reveal_date is not None
+            and self.dispatch_date > self.reveal_date
+        ):
+            raise ValueError("dispatch_date must be on or before reveal_date.")
+        return self
+
+    @classmethod
+    def from_app_settings(cls, settings: AppSettings) -> EnvironmentSettings:
+        """Build one database row from the current settings defaults and event values."""
+        return cls(
+            environment=settings.app_env,
+            reveal_day_pairings_enabled=settings.reveal_day_pairings_enabled,
+            pairing_swaps_enabled=settings.pairing_swaps_enabled,
+            outlook_recovery_enabled=settings.outlook_recovery_enabled,
+            event_name=settings.event_name,
+            event_budget=settings.event_budget,
+            event_currency=settings.event_currency,
+            dispatch_date=settings.dispatch_date,
+            reveal_date=settings.reveal_date,
+            dispatch_email_max_age_seconds=settings.dispatch_email_max_age_seconds,
+            pin_recovery_minutes=settings.pin_recovery_minutes,
+            recovery_email_cooldown_seconds=settings.recovery_email_cooldown_seconds,
+            recovery_ip_max_requests=settings.recovery_ip_max_requests,
+        )
+
+    @classmethod
+    def defaults(cls, environment: AppEnv) -> EnvironmentSettings:
+        """Return the built-in defaults for one application environment."""
+        return cls(environment=environment)
 
 
 class DrawManifest(BaseModel):
