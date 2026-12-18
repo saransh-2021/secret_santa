@@ -9,10 +9,11 @@
 [![MongoDB](https://img.shields.io/badge/MongoDB-Async%20PyMongo-47A248?logo=mongodb&logoColor=white)](https://www.mongodb.com/)
 [![Redis](https://img.shields.io/badge/Redis-Write--Behind%20Buffer-DC382D?logo=redis&logoColor=white)](https://redis.io/)
 [![React](https://img.shields.io/badge/React-19%20%2B%20Vite-61DAFB?logo=react&logoColor=white)](https://react.dev/)
-[![Architecture](https://img.shields.io/badge/Architecture-Zero--Knowledge%20SPA-FF6F00?logo=render&logoColor=white)](WALKTHROUGH.md)
+[![Architecture](https://img.shields.io/badge/Architecture-Zero--Knowledge%20SPA-FF6F00?logo=render&logoColor=white)](demo/README.md)
 
 <div align="center">
   <img src="./Images/0.%20Unwrap%20Animation%20Demo.gif" alt="Zero-Knowledge Secret Santa Unwrapping Demo" width="820" style="border-radius: 10px; box-shadow: 0 4px 20px rgba(0,0,0,0.4);" />
+  <p><strong><a href="demo/README.md">Try locally</a></strong> with the 0-command executable or 1-command <code>uvx</code> launch.</p>
 </div>
 
 ---
@@ -32,7 +33,7 @@
 10. [🔌 API & Route Reference](#api-reference)
 11. [💼 Resume & Portfolio Highlights](#portfolio-highlights)
 12. [🤝 Contributing](#contributing)
-13. [ Visual UI & Email Walkthrough (WALKTHROUGH.md)](WALKTHROUGH.md)
+13. [🎁 Try the local demo](demo/README.md)
 
 ---
 
@@ -222,7 +223,11 @@ flowchart LR
 
 ```text
 <repository root>/
-├── Images/                              # Walkthrough screenshots (captured from an earlier UI; labels may differ)
+├── Images/                              # Preview animation and portal images
+├── demo/                                # Offline launcher, encrypted in-memory database, scenarios and release packaging
+│   ├── scenarios/                       # Modular email-free starting points for the local demo
+│   ├── tests/                           # Launcher, reset, scenario, packaging and boundary contracts
+│   └── README.md                        # 0-command, 1-command and developer demo guide
 ├── backend/
 │   ├── api/                             # JSON response models and same-origin checks (API.md)
 │   ├── routes/                          # Public, organizer, dispatch-link, PIN-recovery and pairing-editor routers
@@ -274,7 +279,6 @@ flowchart LR
 ├── .env.example                         # Documented environment variable template
 ├── API.md                               # Browser API contract
 ├── DEPLOY.md                            # Cloud & CLI operations runbook
-├── WALKTHROUGH.md                       # Visual step-by-step UI & email walkthrough
 ├── render.yaml                          # Render Blueprint (Docker runtime)
 ├── pyproject.toml                       # Package, dev extras, Ruff, Mypy and Pytest configuration
 └── requirements.txt                     # Pinned runtime dependencies
@@ -549,6 +553,6 @@ Contributions, issues, and feature requests are welcome!
 
 ---
 
-See [WALKTHROUGH.md](WALKTHROUGH.md) for the full visual UI and email tour.
+See the [local demo guide](demo/README.md) to run the current participant and organizer portal without cloud configuration.
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
