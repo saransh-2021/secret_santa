@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import secrets
 import threading
@@ -18,6 +19,7 @@ from urllib.parse import urlsplit
 import httpx
 import openpyxl
 import pytest
+from itsdangerous import TimestampSigner
 from pydantic import SecretStr
 
 import cli
@@ -26,6 +28,7 @@ from backend.constants import (
     BRAND_CRIMSON,
     EXPECTED_INPUT_HEADERS,
     AppEnv,
+    CheckInPurpose,
     DispatchAnswer,
     DispatchCampaign,
     EmailCampaignKind,
@@ -45,18 +48,54 @@ from backend.services.mailer import (
     build_reminder_email,
     dispatch_messages_via_google_script,
     dispatch_messages_via_outlook,
+    prepare_check_in_email,
     prepare_dispatch_email,
 )
 from backend.services.recovery import RecoveryMailer
 from backend.settings import AppSettings
 from backend.tests import PROJECT_ROOT
-from backend.tests.fakes import InMemoryDatabasePlugin, InMemoryDriver
+from backend.tests.fakes import InMemoryDatabasePlugin, InMemoryDriver, sample_manifest
 from cli import (
     run_init_draw,
     run_send_dispatch_reminders,
     run_send_reminders,
     run_send_unrevealed,
 )
+
+
+def test_purpose_mail_renderer_preserves_dispatch_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Purpose scoping must not change dispatch subject, text, or rendered HTML bytes."""
+    manifest = sample_manifest("draw-fixture")
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        admin_session_secret=SecretStr("s" * 40),
+        portal_base_url="https://example.com/event/",
+        event_title="Secret Santa 2026",
+        dispatch_date_label="Dec 15th",
+        reveal_date_label="Dec 22nd",
+    )
+    monkeypatch.setattr("time.time", lambda: 100)
+    monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: 100)
+
+    message = prepare_check_in_email(
+        entry=manifest.entries[0],
+        draw_id=manifest.draw_id,
+        settings=settings,
+        initial=True,
+        purpose=CheckInPurpose.DISPATCH,
+    )
+
+    assert hashlib.sha256(message.subject.encode()).hexdigest() == (
+        "cd984f906308b7bf6c992990ecea1c9f7a28a388c847377e6f39d28c3debf967"
+    )
+    assert hashlib.sha256(message.plain_body.encode()).hexdigest() == (
+        "d53cddad4ae213e6ae411250f45b0ad6c0ff2debb69ad16651363193ee50d9b8"
+    )
+    assert hashlib.sha256(message.html_body.encode()).hexdigest() == (
+        "f9f87aa2c8e5a5e8a10cc4c3eb4096680760ac411a43372c444757a21aea38f1"
+    )
 
 
 async def test_incomplete_delivery_count_is_reported_and_not_recorded() -> None:

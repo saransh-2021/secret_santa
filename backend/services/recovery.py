@@ -7,20 +7,22 @@ import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
 from time import monotonic
+from typing import cast
 
 from fastapi import Request
 from jinja2 import TemplateError
 
 from backend.constants import (
+    CHECK_IN_SPECS,
     MAX_PARTICIPANTS,
     MAX_SIGNED_TOKEN_LENGTH,
     PIN_RECOVERY_TOKEN_BYTES,
-    ROUTE_DISPATCH_EMAIL,
     ROUTE_FORGOT_PIN,
+    CheckInPurpose,
     RecoveryKind,
 )
 from backend.database import RecoveryQueueRepository
-from backend.models.domain import DrawManifest, EncryptedEntry
+from backend.models.domain import CheckInRequest, DrawManifest, EncryptedEntry
 from backend.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
 from backend.services import mailer
 from backend.settings import AppSettings
@@ -41,10 +43,19 @@ class _PendingPin:
     expires_at: float
 
 
+def check_in_purpose_for_recovery(kind: RecoveryKind) -> CheckInPurpose | None:
+    """Return the check-in purpose owned by one recovery queue kind."""
+    for purpose, spec in CHECK_IN_SPECS.items():
+        if spec.recovery_kind == kind:
+            return purpose
+    return None
+
+
 def eligible_for_recovery(entry: EncryptedEntry, kind: RecoveryKind) -> bool:
-    """Do not open dispatch or create a PIN through a resend request."""
-    if kind == RecoveryKind.DISPATCH:
-        return entry.dispatch_request is not None
+    """Do not open a check-in panel or create a PIN through a resend request."""
+    purpose = check_in_purpose_for_recovery(kind)
+    if purpose is not None:
+        return getattr(entry, CHECK_IN_SPECS[purpose].request_attr) is not None
     return entry.pin_encrypted_blob is not None
 
 
@@ -62,13 +73,18 @@ def prepare_recovery_message(
         if not token:
             raise ValueError("Missing recovery token.")
         return mailer.prepare_pin_recovery_email(entry=entry, token=token, settings=event)
-    receipt = entry.dispatch_request
-    return mailer.prepare_dispatch_email(
+    purpose = check_in_purpose_for_recovery(kind)
+    if purpose is None:
+        raise ValueError(f"Unsupported recovery kind: '{kind}'.")
+    spec = CHECK_IN_SPECS[purpose]
+    receipt = cast(CheckInRequest | None, getattr(entry, spec.request_attr))
+    return mailer.prepare_check_in_email(
         entry=entry,
         draw_id=manifest.draw_id,
         initial=True,
         settings=event,
         arrival_date_label=receipt.arrival_date_label if receipt else None,
+        purpose=purpose,
     )
 
 
@@ -132,23 +148,42 @@ class RecoveryMailer:
         if sent != 1:
             raise RecoveryDeliveryError("Recovery delivery was not acknowledged.")
 
-    async def resend_dispatch(self, manifest: DrawManifest, entry: EncryptedEntry) -> bool:
-        """Send fresh choices to the original participant, returning False during cooldown."""
-        if not self._reserve(self._recipients, f"{ROUTE_DISPATCH_EMAIL}:{entry.giver_id}"):
+    async def resend_check_in(
+        self,
+        manifest: DrawManifest,
+        entry: EncryptedEntry,
+        purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
+    ) -> bool:
+        """Send fresh purpose-specific choices, returning False during cooldown."""
+        spec = CHECK_IN_SPECS[purpose]
+        if not self._reserve(self._recipients, f"{spec.email_route}:{entry.giver_id}"):
             return False
         if self.queue is not None:
-            return await self.queue.enqueue(manifest, entry.giver_id, RecoveryKind.DISPATCH)
+            return await self.queue.enqueue(manifest, entry.giver_id, spec.recovery_kind)
         await self._deliver(
-            lambda: prepare_recovery_message(self.settings, manifest, entry, RecoveryKind.DISPATCH)
+            lambda: prepare_recovery_message(self.settings, manifest, entry, spec.recovery_kind)
         )
         return True
 
-    async def request_dispatch(self, manifest: DrawManifest, entry: EncryptedEntry) -> None:
-        """Keep background resend failures private, as with PIN requests."""
+    async def resend_dispatch(self, manifest: DrawManifest, entry: EncryptedEntry) -> bool:
+        """Send fresh dispatch choices, returning False during cooldown."""
+        return await self.resend_check_in(manifest, entry, CheckInPurpose.DISPATCH)
+
+    async def request_check_in(
+        self,
+        manifest: DrawManifest,
+        entry: EncryptedEntry,
+        purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
+    ) -> None:
+        """Keep a background check-in resend failure private."""
         try:
-            await self.resend_dispatch(manifest, entry)
+            await self.resend_check_in(manifest, entry, purpose)
         except RecoveryDeliveryError:
-            logger.exception("Dispatch recovery failed for giver_id=%s", entry.giver_id)
+            logger.exception("Check-in recovery failed for giver_id=%s", entry.giver_id)
+
+    async def request_dispatch(self, manifest: DrawManifest, entry: EncryptedEntry) -> None:
+        """Keep background dispatch resend failures private."""
+        await self.request_check_in(manifest, entry, CheckInPurpose.DISPATCH)
 
     async def request_pin(self, manifest: DrawManifest, entry: EncryptedEntry) -> None:
         """Store only the token digest and remove it if delivery fails or is cancelled."""

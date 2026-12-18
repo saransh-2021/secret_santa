@@ -25,6 +25,7 @@ from backend.constants import (
     REMINDER_DIR,
     TOTP_ISSUER_NAME,
     UNREVEALED_DIR,
+    CheckInPurpose,
     DispatchCampaign,
     EmailCampaignKind,
     OrganizerCommand,
@@ -366,12 +367,14 @@ async def run_send_reminders(
     )
 
 
-async def run_send_dispatch_reminders(
+async def _run_send_check_in_campaign(
     *,
     output_dir: Path,
     settings: AppSettings,
-    campaign: DispatchCampaign = DispatchCampaign.REMINDERS,
-    invites_dir: Path | None = INVITE_DIR,
+    campaign_kind: EmailCampaignKind,
+    campaign_name: str,
+    purpose: CheckInPurpose,
+    initial: bool,
     arrival_date_label: str | None = None,
     outlook_mode: OutlookMode | None = None,
     draft_only: bool = False,
@@ -379,13 +382,12 @@ async def run_send_dispatch_reminders(
     outlook_app_factory: OutlookAppFactory | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> SendDispatchRemindersResult:
-    """Draft requests or follow-ups. Legacy invites_dir is accepted but never read."""
-    initial = campaign == DispatchCampaign.REQUEST
+    """Run one purpose-scoped organizer check-in campaign."""
     async with _managed_repository(settings, repository) as repo:
         manifest = await _require_manifest(repo)
         batch = await build_campaign_batch(
             manifest=manifest,
-            kind=campaign.kind,
+            kind=campaign_kind,
             settings=settings,
             arrival_date_label=arrival_date_label,
             pbkdf2_iterations=pbkdf2_iterations,
@@ -402,8 +404,9 @@ async def run_send_dispatch_reminders(
             outlook_app_factory=outlook_app_factory,
         )
 
+    assert purpose == CheckInPurpose.DISPATCH
     announce(
-        f"Processed {campaign.value} for draw '{manifest.draw_id}': "
+        f"Processed {campaign_name} for draw '{manifest.draw_id}': "
         f"drafted={drafted_count}, outlook_{effective_outlook.value}={outlook_count}, "
         f"skipped_already_dispatched={batch.skipped_count}."
     )
@@ -412,6 +415,37 @@ async def run_send_dispatch_reminders(
         drafted_count=drafted_count,
         skipped_dispatched_count=batch.skipped_count,
         outlook_count=outlook_count,
+    )
+
+
+async def run_send_dispatch_reminders(
+    *,
+    output_dir: Path,
+    settings: AppSettings,
+    campaign: DispatchCampaign = DispatchCampaign.REMINDERS,
+    invites_dir: Path | None = INVITE_DIR,
+    arrival_date_label: str | None = None,
+    outlook_mode: OutlookMode | None = None,
+    draft_only: bool = False,
+    repository: ManifestRepository | None = None,
+    outlook_app_factory: OutlookAppFactory | None = None,
+    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+) -> SendDispatchRemindersResult:
+    """Draft dispatch requests or follow-ups. Legacy invites_dir is accepted but never read."""
+    del invites_dir
+    return await _run_send_check_in_campaign(
+        output_dir=output_dir,
+        settings=settings,
+        campaign_kind=campaign.kind,
+        campaign_name=campaign.value,
+        purpose=CheckInPurpose.DISPATCH,
+        initial=campaign == DispatchCampaign.REQUEST,
+        arrival_date_label=arrival_date_label,
+        outlook_mode=outlook_mode,
+        draft_only=draft_only,
+        repository=repository,
+        outlook_app_factory=outlook_app_factory,
+        pbkdf2_iterations=pbkdf2_iterations,
     )
 
 

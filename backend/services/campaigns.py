@@ -7,11 +7,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 from backend.constants import (
-    DISPATCH_KINDS,
+    CHECK_IN_SPECS,
     DRAFT_STEMS,
     PBKDF2_ITERATIONS,
+    CheckInPurpose,
     EmailCampaignKind,
     ParticipantStatus,
 )
@@ -33,8 +35,8 @@ from backend.services.mailer import (
     PreparedEmail,
     draft_filename,
     load_pins_from_invite_dir,
+    prepare_check_in_email,
     prepare_direct_reveal_email,
-    prepare_dispatch_email,
     prepare_invite_pin_email,
     prepare_reminder_email,
     safe_filename_slug,
@@ -243,28 +245,46 @@ def _decrypt_fallback_entries_sync(
     ]
 
 
-def _prepare_dispatch_batch(
-    manifest: DrawManifest, kind: EmailCampaignKind, settings: AppSettings, arrival: str
+def check_in_purpose_for_campaign(kind: EmailCampaignKind) -> CheckInPurpose | None:
+    """Return the check-in owner for an organizer campaign kind."""
+    for purpose, spec in CHECK_IN_SPECS.items():
+        if kind in {spec.request_campaign_kind, spec.reminder_campaign_kind}:
+            return purpose
+    return None
+
+
+def _prepare_check_in_batch(
+    manifest: DrawManifest,
+    kind: EmailCampaignKind,
+    settings: AppSettings,
+    arrival: str,
+    purpose: CheckInPurpose,
 ) -> CampaignBatch:
-    """Render a bounded draw's signed messages together on a worker thread."""
-    initial = kind == EmailCampaignKind.DISPATCH_REQUEST
+    """Render a bounded draw's signed check-in messages on a worker thread."""
+    spec = CHECK_IN_SPECS[purpose]
+    initial = kind == spec.request_campaign_kind
     named_emails: list[tuple[str, PreparedEmail]] = []
     targets: list[str] = []
-    total = sum(initial or entry.dispatched is not True for entry in manifest.entries)
+    total = sum(
+        initial or cast(bool | None, getattr(entry, spec.status_attr)) is not True
+        for entry in manifest.entries
+    )
     for entry in manifest.entries:
-        if not initial and entry.dispatched is True:
+        current_answer = cast(bool | None, getattr(entry, spec.status_attr))
+        if not initial and current_answer is True:
             continue
         filename = draft_filename(len(named_emails) + 1, entry.giver_id, kind)
-        email = prepare_dispatch_email(
+        email = prepare_check_in_email(
             entry=entry,
             draw_id=manifest.draw_id,
             initial=initial,
             settings=settings,
             arrival_date_label=arrival,
+            purpose=purpose,
         )
         named_emails.append((filename, email))
         targets.append(entry.giver_id)
-        report("Preparing dispatch emails", len(targets), total)
+        report(f"Preparing {purpose.value} emails", len(targets), total)
     return CampaignBatch(
         kind=kind,
         zip_filename=f"{DRAFT_STEMS[kind]}s_{safe_filename_slug(manifest.draw_id)}.zip",
@@ -291,13 +311,15 @@ async def build_campaign_batch(
     """Build a complete, commitment-verified campaign batch for Web (.zip/Webhook) or CLI."""
     report("Preparing emails")
     settings = settings.for_draw(manifest)
-    if kind in DISPATCH_KINDS:
+    check_in_purpose = check_in_purpose_for_campaign(kind)
+    if check_in_purpose is not None:
         return await asyncio.to_thread(
-            _prepare_dispatch_batch,
+            _prepare_check_in_batch,
             manifest,
             kind,
             settings,
             settings.target_arrival(arrival_date_label),
+            check_in_purpose,
         )
 
     master_key = settings.master_encryption_key.get_secret_value()
@@ -448,10 +470,15 @@ async def build_retry_batch(
     if previous is None or not previous.failed:
         return None
     targets = set(previous.failed)
+    purpose = check_in_purpose_for_campaign(kind)
     entries = [
         entry
         for entry in manifest.entries
-        if entry.giver_id in targets and not (kind in DISPATCH_KINDS and entry.dispatched is True)
+        if entry.giver_id in targets
+        and not (
+            purpose is not None
+            and cast(bool | None, getattr(entry, CHECK_IN_SPECS[purpose].status_attr)) is True
+        )
     ]
     batch = await build_campaign_batch(
         manifest=manifest.model_copy(update={"entries": entries}),

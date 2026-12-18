@@ -8,13 +8,14 @@ import zipfile
 from collections.abc import Iterable, Mapping, Sequence
 from io import BytesIO, StringIO
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 import openpyxl
 from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.worksheet import Worksheet
 
 from backend.constants import (
+    CHECK_IN_SPECS,
     COL_ADDRESS,
     COL_EMAIL,
     COL_NAME,
@@ -31,11 +32,10 @@ from backend.constants import (
     PAIRINGS_EXPORT_HEADERS,
     PAIRINGS_SHEET_NAME,
     PARTICIPANTS_DEFAULT_SHEET_NAME,
-    UNDISPATCHED_EXPORT_HEADERS,
-    UNDISPATCHED_SHEET_NAME,
     UNREVEALED_EXPORT_HEADERS,
     UNREVEALED_SHEET_NAME,
     XLSX_ZIP_MAGIC_PREFIX,
+    CheckInPurpose,
     DispatchExportLabel,
     ParticipantStatus,
 )
@@ -608,11 +608,15 @@ def export_unrevealed_excel_bytes(
     )
 
 
-def export_undispatched_excel_bytes(manifest: DrawManifest) -> bytes:
-    """Export participants who have not yet confirmed gift dispatch (.xlsx, zero spoilers)."""
+def export_check_in_excel_bytes(
+    manifest: DrawManifest, purpose: CheckInPurpose = CheckInPurpose.DISPATCH
+) -> bytes:
+    """Export participants without a confirmed positive check-in answer."""
+    spec = CHECK_IN_SPECS[purpose]
+    answers = [cast(bool | None, getattr(entry, spec.status_attr)) for entry in manifest.entries]
     return _build_safe_workbook_bytes(
-        sheet_title=UNDISPATCHED_SHEET_NAME,
-        headers=UNDISPATCHED_EXPORT_HEADERS,
+        sheet_title=spec.export_sheet_name,
+        headers=spec.export_headers,
         rows=(
             (
                 entry.giver_id,
@@ -621,15 +625,20 @@ def export_undispatched_excel_bytes(manifest: DrawManifest) -> bytes:
                 entry.status.value,
                 (
                     DispatchExportLabel.NO.value
-                    if entry.dispatched is False
+                    if answer is False
                     else DispatchExportLabel.UNANSWERED.value
                 ),
                 manifest.draw_id,
             )
-            for entry in manifest.entries
-            if entry.dispatched is not True
+            for entry, answer in zip(manifest.entries, answers, strict=True)
+            if answer is not True
         ),
     )
+
+
+def export_undispatched_excel_bytes(manifest: DrawManifest) -> bytes:
+    """Export participants who have not yet confirmed gift dispatch (.xlsx, zero spoilers)."""
+    return export_check_in_excel_bytes(manifest, CheckInPurpose.DISPATCH)
 
 
 def export_pairings_excel_bytes(

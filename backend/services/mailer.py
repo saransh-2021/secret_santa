@@ -15,7 +15,7 @@ from email.parser import BytesParser
 from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, cast
 
 import httpx
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -24,6 +24,7 @@ from backend.constants import (
     BRAND_CREAM,
     BRAND_CRIMSON,
     BRAND_FOREST,
+    CHECK_IN_SPECS,
     DISPATCH_BUTTON_TEXT,
     DISPATCH_NO_BACKGROUND,
     DISPATCH_YES_BACKGROUND,
@@ -37,6 +38,7 @@ from backend.constants import (
     ROUTE_RECOVER_PIN,
     SECONDS_PER_DAY,
     TRUTHY_ENV_VALUES,
+    CheckInPurpose,
     DispatchAnswer,
     EmailCampaignKind,
     OutlookMode,
@@ -44,7 +46,7 @@ from backend.constants import (
     ParticipantText,
 )
 from backend.models.domain import EncryptedEntry, RecipientPayload
-from backend.security.dispatch_email import create_dispatch_email_link
+from backend.security.dispatch_email import create_check_in_email_link
 from backend.security.sanitize import validate_https_webhook_url
 from backend.services.outbound_http import outbound_timeout
 from backend.services.progress import track
@@ -342,20 +344,25 @@ def prepare_pin_recovery_email(
     )
 
 
-def prepare_dispatch_email(
+def prepare_check_in_email(
     *,
     entry: EncryptedEntry,
     draw_id: str,
     settings: AppSettings,
     initial: bool,
     arrival_date_label: str | None = None,
+    purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
 ) -> PreparedEmail:
-    """Build a dispatch request or reminder without exposing the recipient's details."""
+    """Build a purpose-scoped request or reminder without exposing the recipient's details."""
+    if purpose != CheckInPurpose.DISPATCH:
+        raise ValueError(f"Unsupported check-in email purpose: '{purpose}'.")
+    spec = CHECK_IN_SPECS[purpose]
     arrival = settings.target_arrival(arrival_date_label)
     title = ParticipantText.CHECK_IN if initial else ParticipantText.DISPATCH_REMINDER
+    current_answer = cast(bool | None, getattr(entry, spec.status_attr))
     if initial:
         reminder = "Please let us know how your Secret Santa gift is coming along."
-    elif entry.dispatched is False:
+    elif current_answer is False:
         reminder = "You chose Not Dispatched Yet (No). Please send your gift as soon as possible."
     elif entry.status == ParticipantStatus.REVEALED:
         reminder = "We have not received your gift dispatch confirmation yet."
@@ -364,8 +371,12 @@ def prepare_dispatch_email(
     actions = [
         (
             label,
-            create_dispatch_email_link(
-                settings=settings, draw_id=draw_id, giver_id=entry.giver_id, answer=answer
+            create_check_in_email_link(
+                settings=settings,
+                draw_id=draw_id,
+                giver_id=entry.giver_id,
+                answer=answer,
+                purpose=purpose,
             ),
             background,
             border,
@@ -378,7 +389,7 @@ def prepare_dispatch_email(
     question = "Have you dispatched your gift?"
     portal = settings.email_portal_url(ROUTE_INDEX)
     forgot_pin = settings.email_portal_url(ROUTE_FORGOT_PIN)
-    seconds = settings.dispatch_email_max_age_seconds
+    seconds = int(getattr(settings, spec.email_max_age_setting))
     days, remainder = divmod(seconds, SECONDS_PER_DAY)
     lifetime = f"{seconds} seconds" if remainder else f"{days} day{'s' if days != 1 else ''}"
     notice = f"Links expire after {lifetime}. Please do not forward this email."
@@ -413,10 +424,31 @@ def prepare_dispatch_email(
             "fallback": fallback,
             "forgot_pin": forgot_pin,
             "portal_url": portal,
-            "dispatch_date_label": settings.dispatch_date_label,
+            "date_label": "Dispatch by",
+            "date_value": settings.dispatch_date_label,
+            "arrival_label": "Target arrival",
             "arrival_date_label": arrival,
         },
         settings=settings,
+    )
+
+
+def prepare_dispatch_email(
+    *,
+    entry: EncryptedEntry,
+    draw_id: str,
+    settings: AppSettings,
+    initial: bool,
+    arrival_date_label: str | None = None,
+) -> PreparedEmail:
+    """Build a dispatch request or reminder without exposing the recipient's details."""
+    return prepare_check_in_email(
+        entry=entry,
+        draw_id=draw_id,
+        settings=settings,
+        initial=initial,
+        arrival_date_label=arrival_date_label,
+        purpose=CheckInPurpose.DISPATCH,
     )
 
 
