@@ -23,7 +23,7 @@ from backend.security.check_in_email import ExpiredCheckInUpdateLink, read_check
 from backend.services.recovery import (
     RecoveryDeliveryError,
     RecoveryMailer,
-    combined_check_in_recovery_kind,
+    check_in_recovery_kind_for_purposes,
     open_check_in_purposes,
 )
 
@@ -110,7 +110,7 @@ def build_check_in_update_router(
                     if not await recovery.resend_check_in_updates(
                         manifest,
                         entry,
-                        combined_check_in_recovery_kind(allowed),
+                        check_in_recovery_kind_for_purposes(allowed),
                     ):
                         return respond(
                             request,

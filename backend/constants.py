@@ -56,19 +56,13 @@ class RecoveryKind(StrEnum):
     CHECK_IN_RECEIPT = "check_in_receipt"
 
 
-class CheckInScope(StrEnum):
-    """Internal recovery scope for one or all unresolved check-ins."""
-
-    OPEN = "open"
-    DISPATCH = "dispatch"
-    RECEIPT = "receipt"
-
-
-CHECK_IN_RECOVERY_KIND_BY_SCOPE: dict[CheckInScope, RecoveryKind] = {
-    CheckInScope.OPEN: RecoveryKind.CHECK_IN,
-    CheckInScope.DISPATCH: RecoveryKind.CHECK_IN_DISPATCH,
-    CheckInScope.RECEIPT: RecoveryKind.CHECK_IN_RECEIPT,
+CHECK_IN_RECOVERY_KIND_BY_PURPOSE: dict[CheckInPurpose, RecoveryKind] = {
+    CheckInPurpose.DISPATCH: RecoveryKind.CHECK_IN_DISPATCH,
+    CheckInPurpose.RECEIPT: RecoveryKind.CHECK_IN_RECEIPT,
 }
+CHECK_IN_RECOVERY_KINDS = frozenset(
+    (RecoveryKind.CHECK_IN, *CHECK_IN_RECOVERY_KIND_BY_PURPOSE.values())
+)
 
 
 class RecoveryState(StrEnum):

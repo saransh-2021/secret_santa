@@ -5,7 +5,8 @@ from dataclasses import FrozenInstanceError, asdict
 import pytest
 
 from backend.constants import (
-    CHECK_IN_RECOVERY_KIND_BY_SCOPE,
+    CHECK_IN_RECOVERY_KIND_BY_PURPOSE,
+    CHECK_IN_RECOVERY_KINDS,
     CHECK_IN_SPECS,
     DISPATCH_CLAIM_MAX_AGE_SECONDS,
     DISPATCH_CLAIM_PREFIX,
@@ -27,7 +28,6 @@ from backend.constants import (
     UNRECEIVED_SHEET_NAME,
     BufferTxOp,
     CheckInPurpose,
-    CheckInScope,
     DispatchCampaign,
     EmailCampaignKind,
     ReceiptCampaign,
@@ -97,12 +97,21 @@ def test_receipt_check_in_spec_has_separate_storage_and_security_values() -> Non
     assert ReceiptCampaign.REMINDERS.kind is spec.reminder_campaign_kind
 
 
-def test_combined_recovery_scope_has_one_queue_kind_per_scope() -> None:
-    assert CHECK_IN_RECOVERY_KIND_BY_SCOPE == {
-        CheckInScope.OPEN: RecoveryKind.CHECK_IN,
-        CheckInScope.DISPATCH: RecoveryKind.CHECK_IN_DISPATCH,
-        CheckInScope.RECEIPT: RecoveryKind.CHECK_IN_RECEIPT,
+def test_combined_recovery_has_one_queue_kind_per_purpose() -> None:
+    assert CHECK_IN_RECOVERY_KIND_BY_PURPOSE == {
+        CheckInPurpose.DISPATCH: RecoveryKind.CHECK_IN_DISPATCH,
+        CheckInPurpose.RECEIPT: RecoveryKind.CHECK_IN_RECEIPT,
     }
+    assert (
+        frozenset(
+            {
+                RecoveryKind.CHECK_IN,
+                RecoveryKind.CHECK_IN_DISPATCH,
+                RecoveryKind.CHECK_IN_RECEIPT,
+            }
+        )
+        == CHECK_IN_RECOVERY_KINDS
+    )
 
 
 def test_dispatch_request_rename_preserves_legacy_import_and_json_keys() -> None:

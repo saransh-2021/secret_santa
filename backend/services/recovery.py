@@ -13,7 +13,8 @@ from fastapi import Request
 from jinja2 import TemplateError
 
 from backend.constants import (
-    CHECK_IN_RECOVERY_KIND_BY_SCOPE,
+    CHECK_IN_RECOVERY_KIND_BY_PURPOSE,
+    CHECK_IN_RECOVERY_KINDS,
     CHECK_IN_SPECS,
     MAX_PARTICIPANTS,
     MAX_SIGNED_TOKEN_LENGTH,
@@ -21,7 +22,6 @@ from backend.constants import (
     ROUTE_CHECK_IN_EMAIL,
     ROUTE_FORGOT_PIN,
     CheckInPurpose,
-    CheckInScope,
     RecoveryKind,
 )
 from backend.database import RecoveryQueueRepository
@@ -74,42 +74,41 @@ def open_check_in_recovery_kind(entry: EncryptedEntry) -> RecoveryKind | None:
     return RecoveryKind.CHECK_IN
 
 
-def combined_check_in_purposes(
+def check_in_purposes_for_recovery(
     entry: EncryptedEntry, kind: RecoveryKind
 ) -> tuple[CheckInPurpose, ...]:
-    """Resolve the unresolved purposes represented by a combined queue request."""
+    """Resolve unresolved purposes for a direct or combined recovery kind."""
     if kind == RecoveryKind.CHECK_IN:
         return open_check_in_purposes(entry)
-    scope = next(
+    purpose = next(
         (
-            scope
-            for scope, recovery_kind in CHECK_IN_RECOVERY_KIND_BY_SCOPE.items()
+            purpose
+            for purpose, recovery_kind in CHECK_IN_RECOVERY_KIND_BY_PURPOSE.items()
             if recovery_kind == kind
         ),
         None,
     )
-    if scope is None or scope == CheckInScope.OPEN:
+    if purpose is None:
         return ()
-    purpose = CheckInPurpose(scope.value)
     return (purpose,) if purpose in open_check_in_purposes(entry) else ()
 
 
-def combined_check_in_recovery_kind(
+def check_in_recovery_kind_for_purposes(
     purposes: tuple[CheckInPurpose, ...],
 ) -> RecoveryKind:
-    """Return the narrowest combined recovery kind for the signed purposes."""
+    """Return the narrowest recovery kind for the signed check-in purposes."""
     unique_purposes = tuple(dict.fromkeys(purposes))
     if not unique_purposes:
         raise ValueError("At least one check-in purpose is required.")
     if len(unique_purposes) == 1:
-        return CHECK_IN_RECOVERY_KIND_BY_SCOPE[CheckInScope(unique_purposes[0].value)]
+        return CHECK_IN_RECOVERY_KIND_BY_PURPOSE[unique_purposes[0]]
     return RecoveryKind.CHECK_IN
 
 
 def eligible_for_recovery(entry: EncryptedEntry, kind: RecoveryKind) -> bool:
     """Do not open a check-in panel or create a PIN through a resend request."""
-    if kind in CHECK_IN_RECOVERY_KIND_BY_SCOPE.values():
-        return bool(combined_check_in_purposes(entry, kind))
+    if kind in CHECK_IN_RECOVERY_KINDS:
+        return bool(check_in_purposes_for_recovery(entry, kind))
     purpose = check_in_purpose_for_recovery(kind)
     if purpose is not None:
         spec = CHECK_IN_SPECS[purpose]
@@ -134,8 +133,8 @@ def prepare_recovery_message(
         if not token:
             raise ValueError("Missing recovery token.")
         return mailer.prepare_pin_recovery_email(entry=entry, token=token, settings=event)
-    if kind in CHECK_IN_RECOVERY_KIND_BY_SCOPE.values():
-        purposes = combined_check_in_purposes(entry, kind)
+    if kind in CHECK_IN_RECOVERY_KINDS:
+        purposes = check_in_purposes_for_recovery(entry, kind)
         if not purposes:
             raise ValueError("No unresolved check-ins are open for this participant.")
         if len(purposes) > 1:
@@ -244,7 +243,7 @@ class RecoveryMailer:
         entry: EncryptedEntry,
         kind: RecoveryKind = RecoveryKind.CHECK_IN,
     ) -> bool:
-        """Send one combined email for the selected unresolved check-in scope."""
+        """Send the server-selected direct or combined check-in email."""
         if not self._reserve(self._recipients, f"{ROUTE_CHECK_IN_EMAIL}:{entry.giver_id}"):
             return False
         if self.queue is not None:
@@ -258,7 +257,7 @@ class RecoveryMailer:
         entry: EncryptedEntry,
         kind: RecoveryKind = RecoveryKind.CHECK_IN,
     ) -> None:
-        """Keep a background combined resend failure private."""
+        """Keep a background direct or combined resend failure private."""
         try:
             await self.resend_check_in_updates(manifest, entry, kind)
         except RecoveryDeliveryError:

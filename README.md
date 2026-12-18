@@ -455,7 +455,7 @@ The React portal serves the pages; FastAPI returns JSON only. In the container, 
 | `GET`, `POST` | `/api/check-in-confirm` | Preview unresolved purposes in one signed combined link and record one explicit stage choice. |
 | `GET`, `POST` | `/api/resend-dispatch` | Request fresh links after a recorded dispatch email to that participant. |
 | `GET`, `POST` | `/api/resend-receipt` | Request fresh receipt links after a recorded receipt email to that participant. |
-| `GET`, `POST` | `/api/resend-check-in` | Request one combined email for selected unresolved stages; send nothing when both are already confirmed. |
+| `GET`, `POST` | `/api/resend-check-in` | Server selects direct dispatch/receipt mail for one unresolved stage, combined mail for two, and no mail when both are confirmed. |
 | `GET`, `POST` | `/api/forgot-pin` | Request a single-use PIN link through Apps Script or the Outlook queue. |
 | `GET`, `POST` | `/api/recover-pin` | Show the existing PIN only after explicit confirmation of a valid one-time link. |
 
