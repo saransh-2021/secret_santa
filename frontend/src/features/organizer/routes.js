@@ -24,3 +24,19 @@ export const exportsByKind = {
   receipt: '/download-unreceived.xlsx',
   board: '/download-pairings.xlsx',
 }
+
+const receiptCampaigns = ['receipt_request', 'receipt_reminders']
+const dispatchCampaigns = ['dispatch_request', 'dispatch_reminders']
+
+function hasDelivered(deliveries, kinds) {
+  return kinds.some((kind) => deliveries?.[kind]?.sent.length > 0)
+}
+
+export function reportOptions(deliveries) {
+  const unrevealed = { label: 'Unrevealed', path: exportsByKind.pending }
+  const undispatched = { label: 'Undispatched', path: exportsByKind.dispatch }
+  const unreceived = { label: 'Unreceived', path: exportsByKind.receipt }
+  if (hasDelivered(deliveries, receiptCampaigns)) return [unreceived, undispatched, unrevealed]
+  if (hasDelivered(deliveries, dispatchCampaigns)) return [undispatched, unrevealed]
+  return [unrevealed]
+}

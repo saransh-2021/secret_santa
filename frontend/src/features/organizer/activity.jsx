@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, Download, Mail } from 'lucide-react'
 import { formatUtcActivity, formatUtcVerifiedAt, latestIsoTimestamp } from '../../shared/time'
 import { StatusPill } from '../../shared/ui/status-pill'
-import { exportsByKind } from './routes'
+import { reportOptions } from './routes'
 import { participantStatus } from './status'
 
 function statusTone(status) {
@@ -11,15 +11,11 @@ function statusTone(status) {
   return 'warm'
 }
 
-function ExportMenu({ download }) {
+function ExportMenu({ deliveries, download }) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef()
-  const options = [
-    { label: 'Unrevealed', path: exportsByKind.pending },
-    { label: 'Undispatched', path: exportsByKind.dispatch },
-    { label: 'Unreceived', path: exportsByKind.receipt },
-  ]
-  const primary = options[2]
+  const options = reportOptions(deliveries)
+  const primary = options[0]
 
   useEffect(() => {
     function close(event) {
@@ -47,16 +43,18 @@ function ExportMenu({ download }) {
         <Download />
         {primary.label}
       </button>
-      <button
-        className="organizer-download-toggle"
-        aria-label="Choose participant export"
-        aria-expanded={open}
-        aria-haspopup="menu"
-        onClick={() => setOpen((value) => !value)}
-      >
-        <ChevronDown />
-      </button>
-      {open && (
+      {options.length > 1 && (
+        <button
+          className="organizer-download-toggle"
+          aria-label="Choose participant export"
+          aria-expanded={open}
+          aria-haspopup="menu"
+          onClick={() => setOpen((value) => !value)}
+        >
+          <ChevronDown />
+        </button>
+      )}
+      {open && options.length > 1 && (
         <div className="organizer-download-menu" role="menu">
           {options.map((option) => (
             <button key={option.label} role="menuitem" onClick={() => select(option)}>
@@ -119,7 +117,7 @@ export function Activity({ data, download }) {
               Dispatch and receipt answers remain independent.
             </p>
           </div>
-          <ExportMenu download={download} />
+          <ExportMenu deliveries={data.deliveries} download={download} />
         </div>
         <div className="organizer-table-wrap mt-4">
           <table className="min-w-3xl">

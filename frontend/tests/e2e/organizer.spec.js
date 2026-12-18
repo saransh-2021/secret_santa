@@ -52,7 +52,7 @@ const overview = {
   },
   deliveries: { invites: { sent: ['id1'], failed: ['id0'], recorded_at: 'latest' } },
 }
-async function setup(page) {
+async function setup(page, overrides = {}) {
   const calls = []
   let open = true
   await page.route(
@@ -86,7 +86,7 @@ async function setup(page) {
       }
       if (suffix === pages.editor) return route.fulfill({ json: { rows, changes: [] } })
       if (suffix === pages.board) return route.fulfill({ json: { pairs: rows } })
-      return route.fulfill({ json: { ...overview, registration_open: open } })
+      return route.fulfill({ json: { ...overview, ...overrides, registration_open: open } })
     },
   )
   return calls
@@ -118,7 +118,12 @@ test('setup keeps preview separate and submissions refresh safely', async ({ pag
   expect(calls.at(-1)).toBe(actions.upload)
 })
 test('overview stays concise and Activity exposes detailed receipt exports', async ({ page }) => {
-  await setup(page)
+  await setup(page, {
+    deliveries: {
+      dispatch_request: { sent: ['id0'], failed: [], recorded_at: 'dispatch' },
+      receipt_request: { sent: ['id0'], failed: [], recorded_at: 'receipt' },
+    },
+  })
   let downloaded = 0
   await page.route('**' + root + exportsByKind.receipt, (route) => {
     downloaded++
@@ -145,6 +150,11 @@ test('overview stays concise and Activity exposes detailed receipt exports', asy
   await expect(page.getByRole('menuitem', { name: 'Unrevealed' })).toBeVisible()
   await expect(page.getByRole('menuitem', { name: 'Undispatched' })).toBeVisible()
   await expect(page.getByRole('menuitem', { name: 'Unreceived' })).toBeVisible()
+  await expect(page.getByRole('menuitem').allTextContents()).resolves.toEqual([
+    'Unreceived',
+    'Undispatched',
+    'Unrevealed',
+  ])
 })
 
 test('receipt campaigns show the dispatch gate and submit the force override', async ({ page }) => {
