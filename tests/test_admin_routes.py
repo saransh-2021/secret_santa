@@ -649,11 +649,24 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
             )
         )
         assert actual_pairings == expected_pairings
+        recipient_emails = {participant.name: participant.email for participant in _participants()}
+        expected_rows = sorted(
+            (santa_id, recipient, recipient_emails[recipient])
+            for recipient, _, _, santa_id in expected_pairings
+        )
+        actual_rows = re.findall(
+            r'<td class="col-id"><code>([^<]+)</code></td>\s+'
+            r'<td class="col-recipient"><strong>([^<]+)</strong></td>\s+'
+            r'<td class="col-recipient-email">([^<]+)</td>',
+            pairings_page.text,
+        )
+        assert actual_rows == expected_rows
         assert "max-width: 1120px" in pairings_page.text
         assert "max-width: 1000px" in pairings_page.text
         assert "table-layout: fixed" in pairings_page.text
         assert '<th class="col-id">Santa ID</th>' in pairings_page.text
         assert '<th class="col-recipient">Recipient</th>' in pairings_page.text
+        assert '<th class="col-recipient-email">Recipient Email ID</th>' in pairings_page.text
         assert '<th class="col-santa">Secret Santa</th>' in pairings_page.text
         assert "Santa Portal Status" not in pairings_page.text
         assert '<span class="pairing-cell-text">Reveal</span>' in pairings_page.text

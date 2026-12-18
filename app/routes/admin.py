@@ -61,11 +61,11 @@ def build_admin_router(
     pairings_page_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_PAIRINGS_PAGE}"
     pairings_download_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS}"
     logout_url = f"{settings.admin_secret_path}{ADMIN_SUBROUTE_LOGOUT}"
-    cached_pairings: dict[str, dict[str, str]] = {}
+    cached_pairings: dict[str, dict[str, tuple[str, str]]] = {}
 
-    def _decrypt_pairings_sync(manifest: DrawManifest) -> dict[str, str]:
+    def _decrypt_pairings_sync(manifest: DrawManifest) -> dict[str, tuple[str, str]]:
         master_key = settings.master_encryption_key.get_secret_value()
-        resolved: dict[str, str] = {}
+        resolved: dict[str, tuple[str, str]] = {}
         for entry in manifest.entries:
             aad = build_entry_aad(manifest.draw_id, entry.giver_id)
             payload = decrypt_recipient_payload(
@@ -83,10 +83,10 @@ def build_admin_router(
             ):
                 msg = f"Commitment verification failed for giver '{entry.giver_id}'."
                 raise CryptoDecryptionError(msg)
-            resolved[entry.giver_id] = payload.name
+            resolved[entry.giver_id] = (payload.name, payload.email)
         return resolved
 
-    async def _resolve_pairings(manifest: DrawManifest) -> dict[str, str]:
+    async def _resolve_pairings(manifest: DrawManifest) -> dict[str, tuple[str, str]]:
         existing = cached_pairings.get(manifest.manifest_hash)
         if existing is not None:
             return existing
@@ -183,20 +183,20 @@ def build_admin_router(
 
         manifest = await _sync_and_get_live_manifest()
         total_count = len(manifest.entries) if manifest else 0
-        pairings_by_giver_id: dict[str, str] = {}
         reveal_pairs: list[dict[str, str]] = []
         if manifest is not None:
             pairings_by_giver_id = await _resolve_pairings(manifest)
             reveal_pairs = [
                 {
-                    "recipient_name": pairings_by_giver_id[entry.giver_id],
+                    "recipient_name": pairings_by_giver_id[entry.giver_id][0],
+                    "recipient_email": pairings_by_giver_id[entry.giver_id][1],
                     "santa_name": entry.giver_name,
                     "santa_email": entry.giver_email,
                     "santa_id": entry.giver_id,
                 }
                 for entry in manifest.entries
             ]
-            reveal_pairs.sort(key=lambda pairing: pairing["recipient_name"].casefold())
+            reveal_pairs.sort(key=lambda pairing: pairing["santa_id"])
 
         return templates.TemplateResponse(
             request=request,
@@ -315,7 +315,7 @@ def build_admin_router(
         xlsx_bytes = await asyncio.to_thread(
             export_pairings_excel_bytes,
             manifest,
-            pairings_by_giver_id,
+            {giver_id: recipient[0] for giver_id, recipient in pairings_by_giver_id.items()},
         )
         safe_draw = _SAFE_DRAW_RE.sub("_", manifest.draw_id)[:48]
         filename = f"pairings_{safe_draw}.xlsx"

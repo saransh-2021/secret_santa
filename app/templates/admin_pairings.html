@@ -28,7 +28,7 @@
   }
   table.status-table {
     width: 100%;
-    min-width: 720px;
+    min-width: 900px;
     table-layout: fixed;
     border-collapse: collapse;
     font-size: 14px;
@@ -51,9 +51,14 @@
     letter-spacing: 0.5px;
     color: #5c463b;
   }
-  .col-id { width: 16%; }
-  .col-recipient { width: 36%; }
-  .col-santa { width: 48%; }
+  .col-id { width: 14%; }
+  .col-recipient { width: 22%; }
+  .col-recipient-email { width: 34%; }
+  .col-santa { width: 30%; }
+  table.status-table td.col-recipient-email {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .masked-pairing-btn {
     display: inline-flex;
     align-items: center;
@@ -139,6 +144,7 @@
           <tr>
             <th class="col-id">Santa ID</th>
             <th class="col-recipient">Recipient</th>
+            <th class="col-recipient-email">Recipient Email ID</th>
             <th class="col-santa">Secret Santa</th>
           </tr>
         </thead>
@@ -152,6 +158,7 @@
           >
             <td class="col-id"><code>{{ pair.santa_id }}</code></td>
             <td class="col-recipient"><strong>{{ pair.recipient_name }}</strong></td>
+            <td class="col-recipient-email">{{ pair.recipient_email }}</td>
             <td class="col-santa">
               <button
                 type="button"
