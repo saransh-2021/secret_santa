@@ -6,7 +6,6 @@ import asyncio
 import time
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
 from uuid import uuid4
@@ -18,17 +17,12 @@ from backend.constants import (
     DISPATCH_KINDS,
     RECOVERY_CLAIM_SECONDS,
     RECOVERY_QUEUE_TTL_SECONDS,
+    SETTINGS_REVISION_KEY,
     AppEnv,
     EmailCampaignKind,
     RecoveryKind,
     RecoveryState,
 )
-from backend.database.envelope_store import (
-    EnvelopeManifestStore,
-    ManifestValues,
-    RegistrationValues,
-)
-from backend.database.envelopes import EnvelopeCodec
 from backend.database.exceptions import (
     CLAIM_LOST_MESSAGE,
     ManifestImmutabilityError,
@@ -40,6 +34,7 @@ from backend.database.exceptions import (
     translate_storage_errors,
 )
 from backend.database.interface import (
+    CommittedManifestStore,
     DatabaseDriver,
     EmailRequest,
     QueueSummary,
@@ -56,7 +51,7 @@ from backend.database.relational import (
     draw_row,
     participant_row,
     require_open_blob,
-    settings_row,
+    settings_rows,
 )
 from backend.models.domain import (
     CampaignDelivery,
@@ -88,13 +83,22 @@ async def _transaction(
         yield conn
 
 
-class PostgresCommittedStore(EnvelopeManifestStore):
-    """Stores only AES-256-GCM envelopes; writes are conditional where the buffer asks."""
+class PostgresCommittedStore(CommittedManifestStore):
+    """Read and write focused PostgreSQL rows without an in-memory manifest cache."""
 
-    def __init__(self, engine: AsyncEngine, environment: AppEnv, codec: EnvelopeCodec) -> None:
-        """Bind the store to an engine, an environment and an envelope codec."""
-        super().__init__(environment, codec)
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        environment: AppEnv,
+        *,
+        master_encryption_key: str,
+        pbkdf2_iterations: int,
+    ) -> None:
+        """Bind focused relational storage to an engine and encryption parameters."""
         self._engine = engine
+        self._environment = environment.value
+        self._master_encryption_key = master_encryption_key
+        self._pbkdf2_iterations = pbkdf2_iterations
 
     async def read_active_draw(self) -> DrawManifest | None:
         """Assemble the active target draw from readable relational rows."""
@@ -123,7 +127,7 @@ class PostgresCommittedStore(EnvelopeManifestStore):
         """Insert an inactive draw and participants, then activate it in one final update."""
         environment = EnvironmentSettings.defaults(AppEnv(self._environment))
         async with _transaction(self._engine, _storage_errors) as conn:
-            await operations.ensure_environment_row(conn, settings_row(environment))
+            await operations.ensure_environment_rows(conn, settings_rows(environment, 1))
             expected_active_draw_id = await operations.read_active_draw_id(conn)
         if expected_active_draw_id is not None and not force_reinitialize:
             raise ManifestOverwriteError("Active DrawManifest already exists.")
@@ -322,16 +326,16 @@ class PostgresCommittedStore(EnvelopeManifestStore):
         """Read and decrypt relational signup rows plus the persisted open flag."""
         async with _transaction(self._engine, _storage_errors) as conn:
             rows = await operations.read_relational_registrations(conn)
-            settings_row_value = await operations.read_environment_settings(conn)
+            settings_rows_value = await operations.read_environment_settings(conn)
         contacts = await asyncio.gather(
             *(
                 asyncio.to_thread(
                     decrypt_registration_contact,
                     require_open_blob(row["sealed_contact"]),
-                    self._codec._master_key,
+                    self._master_encryption_key,
                     environment=AppEnv(self._environment),
                     giver_id=str(row["giver_id"]),
-                    iterations=self._codec._iterations,
+                    iterations=self._pbkdf2_iterations,
                 )
                 for row in rows
             )
@@ -346,8 +350,10 @@ class PostgresCommittedStore(EnvelopeManifestStore):
             for row, contact in zip(rows, contacts, strict=True)
         ]
         is_open = (
-            bool(settings_row_value["values"].get("registration_open"))
-            if settings_row_value is not None
+            assemble_settings(
+                settings_rows_value, environment=AppEnv(self._environment)
+            ).registration_open
+            if settings_rows_value
             else None
         )
         return participants, is_open
@@ -361,9 +367,9 @@ class PostgresCommittedStore(EnvelopeManifestStore):
                 asyncio.to_thread(
                     encrypt_registration_contact,
                     participant,
-                    self._codec._master_key,
+                    self._master_encryption_key,
                     environment=AppEnv(self._environment),
-                    iterations=self._codec._iterations,
+                    iterations=self._pbkdf2_iterations,
                 )
                 for participant in participants
             )
@@ -385,19 +391,28 @@ class PostgresCommittedStore(EnvelopeManifestStore):
                 for participant, blob in zip(participants, blobs, strict=True)
             ]
             await operations.replace_relational_registrations(conn, rows)
-            current_row = await operations.read_environment_settings(conn)
+            current_rows = await operations.read_environment_settings(conn)
             current = (
-                assemble_settings(current_row, environment=AppEnv(self._environment))
-                if current_row
+                assemble_settings(current_rows, environment=AppEnv(self._environment))
+                if current_rows
                 else EnvironmentSettings.defaults(AppEnv(self._environment))
             )
             desired = EnvironmentSettings.model_validate(
                 current.model_dump() | {"registration_open": registration_open, "updated_at": now}
             )
+            current_revision = (
+                int(
+                    next(
+                        row["value"] for row in current_rows if row["key"] == SETTINGS_REVISION_KEY
+                    )
+                )
+                if current_rows
+                else 0
+            )
             written = await operations.write_environment_settings(
                 conn,
-                settings_row(desired),
-                expected_updated_at=current.updated_at if current_row else None,
+                settings_rows(desired, current_revision + 1),
+                expected_updated_at=current.updated_at if current_rows else None,
             )
             if not written:
                 raise ManifestOverwriteError("Environment settings changed concurrently.")
@@ -405,8 +420,8 @@ class PostgresCommittedStore(EnvelopeManifestStore):
     async def read_environment_settings(self) -> EnvironmentSettings | None:
         """Read and validate the stored runtime settings for this environment."""
         async with _transaction(self._engine, _storage_errors) as conn:
-            row = await operations.read_environment_settings(conn)
-        return assemble_settings(row, environment=AppEnv(self._environment)) if row else None
+            rows = await operations.read_environment_settings(conn)
+        return assemble_settings(rows, environment=AppEnv(self._environment)) if rows else None
 
     async def write_environment_settings(
         self,
@@ -416,6 +431,14 @@ class PostgresCommittedStore(EnvelopeManifestStore):
     ) -> None:
         """Insert or conditionally replace runtime settings without racing newer values."""
         canonical = canonical_settings_write(settings, expected_updated_at)
+        async with _transaction(self._engine, _storage_errors) as read_conn:
+            existing_rows = await operations.read_environment_settings(read_conn)
+        current_revision = (
+            int(next(row["value"] for row in existing_rows if row["key"] == SETTINGS_REVISION_KEY))
+            if existing_rows
+            else 0
+        )
+        rows = settings_rows(canonical, current_revision + 1)
         expected_version = (
             canonical_storage_datetime(expected_updated_at)
             if expected_updated_at is not None
@@ -424,54 +447,11 @@ class PostgresCommittedStore(EnvelopeManifestStore):
         async with _transaction(self._engine, _storage_errors) as conn:
             written = await operations.write_environment_settings(
                 conn,
-                settings_row(canonical),
+                rows,
                 expected_updated_at=expected_version,
             )
         if not written:
             raise ManifestOverwriteError("Environment settings changed concurrently.")
-
-    async def _read_manifest_envelope(self) -> str | None:
-        """Return the stored draw envelope, or None if there is none."""
-        async with _transaction(self._engine, _storage_errors) as conn:
-            return await operations.read_manifest_envelope(conn, self._environment)
-
-    async def _insert_manifest(self, values: ManifestValues) -> None:
-        """Insert the first draw row for the environment."""
-        async with _transaction(self._engine, _storage_errors) as conn:
-            await operations.insert_manifest(conn, asdict(values))
-
-    async def _upsert_manifest(self, values: ManifestValues) -> None:
-        """Insert or replace the draw row for the environment."""
-        async with _transaction(self._engine, _storage_errors) as conn:
-            await operations.upsert_manifest(conn, asdict(values))
-
-    async def _compare_and_set_manifest(
-        self,
-        values: ManifestValues,
-        *,
-        expected_draw_id: str,
-        expected_manifest_hash: str,
-        expected_envelope: str | None,
-    ) -> bool:
-        """Replace the draw only if it still matches; return False if it changed."""
-        async with _transaction(self._engine, _storage_errors) as conn:
-            return await operations.compare_and_set_manifest(
-                conn,
-                asdict(values),
-                expected_draw_id=expected_draw_id,
-                expected_manifest_hash=expected_manifest_hash,
-                expected_envelope=expected_envelope,
-            )
-
-    async def _read_registrations_envelope(self) -> str | None:
-        """Return the stored signups envelope, or None if there is none."""
-        async with _transaction(self._engine, _storage_errors) as conn:
-            return await operations.read_registrations_envelope(conn, self._environment)
-
-    async def _upsert_registrations(self, values: RegistrationValues) -> None:
-        """Insert or replace the signups row for the environment."""
-        async with _transaction(self._engine, _storage_errors) as conn:
-            await operations.upsert_registrations(conn, asdict(values))
 
 
 class PostgresRecoveryQueue(RecoveryQueueRepository):
@@ -572,7 +552,10 @@ class PostgresDriver(DatabaseDriver):
         self._engine = engine
         self._schema_lock = asyncio.Lock()
         self._store = PostgresCommittedStore(
-            engine, environment, EnvelopeCodec(master_encryption_key, iterations=pbkdf2_iterations)
+            engine,
+            environment,
+            master_encryption_key=master_encryption_key,
+            pbkdf2_iterations=pbkdf2_iterations,
         )
         self._queue = PostgresRecoveryQueue(
             engine, environment=environment, cooldown_seconds=cooldown_seconds

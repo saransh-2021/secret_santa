@@ -17,14 +17,6 @@ services:
     stop_grace_period: 60s
 
   # Optional local services; start one database with --profile postgres or --profile mongodb.
-  redis:
-    image: redis:8.2.0-bookworm
-    profiles: [redis]
-    command: [redis-server, --appendonly, "yes", --appendfsync, everysec, --maxmemory, 64mb]
-    networks: [data]
-    volumes:
-      - redis-data:/data
-
   postgres:
     image: postgres:17.6-bookworm
     profiles: [postgres]
@@ -52,6 +44,5 @@ networks:
     internal: true
 
 volumes:
-  redis-data:
   postgres-data:
   mongodb-data:

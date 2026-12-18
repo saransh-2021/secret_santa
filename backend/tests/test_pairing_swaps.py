@@ -18,7 +18,7 @@ from backend.security.mfa import AdminAuthenticator
 from backend.services.matcher import DrawGenerationBundle, generate_verified_draw
 from backend.services.pairing_swaps import SwapError, plan_reroll, prepare_swap
 from backend.settings import AppSettings
-from backend.tests.fakes import InMemoryAsyncRedisClient, InMemoryDatabasePlugin, InMemoryDriver
+from backend.tests.fakes import InMemoryDatabasePlugin, InMemoryDriver
 from backend.tests.test_matcher_and_proof import _make_participants
 
 ITERATIONS = 1_000
@@ -167,15 +167,12 @@ async def test_swap_rejects_invalid_or_opened_givers(
         await plan_reroll(manifest, order[0], settings, pbkdf2_iterations=ITERATIONS)
 
 
-@pytest.mark.parametrize("store", ["in_memory", "redis"])
 async def test_swap_write_is_conditional_and_future_reveals_persist(
-    draw: tuple[AppSettings, DrawGenerationBundle], store: str
+    draw: tuple[AppSettings, DrawGenerationBundle],
 ) -> None:
     """Saving a swap fails if the manifest changed, and later reveals still persist."""
     settings, bundle = draw
-    plugin = InMemoryDatabasePlugin(
-        redis_client=InMemoryAsyncRedisClient() if store == "redis" else None
-    )
+    plugin = InMemoryDatabasePlugin()
     repo = plugin.manifests
     try:
         original = await repo.initialize_manifest(bundle.manifest)

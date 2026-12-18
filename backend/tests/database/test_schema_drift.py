@@ -22,8 +22,6 @@ PAIRS = [
     (postgres.ParticipantRecord, mongo.ParticipantDocument),
     (postgres.RelationalRegistrationRecord, mongo.RelationalRegistrationDocument),
     (postgres.EmailRecord, mongo.EmailDocument),
-    (postgres.ManifestRecord, mongo.ManifestDocument),
-    (postgres.RegistrationRecord, mongo.RegistrationDocument),
     (postgres.RecoveryRequestRecord, mongo.RecoveryRequestDocument),
     (postgres.RecoveryWorkerRecord, mongo.RecoveryWorkerDocument),
 ]
@@ -45,7 +43,13 @@ def _postgres_shape(record: type[Any]) -> tuple[Shape, tuple[str, ...], IndexSha
     table = record.__table__
     fields = {
         c.name: (
-            dict[str, object] if isinstance(c.type, JSON) else c.type.python_type,
+            (
+                object
+                if table.name == "settings" and c.name == "value"
+                else dict[str, object]
+                if isinstance(c.type, JSON)
+                else c.type.python_type
+            ),
             bool(c.nullable),
         )
         for c in table.columns

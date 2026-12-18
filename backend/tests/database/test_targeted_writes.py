@@ -36,7 +36,7 @@ from backend.database.plugins.postgres.models import (
     ParticipantRecord,
 )
 from backend.database.plugins.postgres.repository import PostgresDriver
-from backend.database.relational import draw_row, settings_row
+from backend.database.relational import draw_row, settings_rows
 from backend.models.domain import CampaignDelivery, DrawManifest, EncryptedBlob, EnvironmentSettings
 from backend.services.matcher import generate_verified_draw
 from backend.services.pairing_swaps import plan_reroll, prepare_swap
@@ -89,12 +89,15 @@ async def _seed_target_rows(driver: DatabaseDriver, manifest: DrawManifest) -> N
     environment = EnvironmentSettings.from_app_settings(AppSettings(app_env=AppEnv.TEST))
     if isinstance(driver, PostgresDriver):
         async with driver._engine.begin() as conn:
-            await conn.execute(insert(EnvironmentRecord).values(**settings_row(environment)))
+            await conn.execute(insert(EnvironmentRecord).values(settings_rows(environment, 1)))
             await conn.execute(insert(DrawRecord).values(**draw_row(manifest)))
             await conn.execute(insert(ParticipantRecord).values(**_participant_values(manifest)))
         return
     assert isinstance(driver, MongoDriver)
-    env_document = EnvironmentDocument(**settings_row(environment))
+    env_documents = [
+        EnvironmentDocument(id=row["key"], value=row["value"], updated_at=row["updated_at"])
+        for row in settings_rows(environment, 1)
+    ]
     draw_values = draw_row(manifest)
     draw_document = DrawDocument(id=draw_values.pop("draw_id"), **draw_values)
     participant_values = _participant_values(manifest)
@@ -104,9 +107,10 @@ async def _seed_target_rows(driver: DatabaseDriver, manifest: DrawManifest) -> N
         ),
         **participant_values,
     )
-    await driver._database[EnvironmentDocument.Settings.name].insert_one(
-        env_document.model_dump(by_alias=True)
-    )
+    for env_document in env_documents:
+        await driver._database[EnvironmentDocument.Settings.name].insert_one(
+            env_document.model_dump(by_alias=True)
+        )
     await driver._database[DrawDocument.Settings.name].insert_one(
         draw_document.model_dump(by_alias=True)
     )

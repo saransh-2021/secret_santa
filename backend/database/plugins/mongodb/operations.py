@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pymongo import ASCENDING, ReturnDocument
@@ -12,7 +12,7 @@ from pymongo.errors import DuplicateKeyError
 
 from backend.constants import (
     RECOVERY_BATCH_SIZE,
-    SETTINGS_DOCUMENT_ID,
+    SETTINGS_REVISION_KEY,
     EmailCampaignKind,
     ParticipantStatus,
     RecoveryKind,
@@ -24,11 +24,9 @@ from backend.database.plugins.mongodb.models import (
     EmailDocument,
     EmailDocumentId,
     EnvironmentDocument,
-    ManifestDocument,
     ParticipantDocument,
     RecoveryRequestDocument,
     RecoveryWorkerDocument,
-    RegistrationDocument,
     RelationalRegistrationDocument,
     request_id,
 )
@@ -47,46 +45,99 @@ def _collection(model: type[Any]) -> Collection:
 # Runtime environment settings
 
 
-async def read_environment_settings() -> EnvironmentDocument | None:
-    """Return the singleton runtime value-map document, or None."""
-    raw = await _collection(EnvironmentDocument).find_one({_ID: SETTINGS_DOCUMENT_ID})
-    return EnvironmentDocument.model_validate(raw) if raw else None
+async def read_environment_settings() -> list[dict[str, Any]]:
+    """Return every typed setting document, including the revision row."""
+    cursor = _collection(EnvironmentDocument).find({}).sort([(_ID, ASCENDING)])
+    return [raw async for raw in cursor]
+
+
+class _SettingsOverwriteError(Exception):
+    """Abort a transaction when the settings revision changed."""
+
+
+async def _apply_environment_settings(
+    documents: list[EnvironmentDocument],
+    *,
+    expected_updated_at: datetime | None,
+    session: AsyncClientSession | None,
+) -> None:
+    """Replace a complete settings row set inside one transaction session."""
+    collection = _collection(EnvironmentDocument)
+    revision = next(document for document in documents if document.id == SETTINGS_REVISION_KEY)
+    if expected_updated_at is None:
+        for document in documents:
+            await collection.insert_one(document.model_dump(by_alias=True), session=session)
+        return
+    result = await collection.update_one(
+        {_ID: SETTINGS_REVISION_KEY, "updated_at": expected_updated_at},
+        {"$set": revision.model_dump(by_alias=True)},
+        session=session,
+    )
+    if result.matched_count != 1:
+        raise _SettingsOverwriteError
+    for document in documents:
+        if document.id == SETTINGS_REVISION_KEY:
+            continue
+        await collection.replace_one(
+            {_ID: document.id},
+            document.model_dump(by_alias=True),
+            upsert=True,
+            session=session,
+        )
 
 
 async def write_environment_settings(
-    document: EnvironmentDocument, *, expected_updated_at: Any
+    documents: list[EnvironmentDocument], *, expected_updated_at: datetime | None
 ) -> bool:
-    """Insert or conditionally replace one environment settings document."""
-    query: dict[str, Any] = {_ID: document.id}
-    if expected_updated_at is None:
+    """Atomically replace every setting row, or fail clearly without transaction support."""
+    database = _collection(EnvironmentDocument).database
+    client = database.client
+    if not hasattr(client, "start_session"):
         try:
-            await _collection(EnvironmentDocument).insert_one(document.model_dump(by_alias=True))
-        except DuplicateKeyError:
+            await _apply_environment_settings(
+                documents,
+                expected_updated_at=expected_updated_at,
+                session=None,
+            )
+        except (_SettingsOverwriteError, DuplicateKeyError):
             return False
         return True
-    query["updated_at"] = expected_updated_at
-    result = await _collection(EnvironmentDocument).replace_one(
-        query, document.model_dump(by_alias=True), upsert=False
-    )
-    return result.matched_count == 1
+    hello = await database.command({"hello": 1})
+    if not hello.get("setName"):
+        raise ManifestStorageError(
+            "MongoDB multi-row settings updates require replica-set transaction support.",
+            retryable=False,
+        )
+    try:
+        async with client.start_session() as session:
+
+            async def commit(transaction_session: AsyncClientSession) -> None:
+                await _apply_environment_settings(
+                    documents,
+                    expected_updated_at=expected_updated_at,
+                    session=transaction_session,
+                )
+
+            await session.with_transaction(commit)
+    except (_SettingsOverwriteError, DuplicateKeyError):
+        return False
+    return True
 
 
 # Relational draw creation and activation
 
 
 async def read_active_draw_id() -> str | None:
-    """Return the active draw id from the singleton runtime value map."""
-    raw = await _collection(EnvironmentDocument).find_one({_ID: SETTINGS_DOCUMENT_ID})
-    active_draw_id = raw.get("values", {}).get("active_draw_id") if raw else None
-    return str(active_draw_id) if active_draw_id else None
+    """Return the active draw id from its setting row."""
+    raw = await _collection(EnvironmentDocument).find_one({_ID: "active_draw_id"})
+    return str(raw["value"]) if raw and raw.get("value") else None
 
 
-async def ensure_environment_document(document: EnvironmentDocument) -> None:
-    """Create one environment document when runtime settings have not initialized it."""
-    try:
-        await _collection(EnvironmentDocument).insert_one(document.model_dump(by_alias=True))
-    except DuplicateKeyError:
+async def ensure_environment_documents(documents: list[EnvironmentDocument]) -> None:
+    """Create the complete settings row set only when it has never been initialized."""
+    if await _collection(EnvironmentDocument).find_one({}):
         return
+    await write_environment_settings(documents, expected_updated_at=None)
 
 
 async def insert_draw_documents(
@@ -103,25 +154,36 @@ async def activate_draw(
     *,
     expected_active_draw_id: str | None,
 ) -> bool:
-    """Conditionally publish one fully inserted draw as active."""
-    document = await read_environment_settings()
-    if document is None or document.values.get("active_draw_id") != expected_active_draw_id:
+    """Atomically publish one draw through a revision-guarded settings save."""
+    raw_rows = await read_environment_settings()
+    if not raw_rows:
         return False
-    condition: dict[str, Any] = {
-        _ID: SETTINGS_DOCUMENT_ID,
-        "updated_at": document.updated_at,
-    }
-    result = await _collection(EnvironmentDocument).update_one(
-        condition,
-        {
-            "$set": {
-                "values.active_draw_id": draw_id,
-                "values.registration_open": False,
-                "updated_at": bson_datetime(datetime.now(UTC)),
-            }
-        },
+    by_key = {str(row["_id"]): row for row in raw_rows}
+    if by_key.get("active_draw_id", {}).get("value") != expected_active_draw_id:
+        return False
+    revision_row = by_key[SETTINGS_REVISION_KEY]
+    updated_at = max(
+        bson_datetime(datetime.now(UTC)),
+        revision_row["updated_at"] + timedelta(milliseconds=1),
     )
-    return result.matched_count == 1
+    documents = [EnvironmentDocument.model_validate(row) for row in raw_rows]
+    next_revision = int(revision_row["value"]) + 1
+    replacements = {
+        SETTINGS_REVISION_KEY: next_revision,
+        "active_draw_id": draw_id,
+        "registration_open": False,
+    }
+    updated_documents = [
+        EnvironmentDocument(
+            id=document.id,
+            value=replacements.get(document.id, document.value),
+            updated_at=updated_at,
+        )
+        for document in documents
+    ]
+    return await write_environment_settings(
+        updated_documents, expected_updated_at=revision_row["updated_at"]
+    )
 
 
 async def read_draw_document(draw_id: str) -> dict[str, Any] | None:
@@ -441,71 +503,6 @@ async def mark_campaign_fallback_sent(
                 }
             },
         )
-
-
-# Draws
-
-
-async def read_manifest(environment: str) -> ManifestDocument | None:
-    """Return the stored draw document for the environment."""
-    raw = await _collection(ManifestDocument).find_one({_ID: environment})
-    return ManifestDocument.model_validate(raw) if raw else None
-
-
-async def insert_manifest(document: ManifestDocument) -> None:
-    """Insert the first draw; raises DuplicateKeyError if one already exists."""
-    await _collection(ManifestDocument).insert_one(document.model_dump(by_alias=True))
-
-
-async def upsert_manifest(document: ManifestDocument) -> None:
-    """Insert or replace the draw for the environment."""
-    await _collection(ManifestDocument).replace_one(
-        {_ID: document.id}, document.model_dump(by_alias=True), upsert=True
-    )
-
-
-async def compare_and_set_manifest(
-    document: ManifestDocument,
-    *,
-    expected_draw_id: str,
-    expected_manifest_hash: str,
-    expected_envelope: str | None,
-) -> bool:
-    """Write only if the stored draw still matches; return False on a lost race."""
-    condition: dict[str, Any] = {
-        _ID: document.id,
-        "draw_id": expected_draw_id,
-        "manifest_hash": expected_manifest_hash,
-    }
-    if expected_envelope is not None:
-        condition["encrypted_envelope"] = expected_envelope
-    result = await _collection(ManifestDocument).update_one(
-        condition,
-        {
-            "$set": {
-                "manifest_hash": document.manifest_hash,
-                "encrypted_envelope": document.encrypted_envelope,
-                "updated_at": document.updated_at,
-            }
-        },
-    )
-    return result.matched_count == 1
-
-
-# Registrations
-
-
-async def read_registrations(environment: str) -> RegistrationDocument | None:
-    """Return the stored signups document for the environment."""
-    raw = await _collection(RegistrationDocument).find_one({_ID: environment})
-    return RegistrationDocument.model_validate(raw) if raw else None
-
-
-async def upsert_registrations(document: RegistrationDocument) -> None:
-    """Insert or replace the signups document for the environment."""
-    await _collection(RegistrationDocument).replace_one(
-        {_ID: document.id}, document.model_dump(by_alias=True), upsert=True
-    )
 
 
 # Recovery queue

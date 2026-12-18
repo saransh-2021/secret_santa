@@ -35,7 +35,7 @@ from backend.constants import (
     RecoveryKind,
 )
 from backend.database import ManifestStorageError
-from backend.database.buffer.in_memory import InMemoryStagedRepository
+from backend.database.repository import RelationalManifestRepository
 from backend.main import create_app
 from backend.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
 from backend.security.dispatch_email import create_dispatch_email_link
@@ -90,7 +90,7 @@ def _sample_participants() -> list[ParticipantInput]:
 async def _setup_draw(
     _tmp_path: Path,
     participants: list[ParticipantInput] | None = None,
-) -> tuple[AppSettings, InMemoryStagedRepository, DrawGenerationBundle, InMemoryDriver]:
+) -> tuple[AppSettings, RelationalManifestRepository, DrawGenerationBundle, InMemoryDriver]:
     """Build test settings, make a verified draw and store it in a fresh repository."""
     driver = InMemoryDriver()
     settings = AppSettings(
@@ -882,7 +882,7 @@ async def test_graceful_reveal_when_status_write_fails_transiently(tmp_path: Pat
     """Valid PIN + verified commitment still returns match JSON if the status write fails."""
     settings, _, bundle, driver = await _setup_draw(tmp_path)
 
-    class WriteFailingRepo(InMemoryStagedRepository):
+    class WriteFailingRepo(RelationalManifestRepository):
         """Repository whose reveal status write always fails."""
 
         async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
@@ -911,12 +911,12 @@ async def test_tampered_commitment_hash_fails_closed_on_reveal(tmp_path: Path) -
     """If commitment hash does not match decrypted payload, POST /api/reveal fails closed."""
     settings, _, bundle, driver = await _setup_draw(tmp_path)
 
-    class TamperedCommitmentRepo(InMemoryStagedRepository):
+    class TamperedCommitmentRepo(RelationalManifestRepository):
         """Repository that returns a manifest with a wrong commitment hash."""
 
         async def fetch_manifest(self) -> DrawManifest | None:
             """Return the stored manifest with the first entry's hash corrupted."""
-            raw = await self._read_manifest()
+            raw = await self._store.read_active_draw()
             assert raw is not None
             raw.entries[0].match_commitment_hash = "0" * 64
             return raw

@@ -61,7 +61,7 @@ from backend.constants import (
     ResetScope,
 )
 from backend.database import ManifestRepository, ManifestStorageError
-from backend.database.buffer.in_memory import InMemoryStagedRepository
+from backend.database.repository import RelationalManifestRepository
 from backend.main import create_app
 from backend.models.domain import ParticipantInput
 from backend.security.mfa import AdminAuthenticator, AdminSessionManager
@@ -124,7 +124,7 @@ def _database(repo: ManifestRepository) -> InMemoryDatabasePlugin:
 
 async def _build_admin_env(
     _tmp_path: Path,
-) -> tuple[AppSettings, InMemoryStagedRepository, DrawGenerationBundle]:
+) -> tuple[AppSettings, RelationalManifestRepository, DrawGenerationBundle]:
     """Build admin test settings, make a verified draw and store it in a fresh repository."""
     settings = AppSettings(
         app_env=AppEnv.TEST,

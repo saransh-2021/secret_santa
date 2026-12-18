@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Sequence
-from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any
@@ -20,17 +19,12 @@ from backend.constants import (
     DISPATCH_KINDS,
     RECOVERY_CLAIM_SECONDS,
     RECOVERY_QUEUE_TTL_SECONDS,
+    SETTINGS_REVISION_KEY,
     AppEnv,
     EmailCampaignKind,
     RecoveryKind,
     RecoveryState,
 )
-from backend.database.envelope_store import (
-    EnvelopeManifestStore,
-    ManifestValues,
-    RegistrationValues,
-)
-from backend.database.envelopes import EnvelopeCodec
 from backend.database.exceptions import (
     CLAIM_LOST_MESSAGE,
     ManifestImmutabilityError,
@@ -42,6 +36,7 @@ from backend.database.exceptions import (
     translate_storage_errors,
 )
 from backend.database.interface import (
+    CommittedManifestStore,
     DatabaseDriver,
     EmailRequest,
     QueueSummary,
@@ -53,11 +48,9 @@ from backend.database.plugins.mongodb.models import (
     DOCUMENT_MODELS,
     DrawDocument,
     EnvironmentDocument,
-    ManifestDocument,
     ParticipantDocument,
     ParticipantDocumentId,
     RecoveryRequestDocument,
-    RegistrationDocument,
     RelationalRegistrationDocument,
     request_id,
 )
@@ -69,7 +62,7 @@ from backend.database.relational import (
     draw_row,
     participant_row,
     require_open_blob,
-    settings_row,
+    settings_rows,
 )
 from backend.models.domain import (
     CampaignDelivery,
@@ -92,14 +85,20 @@ _storage_errors = partial(
 _queue_errors = partial(translate_queue_errors, _TRANSIENT_ERRORS)
 
 
-def _manifest_document(values: ManifestValues) -> ManifestDocument:
-    """Build the draw document, using the environment as its id."""
-    fields = asdict(values)
-    return ManifestDocument(id=fields.pop("environment"), **fields)
+class MongoCommittedStore(CommittedManifestStore):
+    """Read and write focused MongoDB documents without an in-memory manifest cache."""
 
-
-class MongoCommittedStore(EnvelopeManifestStore):
-    """Stores only AES-256-GCM envelopes; writes are conditional where the buffer asks."""
+    def __init__(
+        self,
+        environment: AppEnv,
+        *,
+        master_encryption_key: str,
+        pbkdf2_iterations: int,
+    ) -> None:
+        """Bind focused relational storage to encryption parameters."""
+        self._environment = environment.value
+        self._master_encryption_key = master_encryption_key
+        self._pbkdf2_iterations = pbkdf2_iterations
 
     async def read_active_draw(self) -> DrawManifest | None:
         """Assemble the active target draw from readable MongoDB documents."""
@@ -127,7 +126,10 @@ class MongoCommittedStore(EnvelopeManifestStore):
     ) -> None:
         """Insert inactive draw documents, then activate them in one final update."""
         settings = EnvironmentSettings.defaults(AppEnv(self._environment))
-        environment_document = EnvironmentDocument(**settings_row(settings))
+        environment_documents = [
+            EnvironmentDocument(id=row["key"], value=row["value"], updated_at=row["updated_at"])
+            for row in settings_rows(settings, 1)
+        ]
         draw_values = draw_row(manifest)
         draw_document = DrawDocument(id=draw_values.pop("draw_id"), **draw_values)
         participants = []
@@ -142,7 +144,7 @@ class MongoCommittedStore(EnvelopeManifestStore):
                 )
             )
         async with _storage_errors():
-            await operations.ensure_environment_document(environment_document)
+            await operations.ensure_environment_documents(environment_documents)
             expected_active_draw_id = await operations.read_active_draw_id()
             if expected_active_draw_id is not None and not force_reinitialize:
                 raise ManifestOverwriteError("Active DrawManifest already exists.")
@@ -370,16 +372,16 @@ class MongoCommittedStore(EnvelopeManifestStore):
         """Read and decrypt relational signup documents plus the persisted open flag."""
         async with _storage_errors():
             rows = await operations.read_relational_registrations()
-            settings_document = await operations.read_environment_settings()
+            settings_documents = await operations.read_environment_settings()
         contacts = await asyncio.gather(
             *(
                 asyncio.to_thread(
                     decrypt_registration_contact,
                     require_open_blob(row["sealed_contact"]),
-                    self._codec._master_key,
+                    self._master_encryption_key,
                     environment=AppEnv(self._environment),
                     giver_id=str(row["_id"]),
-                    iterations=self._codec._iterations,
+                    iterations=self._pbkdf2_iterations,
                 )
                 for row in rows
             )
@@ -394,8 +396,10 @@ class MongoCommittedStore(EnvelopeManifestStore):
             for row, contact in zip(rows, contacts, strict=True)
         ]
         is_open = (
-            bool(settings_document.values.get("registration_open"))
-            if settings_document is not None
+            assemble_settings(
+                settings_documents, environment=AppEnv(self._environment)
+            ).registration_open
+            if settings_documents
             else None
         )
         return participants, is_open
@@ -409,9 +413,9 @@ class MongoCommittedStore(EnvelopeManifestStore):
                 asyncio.to_thread(
                     encrypt_registration_contact,
                     participant,
-                    self._codec._master_key,
+                    self._master_encryption_key,
                     environment=AppEnv(self._environment),
-                    iterations=self._codec._iterations,
+                    iterations=self._pbkdf2_iterations,
                 )
                 for participant in participants
             )
@@ -435,21 +439,33 @@ class MongoCommittedStore(EnvelopeManifestStore):
             await operations.replace_relational_registrations(
                 documents, {participant.giver_id for participant in participants}
             )
-            current_document = await operations.read_environment_settings()
+            current_documents = await operations.read_environment_settings()
             current = (
-                assemble_settings(
-                    current_document.model_dump(), environment=AppEnv(self._environment)
-                )
-                if current_document
+                assemble_settings(current_documents, environment=AppEnv(self._environment))
+                if current_documents
                 else EnvironmentSettings.defaults(AppEnv(self._environment))
             )
             desired = EnvironmentSettings.model_validate(
                 current.model_dump() | {"registration_open": registration_open, "updated_at": now}
             )
-            document = EnvironmentDocument(**settings_row(desired))
+            current_revision = (
+                int(
+                    next(
+                        row["value"]
+                        for row in current_documents
+                        if row["_id"] == SETTINGS_REVISION_KEY
+                    )
+                )
+                if current_documents
+                else 0
+            )
+            documents = [
+                EnvironmentDocument(id=row["key"], value=row["value"], updated_at=row["updated_at"])
+                for row in settings_rows(desired, current_revision + 1)
+            ]
             written = await operations.write_environment_settings(
-                document,
-                expected_updated_at=current.updated_at if current_document else None,
+                documents,
+                expected_updated_at=current.updated_at if current_documents else None,
             )
             if not written:
                 raise ManifestOverwriteError("Environment settings changed concurrently.")
@@ -457,10 +473,10 @@ class MongoCommittedStore(EnvelopeManifestStore):
     async def read_environment_settings(self) -> EnvironmentSettings | None:
         """Read and validate the stored runtime settings for this environment."""
         async with _storage_errors():
-            document = await operations.read_environment_settings()
-        if document is None:
+            rows = await operations.read_environment_settings()
+        if not rows:
             return None
-        return assemble_settings(document.model_dump(), environment=AppEnv(self._environment))
+        return assemble_settings(rows, environment=AppEnv(self._environment))
 
     async def write_environment_settings(
         self,
@@ -470,7 +486,17 @@ class MongoCommittedStore(EnvelopeManifestStore):
     ) -> None:
         """Insert or conditionally replace runtime settings without racing newer values."""
         canonical = canonical_settings_write(settings, expected_updated_at)
-        document = EnvironmentDocument(**settings_row(canonical))
+        async with _storage_errors():
+            existing_rows = await operations.read_environment_settings()
+        current_revision = (
+            int(next(row["value"] for row in existing_rows if row["_id"] == SETTINGS_REVISION_KEY))
+            if existing_rows
+            else 0
+        )
+        documents = [
+            EnvironmentDocument(id=row["key"], value=row["value"], updated_at=row["updated_at"])
+            for row in settings_rows(canonical, current_revision + 1)
+        ]
         expected_version = (
             canonical_storage_datetime(expected_updated_at)
             if expected_updated_at is not None
@@ -478,59 +504,10 @@ class MongoCommittedStore(EnvelopeManifestStore):
         )
         async with _storage_errors():
             written = await operations.write_environment_settings(
-                document, expected_updated_at=expected_version
+                documents, expected_updated_at=expected_version
             )
         if not written:
             raise ManifestOverwriteError("Environment settings changed concurrently.")
-
-    async def _read_manifest_envelope(self) -> str | None:
-        """Return the stored draw envelope, or None if there is none."""
-        async with _storage_errors():
-            document = await operations.read_manifest(self._environment)
-        return document.encrypted_envelope if document else None
-
-    async def _insert_manifest(self, values: ManifestValues) -> None:
-        """Insert the first draw document for the environment."""
-        async with _storage_errors():
-            await operations.insert_manifest(_manifest_document(values))
-
-    async def _upsert_manifest(self, values: ManifestValues) -> None:
-        """Insert or replace the draw document for the environment."""
-        async with _storage_errors():
-            await operations.upsert_manifest(_manifest_document(values))
-
-    async def _compare_and_set_manifest(
-        self,
-        values: ManifestValues,
-        *,
-        expected_draw_id: str,
-        expected_manifest_hash: str,
-        expected_envelope: str | None,
-    ) -> bool:
-        """Replace the draw only if it still matches; return False if it changed."""
-        async with _storage_errors():
-            return await operations.compare_and_set_manifest(
-                _manifest_document(values),
-                expected_draw_id=expected_draw_id,
-                expected_manifest_hash=expected_manifest_hash,
-                expected_envelope=expected_envelope,
-            )
-
-    async def _read_registrations_envelope(self) -> str | None:
-        """Return the stored signups envelope, or None if there is none."""
-        async with _storage_errors():
-            document = await operations.read_registrations(self._environment)
-        return document.encrypted_envelope if document else None
-
-    async def _upsert_registrations(self, values: RegistrationValues) -> None:
-        """Insert or replace the signups document for the environment."""
-        document = RegistrationDocument(
-            id=values.environment,
-            encrypted_envelope=values.encrypted_envelope,
-            updated_at=values.updated_at,
-        )
-        async with _storage_errors():
-            await operations.upsert_registrations(document)
 
 
 class MongoRecoveryQueue(RecoveryQueueRepository):
@@ -653,7 +630,9 @@ class MongoDriver(DatabaseDriver):
         self._database = database
         self._client = client
         self._store = MongoCommittedStore(
-            environment, EnvelopeCodec(master_encryption_key, iterations=pbkdf2_iterations)
+            environment,
+            master_encryption_key=master_encryption_key,
+            pbkdf2_iterations=pbkdf2_iterations,
         )
         self._queue = MongoRecoveryQueue(environment=environment, cooldown_seconds=cooldown_seconds)
 

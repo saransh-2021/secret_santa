@@ -20,12 +20,10 @@ from backend.constants import (
     EMAIL_KIND_VALUES,
     EMAIL_STATE_VALUES,
     EMAILS_TABLE,
-    MANIFESTS_TABLE,
     PARTICIPANT_STATUS_VALUES,
     PARTICIPANTS_TABLE,
     RECOVERY_QUEUE_TABLE,
     RECOVERY_WORKER_TABLE,
-    REGISTRATIONS_TABLE,
     RELATIONAL_REGISTRATIONS_TABLE,
     SETTINGS_TABLE,
 )
@@ -58,10 +56,10 @@ class EmailDocumentId(BaseModel):
 
 
 class EnvironmentDocument(Document):
-    """One runtime state document with typed values stored as key-value data."""
+    """One typed runtime setting stored as a key/value document."""
 
     id: str  # type: ignore[assignment]
-    values: dict[str, object]
+    value: object
     updated_at: datetime
 
     class Settings:
@@ -199,34 +197,6 @@ class EmailDocument(Document):
         ]
 
 
-class ManifestDocument(Document):
-    """One encrypted active draw per environment (`_id` is the environment)."""
-
-    id: str  # type: ignore[assignment]
-    draw_id: str
-    manifest_hash: str
-    encrypted_envelope: str
-    updated_at: str
-
-    class Settings:
-        """Beanie collection settings."""
-
-        name = MANIFESTS_TABLE
-
-
-class RegistrationDocument(Document):
-    """Encrypted signups and the open flag (inside the envelope) per environment."""
-
-    id: str  # type: ignore[assignment]
-    encrypted_envelope: str
-    updated_at: str
-
-    class Settings:
-        """Beanie collection settings."""
-
-        name = REGISTRATIONS_TABLE
-
-
 class RecoveryRequestDocument(Document):
     """A queued participant email request; stores no mailbox, PIN or link."""
 
@@ -270,8 +240,6 @@ DOCUMENT_MODELS: list[type[Document]] = [
     ParticipantDocument,
     RelationalRegistrationDocument,
     EmailDocument,
-    ManifestDocument,
-    RegistrationDocument,
     RecoveryRequestDocument,
     RecoveryWorkerDocument,
 ]

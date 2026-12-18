@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import case, delete, func, select, update
@@ -14,7 +14,7 @@ from sqlalchemy.sql import ColumnElement
 
 from backend.constants import (
     RECOVERY_BATCH_SIZE,
-    SETTINGS_DOCUMENT_ID,
+    SETTINGS_REVISION_KEY,
     EmailCampaignKind,
     ParticipantStatus,
     RecoveryKind,
@@ -24,11 +24,9 @@ from backend.database.plugins.postgres.models import (
     DrawRecord,
     EmailRecord,
     EnvironmentRecord,
-    ManifestRecord,
     ParticipantRecord,
     RecoveryRequestRecord,
     RecoveryWorkerRecord,
-    RegistrationRecord,
     RelationalRegistrationRecord,
 )
 from backend.models.domain import CampaignDelivery
@@ -45,53 +43,67 @@ def _insert(conn: AsyncConnection, model: type[Any]) -> Any:
 # Runtime environment settings
 
 
-async def read_environment_settings(conn: AsyncConnection) -> dict[str, Any] | None:
-    """Return the singleton runtime value map and version, or None."""
-    result = await conn.execute(
-        select(EnvironmentRecord.__table__).where(EnvironmentRecord.id == SETTINGS_DOCUMENT_ID)
-    )
-    row = result.mappings().one_or_none()
-    return dict(row) if row is not None else None
+async def read_environment_settings(conn: AsyncConnection) -> list[dict[str, Any]]:
+    """Return all typed settings rows, including the revision row."""
+    result = await conn.execute(select(EnvironmentRecord.__table__).order_by(EnvironmentRecord.key))
+    return [dict(row) for row in result.mappings()]
+
+
+async def read_setting_value(conn: AsyncConnection, key: str) -> Any:
+    """Return one setting value, or None when the row does not exist."""
+    return await conn.scalar(select(EnvironmentRecord.value).where(EnvironmentRecord.key == key))
 
 
 async def write_environment_settings(
     conn: AsyncConnection,
-    values: dict[str, Any],
+    rows: Sequence[dict[str, Any]],
     *,
     expected_updated_at: object,
 ) -> bool:
-    """Insert or conditionally replace the singleton runtime value map."""
-    statement = _insert(conn, EnvironmentRecord).values(**values)
+    """Atomically replace every setting row after CAS on the shared revision row."""
+    revision = next(row for row in rows if row["key"] == SETTINGS_REVISION_KEY)
     if expected_updated_at is None:
-        statement = statement.on_conflict_do_nothing(index_elements=[EnvironmentRecord.id])
-    else:
-        statement = statement.on_conflict_do_update(
-            index_elements=[EnvironmentRecord.id],
-            set_={"values": values["values"], "updated_at": values["updated_at"]},
-            where=EnvironmentRecord.updated_at == expected_updated_at,
+        await conn.execute(_insert(conn, EnvironmentRecord).values(list(rows)))
+        return True
+    result = await conn.execute(
+        update(EnvironmentRecord)
+        .where(
+            EnvironmentRecord.key == SETTINGS_REVISION_KEY,
+            EnvironmentRecord.updated_at == expected_updated_at,
         )
-    result = await conn.execute(statement.returning(EnvironmentRecord.id))
-    return result.scalar_one_or_none() is not None
+        .values(value=revision["value"], updated_at=revision["updated_at"])
+        .returning(EnvironmentRecord.key)
+    )
+    if result.scalar_one_or_none() is None:
+        return False
+    for row in rows:
+        if row["key"] == SETTINGS_REVISION_KEY:
+            continue
+        await conn.execute(
+            _insert(conn, EnvironmentRecord)
+            .values(**row)
+            .on_conflict_do_update(
+                index_elements=[EnvironmentRecord.key],
+                set_={"value": row["value"], "updated_at": row["updated_at"]},
+            )
+        )
+    return True
 
 
 # Relational draw creation and activation
 
 
 async def read_active_draw_id(conn: AsyncConnection) -> str | None:
-    """Return the active draw id from the singleton runtime value map."""
-    row = await read_environment_settings(conn)
-    if not row or not row["values"].get("active_draw_id"):
-        return None
-    return str(row["values"]["active_draw_id"])
+    """Return the active draw id from the active_draw_id setting row."""
+    value = await read_setting_value(conn, "active_draw_id")
+    return str(value) if value else None
 
 
-async def ensure_environment_row(conn: AsyncConnection, values: dict[str, Any]) -> None:
-    """Create the singleton runtime value map when settings have not initialized it yet."""
-    await conn.execute(
-        _insert(conn, EnvironmentRecord)
-        .values(**values)
-        .on_conflict_do_nothing(index_elements=[EnvironmentRecord.id])
-    )
+async def ensure_environment_rows(conn: AsyncConnection, rows: Sequence[dict[str, Any]]) -> None:
+    """Create the complete settings row set only when it has never been initialized."""
+    if await conn.scalar(select(func.count()).select_from(EnvironmentRecord)):
+        return
+    await conn.execute(_insert(conn, EnvironmentRecord).values(list(rows)))
 
 
 async def insert_draw_rows(
@@ -119,22 +131,39 @@ async def activate_draw(
     expected_active_draw_id: str | None,
 ) -> bool:
     """Conditionally publish one fully inserted draw through the singleton settings version."""
-    row = await read_environment_settings(conn)
-    if row is None or row["values"].get("active_draw_id") != expected_active_draw_id:
+    revision_result = await conn.execute(
+        select(EnvironmentRecord.__table__).where(EnvironmentRecord.key == SETTINGS_REVISION_KEY)
+    )
+    revision = revision_result.mappings().one_or_none()
+    if revision is None or await read_active_draw_id(conn) != expected_active_draw_id:
         return False
-    values = dict(row["values"])
-    values["active_draw_id"] = draw_id
-    values["registration_open"] = False
+    previous_updated_at = revision["updated_at"]
+    if previous_updated_at.tzinfo is None:
+        previous_updated_at = previous_updated_at.replace(tzinfo=UTC)
+    updated_at = max(_storage_now(), previous_updated_at + timedelta(milliseconds=1))
+    changed_revision = int(revision["value"]) + 1
     result = await conn.execute(
         update(EnvironmentRecord)
         .where(
-            EnvironmentRecord.id == SETTINGS_DOCUMENT_ID,
-            EnvironmentRecord.updated_at == row["updated_at"],
+            EnvironmentRecord.key == SETTINGS_REVISION_KEY,
+            EnvironmentRecord.updated_at == revision["updated_at"],
         )
-        .values(values=values, updated_at=_storage_now())
-        .returning(EnvironmentRecord.id)
+        .values(value=changed_revision, updated_at=updated_at)
+        .returning(EnvironmentRecord.key)
     )
-    return result.scalar_one_or_none() is not None
+    if result.scalar_one_or_none() is None:
+        return False
+    changes = {"active_draw_id": draw_id, "registration_open": False}
+    for key, value in changes.items():
+        await conn.execute(
+            _insert(conn, EnvironmentRecord)
+            .values(key=key, value=value, updated_at=updated_at)
+            .on_conflict_do_update(
+                index_elements=[EnvironmentRecord.key],
+                set_={"value": value, "updated_at": updated_at},
+            )
+        )
+    return True
 
 
 async def read_draw_row(conn: AsyncConnection, draw_id: str) -> dict[str, Any] | None:
@@ -449,85 +478,6 @@ async def mark_campaign_fallback_sent(
             ParticipantRecord.status == ParticipantStatus.PENDING.value,
         )
         .values(status=ParticipantStatus.FALLBACK_SENT.value, last_revealed_at=sent_at)
-    )
-
-
-# Draws
-
-
-async def read_manifest_envelope(conn: AsyncConnection, environment: str) -> str | None:
-    """Return the stored draw envelope for the environment."""
-    return await conn.scalar(
-        select(ManifestRecord.encrypted_envelope).where(ManifestRecord.environment == environment)
-    )
-
-
-async def insert_manifest(conn: AsyncConnection, values: dict[str, str]) -> None:
-    """Insert the first draw; raises IntegrityError if one already exists."""
-    await conn.execute(_insert(conn, ManifestRecord).values(**values))
-
-
-async def upsert_manifest(conn: AsyncConnection, values: dict[str, str]) -> None:
-    """Insert or replace the draw for the environment."""
-    statement = _insert(conn, ManifestRecord).values(**values)
-    changes = {key: value for key, value in values.items() if key != "environment"}
-    await conn.execute(
-        statement.on_conflict_do_update(index_elements=[ManifestRecord.environment], set_=changes)
-    )
-
-
-async def compare_and_set_manifest(
-    conn: AsyncConnection,
-    values: dict[str, str],
-    *,
-    expected_draw_id: str,
-    expected_manifest_hash: str,
-    expected_envelope: str | None,
-) -> bool:
-    """Write only if the stored draw still matches; return False on a lost race."""
-    condition = (
-        (ManifestRecord.environment == values["environment"])
-        & (ManifestRecord.draw_id == expected_draw_id)
-        & (ManifestRecord.manifest_hash == expected_manifest_hash)
-    )
-    if expected_envelope is not None:
-        condition &= ManifestRecord.encrypted_envelope == expected_envelope
-    result = await conn.execute(
-        update(ManifestRecord)
-        .where(condition)
-        .values(
-            manifest_hash=values["manifest_hash"],
-            encrypted_envelope=values["encrypted_envelope"],
-            updated_at=values["updated_at"],
-        )
-        .returning(ManifestRecord.environment)
-    )
-    return result.scalar_one_or_none() is not None
-
-
-# Registrations
-
-
-async def read_registrations_envelope(conn: AsyncConnection, environment: str) -> str | None:
-    """Return the stored signups envelope for the environment."""
-    return await conn.scalar(
-        select(RegistrationRecord.encrypted_envelope).where(
-            RegistrationRecord.environment == environment
-        )
-    )
-
-
-async def upsert_registrations(conn: AsyncConnection, values: dict[str, str]) -> None:
-    """Insert or replace the signups envelope for the environment."""
-    statement = _insert(conn, RegistrationRecord).values(**values)
-    await conn.execute(
-        statement.on_conflict_do_update(
-            index_elements=[RegistrationRecord.environment],
-            set_={
-                "encrypted_envelope": values["encrypted_envelope"],
-                "updated_at": values["updated_at"],
-            },
-        )
     )
 
 

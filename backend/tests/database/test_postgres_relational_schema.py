@@ -115,7 +115,7 @@ def test_target_schema_contains_exactly_the_five_readable_tables() -> None:
 def test_target_schema_primary_keys_and_unique_rules_match_the_plan() -> None:
     """Each row has the planned identity and email uniqueness rules."""
     expected_keys = {
-        SETTINGS_TABLE: ("id",),
+        SETTINGS_TABLE: ("key",),
         DRAWS_TABLE: ("draw_id",),
         PARTICIPANTS_TABLE: ("draw_id", "giver_id"),
         RELATIONAL_REGISTRATIONS_TABLE: ("giver_id",),
@@ -148,7 +148,7 @@ def test_target_schema_has_planned_foreign_keys_and_indexes() -> None:
 def test_target_schema_has_exact_fields_and_storage_types() -> None:
     """All readable fields and sealed byte values exist under their planned names."""
     expected_columns: dict[str, tuple[str, ...]] = {
-        SETTINGS_TABLE: ("id", "values", "updated_at"),
+        SETTINGS_TABLE: ("key", "value", "updated_at"),
         DRAWS_TABLE: (
             "draw_id",
             "created_at",

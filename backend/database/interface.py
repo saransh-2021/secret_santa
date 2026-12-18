@@ -17,7 +17,6 @@ from backend.constants import (
     RecoveryKind,
     RecoveryState,
 )
-from backend.database.exceptions import TargetedWriteUnavailableError
 from backend.models.domain import (
     CampaignDelivery,
     DrawManifest,
@@ -163,98 +162,6 @@ class CommittedManifestStore(abc.ABC):
         expected_updated_at: datetime | None = None,
     ) -> None:
         """Persist runtime settings, conditionally refusing an older version."""
-
-
-class LegacyCommittedManifestStore(abc.ABC):
-    """Compatibility boundary used only to read and remove migrated envelope rows."""
-
-    async def read_active_draw(self) -> DrawManifest | None:
-        """Assemble the active relational draw, or raise when target rows are unavailable."""
-        raise TargetedWriteUnavailableError("Relational draw rows are unavailable.")
-
-    async def create_draw(
-        self, manifest: DrawManifest, *, force_reinitialize: bool = False
-    ) -> None:
-        """Insert an inactive relational draw and activate it, or use legacy fallback."""
-        del manifest, force_reinitialize
-        raise TargetedWriteUnavailableError("Relational draw rows are unavailable.")
-
-    async def record_reveal(
-        self, draw_id: str, giver_id: str, revealed_at_iso: str
-    ) -> EncryptedEntry | None:
-        """Atomically record a relational reveal, or raise when the row is unavailable."""
-        raise NotImplementedError
-
-    async def record_dispatch(
-        self,
-        draw_id: str,
-        giver_id: str,
-        *,
-        dispatched: bool,
-        updated_at_iso: str,
-    ) -> EncryptedEntry | None:
-        """Atomically record a relational dispatch answer, or raise when unavailable."""
-        raise NotImplementedError
-
-    async def record_campaign_result(
-        self,
-        draw_id: str,
-        kind: EmailCampaignKind,
-        delivery: CampaignDelivery,
-        *,
-        previous: CampaignDelivery | None = None,
-        manual: bool = False,
-    ) -> None:
-        """Upsert relational campaign outcomes, or raise when target rows are unavailable."""
-        raise NotImplementedError
-
-    async def swap_pairings(
-        self,
-        original: DrawManifest,
-        updated: DrawManifest,
-        selected: Sequence[str],
-    ) -> None:
-        """Atomically swap selected participants and the draw seal, or use legacy fallback."""
-        del original, updated, selected
-        raise TargetedWriteUnavailableError("Relational pairing rows are unavailable.")
-
-    @abc.abstractmethod
-    async def read_committed_manifest(self) -> DrawManifest | None:
-        """Return the committed draw for this environment, or None if there is none."""
-
-    @abc.abstractmethod
-    async def write_committed_manifest(
-        self,
-        manifest: DrawManifest,
-        *,
-        expected_draw_id: str | None = None,
-        expected_manifest_hash: str | None = None,
-        allow_overwrite: bool = True,
-    ) -> None:
-        """Write the draw; with expected values set, write only if they still match (CAS)."""
-
-    @abc.abstractmethod
-    async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
-        """Return signups and the open flag; None means the flag was never stored."""
-
-    @abc.abstractmethod
-    async def write_committed_registrations(
-        self, participants: Sequence[ParticipantInput], *, registration_open: bool
-    ) -> None:
-        """Replace the stored signups and open flag."""
-
-    @abc.abstractmethod
-    async def read_environment_settings(self) -> EnvironmentSettings | None:
-        """Read the typed runtime settings row for this environment."""
-
-    @abc.abstractmethod
-    async def write_environment_settings(
-        self,
-        settings: EnvironmentSettings,
-        *,
-        expected_updated_at: datetime | None = None,
-    ) -> None:
-        """Persist settings, conditionally refusing an update when the row changed."""
 
 
 class ManifestRepository(abc.ABC):

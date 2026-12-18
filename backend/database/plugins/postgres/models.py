@@ -28,17 +28,13 @@ from backend.constants import (
     EMAIL_KIND_VALUES,
     EMAIL_STATE_VALUES,
     EMAILS_TABLE,
-    ENVIRONMENT_KEY_LENGTH,
-    MANIFESTS_TABLE,
     PARTICIPANT_STATUS_VALUES,
     PARTICIPANTS_TABLE,
     RECOVERY_QUEUE_TABLE,
     RECOVERY_WORKER_TABLE,
-    REGISTRATIONS_TABLE,
     RELATIONAL_REGISTRATIONS_TABLE,
     SETTINGS_TABLE,
     SHA256_HEX_LENGTH,
-    TIMESTAMP_MAX_LENGTH,
 )
 
 
@@ -47,12 +43,12 @@ class Base(DeclarativeBase):
 
 
 class EnvironmentRecord(Base):
-    """One runtime state document with typed values stored as key-value data."""
+    """One typed runtime setting stored as a key/value row."""
 
     __tablename__ = SETTINGS_TABLE
 
-    id: Mapped[str] = mapped_column(String(16), primary_key=True)
-    values: Mapped[dict[str, object]] = mapped_column(JSON)
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[object] = mapped_column(JSON)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
@@ -153,28 +149,6 @@ class EmailRecord(Base):
     token_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     arrival_date_label: Mapped[str | None] = mapped_column(Text)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-
-
-class ManifestRecord(Base):
-    """One encrypted active draw per environment."""
-
-    __tablename__ = MANIFESTS_TABLE
-
-    environment: Mapped[str] = mapped_column(String(ENVIRONMENT_KEY_LENGTH), primary_key=True)
-    draw_id: Mapped[str] = mapped_column(String(DRAW_ID_MAX_LENGTH))
-    manifest_hash: Mapped[str] = mapped_column(String(SHA256_HEX_LENGTH))
-    encrypted_envelope: Mapped[str] = mapped_column(Text)
-    updated_at: Mapped[str] = mapped_column(String(TIMESTAMP_MAX_LENGTH))
-
-
-class RegistrationRecord(Base):
-    """Encrypted signups and the open flag (inside the envelope) per environment."""
-
-    __tablename__ = REGISTRATIONS_TABLE
-
-    environment: Mapped[str] = mapped_column(String(ENVIRONMENT_KEY_LENGTH), primary_key=True)
-    encrypted_envelope: Mapped[str] = mapped_column(Text)
-    updated_at: Mapped[str] = mapped_column(String(TIMESTAMP_MAX_LENGTH))
 
 
 class RecoveryRequestRecord(Base):

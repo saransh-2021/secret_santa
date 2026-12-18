@@ -13,14 +13,13 @@ from backend.database import (
     ManifestImmutabilityError,
     ManifestOverwriteError,
     RegistrationClosedError,
-    StagedDatabase,
+    RelationalDatabase,
 )
 from backend.models.domain import EnvironmentSettings
 from backend.services.matcher import generate_verified_draw
 from backend.services.pairing_swaps import plan_reroll, prepare_swap
 from backend.settings import AppSettings
 from backend.tests.fakes import (
-    InMemoryAsyncRedisClient,
     InMemoryDriver,
     make_staged_repository,
     sample_manifest,
@@ -28,15 +27,12 @@ from backend.tests.fakes import (
 from backend.tests.test_matcher_and_proof import _make_participants
 from backend.tests.test_pairing_swaps import ITERATIONS, _cycle
 
-BUFFERS = ["in_memory", "redis"]
+BUFFERS = ["direct"]
 
 
-def _make_plugin(buffer: str, driver: DatabaseDriver) -> StagedDatabase:
-    """Build a staged database over the driver with the chosen buffer."""
-    redis = InMemoryAsyncRedisClient() if buffer == "redis" else None
-    return StagedDatabase(
-        driver, make_staged_repository(driver.committed_store, redis_client=redis)
-    )
+def _make_plugin(_buffer: str, driver: DatabaseDriver) -> RelationalDatabase:
+    """Build a direct relational database over the driver."""
+    return RelationalDatabase(driver, make_staged_repository(driver.committed_store))
 
 
 @pytest.fixture(params=BUFFERS)
@@ -46,12 +42,12 @@ def buffer(request: pytest.FixtureRequest) -> str:
 
 
 @pytest.fixture
-def plugin(driver: DatabaseDriver, buffer: str) -> StagedDatabase:
+def plugin(driver: DatabaseDriver, buffer: str) -> RelationalDatabase:
     """A staged database for the current driver and buffer."""
     return _make_plugin(buffer, driver)
 
 
-async def test_initialize_refuses_silent_overwrite(plugin: StagedDatabase) -> None:
+async def test_initialize_refuses_silent_overwrite(plugin: RelationalDatabase) -> None:
     """A second draw replaces the first only when a reinitialize is forced."""
     manifest = sample_manifest("draw-contract-001")
     await plugin.manifests.initialize_manifest(manifest)
@@ -64,7 +60,7 @@ async def test_initialize_refuses_silent_overwrite(plugin: StagedDatabase) -> No
 
 
 async def test_tampered_manifest_is_rejected(
-    plugin: StagedDatabase, driver: DatabaseDriver
+    plugin: RelationalDatabase, driver: DatabaseDriver
 ) -> None:
     """A manifest whose commitment hash was altered is refused and not stored."""
     tampered = sample_manifest()
@@ -74,7 +70,7 @@ async def test_tampered_manifest_is_rejected(
     assert await driver.committed_store.read_active_draw() is None
 
 
-async def test_status_mutations_commit_without_staging(plugin: StagedDatabase) -> None:
+async def test_status_mutations_commit_without_staging(plugin: RelationalDatabase) -> None:
     """Focused mutations are durable immediately and never leave a whole draw dirty."""
     await plugin.manifests.initialize_manifest(sample_manifest("draw-direct-001"))
     await plugin.manifests.record_reveal("p_001", "2026-12-10T10:00:00+00:00")
@@ -83,7 +79,7 @@ async def test_status_mutations_commit_without_staging(plugin: StagedDatabase) -
 
 
 async def test_status_updates_commit_and_survive_restart(
-    plugin: StagedDatabase, driver: DatabaseDriver
+    plugin: RelationalDatabase, driver: DatabaseDriver
 ) -> None:
     """Reveal and dispatch updates are saved and still there after a restart."""
     await plugin.manifests.initialize_manifest(sample_manifest())
@@ -107,7 +103,7 @@ async def test_status_updates_commit_and_survive_restart(
 
 
 async def test_environment_settings_persist_and_reject_stale_write(
-    plugin: StagedDatabase, driver: DatabaseDriver
+    plugin: RelationalDatabase, driver: DatabaseDriver
 ) -> None:
     """Runtime values round-trip and a stale CLI write cannot overwrite a newer row."""
     initial = EnvironmentSettings.from_app_settings(AppSettings(app_env="test"))
@@ -180,7 +176,7 @@ async def test_environment_settings_can_change_after_relational_draw_activation(
 
 
 async def test_registration_closes_on_draw_and_persists(
-    plugin: StagedDatabase, driver: DatabaseDriver
+    plugin: RelationalDatabase, driver: DatabaseDriver
 ) -> None:
     """Registration shuts when the draw is made and the state survives a restart."""
     repo = plugin.manifests

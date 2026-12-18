@@ -14,31 +14,27 @@ from backend.constants import DatabasePluginName
 from backend.database import (
     DatabaseConfigurationError,
     DatabasePluginSpec,
-    StagedDatabase,
+    RelationalDatabase,
     build_database,
     registry,
     validate_plugin_settings,
 )
-from backend.database.buffer.in_memory import InMemoryStagedRepository
-from backend.database.buffer.redis_stage import RedisStagedRepository
+from backend.database.repository import RelationalManifestRepository
 from backend.settings import AppSettings
 from backend.tests import PROJECT_ROOT
-from backend.tests.fakes import MEMORY_DATABASE_URL, InMemoryAsyncRedisClient
+from backend.tests.fakes import MEMORY_DATABASE_URL
 
 SECRET_URL = "postgresql://admin:SuperSecret99@db.internal/santa"
-VENDOR_MODULES = ("sqlalchemy", "asyncpg", "beanie", "pymongo", "redis")
+VENDOR_MODULES = ("sqlalchemy", "asyncpg", "beanie", "pymongo")
 
 
 def _settings(
     *,
     plugin: DatabasePluginName = DatabasePluginName.POSTGRES,
     url: str = MEMORY_DATABASE_URL,
-    redis_url: str = "",
 ) -> AppSettings:
-    """Build settings for the chosen plugin, URL and cache."""
-    return AppSettings(
-        database_plugin=plugin, database_url=SecretStr(url), redis_url=SecretStr(redis_url)
-    )
+    """Build settings for the chosen plugin and URL."""
+    return AppSettings(database_plugin=plugin, database_url=SecretStr(url))
 
 
 def test_missing_plugin_fails_closed() -> None:
@@ -88,25 +84,11 @@ def test_valid_settings_return_selected_spec() -> None:
 
 
 @pytest.mark.usefixtures("fake_postgres")
-def test_build_database_uses_in_memory_stage_without_redis() -> None:
-    """With no cache URL, changes are staged in memory."""
+def test_build_database_uses_direct_relational_repository() -> None:
+    """The selected plugin writes through the direct relational repository."""
     database = build_database(_settings())
-    assert isinstance(database, StagedDatabase)
-    assert isinstance(database.manifests, InMemoryStagedRepository)
-    assert not isinstance(database.manifests, RedisStagedRepository)
-
-
-@pytest.mark.usefixtures("fake_postgres")
-async def test_build_database_uses_redis_stage_when_configured() -> None:
-    """With a cache URL, changes are staged in Redis and the client is closed."""
-    redis = InMemoryAsyncRedisClient()
-    database = build_database(
-        _settings(redis_url="redis://cache.internal:6379/0"), redis_client=redis
-    )
-    assert isinstance(database.manifests, RedisStagedRepository)
-    await database.connect()
-    await database.disconnect()
-    assert redis.closed
+    assert isinstance(database, RelationalDatabase)
+    assert isinstance(database.manifests, RelationalManifestRepository)
 
 
 def _imported_after(code: str, env: dict[str, str] | None = None) -> list[str]:
@@ -153,7 +135,6 @@ def test_selected_plugin_never_imports_the_other(
 ) -> None:
     """Building one plugin loads none of the other plugin's libraries."""
     env = {**os.environ, "DATABASE_PLUGIN": plugin.value, "DATABASE_URL": url}
-    env.pop("REDIS_URL", None)
     loaded = _imported_after(
         "from backend.database import build_database; from backend.settings import AppSettings; "
         "build_database(AppSettings(_env_file=None))",
@@ -161,4 +142,3 @@ def test_selected_plugin_never_imports_the_other(
     )
     assert f"backend.database.plugins.{plugin.value}" in loaded
     assert not forbidden.intersection(loaded)
-    assert "redis" not in loaded

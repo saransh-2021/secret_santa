@@ -1,4 +1,4 @@
-"""PostgreSQL plugin specifics: URL rules, ciphertext at rest, races, keys and cleanup."""
+"""PostgreSQL plugin specifics: URL rules, registry wiring and cleanup."""
 
 from __future__ import annotations
 
@@ -7,34 +7,22 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from backend.constants import (
     DATABASE_COMMAND_TIMEOUT_SECONDS,
     DATABASE_CONNECT_TIMEOUT_SECONDS,
-    AppEnv,
     DatabasePluginName,
 )
 from backend.database import (
     DatabaseConfigurationError,
-    ManifestImmutabilityError,
-    ManifestOverwriteError,
-    StagedDatabase,
+    RelationalDatabase,
     build_database,
     validate_plugin_settings,
 )
 from backend.database.plugins.postgres import connection
-from backend.database.plugins.postgres.models import ManifestRecord, RegistrationRecord
-from backend.database.plugins.postgres.repository import PostgresDriver
-from backend.models.domain import ParticipantInput
 from backend.settings import AppSettings
 from backend.tests.database.conftest import postgres_driver, sqlite_engine
-from backend.tests.fakes import (
-    TEST_COOLDOWN_SECONDS,
-    TEST_PBKDF2_ITERATIONS,
-    sample_manifest,
-)
 
 SECRET = "SuperSecret99"
 
@@ -125,106 +113,7 @@ def test_registry_builds_postgres_plugin_without_connecting() -> None:
         database_plugin=DatabasePluginName.POSTGRES,
         database_url=SecretStr("postgresql://santa:pw@db.example.com/santa"),
     )
-    assert isinstance(build_database(settings), StagedDatabase)
-
-
-async def _raw_rows(engine: AsyncEngine) -> str:
-    """Read every stored row as one string."""
-    async with engine.connect() as conn:
-        rows = [
-            *(await conn.execute(select(ManifestRecord.__table__))),
-            *(await conn.execute(select(RegistrationRecord.__table__))),
-        ]
-    return " ".join(str(value) for row in rows for value in row)
-
-
-async def test_only_ciphertext_is_stored(tmp_path: Path) -> None:
-    """Stored rows hold no readable names or emails."""
-    engine = sqlite_engine(tmp_path)
-    driver = postgres_driver(engine)
-    await driver.open()
-    try:
-        store = driver.committed_store
-        await store.write_committed_manifest(sample_manifest())
-        participant = ParticipantInput(
-            giver_id="p_001",
-            name="John Doe",
-            email="johndoe@example.com",
-            address="1 Test Street",
-            phone="",
-        )
-        await store.write_committed_registrations([participant], registration_open=False)
-        stored = await _raw_rows(engine)
-        for secret in ("Participant 1", "user1@example.com", "John Doe", "johndoe@example.com"):
-            assert secret not in stored
-        assert await store.read_committed_registrations() == ([participant], False)
-    finally:
-        await driver.close()
-
-
-async def test_wrong_master_key_fails_closed(tmp_path: Path) -> None:
-    """Reading with a different master key is refused."""
-    engine = sqlite_engine(tmp_path)
-    writer = postgres_driver(engine)
-    await writer.open()
-    await writer.committed_store.write_committed_manifest(sample_manifest())
-    reader = PostgresDriver(
-        engine,
-        environment=AppEnv.TEST,
-        master_encryption_key="w" * 48,
-        cooldown_seconds=TEST_COOLDOWN_SECONDS,
-        pbkdf2_iterations=TEST_PBKDF2_ITERATIONS,
-    )
-    try:
-        with pytest.raises(ManifestImmutabilityError):
-            await reader.committed_store.read_committed_manifest()
-    finally:
-        await writer.close()
-
-
-async def test_insert_refuses_existing_draw(tmp_path: Path) -> None:
-    """A no-overwrite write fails when a draw is already stored."""
-    driver = postgres_driver(sqlite_engine(tmp_path))
-    await driver.open()
-    try:
-        await driver.committed_store.write_committed_manifest(
-            sample_manifest(), allow_overwrite=False
-        )
-        with pytest.raises(ManifestOverwriteError):
-            await driver.committed_store.write_committed_manifest(
-                sample_manifest("draw-other"), allow_overwrite=False
-            )
-    finally:
-        await driver.close()
-
-
-async def test_new_pairings_require_the_exact_row_that_was_read(tmp_path: Path) -> None:
-    """A write based on an out-of-date row is refused."""
-    engine = sqlite_engine(tmp_path)
-    first, second = postgres_driver(engine), postgres_driver(engine)
-    await first.open()
-    try:
-        manifest = sample_manifest()
-        await first.committed_store.write_committed_manifest(manifest)
-        assert await first.committed_store.read_committed_manifest() == manifest
-        await second.committed_store.read_committed_manifest()
-        revealed = manifest.model_copy(deep=True)
-        revealed.entries[0].reveal_count = 1
-        await second.committed_store.write_committed_manifest(
-            revealed,
-            expected_draw_id=manifest.draw_id,
-            expected_manifest_hash=manifest.manifest_hash,
-        )
-        rotated = manifest.model_copy(update={"manifest_hash": "e" * 64})
-        with pytest.raises(ManifestOverwriteError):
-            await first.committed_store.write_committed_manifest(
-                rotated,
-                expected_draw_id=manifest.draw_id,
-                expected_manifest_hash=manifest.manifest_hash,
-            )
-        assert await first.committed_store.read_committed_manifest() == revealed
-    finally:
-        await first.close()
+    assert isinstance(build_database(settings), RelationalDatabase)
 
 
 async def test_close_disposes_the_engine(tmp_path: Path) -> None:

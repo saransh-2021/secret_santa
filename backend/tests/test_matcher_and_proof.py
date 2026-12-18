@@ -12,9 +12,7 @@ from backend.constants import (
     BASE62_ALPHABET,
     BASE62_PIN_LENGTH,
     KDF_SALT_BYTES,
-    MANIFEST_ENVELOPE_AAD,
     PBKDF2_ITERATIONS,
-    REGISTRATIONS_ENVELOPE_AAD,
     UNIFORM_PAYLOAD_BYTES,
     AppEnv,
 )
@@ -27,18 +25,12 @@ from backend.models.domain import (
 from backend.security.crypto import (
     CryptoDecryptionError,
     compute_match_commitment_hash,
-    decrypt_json_envelope,
-    decrypt_manifest_envelope,
     decrypt_participant_pin,
     decrypt_recipient_payload,
     decrypt_registration_contact,
-    decrypt_registrations_envelope,
-    decrypt_registrations_state_envelope,
-    encrypt_json_envelope,
     encrypt_participant_pin,
     encrypt_recipient_payload,
     encrypt_registration_contact,
-    encrypt_registrations_envelope,
     generate_base62_pin,
     verify_match_commitment_hash,
 )
@@ -432,50 +424,3 @@ def test_encrypted_pin_vault_and_backward_compatibility() -> None:
         update={"entries": legacy_entries, "manifest_hash": legacy_hash}
     )
     assert legacy_manifest.verify_integrity() is True
-
-
-def test_json_envelope_aad_isolation_and_legacy_registrations_compatibility() -> None:
-    """Shared JSON envelope helpers enforce domain AAD separation and legacy list formats."""
-    participants = _make_participants(3)
-    master_key = "k" * 40
-
-    reg_env = encrypt_registrations_envelope(
-        participants,
-        master_key,
-        registration_open=False,
-        iterations=1_000,
-    )
-    restored_list, is_open = decrypt_registrations_state_envelope(
-        reg_env,
-        master_key,
-        iterations=1_000,
-    )
-    assert restored_list == participants
-    assert is_open is False
-    assert decrypt_registrations_envelope(reg_env, master_key, iterations=1_000) == participants
-
-    # Cross-domain AAD swap (trying to decrypt registrations envelope as a manifest) fails closed
-    with pytest.raises(CryptoDecryptionError):
-        decrypt_manifest_envelope(reg_env, master_key, iterations=1_000)
-    with pytest.raises(CryptoDecryptionError):
-        decrypt_json_envelope(
-            reg_env,
-            master_key,
-            associated_data=MANIFEST_ENVELOPE_AAD,
-            iterations=1_000,
-        )
-
-    # Legacy registrations envelope storing a bare JSON list defaults registration_open=True
-    legacy_list_env = encrypt_json_envelope(
-        [p.model_dump(mode="json") for p in participants],
-        master_key,
-        associated_data=REGISTRATIONS_ENVELOPE_AAD,
-        iterations=1_000,
-    )
-    legacy_restored, legacy_open = decrypt_registrations_state_envelope(
-        legacy_list_env,
-        master_key,
-        iterations=1_000,
-    )
-    assert legacy_restored == participants
-    assert legacy_open is True

@@ -1,4 +1,4 @@
-"""In-memory doubles for the database plugin contract, Redis and sample draws."""
+"""In-memory doubles for focused database contracts and sample draws."""
 
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ from backend.constants import (
     RECOVERY_BATCH_SIZE,
     RECOVERY_CLAIM_SECONDS,
     RECOVERY_QUEUE_TTL_SECONDS,
-    STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     AppEnv,
     DatabasePluginName,
     EmailCampaignKind,
@@ -32,16 +31,13 @@ from backend.database import (
     DatabaseDriver,
     DatabasePluginSpec,
     EmailRequest,
-    LegacyCommittedManifestStore,
     ManifestOverwriteError,
     ManifestRepository,
     QueueSummary,
     QueueUnavailableError,
     RecoveryQueueRepository,
-    StagedDatabase,
+    RelationalDatabase,
 )
-from backend.database.buffer.in_memory import InMemoryStagedRepository
-from backend.database.buffer.redis_stage import RedisStagedRepository
 from backend.database.exceptions import CLAIM_LOST_MESSAGE
 from backend.database.interface import pin_digest
 from backend.database.mutations import (
@@ -52,6 +48,7 @@ from backend.database.mutations import (
     validate_update_preserves_immutability,
 )
 from backend.database.relational import canonical_settings_write
+from backend.database.repository import RelationalManifestRepository
 from backend.models.domain import (
     CampaignDelivery,
     DispatchRequest,
@@ -178,7 +175,7 @@ class FakeAsyncMongoCollection:
             target = nested
         target[parts[-1]] = copy.deepcopy(value)
 
-    async def insert_one(self, document: dict[str, Any]) -> None:
+    async def insert_one(self, document: dict[str, Any], *, session: object | None = None) -> None:
         """Imitate insert_one: store a copy, or raise DuplicateKeyError if _id exists."""
         key = self._key(document[_MONGO_ID])
         if key in self.documents:
@@ -186,7 +183,12 @@ class FakeAsyncMongoCollection:
         self.documents[key] = copy.deepcopy(document)
 
     async def replace_one(
-        self, query: dict[str, Any], document: dict[str, Any], *, upsert: bool = False
+        self,
+        query: dict[str, Any],
+        document: dict[str, Any],
+        *,
+        upsert: bool = False,
+        session: object | None = None,
     ) -> _FakeUpdateResult:
         """Imitate replace_one: replace the match, or insert when upsert is set."""
         found = self._matching(query)
@@ -289,74 +291,7 @@ class FakeAsyncMongoDatabase:
         return list(self.collections)
 
 
-class InMemoryAsyncRedisClient:
-    """In-memory async Redis double: get, set, delete, rpush, llen, lrange, ltrim, aclose."""
-
-    def __init__(self) -> None:
-        """Start with empty key-value and list stores, not closed."""
-        self.kv: dict[str, str] = {}
-        self.lists: dict[str, list[str]] = {}
-        self.closed = False
-
-    async def get(self, key: str) -> str | None:
-        """Imitate Redis GET: return the stored string, or None."""
-        return self.kv.get(key)
-
-    async def set(self, key: str, value: str) -> bool:
-        """Imitate Redis SET: store the string and report success."""
-        self.kv[key] = value
-        return True
-
-    async def delete(self, *keys: str) -> int:
-        """Imitate Redis DEL: remove the keys and return how many were removed."""
-        deleted = 0
-        for k in keys:
-            if k in self.kv:
-                del self.kv[k]
-                deleted += 1
-            if k in self.lists:
-                del self.lists[k]
-                deleted += 1
-        return deleted
-
-    async def rpush(self, key: str, *values: str) -> int:
-        """Imitate Redis RPUSH: append the values and return the new list length."""
-        bucket = self.lists.setdefault(key, [])
-        bucket.extend(values)
-        return len(bucket)
-
-    async def llen(self, key: str) -> int:
-        """Imitate Redis LLEN: return the length of the list, or 0."""
-        return len(self.lists.get(key, []))
-
-    async def lrange(self, key: str, start: int, end: int) -> list[str]:
-        """Imitate Redis LRANGE: return the inclusive slice; end -1 means to the end."""
-        bucket = self.lists.get(key, [])
-        if not bucket:
-            return []
-        if end == -1:
-            return list(bucket[start:])
-        return list(bucket[start : end + 1])
-
-    async def ltrim(self, key: str, start: int, end: int) -> bool:
-        """Imitate Redis LTRIM: keep only the inclusive slice; end -1 means to the end."""
-        bucket = self.lists.get(key, [])
-        if not bucket:
-            return True
-        if start > len(bucket) or (end != -1 and start > end):
-            self.lists[key] = []
-        elif end == -1:
-            self.lists[key] = bucket[start:]
-        else:
-            self.lists[key] = bucket[start : end + 1]
-        return True
-
-    async def aclose(self) -> None:
-        """Imitate aclose: mark the client as closed."""
-        self.closed = True
-
-
-def sample_manifest(draw_id: str = "draw-redis-001", count: int = 5) -> DrawManifest:
+def sample_manifest(draw_id: str = "draw-direct-001", count: int = 5) -> DrawManifest:
     """Build a structurally valid manifest with synthetic ciphertext."""
     entries: list[EncryptedEntry] = []
     for idx in range(count):
@@ -417,8 +352,8 @@ def sample_manifest(draw_id: str = "draw-redis-001", count: int = 5) -> DrawMani
     )
 
 
-class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStore):
-    """Committed storage double with focused operations and legacy compatibility."""
+class InMemoryCommittedStore(CommittedManifestStore):
+    """Committed storage double with focused relational operations."""
 
     def __init__(self) -> None:
         """Start with no persisted rows and zero write counts."""
@@ -518,7 +453,6 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
                 giver_id,
                 dispatched=dispatched,
                 updated_at_iso=updated_at_iso,
-                email_draw_id=draw_id,
             )
             if updated is not current:
                 self.manifest = updated
@@ -621,46 +555,6 @@ class InMemoryCommittedStore(CommittedManifestStore, LegacyCommittedManifestStor
         canonical = canonical_settings_write(settings, expected_updated_at)
         self.environment_settings = canonical.model_copy(deep=True)
         self.settings_writes += 1
-
-    async def read_committed_manifest(self) -> DrawManifest | None:
-        """Return a copy of the stored manifest, or None."""
-        return self.manifest.model_copy(deep=True) if self.manifest is not None else None
-
-    async def write_committed_manifest(
-        self,
-        manifest: DrawManifest,
-        *,
-        expected_draw_id: str | None = None,
-        expected_manifest_hash: str | None = None,
-        allow_overwrite: bool = True,
-    ) -> None:
-        """Store a copy of the manifest, enforcing the overwrite checks, and count it."""
-        current = self.manifest
-        if expected_draw_id is not None and expected_manifest_hash is not None:
-            if (
-                current is None
-                or current.draw_id != expected_draw_id
-                or current.manifest_hash != expected_manifest_hash
-            ):
-                raise ManifestOverwriteError("Active DrawManifest changed concurrently.")
-        elif current is not None and not allow_overwrite:
-            raise ManifestOverwriteError("Active DrawManifest already exists.")
-        self.manifest = manifest.model_copy(deep=True)
-        self.relational_draws[manifest.draw_id] = manifest.model_copy(deep=True)
-        self.active_draw_id = manifest.draw_id
-        self.manifest_writes += 1
-
-    async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
-        """Return the stored participants and the registration-open flag."""
-        return list(self.registrations), self.registration_open
-
-    async def write_committed_registrations(
-        self, participants: Sequence[ParticipantInput], *, registration_open: bool
-    ) -> None:
-        """Store the participants and the registration-open flag, and count the write."""
-        self.registrations = list(participants)
-        self.registration_open = registration_open
-        self.registration_writes += 1
 
 
 @dataclass
@@ -823,9 +717,9 @@ class InMemoryDriver(DatabaseDriver):
         self.open_calls = 0
         self.close_calls = 0
 
-    def fresh_repository(self) -> InMemoryStagedRepository:
-        """A new staged repository over the shared store, as a separate process would see."""
-        return InMemoryStagedRepository(self.store)
+    def fresh_repository(self) -> RelationalManifestRepository:
+        """A fresh direct repository over the shared relational store."""
+        return RelationalManifestRepository(self.store)
 
     @property
     def committed_store(self) -> InMemoryCommittedStore:
@@ -846,27 +740,12 @@ class InMemoryDriver(DatabaseDriver):
         self.close_calls += 1
 
 
-def make_staged_repository(
-    store: CommittedManifestStore,
-    *,
-    redis_client: InMemoryAsyncRedisClient | None = None,
-    flush_interval_seconds: float = STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
-) -> ManifestRepository:
-    """Wrap a committed store with the Redis or in-memory stage buffer."""
-    if redis_client is None:
-        return InMemoryStagedRepository(store, flush_interval_seconds=flush_interval_seconds)
-    return RedisStagedRepository(
-        store,
-        redis_url="redis://test",
-        environment=AppEnv.TEST,
-        master_encryption_key=TEST_MASTER_KEY,
-        redis_client=redis_client,
-        pbkdf2_iterations=TEST_PBKDF2_ITERATIONS,
-        flush_interval_seconds=flush_interval_seconds,
-    )
+def make_staged_repository(store: CommittedManifestStore) -> ManifestRepository:
+    """Build a direct relational repository."""
+    return RelationalManifestRepository(store)
 
 
-class InMemoryDatabasePlugin(StagedDatabase):
+class InMemoryDatabasePlugin(RelationalDatabase):
     """Fully in-memory DatabasePlugin for route, service and contract tests.
 
     Several plugins built on one driver behave like separate processes sharing a database.
@@ -877,19 +756,12 @@ class InMemoryDatabasePlugin(StagedDatabase):
         *,
         driver: InMemoryDriver | None = None,
         manifests: ManifestRepository | None = None,
-        redis_client: InMemoryAsyncRedisClient | None = None,
-        flush_interval_seconds: float = STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     ) -> None:
         """Build the driver and a staged repository over its store unless one is given."""
         self.driver = driver or InMemoryDriver()
         super().__init__(
             self.driver,
-            manifests
-            or make_staged_repository(
-                self.driver.store,
-                redis_client=redis_client,
-                flush_interval_seconds=flush_interval_seconds,
-            ),
+            manifests or make_staged_repository(self.driver.store),
         )
 
 

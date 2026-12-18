@@ -91,7 +91,6 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
         "APP_ENV=test",
         "DATABASE_PLUGIN=",
         "DATABASE_URL=",
-        "REDIS_URL=",
         "GOOGLE_SCRIPT_WEBHOOK_URL=",
         "GOOGLE_SCRIPT_SECRET=",
         "OUTLOOK_MODE=none",
@@ -127,7 +126,6 @@ def test_compose_uses_shared_image_and_private_optional_data_services() -> None:
     assert "depends_on" not in web
     assert web["stop_grace_period"] == "60s"
     for name, mount in (
-        ("redis", "/data"),
         ("postgres", "/var/lib/postgresql/data"),
         ("mongodb", "/data/db"),
     ):

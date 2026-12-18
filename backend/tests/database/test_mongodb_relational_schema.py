@@ -16,7 +16,7 @@ from backend.constants import (
     EMAILS_TABLE,
     PARTICIPANTS_TABLE,
     RELATIONAL_REGISTRATIONS_TABLE,
-    SETTINGS_DOCUMENT_ID,
+    SETTINGS_REVISION_KEY,
     SETTINGS_TABLE,
     AppEnv,
     EmailCampaignKind,
@@ -32,7 +32,7 @@ from backend.database.plugins.mongodb.models import (
     ParticipantDocumentId,
     RelationalRegistrationDocument,
 )
-from backend.database.relational import settings_row
+from backend.database.relational import settings_rows
 from backend.models.domain import EnvironmentSettings
 from backend.tests.database.conftest import (
     TEST_MONGODB_URL_ENV,
@@ -48,8 +48,9 @@ GIVER_ID = "p_001"
 
 def _target_documents() -> dict[str, Document]:
     """Build one valid document for each target collection."""
-    environment = EnvironmentDocument(
-        **settings_row(
+    revision = next(
+        row
+        for row in settings_rows(
             EnvironmentSettings(
                 environment=AppEnv.TEST,
                 active_draw_id=DRAW_ID,
@@ -62,8 +63,13 @@ def _target_documents() -> dict[str, Document]:
                 reveal_date=date(2026, 12, 22),
                 email_worker_checked_at=NOW,
                 updated_at=NOW,
-            )
+            ),
+            1,
         )
+        if row["key"] == SETTINGS_REVISION_KEY
+    )
+    environment = EnvironmentDocument(
+        id=revision["key"], value=revision["value"], updated_at=revision["updated_at"]
     )
     draw = DrawDocument(
         id=DRAW_ID,
@@ -206,11 +212,11 @@ async def test_target_collections_create_rows_and_indexes_in_local_mongodb() -> 
             }
 
             stored_environment = await driver._database[SETTINGS_TABLE].find_one(
-                {"_id": SETTINGS_DOCUMENT_ID}
+                {"_id": SETTINGS_REVISION_KEY}
             )
             assert stored_environment is not None
             stored_settings = EnvironmentDocument.model_validate(stored_environment)
-            assert stored_settings.values["event_budget"] == "500.00"
+            assert stored_settings.value == 1
 
             stored = await driver._database[PARTICIPANTS_TABLE].find_one(
                 {

@@ -9,7 +9,7 @@ from typing import Any
 from backend.constants import (
     AES_NONCE_BYTES,
     KDF_SALT_BYTES,
-    SETTINGS_DOCUMENT_ID,
+    SETTINGS_REVISION_KEY,
     AppEnv,
     EmailCampaignKind,
     ParticipantStatus,
@@ -85,19 +85,37 @@ def canonical_settings_write(
     )
 
 
-def settings_row(settings: EnvironmentSettings) -> dict[str, Any]:
-    """Map runtime domain settings into one versioned key-value document."""
-    return {
-        "id": SETTINGS_DOCUMENT_ID,
-        "values": settings.model_dump(mode="json", exclude={"environment", "updated_at"}),
-        "updated_at": settings.updated_at,
-    }
+def settings_rows(settings: EnvironmentSettings, revision: int) -> list[dict[str, Any]]:
+    """Map runtime settings to one atomic-save revision plus one row per key."""
+    values = settings.model_dump(mode="json", exclude={"environment", "updated_at"})
+    rows = [
+        {"key": key, "value": value, "updated_at": settings.updated_at}
+        for key, value in values.items()
+    ]
+    rows.append(
+        {
+            "key": SETTINGS_REVISION_KEY,
+            "value": revision,
+            "updated_at": settings.updated_at,
+        }
+    )
+    return rows
 
 
-def assemble_settings(row: Mapping[str, Any], *, environment: AppEnv) -> EnvironmentSettings:
+def assemble_settings(
+    rows: Sequence[Mapping[str, Any]], *, environment: AppEnv
+) -> EnvironmentSettings:
     """Restore typed runtime settings, injecting deployment mode only at the boundary."""
+    by_key = {
+        str(row.get("key", row.get("_id"))): row["value"]
+        for row in rows
+        if str(row.get("key", row.get("_id"))) != SETTINGS_REVISION_KEY
+    }
+    revision = next(
+        row for row in rows if str(row.get("key", row.get("_id"))) == SETTINGS_REVISION_KEY
+    )
     return EnvironmentSettings.model_validate(
-        {"environment": environment, **row["values"], "updated_at": row["updated_at"]}
+        {"environment": environment, **by_key, "updated_at": revision["updated_at"]}
     )
 
 
