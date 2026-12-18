@@ -1,0 +1,98 @@
+name: Demo Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to update
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: demo-release-${{ github.event.release.tag_name || inputs.release_tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  wheel:
+    name: Slim wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build portal
+        run: |
+          npm --prefix frontend ci --no-audit --no-fund
+          npm --prefix frontend run build
+          node --input-type=module -e "import { writeFileSync } from 'node:fs'; import { paths } from './frontend/src/app/router.js'; import { pages } from './frontend/src/features/organizer/routes.js'; writeFileSync('./frontend/dist/routes.json', JSON.stringify({ public: paths, organizer: Object.values(pages) }));"
+      - name: Build and smoke slim wheel
+        run: |
+          uv sync --extra dev
+          uv run python -m demo.packaging --out-dir "${{ runner.temp }}/demo-wheel" --wheel-only
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: secret-santa-demo-wheel
+          path: ${{ runner.temp }}/demo-wheel/*.whl
+          if-no-files-found: error
+      - name: Attach wheel to release
+        if: github.event_name == 'release' || inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: gh release upload "$RELEASE_TAG" "${{ runner.temp }}/demo-wheel"/*.whl --clobber
+
+  standalone:
+    name: Standalone ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build portal
+        shell: bash
+        run: |
+          npm --prefix frontend ci --no-audit --no-fund
+          npm --prefix frontend run build
+          node --input-type=module -e "import { writeFileSync } from 'node:fs'; import { paths } from './frontend/src/app/router.js'; import { pages } from './frontend/src/features/organizer/routes.js'; writeFileSync('./frontend/dist/routes.json', JSON.stringify({ public: paths, organizer: Object.values(pages) }));"
+      - name: Build and smoke standalone executable
+        shell: bash
+        run: |
+          uv sync --extra dev
+          uv run python -m demo.packaging --out-dir "${{ runner.temp }}/demo-binary" --binary-only
+      - name: Upload standalone artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: secret-santa-demo-${{ runner.os }}
+          path: ${{ runner.temp }}/demo-binary/secret-santa-demo*
+          if-no-files-found: error
+      - name: Attach standalone executable to release
+        if: github.event_name == 'release' || inputs.release_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: gh release upload "$RELEASE_TAG" "${{ runner.temp }}/demo-binary"/secret-santa-demo* --clobber
