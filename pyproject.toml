@@ -44,21 +44,25 @@ dev = [
     "types-pyyaml==6.0.12.20261206",
 ]
 
+[project.scripts]
+secret-santa-demo = "demo.__main__:main"
+
 [tool.setuptools]
 py-modules = ["cli"]
 
 [tool.setuptools.packages.find]
-include = ["backend", "backend.*"]
-exclude = ["backend.tests", "backend.tests.*"]
+include = ["backend", "backend.*", "demo", "demo.*"]
+exclude = ["backend.tests", "backend.tests.*", "demo.tests", "demo.tests.*"]
 namespaces = true
 
 [tool.setuptools.package-data]
 backend = ["templates/emails/*.html"]
+demo = ["web/*", "_portal/**/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-testpaths = ["backend/tests"]
+testpaths = ["backend/tests", "demo/tests"]
 pythonpath = ["."]
 addopts = "-q --strict-markers"
 
@@ -90,6 +94,7 @@ ignore = ["S101"]
 
 [tool.ruff.lint.per-file-ignores]
 "backend/tests/**/*.py" = ["S105", "S106"]
+"demo/tests/**/*.py" = ["S105", "S106"]
 
 [tool.mypy]
 python_version = "3.12"

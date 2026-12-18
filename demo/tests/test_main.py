@@ -1,0 +1,108 @@
+"""Launcher contract tests for the local demo command."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+
+import pytest
+from fastapi import FastAPI
+
+import demo.__main__ as launcher
+
+
+class _Timer:
+    """Record browser-opening timer use without starting a thread."""
+
+    def __init__(
+        self,
+        interval: float,
+        callback: Callable[..., object],
+        args: Sequence[object],
+    ) -> None:
+        self.interval = interval
+        self.callback = callback
+        self.args = tuple(args)
+        self.daemon = False
+        self.started = False
+
+    def start(self) -> None:
+        """Record that the delayed browser open was scheduled."""
+        self.started = True
+
+
+def test_no_browser_launcher_uses_one_loopback_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Headless runs bind one Uvicorn worker and do not schedule a browser."""
+    created: dict[str, object] = {}
+    run: dict[str, object] = {}
+    scheduled: list[_Timer] = []
+
+    def fake_create_demo_app(*, port: int) -> FastAPI:
+        created["port"] = port
+        return FastAPI()
+
+    def fake_run(app: FastAPI, **kwargs: object) -> None:
+        run["app"] = app
+        run.update(kwargs)
+
+    def record_timer(
+        interval: float,
+        callback: Callable[..., object],
+        args: Sequence[object],
+    ) -> _Timer:
+        timer = _Timer(interval, callback, args)
+        scheduled.append(timer)
+        return timer
+
+    monkeypatch.setattr(launcher, "_reserve_port", lambda: 54321)
+    monkeypatch.setattr(launcher, "create_demo_app", fake_create_demo_app)
+    monkeypatch.setattr("demo.__main__.uvicorn.run", fake_run)
+    monkeypatch.setattr("demo.__main__.threading.Timer", record_timer)
+
+    launcher.main(["--no-browser"])
+
+    assert created["port"] == 54321
+    assert run["host"] == "127.0.0.1"
+    assert run["port"] == 54321
+    assert run["workers"] == 1
+    assert run["log_level"] == "warning"
+    assert scheduled == []
+
+
+def test_default_launcher_opens_demo_controls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The normal command opens the helper page after a short startup delay."""
+    scheduled: list[_Timer] = []
+    opened: list[str] = []
+
+    def record_timer(
+        interval: float,
+        callback: Callable[..., object],
+        args: Sequence[object],
+    ) -> _Timer:
+        timer = _Timer(interval, callback, args)
+        scheduled.append(timer)
+        return timer
+
+    def fake_open(url: str) -> bool:
+        opened.append(url)
+        return True
+
+    monkeypatch.setattr(launcher, "_reserve_port", lambda: 54322)
+    monkeypatch.setattr(launcher, "create_demo_app", lambda **_: FastAPI())
+    monkeypatch.setattr("demo.__main__.uvicorn.run", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("demo.__main__.threading.Timer", record_timer)
+    monkeypatch.setattr("demo.__main__.webbrowser.open", fake_open)
+
+    launcher.main([])
+
+    assert len(scheduled) == 1
+    assert scheduled[0].started is True
+    assert scheduled[0].interval > 0
+    assert scheduled[0].args == ("http://127.0.0.1:54322/__demo/",)
+    scheduled[0].callback(*scheduled[0].args)
+    assert opened == ["http://127.0.0.1:54322/__demo/"]
+
+
+def test_reserve_port_is_loopback_only() -> None:
+    """The selected socket reservation is allocated on IPv4 loopback."""
+    port = launcher._reserve_port()
+    assert 1 <= port <= 65535

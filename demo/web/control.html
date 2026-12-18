@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Secret Santa Local Demo</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #17201b;
+      --paper: #f5f1e8;
+      --green: #176b4d;
+      --line: #c9c5b9;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font: 16px Georgia, serif; }
+    main { width: min(1040px, calc(100% - 32px)); margin: 0 auto; padding: 36px 0; }
+    header {
+      display: flex;
+      align-items: end;
+      justify-content: space-between;
+      gap: 20px;
+      border-bottom: 1px solid var(--line);
+      padding-bottom: 18px;
+    }
+    h1, h2 {
+      font-family: Impact, Haettenschweiler, sans-serif;
+      font-weight: 400;
+      letter-spacing: 0;
+      margin: 0;
+    }
+    h1 { font-size: clamp(2.5rem, 7vw, 5rem); color: var(--green); }
+    a { color: var(--green); font-weight: 700; }
+    .warning { margin: 18px 0 28px; font-family: Arial, sans-serif; }
+    .actions, .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+    }
+    .action {
+      padding: 18px;
+      border: 2px solid var(--ink);
+      background: #fffdf7;
+      text-decoration: none;
+    }
+    .panel { border-top: 4px solid var(--green); padding: 18px 0; }
+    ul { list-style: none; margin: 0; padding: 0; }
+    li {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    code { grid-column: 1 / -1; font-size: .95rem; overflow-wrap: anywhere; }
+    button {
+      border: 1px solid var(--ink);
+      background: var(--ink);
+      color: white;
+      padding: 7px 10px;
+      cursor: pointer;
+    }
+    .secret { font-size: 1.35rem; word-break: break-all; }
+    .countdown { font-family: Arial, sans-serif; color: #695f4c; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>Secret Santa</h1><p>Local demo controls</p></div>
+    <a href="/">Open Participant</a>
+  </header>
+  <p class="warning">
+    Fictional and shared on this computer. Everything is temporary and resets when this process exits.
+  </p>
+  <div class="actions">
+    <a class="action" href="/reveal">Participant portal</a>
+    <a class="action" href="__ORGANIZER_PATH__">Organizer portal</a>
+  </div>
+  <section class="grid">
+    <div class="panel"><h2>Participant passes</h2><ul>__PASS_ROWS__</ul></div>
+    <div class="panel">
+      <h2>Organizer sign-in</h2>
+      <p>PIN <strong class="secret" id="organizer-pin">__ORGANIZER_PIN__</strong></p>
+      <p>
+        Authenticator
+        <strong class="secret" id="organizer-totp">__ORGANIZER_TOTP__</strong>
+      </p>
+      <p class="countdown"><span id="countdown">__TOTP_SECONDS__</span>s remaining</p>
+    </div>
+  </section>
+</main>
+<script id="demo-data" type="application/json">__LIVE_PAYLOAD__</script>
+<script>
+  document.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-value]');
+    if (!button) return;
+    await navigator.clipboard.writeText(button.dataset.value);
+    button.textContent = 'Copied';
+  });
+  setInterval(async () => {
+    const response = await fetch('/__demo/api/session', {
+      headers: {'X-Requested-With': 'XMLHttpRequest'}
+    });
+    if (!response.ok) return;
+    const data = await response.json();
+    document.querySelector('#organizer-pin').textContent = data.organizer.pin;
+    document.querySelector('#organizer-totp').textContent = data.organizer.totp;
+    document.querySelector('#countdown').textContent = data.organizer.seconds_remaining;
+  }, 1000);
+</script>
+</body>
+</html>

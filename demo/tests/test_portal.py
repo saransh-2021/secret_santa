@@ -1,0 +1,83 @@
+"""Contract tests for packaged and developer portal assets."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from urllib.parse import quote
+
+import pytest
+
+from demo.portal import PortalAssets, discover_portal_root, load_portal_assets
+
+
+def _write_portal(root: Path, *, organizer_bundle: str = "assets/organizer-a1.js") -> None:
+    (root / ".vite").mkdir(parents=True)
+    (root / "assets").mkdir()
+    page = "<!doctype html><html><head><title>Demo</title></head><body></body></html>"
+    (root / "index.html").write_text(page, encoding="utf-8")
+    (root / ".vite" / "manifest.json").write_text(
+        json.dumps({"src/features/organizer/organizer.jsx": {"file": organizer_bundle}}),
+        encoding="utf-8",
+    )
+    (root / "routes.json").write_text(
+        json.dumps({"public": ["/", "/register", "/reveal"], "organizer": ["", "/setup"]}),
+        encoding="utf-8",
+    )
+
+
+def test_organizer_shell_matches_container_injection(tmp_path: Path) -> None:
+    """The organizer shell uses the same meta and module preload bytes as production."""
+    root = tmp_path / "dist"
+    _write_portal(root)
+    admin_root = "/private/organizer"
+    original = (root / "index.html").read_text(encoding="utf-8")
+    expected_tags = (
+        f'<meta name="organizer-root" content="{quote(admin_root, safe="")}">\n'
+        '    <link rel="modulepreload" href="/assets/organizer-a1.js">'
+    )
+
+    portal = load_portal_assets(root, admin_root=admin_root)
+
+    assert portal.public_shell == original
+    assert portal.organizer_shell == original.replace(
+        "</head>", f"    {expected_tags}\n  </head>", 1
+    )
+    assert portal.public_routes == frozenset({"/", "/register", "/reveal"})
+    assert portal.organizer_routes == frozenset({"/private/organizer", "/private/organizer/setup"})
+
+
+def test_packaged_portal_wins_over_developer_build(tmp_path: Path) -> None:
+    """Release assets are preferred whenever both locations exist."""
+    packaged = tmp_path / "demo" / "_portal"
+    developer = tmp_path / "frontend" / "dist"
+    _write_portal(packaged)
+    _write_portal(developer)
+
+    assert discover_portal_root(packaged=packaged, developer=developer) == packaged
+
+
+def test_missing_portal_has_a_one_line_build_hint(tmp_path: Path) -> None:
+    """A clean checkout fails locally with a concrete offline build command."""
+    packaged = tmp_path / "demo" / "_portal"
+    developer = tmp_path / "frontend" / "dist"
+
+    with pytest.raises(SystemExit, match="npm --prefix frontend") as error:
+        discover_portal_root(packaged=packaged, developer=developer)
+
+    assert "\n" not in str(error.value)
+
+
+def test_manifest_rejects_non_asset_bundle(tmp_path: Path) -> None:
+    """The preload file cannot escape the known asset namespace."""
+    root = tmp_path / "dist"
+    _write_portal(root, organizer_bundle="../organizer.js")
+
+    with pytest.raises(ValueError, match="plain asset file"):
+        load_portal_assets(root, admin_root="/private/organizer")
+
+
+def test_portal_assets_type_is_a_reusable_contract(tmp_path: Path) -> None:
+    """The server receives all route and shell facts in one typed value."""
+    _write_portal(tmp_path)
+    assert isinstance(load_portal_assets(tmp_path, admin_root="/private"), PortalAssets)
