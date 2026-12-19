@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pymongo import ASCENDING, ReturnDocument
@@ -12,6 +13,7 @@ from pymongo.errors import DuplicateKeyError
 
 from backend.constants import (
     RECOVERY_BATCH_SIZE,
+    SETTINGS_REVISION_KEY,
     EmailCampaignKind,
     ParticipantStatus,
     RecoveryKind,
@@ -23,11 +25,10 @@ from backend.database.plugins.mongodb.models import (
     EmailDocument,
     EmailDocumentId,
     EnvironmentDocument,
-    ManifestDocument,
     ParticipantDocument,
     RecoveryRequestDocument,
     RecoveryWorkerDocument,
-    RegistrationDocument,
+    RelationalRegistrationDocument,
     request_id,
 )
 from backend.models.domain import CampaignDelivery
@@ -45,45 +46,99 @@ def _collection(model: type[Any]) -> Collection:
 # Runtime environment settings
 
 
-async def read_environment_settings(environment: str) -> EnvironmentDocument | None:
-    """Return the stored environment settings document, or None."""
-    raw = await _collection(EnvironmentDocument).find_one({_ID: environment})
-    return EnvironmentDocument.model_validate(raw) if raw else None
+async def read_environment_settings() -> list[dict[str, Any]]:
+    """Return every typed setting document, including the revision row."""
+    cursor = _collection(EnvironmentDocument).find({}).sort([(_ID, ASCENDING)])
+    return [raw async for raw in cursor]
+
+
+class _SettingsOverwriteError(Exception):
+    """Abort a transaction when the settings revision changed."""
+
+
+async def _apply_environment_settings(
+    documents: list[EnvironmentDocument],
+    *,
+    expected_updated_at: datetime | None,
+    session: AsyncClientSession | None,
+) -> None:
+    """Replace a complete settings row set inside one transaction session."""
+    collection = _collection(EnvironmentDocument)
+    revision = next(document for document in documents if document.id == SETTINGS_REVISION_KEY)
+    if expected_updated_at is None:
+        for document in documents:
+            await collection.insert_one(document.model_dump(by_alias=True), session=session)
+        return
+    result = await collection.update_one(
+        {_ID: SETTINGS_REVISION_KEY, "updated_at": expected_updated_at},
+        {"$set": revision.model_dump(by_alias=True)},
+        session=session,
+    )
+    if result.matched_count != 1:
+        raise _SettingsOverwriteError
+    for document in documents:
+        if document.id == SETTINGS_REVISION_KEY:
+            continue
+        await collection.replace_one(
+            {_ID: document.id},
+            document.model_dump(by_alias=True),
+            upsert=True,
+            session=session,
+        )
 
 
 async def write_environment_settings(
-    document: EnvironmentDocument, *, expected_updated_at: Any
+    documents: list[EnvironmentDocument], *, expected_updated_at: datetime | None
 ) -> bool:
-    """Insert or conditionally replace one environment settings document."""
-    query: dict[str, Any] = {_ID: document.id}
-    if expected_updated_at is None:
+    """Atomically replace every setting row, or fail clearly without transaction support."""
+    database = _collection(EnvironmentDocument).database
+    client = database.client
+    if not hasattr(client, "start_session"):
         try:
-            await _collection(EnvironmentDocument).insert_one(document.model_dump(by_alias=True))
-        except DuplicateKeyError:
+            await _apply_environment_settings(
+                documents,
+                expected_updated_at=expected_updated_at,
+                session=None,
+            )
+        except (_SettingsOverwriteError, DuplicateKeyError):
             return False
         return True
-    query["updated_at"] = expected_updated_at
-    result = await _collection(EnvironmentDocument).replace_one(
-        query, document.model_dump(by_alias=True), upsert=False
-    )
-    return result.matched_count == 1
+    hello = await database.command({"hello": 1})
+    if not hello.get("setName"):
+        raise ManifestStorageError(
+            "MongoDB multi-row settings updates require replica-set transaction support.",
+            retryable=False,
+        )
+    try:
+        async with client.start_session() as session:
+
+            async def commit(transaction_session: AsyncClientSession) -> None:
+                await _apply_environment_settings(
+                    documents,
+                    expected_updated_at=expected_updated_at,
+                    session=transaction_session,
+                )
+
+            await session.with_transaction(commit)
+    except (_SettingsOverwriteError, DuplicateKeyError):
+        return False
+    return True
 
 
 # Relational draw creation and activation
 
 
-async def read_active_draw_id(environment: str) -> str | None:
-    """Return the active relational draw id for one environment."""
-    raw = await _collection(EnvironmentDocument).find_one({_ID: environment})
-    return str(raw["active_draw_id"]) if raw and raw.get("active_draw_id") else None
+async def read_active_draw_id() -> str | None:
+    """Return the active draw id from its setting row."""
+    raw = await _collection(EnvironmentDocument).find_one({_ID: "active_draw_id"})
+    return str(raw["value"]) if raw and raw.get("value") else None
 
 
-async def ensure_environment_document(document: EnvironmentDocument) -> None:
-    """Create one environment document when runtime settings have not initialized it."""
-    try:
-        await _collection(EnvironmentDocument).insert_one(document.model_dump(by_alias=True))
-    except DuplicateKeyError:
+async def ensure_environment_documents(documents: list[EnvironmentDocument]) -> None:
+    """Create the complete settings row set only when it has never been initialized."""
+    if await _collection(EnvironmentDocument).find_one({}):
         return
+    await write_environment_settings(documents, expected_updated_at=None)
 
 
 async def insert_draw_documents(
@@ -96,29 +151,72 @@ async def insert_draw_documents(
 
 
 async def activate_draw(
-    environment: str,
     draw_id: str,
     *,
     expected_active_draw_id: str | None,
 ) -> bool:
-    """Conditionally publish one fully inserted draw as active."""
-    condition: dict[str, Any] = {_ID: environment, "active_draw_id": expected_active_draw_id}
-    result = await _collection(EnvironmentDocument).update_one(
-        condition,
-        {
-            "$set": {
-                "active_draw_id": draw_id,
-                "registration_open": False,
-                "updated_at": datetime.now(UTC),
-            }
-        },
+    """Atomically publish one draw through a revision-guarded settings save."""
+    raw_rows = await read_environment_settings()
+    if not raw_rows:
+        return False
+    by_key = {str(row["_id"]): row for row in raw_rows}
+    if by_key.get("active_draw_id", {}).get("value") != expected_active_draw_id:
+        return False
+    revision_row = by_key[SETTINGS_REVISION_KEY]
+    updated_at = max(
+        bson_datetime(datetime.now(UTC)),
+        revision_row["updated_at"] + timedelta(milliseconds=1),
     )
-    return result.matched_count == 1
+    documents = [EnvironmentDocument.model_validate(row) for row in raw_rows]
+    next_revision = int(revision_row["value"]) + 1
+    replacements = {
+        SETTINGS_REVISION_KEY: next_revision,
+        "active_draw_id": draw_id,
+        "registration_open": False,
+    }
+    updated_documents = [
+        EnvironmentDocument(
+            id=document.id,
+            value=replacements.get(document.id, document.value),
+            updated_at=updated_at,
+        )
+        for document in documents
+    ]
+    return await write_environment_settings(
+        updated_documents, expected_updated_at=revision_row["updated_at"]
+    )
 
 
 async def read_draw_document(draw_id: str) -> dict[str, Any] | None:
     """Read one target draw document by id."""
     return await _collection(DrawDocument).find_one({_ID: draw_id})
+
+
+async def read_relational_registrations() -> list[dict[str, Any]]:
+    """Read all signup documents in stable organizer order."""
+    cursor = _collection(RelationalRegistrationDocument).find({}).sort([("_id", ASCENDING)])
+    return [raw async for raw in cursor]
+
+
+async def replace_relational_registrations(
+    documents: list[RelationalRegistrationDocument], giver_ids: set[str]
+) -> None:
+    """Upsert the reviewed signup set and remove rows no longer present."""
+    collection = _collection(RelationalRegistrationDocument)
+    for document in documents:
+        raw = document.model_dump(by_alias=True)
+        await collection.replace_one({_ID: document.id}, raw, upsert=True)
+    if giver_ids:
+        await collection.delete_many({_ID: {"$nin": list(giver_ids)}})
+    else:
+        await collection.delete_many({})
+
+
+async def read_participant_document(draw_id: str, giver_id: str) -> dict[str, Any] | None:
+    """Read one participant document by its focused compound key."""
+    return await _collection(ParticipantDocument).find_one(
+        {_ID: _participant_id(draw_id, giver_id)}
+    )
 
 
 async def read_participant_documents(draw_id: str) -> list[dict[str, Any]]:
@@ -238,6 +336,60 @@ async def record_participant_reveal(draw_id: str, giver_id: str, revealed_at: da
     return result.matched_count == 1
 
 
+async def mark_fallback_participants_sent(
+    draw_id: str, giver_ids: list[str], sent_at: datetime
+) -> None:
+    """Mark only still-pending selected participants as fallback sent."""
+    selected = set(giver_ids)
+    for raw in await read_participant_documents(draw_id):
+        if raw["giver_id"] not in selected or raw["status"] != ParticipantStatus.PENDING.value:
+            continue
+        await _collection(ParticipantDocument).update_one(
+            {_ID: raw[_ID]},
+            {
+                "$set": {
+                    "status": ParticipantStatus.FALLBACK_SENT.value,
+                    "last_revealed_at": sent_at,
+                }
+            },
+        )
+
+
+async def reset_participant_status(
+    draw_id: str,
+    *,
+    giver_ids: list[str] | None,
+    only_fallback_sent: bool,
+) -> None:
+    """Reset selected status fields while preserving immutable pairing fields."""
+    query: dict[str, Any] = {"draw_id": draw_id}
+    if giver_ids is not None:
+        query["giver_id"] = {"$in": giver_ids}
+    if only_fallback_sent:
+        query["status"] = ParticipantStatus.FALLBACK_SENT.value
+    for raw in await read_participant_documents(draw_id):
+        if giver_ids is not None and raw["giver_id"] not in giver_ids:
+            continue
+        if only_fallback_sent and raw["status"] != ParticipantStatus.FALLBACK_SENT.value:
+            continue
+        values: dict[str, Any] = {
+            "status": ParticipantStatus.PENDING.value,
+            "first_revealed_at": None,
+            "last_revealed_at": None,
+            "reveal_count": 0,
+        }
+        if (
+            raw["status"] != ParticipantStatus.PENDING.value
+            or int(raw["reveal_count"]) > 0
+            or raw.get("dispatched") is True
+        ):
+            values["previously_disclosed"] = True
+        if not only_fallback_sent:
+            values["dispatched"] = None
+            values["dispatched_at"] = None
+        await _collection(ParticipantDocument).update_one({_ID: raw[_ID]}, {"$set": values})
+
+
 async def record_participant_dispatch(
     draw_id: str,
     giver_id: str,
@@ -249,6 +401,21 @@ async def record_participant_dispatch(
     result = await _collection(ParticipantDocument).update_one(
         {_ID: _participant_id(draw_id, giver_id)},
         {"$set": {"dispatched": dispatched, "dispatched_at": updated_at}},
+    )
+    return result.matched_count == 1
+
+
+async def record_participant_receipt(
+    draw_id: str,
+    giver_id: str,
+    *,
+    received: bool,
+    updated_at: datetime,
+) -> bool:
+    """Atomically update only one participant's receipt answer fields."""
+    result = await _collection(ParticipantDocument).update_one(
+        {_ID: _participant_id(draw_id, giver_id)},
+        {"$set": {"received": received, "received_at": updated_at}},
     )
     return result.matched_count == 1
 
@@ -308,7 +475,13 @@ async def upsert_campaign_result(
                 "state": state.value,
                 "sent_at": bson_datetime(sent_at),
                 "arrival_date_label": arrival_date_label or None,
-            }
+                "updated_at": bson_datetime(sent_at),
+            },
+            "$setOnInsert": {
+                "queued_at": bson_datetime(sent_at),
+                "ready_at": bson_datetime(sent_at),
+                "include_revealed": False,
+            },
         },
         upsert=expected_state is None,
     )
@@ -335,6 +508,26 @@ async def mark_campaign_dispatch_requested(
         )
 
 
+async def mark_campaign_receipt_requested(
+    draw_id: str,
+    giver_ids: list[str],
+    *,
+    sent_at: datetime,
+    arrival_date_label: str,
+) -> None:
+    """Set only receipt request fields for acknowledged recipients."""
+    for giver_id in giver_ids:
+        await _collection(ParticipantDocument).update_one(
+            {_ID: _participant_id(draw_id, giver_id)},
+            {
+                "$set": {
+                    "receipt_requested_at": sent_at,
+                    "receipt_arrival_label": arrival_date_label,
+                }
+            },
+        )
+
+
 async def mark_campaign_fallback_sent(
     draw_id: str, giver_ids: list[str], sent_at: datetime
 ) -> None:
@@ -354,79 +547,250 @@ async def mark_campaign_fallback_sent(
         )
 
 
-# Draws
+# Unified email queue and legacy recovery compatibility
 
 
-async def read_manifest(environment: str) -> ManifestDocument | None:
-    """Return the stored draw document for the environment."""
-    raw = await _collection(ManifestDocument).find_one({_ID: environment})
-    return ManifestDocument.model_validate(raw) if raw else None
+async def read_email_request(draw_id: str, giver_id: str, kind: str) -> EmailDocument | None:
+    """Read one normalized email intent row by compound identity."""
+    identity = EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind)
+    raw = await _collection(EmailDocument).find_one({_ID: identity.model_dump()})
+    return EmailDocument.model_validate(raw) if raw else None
 
 
-async def insert_manifest(document: ManifestDocument) -> None:
-    """Insert the first draw; raises DuplicateKeyError if one already exists."""
-    await _collection(ManifestDocument).insert_one(document.model_dump(by_alias=True))
-
-
-async def upsert_manifest(document: ManifestDocument) -> None:
-    """Insert or replace the draw for the environment."""
-    await _collection(ManifestDocument).replace_one(
-        {_ID: document.id}, document.model_dump(by_alias=True), upsert=True
-    )
-
-
-async def compare_and_set_manifest(
-    document: ManifestDocument,
-    *,
-    expected_draw_id: str,
-    expected_manifest_hash: str,
-    expected_envelope: str | None,
-) -> bool:
-    """Write only if the stored draw still matches; return False on a lost race."""
-    condition: dict[str, Any] = {
-        _ID: document.id,
-        "draw_id": expected_draw_id,
-        "manifest_hash": expected_manifest_hash,
-    }
-    if expected_envelope is not None:
-        condition["encrypted_envelope"] = expected_envelope
-    result = await _collection(ManifestDocument).update_one(
-        condition,
-        {
-            "$set": {
-                "manifest_hash": document.manifest_hash,
-                "encrypted_envelope": document.encrypted_envelope,
-                "updated_at": document.updated_at,
-            }
-        },
+async def enqueue_email_request(document: EmailDocument) -> bool:
+    """Insert or conditionally replace a campaign row without overwriting a newer race."""
+    identity = document.id.model_dump()
+    serialized = document.model_dump(by_alias=True)
+    current = await read_email_request(document.draw_id, document.giver_id, document.kind)
+    if current is None:
+        try:
+            await _collection(EmailDocument).insert_one(serialized)
+        except DuplicateKeyError:
+            return False
+        return True
+    changes = {name: value for name, value in serialized.items() if name != _ID}
+    result = await _collection(EmailDocument).update_one(
+        {_ID: identity, "updated_at": current.updated_at},
+        {"$set": changes},
     )
     return result.matched_count == 1
 
 
-# Registrations
-
-
-async def read_registrations(environment: str) -> RegistrationDocument | None:
-    """Return the stored signups document for the environment."""
-    raw = await _collection(RegistrationDocument).find_one({_ID: environment})
-    return RegistrationDocument.model_validate(raw) if raw else None
-
-
-async def upsert_registrations(document: RegistrationDocument) -> None:
-    """Insert or replace the signups document for the environment."""
-    await _collection(RegistrationDocument).replace_one(
-        {_ID: document.id}, document.model_dump(by_alias=True), upsert=True
+async def ready_email_requests(
+    draw_id: str, now: Any, *, retry_failed: bool
+) -> list[EmailDocument]:
+    """Return one bounded batch of normalized campaign rows, oldest first."""
+    states = [RecoveryState.PENDING.value]
+    if retry_failed:
+        states.append(RecoveryState.FAILED.value)
+    cursor = (
+        _collection(EmailDocument)
+        .find(
+            {
+                "draw_id": draw_id,
+                "state": {"$in": states},
+                "ready_at": {"$lte": now},
+                "$or": [{"expires_at": None}, {"expires_at": {"$gt": now}}],
+            }
+        )
+        .sort([("ready_at", ASCENDING), ("giver_id", ASCENDING), ("kind", ASCENDING)])
+        .limit(RECOVERY_BATCH_SIZE)
     )
+    return [EmailDocument.model_validate(raw) async for raw in cursor]
 
 
-# Recovery queue
+async def claim_email_request(
+    *,
+    draw_id: str,
+    giver_id: str,
+    kind: str,
+    claim: str,
+    now: Any,
+    lease_until: Any,
+    retry_failed: bool,
+) -> bool:
+    """Atomically lease one normalized campaign row."""
+    states = [RecoveryState.PENDING.value]
+    if retry_failed:
+        states.append(RecoveryState.FAILED.value)
+    raw = await _collection(EmailDocument).find_one_and_update(
+        {
+            "_id": EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind).model_dump(),
+            "state": {"$in": states},
+            "ready_at": {"$lte": now},
+            "$or": [{"expires_at": None}, {"expires_at": {"$gt": now}}],
+        },
+        {
+            "$set": {
+                "state": RecoveryState.SENDING.value,
+                "claim": claim,
+                "ready_at": lease_until,
+                "updated_at": now,
+            }
+        },
+    )
+    return raw is not None
+
+
+async def finish_email_request(claim: str, values: dict[str, Any]) -> bool:
+    """Release one owned normalized campaign claim."""
+    result = await _collection(EmailDocument).update_one({"claim": claim}, {"$set": values})
+    return result.matched_count == 1
+
+
+async def review_email_requests(draw_id: str, now: Any) -> list[EmailDocument]:
+    """Return unexpired campaign rows whose lease outcome needs review."""
+    cursor = _collection(EmailDocument).find(
+        {
+            "draw_id": draw_id,
+            "$or": [{"expires_at": None}, {"expires_at": {"$gt": now}}],
+            "$and": [
+                {
+                    "$or": [
+                        {"state": RecoveryState.NEEDS_REVIEW.value},
+                        {
+                            "state": RecoveryState.SENDING.value,
+                            "ready_at": {"$lte": now},
+                        },
+                    ]
+                }
+            ],
+        }
+    )
+    return [EmailDocument.model_validate(raw) async for raw in cursor]
+
+
+async def claim_review_email_request(
+    *,
+    draw_id: str,
+    giver_id: str,
+    kind: str,
+    claim: str,
+    now: Any,
+    lease_until: Any,
+) -> bool:
+    """Reserve one uncertain campaign row for an organizer decision."""
+    raw = await _collection(EmailDocument).find_one_and_update(
+        {
+            "_id": EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind).model_dump(),
+            "$or": [{"expires_at": None}, {"expires_at": {"$gt": now}}],
+            "$and": [
+                {
+                    "$or": [
+                        {"state": RecoveryState.NEEDS_REVIEW.value},
+                        {
+                            "state": RecoveryState.SENDING.value,
+                            "ready_at": {"$lte": now},
+                        },
+                    ]
+                }
+            ],
+        },
+        {
+            "$set": {
+                "state": RecoveryState.SENDING.value,
+                "claim": claim,
+                "ready_at": lease_until,
+                "updated_at": now,
+            }
+        },
+    )
+    return raw is not None
+
+
+async def campaign_retry_timestamp(draw_id: str, kind: str) -> Any | None:
+    """Return the newest campaign update timestamp."""
+    cursor = _collection(EmailDocument).find({"draw_id": draw_id, "kind": kind})
+    updates = [raw["updated_at"] async for raw in cursor]
+    return max(updates) if updates else None
+
+
+async def campaign_progress_documents(draw_id: str, now: Any) -> list[EmailDocument]:
+    """Return current queue state and retained campaign history for one draw."""
+    cursor = _collection(EmailDocument).find(
+        {
+            "draw_id": draw_id,
+            "$or": [
+                {"state": {"$nin": [RecoveryState.PENDING, RecoveryState.SENDING]}},
+                {"expires_at": None},
+                {"expires_at": {"$gt": now}},
+            ],
+        }
+    )
+    return [EmailDocument.model_validate(raw) async for raw in cursor]
+
+
+async def has_active_campaign(draw_id: str, kind: str, now: Any) -> bool:
+    """Return whether one campaign has pending or active leased rows."""
+    cursor = _collection(EmailDocument).find({"draw_id": draw_id, "kind": kind})
+    async for raw in cursor:
+        document = EmailDocument.model_validate(raw)
+        unexpired = document.expires_at is None or document.expires_at > now
+        if document.state == RecoveryState.PENDING.value and unexpired:
+            return True
+        if (
+            document.state == RecoveryState.SENDING.value
+            and document.ready_at is not None
+            and document.ready_at > now
+            and unexpired
+        ):
+            return True
+    return False
+
+
+async def failed_campaign_targets(draw_id: str, kind: str, now: Any) -> tuple[str, ...]:
+    """Return confirmed failed campaign IDs in stable order."""
+    cursor = _collection(EmailDocument).find({"draw_id": draw_id, "kind": kind})
+    targets: list[str] = []
+    async for raw in cursor:
+        document = EmailDocument.model_validate(raw)
+        unexpired = document.expires_at is None or document.expires_at > now
+        if unexpired and document.state == RecoveryState.FAILED.value:
+            targets.append(document.giver_id)
+    return tuple(sorted(targets))
+
+
+async def retry_email_requests(
+    *,
+    draw_id: str,
+    kind: str,
+    giver_ids: Sequence[str],
+    retry_at: Any,
+    now: Any,
+    expires_at: Any,
+) -> int:
+    """Requeue unchanged confirmed-failure campaign rows only."""
+    matched = 0
+    for giver_id in giver_ids:
+        identity = EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind).model_dump()
+        document = await read_email_request(draw_id, giver_id, kind)
+        if document is None or document.updated_at > retry_at:
+            continue
+        unexpired = document.expires_at is None or document.expires_at > now
+        if not unexpired or document.state != RecoveryState.FAILED.value:
+            continue
+        result = await _collection(EmailDocument).update_one(
+            {"_id": identity, "updated_at": document.updated_at},
+            {
+                "$set": {
+                    "state": RecoveryState.PENDING.value,
+                    "claim": None,
+                    "ready_at": now,
+                    "expires_at": expires_at,
+                    "sent_at": None,
+                    "updated_at": now,
+                }
+            },
+        )
+        matched += int(result.matched_count == 1)
+    return matched
 
 
 def _ready(now: int, retry_failed: bool) -> dict[str, Any]:
     """Match unexpired requests that are due now, optionally including failed ones."""
     states = [RecoveryState.PENDING.value]
     if retry_failed:
-        states.extend((RecoveryState.FAILED.value, RecoveryState.SENDING.value))
+        states.append(RecoveryState.FAILED.value)
     return {"state": {"$in": states}, "ready_at": {"$lte": now}, "expires_at": {"$gt": now}}
 
 
@@ -504,6 +868,61 @@ async def finish_request(claim: str, values: dict[str, Any]) -> bool:
         {"claim": claim}, {"$set": values}
     )
     return result.matched_count == 1
+
+
+async def store_claim_token(claim: str, digest: str, pin_until: int) -> bool:
+    """Persist a one-time PIN digest on its owned recovery claim."""
+    result = await _collection(RecoveryRequestDocument).update_one(
+        {"claim": claim, "kind": RecoveryKind.PIN.value},
+        {"$set": {"pin_digest": digest, "pin_until": pin_until}},
+    )
+    return result.matched_count == 1
+
+
+async def review_recovery_requests(scope: str, now: int) -> list[RecoveryRequestDocument]:
+    """Return unexpired recovery rows whose sending lease has become uncertain."""
+    cursor = _collection(RecoveryRequestDocument).find(
+        {
+            "scope": scope,
+            "expires_at": {"$gt": now},
+            "$or": [
+                {"state": RecoveryState.NEEDS_REVIEW.value},
+                {"state": RecoveryState.SENDING.value, "ready_at": {"$lte": now}},
+            ],
+        }
+    )
+    return [RecoveryRequestDocument.model_validate(raw) async for raw in cursor]
+
+
+async def claim_review_request(
+    scope: str,
+    giver_id: str,
+    kind: str,
+    claim: str,
+    now: int,
+    lease_until: int,
+) -> bool:
+    """Reserve one uncertain recovery row for an organizer decision."""
+    raw = await _collection(RecoveryRequestDocument).find_one_and_update(
+        {
+            "scope": scope,
+            "giver_id": giver_id,
+            "kind": kind,
+            "expires_at": {"$gt": now},
+            "$or": [
+                {"state": RecoveryState.NEEDS_REVIEW.value},
+                {"state": RecoveryState.SENDING.value, "ready_at": {"$lte": now}},
+            ],
+        },
+        {
+            "$set": {
+                "state": RecoveryState.SENDING.value,
+                "claim": claim,
+                "ready_at": lease_until,
+            }
+        },
+    )
+    return raw is not None
 
 
 async def consume_pin_digest(scope: str, digest: str, now: int) -> str | None:

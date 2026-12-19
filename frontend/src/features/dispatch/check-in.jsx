@@ -1,33 +1,34 @@
 import { useState } from 'react'
 import { Check, Clock } from 'lucide-react'
 import { useApi, useTask } from '../../app/providers'
-import { actions } from '../../app/router'
+import { checkIns } from '../../app/router'
 import { StatusPill } from '../../shared/ui/status-pill'
-export function CheckIn({ match, credentials }) {
-  const [answer, setAnswer] = useState(match.dispatched)
+export function CheckIn({ match, credentials, purpose = 'dispatch' }) {
+  const config = checkIns[purpose]
+  const [answer, setAnswer] = useState(match[config.statusField])
   const api = useApi()
   const { run, busy, error } = useTask()
-  if (!match.dispatch_visible || !match.dispatch_request) return null
+  const request = match[config.requestField]
+  if (!match[config.visibleField] || !request) return null
   function choose(value) {
     const form = new URLSearchParams(credentials)
-    form.set('dispatched', value)
-    void run(async () => setAnswer((await api.submit(actions.dispatchStatus, form)).dispatched))
+    form.set(config.answerField, value)
+    void run(async () => setAnswer((await api.submit(config.action, form))[config.responseField]))
   }
   const [tone, label] =
     answer === true
-      ? ['good', 'Dispatched']
+      ? ['good', config.positiveStatus]
       : answer === false
-        ? ['rose', 'Not yet']
-        : ['warm', 'Awaiting update']
+        ? ['rose', config.negativeStatus]
+        : ['warm', config.pendingStatus]
   return (
     <section aria-busy={busy || undefined} className="check-in">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-base">Gift dispatch check-in</h3>
+        <h3 className="text-base">{config.heading}</h3>
         <StatusPill tone={tone}>{label}</StatusPill>
       </div>
       <p className="text-sm text-(--muted)">
-        Target arrival:{' '}
-        <strong className="text-(--ink)">{match.dispatch_request.arrival_date_label}</strong>
+        {config.dateLabel}: <strong className="text-(--ink)">{request.arrival_date_label}</strong>
       </p>
       <div className="grid grid-cols-2 gap-2.5">
         <button
@@ -37,7 +38,7 @@ export function CheckIn({ match, credentials }) {
           onClick={() => choose('yes')}
         >
           <Check className="size-4" />
-          Dispatched!
+          {config.positiveButton}
         </button>
         <button
           className="dispatch-no min-h-10 text-sm"

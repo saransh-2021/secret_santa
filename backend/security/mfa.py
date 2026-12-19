@@ -17,10 +17,9 @@ from backend.constants import (
     ADMIN_CLAIM_PREFIX,
     ADMIN_SESSION_MAX_AGE_SECONDS,
     ADMIN_SESSION_SIGNER_SALT,
+    CHECK_IN_SPECS,
     DEFAULT_ADMIN_SESSION_IDLE_SECONDS,
     DISPATCH_CLAIM_MAX_AGE_SECONDS,
-    DISPATCH_CLAIM_PREFIX,
-    DISPATCH_SIGNER_SALT,
     MAX_ACTIVE_ADMIN_SESSIONS,
     MAX_PENDING_ADMIN_FORMS,
     MAX_SIGNED_TOKEN_LENGTH,
@@ -29,28 +28,83 @@ from backend.constants import (
     TOTP_DIGITS,
     TOTP_INTERVAL_SECONDS,
     TOTP_VALID_WINDOW,
+    CheckInPurpose,
 )
 from backend.settings import AppSettings
 
 
-class DispatchTokenClaim(NamedTuple):
-    """Authenticated (draw_id, giver_id) claim extracted from a verified dispatch token."""
+class CheckInTokenClaim(NamedTuple):
+    """Authenticated (draw_id, giver_id) claim from a verified check-in token."""
 
     draw_id: str
     giver_id: str
 
 
-def create_dispatch_token(*, secret_key: str, draw_id: str, giver_id: str) -> str:
-    """Mint a bounded-lifetime signed token authorizing dispatch updates for giver_id."""
+DispatchTokenClaim = CheckInTokenClaim
+
+
+def create_check_in_token(
+    *,
+    secret_key: str,
+    draw_id: str,
+    giver_id: str,
+    purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
+) -> str:
+    """Mint a bounded-lifetime token authorizing one check-in purpose for giver_id."""
     if not secret_key:
-        msg = "Dispatch token secret_key must not be empty."
+        if purpose == CheckInPurpose.DISPATCH:
+            msg = "Dispatch token secret_key must not be empty."
+        else:
+            msg = "Check-in token secret_key must not be empty."
         raise ValueError(msg)
     if not draw_id or not giver_id or ":" in draw_id or ":" in giver_id:
-        msg = "Dispatch token draw_id and giver_id must be non-empty and must not contain ':'."
+        if purpose == CheckInPurpose.DISPATCH:
+            msg = "Dispatch token draw_id and giver_id must be non-empty and must not contain ':'."
+        else:
+            msg = "Check-in token draw_id and giver_id must be non-empty and contain no ':'."
         raise ValueError(msg)
-    signer = TimestampSigner(secret_key, salt=DISPATCH_SIGNER_SALT)
-    claim = f"{DISPATCH_CLAIM_PREFIX}:{draw_id}:{giver_id}"
+    spec = CHECK_IN_SPECS[purpose]
+    signer = TimestampSigner(secret_key, salt=spec.portal_signer_salt)
+    claim = f"{spec.claim_prefix}:{draw_id}:{giver_id}"
     return signer.sign(claim.encode("utf-8")).decode("utf-8")
+
+
+def create_dispatch_token(*, secret_key: str, draw_id: str, giver_id: str) -> str:
+    """Mint a bounded-lifetime token authorizing dispatch updates for giver_id."""
+    return create_check_in_token(
+        secret_key=secret_key,
+        draw_id=draw_id,
+        giver_id=giver_id,
+        purpose=CheckInPurpose.DISPATCH,
+    )
+
+
+def parse_check_in_token(
+    token: str | None,
+    *,
+    secret_key: str,
+    purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
+    max_age_seconds: int | None = None,
+) -> CheckInTokenClaim | None:
+    """Verify a purpose-scoped token and return its authenticated draw and giver IDs."""
+    if not token or len(token) > MAX_SIGNED_TOKEN_LENGTH or not secret_key:
+        return None
+    spec = CHECK_IN_SPECS[purpose]
+    signer = TimestampSigner(secret_key, salt=spec.portal_signer_salt)
+    token_max_age = spec.claim_max_age_seconds if max_age_seconds is None else max_age_seconds
+    try:
+        unsigned: bytes = signer.unsign(token.encode("utf-8"), max_age=token_max_age)
+        claim = unsigned.decode("utf-8")
+    except (BadSignature, SignatureExpired, UnicodeDecodeError):
+        return None
+
+    prefix, sep1, remainder = claim.partition(":")
+    if not sep1 or not hmac.compare_digest(prefix, spec.claim_prefix):
+        return None
+    draw_id, sep2, giver_id = remainder.partition(":")
+    if not sep2 or not draw_id or not giver_id or ":" in giver_id:
+        return None
+    return CheckInTokenClaim(draw_id=draw_id, giver_id=giver_id)
 
 
 def parse_dispatch_token(
@@ -59,23 +113,36 @@ def parse_dispatch_token(
     secret_key: str,
     max_age_seconds: int = DISPATCH_CLAIM_MAX_AGE_SECONDS,
 ) -> DispatchTokenClaim | None:
-    """Verify signed dispatch token and return authenticated (draw_id, giver_id) claim."""
-    if not token or len(token) > MAX_SIGNED_TOKEN_LENGTH or not secret_key:
-        return None
-    signer = TimestampSigner(secret_key, salt=DISPATCH_SIGNER_SALT)
-    try:
-        unsigned: bytes = signer.unsign(token.encode("utf-8"), max_age=max_age_seconds)
-        claim = unsigned.decode("utf-8")
-    except (BadSignature, SignatureExpired, UnicodeDecodeError):
-        return None
+    """Verify a dispatch token and return its authenticated draw and giver IDs."""
+    return parse_check_in_token(
+        token,
+        secret_key=secret_key,
+        purpose=CheckInPurpose.DISPATCH,
+        max_age_seconds=max_age_seconds,
+    )
 
-    prefix, sep1, remainder = claim.partition(":")
-    if not sep1 or not hmac.compare_digest(prefix, DISPATCH_CLAIM_PREFIX):
-        return None
-    draw_id, sep2, giver_id = remainder.partition(":")
-    if not sep2 or not draw_id or not giver_id or ":" in giver_id:
-        return None
-    return DispatchTokenClaim(draw_id=draw_id, giver_id=giver_id)
+
+def verify_check_in_token(
+    token: str | None,
+    *,
+    secret_key: str,
+    draw_id: str,
+    giver_id: str,
+    purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
+    max_age_seconds: int | None = None,
+) -> bool:
+    """Verify a purpose token signature, age, and exact draw/giver claim."""
+    parsed = parse_check_in_token(
+        token,
+        secret_key=secret_key,
+        purpose=purpose,
+        max_age_seconds=max_age_seconds,
+    )
+    if parsed is None:
+        return False
+    draw_ok = hmac.compare_digest(parsed.draw_id, draw_id)
+    giver_ok = hmac.compare_digest(parsed.giver_id, giver_id)
+    return draw_ok and giver_ok
 
 
 def verify_dispatch_token(
@@ -86,17 +153,15 @@ def verify_dispatch_token(
     giver_id: str,
     max_age_seconds: int = DISPATCH_CLAIM_MAX_AGE_SECONDS,
 ) -> bool:
-    """Verify dispatch token signature, age, and exact draw_id:giver_id claim in constant time."""
-    parsed = parse_dispatch_token(
+    """Verify a dispatch token signature, age, and exact draw/giver claim."""
+    return verify_check_in_token(
         token,
         secret_key=secret_key,
+        draw_id=draw_id,
+        giver_id=giver_id,
+        purpose=CheckInPurpose.DISPATCH,
         max_age_seconds=max_age_seconds,
     )
-    if parsed is None:
-        return False
-    draw_ok = hmac.compare_digest(parsed.draw_id, draw_id)
-    giver_ok = hmac.compare_digest(parsed.giver_id, giver_id)
-    return draw_ok and giver_ok
 
 
 @dataclass(slots=True)

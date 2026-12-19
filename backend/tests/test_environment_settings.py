@@ -24,17 +24,19 @@ def _environment_defaults() -> EnvironmentSettings:
 
 
 def test_environment_setting_names_are_fixed_and_complete() -> None:
-    """Only the twelve approved movable settings are accepted by the CLI contract."""
+    """Only the approved dispatch and receipt movable settings are accepted."""
     assert {name.value for name in EnvironmentSettingName} == {
         "reveal_day_pairings_enabled",
         "pairing_swaps_enabled",
-        "outlook_recovery_enabled",
+        "email_worker_poll_seconds",
         "event_name",
         "event_budget",
         "event_currency",
         "dispatch_date",
         "reveal_date",
         "dispatch_email_max_age_seconds",
+        "receipt_email_max_age_seconds",
+        "receipt_min_dispatched_percent",
         "pin_recovery_minutes",
         "recovery_email_cooldown_seconds",
         "recovery_ip_max_requests",
@@ -49,12 +51,17 @@ def test_environment_setting_names_are_fixed_and_complete() -> None:
         ("event_budget", "0"),
         ("event_currency", "BADCODE"),
         ("dispatch_email_max_age_seconds", 0),
+        ("receipt_email_max_age_seconds", 0),
+        ("receipt_min_dispatched_percent", -1),
+        ("receipt_min_dispatched_percent", 101),
         ("pin_recovery_minutes", 0),
-        ("pin_recovery_minutes", 61),
+        ("pin_recovery_minutes", 241),
         ("recovery_email_cooldown_seconds", 0),
         ("recovery_email_cooldown_seconds", 3601),
         ("recovery_ip_max_requests", 0),
         ("recovery_ip_max_requests", 101),
+        ("email_worker_poll_seconds", 4),
+        ("email_worker_poll_seconds", 3601),
     ],
 )
 def test_environment_settings_reuse_runtime_range_validation(field: str, value: object) -> None:

@@ -1,4 +1,4 @@
-"""Contract tests for the disposable encrypted in-memory database."""
+"""Contract tests for the disposable direct in-memory database."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import pytest
 
 from backend.constants import AppEnv, ParticipantStatus, RecoveryKind, RecoveryState
 from backend.database import ManifestOverwriteError
-from backend.database.buffer.in_memory import InMemoryStagedRepository
+from backend.database.repository import RelationalManifestRepository
 from backend.models.domain import (
     DrawManifest,
     EncryptedBlob,
@@ -14,7 +14,7 @@ from backend.models.domain import (
     ProofReport,
     compute_manifest_hash,
 )
-from demo.database import DemoDatabaseDriver, DemoStagedDatabase
+from demo.database import DemoDatabase, DemoDatabaseDriver
 from demo.settings import build_demo_settings
 
 
@@ -77,39 +77,41 @@ def _manifest(draw_id: str) -> DrawManifest:
     )
 
 
-async def test_committed_data_is_encrypted_and_stale_writes_are_refused() -> None:
-    """The demo uses authenticated envelopes and the same stale-write boundary as production."""
+async def test_committed_data_is_direct_and_stale_writes_are_refused() -> None:
+    """Direct encrypted rows commit immediately and stale reveals fail closed."""
     settings = build_demo_settings(port=54321)
     driver = DemoDatabaseDriver(settings, pbkdf2_iterations=1_000)
-    database = DemoStagedDatabase(
-        driver,
-        InMemoryStagedRepository(
-            driver.committed_store,
-            flush_interval_seconds=settings.storage_flush_interval_seconds,
-        ),
-    )
+    database = DemoDatabase(driver, RelationalManifestRepository(driver.committed_store))
     original = _manifest("draw-demo-001")
 
     await database.manifests.initialize_manifest(original)
-    envelope = driver.committed_store.manifest_envelope
-    assert envelope is not None
-    assert original.draw_id not in envelope
-    assert await driver.committed_store.read_committed_manifest() == original
+    stored = await driver.committed_store.read_active_draw()
+    assert stored == original
+    assert stored is not original
+    assert all(
+        entry.user_encrypted_blob.ciphertext_hex.startswith("aa") for entry in stored.entries
+    )
 
-    await database.manifests.record_reveal("p_001", "2026-12-01T11:00:00+00:00")
-    await driver.committed_store.write_committed_manifest(_manifest("draw-demo-002"))
+    replacement = _manifest("draw-demo-002")
+    replacement.entries[0].match_commitment_hash = "f" * 64
+    replacement.manifest_hash = compute_manifest_hash(
+        draw_id=replacement.draw_id,
+        environment=replacement.environment,
+        created_at=replacement.created_at,
+        entries=replacement.entries,
+    )
+    await database.manifests.initialize_manifest(replacement, force_reinitialize=True)
     with pytest.raises(ManifestOverwriteError):
-        await database.manifests.flush()
+        await database.manifests.record_current_reveal(
+            original.entries[0], "2026-12-01T11:00:00+00:00"
+        )
 
 
-async def test_disconnect_flushes_and_recovery_queue_is_single_use() -> None:
-    """Shutdown commits staged status and the queue enforces claims, cooldown and token use."""
+async def test_disconnect_and_recovery_queue_are_single_use() -> None:
+    """Shutdown closes the driver and the queue enforces claims and token use."""
     settings = build_demo_settings(port=54321)
     driver = DemoDatabaseDriver(settings, pbkdf2_iterations=1_000)
-    database = DemoStagedDatabase(
-        driver,
-        InMemoryStagedRepository(driver.committed_store, flush_interval_seconds=60),
-    )
+    database = DemoDatabase(driver, RelationalManifestRepository(driver.committed_store))
     manifest = _manifest("draw-demo-queue")
 
     await database.connect()
@@ -136,7 +138,7 @@ async def test_disconnect_flushes_and_recovery_queue_is_single_use() -> None:
     finally:
         await database.disconnect()
 
-    saved = await driver.committed_store.read_committed_manifest()
+    saved = await driver.committed_store.read_active_draw()
     assert saved is not None
     assert saved.entries[1].status is ParticipantStatus.REVEALED
     assert saved.entries[1].reveal_count == 1

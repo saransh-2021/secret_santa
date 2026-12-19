@@ -3,19 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
-import os
 import re
 import zipfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
+from email.utils import format_datetime, formataddr, make_msgid
 from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
-from typing import Protocol
+from typing import cast
 
 import httpx
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -24,28 +24,34 @@ from backend.constants import (
     BRAND_CREAM,
     BRAND_CRIMSON,
     BRAND_FOREST,
+    CHECK_IN_SPECS,
     DISPATCH_BUTTON_TEXT,
     DISPATCH_NO_BACKGROUND,
     DISPATCH_YES_BACKGROUND,
     DRAFT_STEMS,
     HTTP_READ_TIMEOUT,
     MAX_DOWNLOAD_SLUG_LENGTH,
-    OUTLOOK_OL_MAIL_ITEM,
-    RENDER_PLATFORM_ENV,
     ROUTE_FORGOT_PIN,
     ROUTE_INDEX,
     ROUTE_RECOVER_PIN,
     SECONDS_PER_DAY,
-    TRUTHY_ENV_VALUES,
+    CheckInPurpose,
     DispatchAnswer,
     EmailCampaignKind,
     OutlookMode,
     ParticipantStatus,
     ParticipantText,
 )
+from backend.email.exceptions import EmailConfigurationError as EmailConfigurationError
+from backend.email.exceptions import (
+    PartialDeliveryError as PartialDeliveryError,
+)
+from backend.email.exceptions import SeedBlocksMailError as SeedBlocksMailError
+from backend.email.interface import OutlookAppFactory as OutlookAppFactory
 from backend.models.domain import EncryptedEntry, RecipientPayload
-from backend.security.dispatch_email import create_dispatch_email_link
-from backend.security.sanitize import validate_https_webhook_url
+from backend.security.check_in_email import create_check_in_update_link
+from backend.security.dispatch_email import create_check_in_email_link
+from backend.security.sanitize import validate_and_normalize_email, validate_https_webhook_url
 from backend.services.outbound_http import outbound_timeout
 from backend.services.progress import track
 from backend.settings import AppSettings
@@ -78,6 +84,26 @@ class PreparedEmail:
         msg.set_content(self.plain_body)
         msg.add_alternative(self.html_body, subtype="html")
         return msg
+
+    def to_smtp_message(self, *, sender_email: str, sender_name: str) -> EmailMessage:
+        """Construct an outbound RFC 5322 MIME message without draft-only headers."""
+        sender = validate_and_normalize_email(sender_email)
+        recipient = validate_and_normalize_email(self.to)
+        for label, value in (
+            ("subject", self.subject),
+            ("sender_name", sender_name),
+        ):
+            if "\r" in value or "\n" in value or "\x00" in value:
+                raise ValueError(f"Email {label} contains forbidden control characters.")
+        message = EmailMessage(policy=policy.SMTP)
+        message["From"] = formataddr((sender_name.strip(), sender))
+        message["To"] = recipient
+        message["Subject"] = self.subject
+        message["Date"] = format_datetime(datetime.now(UTC))
+        message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2])
+        message.set_content(self.plain_body)
+        message.add_alternative(self.html_body, subtype="html")
+        return message
 
     def as_bytes(self) -> bytes:
         """Serialize as RFC-compliant .eml bytes."""
@@ -342,54 +368,119 @@ def prepare_pin_recovery_email(
     )
 
 
-def prepare_dispatch_email(
+@dataclass(frozen=True)
+class _CheckInEmailCopy:
+    """Purpose-specific text and date rows for one check-in email."""
+
+    title: ParticipantText
+    reminder: str
+    question: str
+    positive_label: ParticipantText
+    date_label: str
+    date_value: str
+    arrival_label: str
+    arrival_value: str
+
+
+def _check_in_email_copy(
+    entry: EncryptedEntry,
+    settings: AppSettings,
+    arrival: str,
+    *,
+    initial: bool,
+    purpose: CheckInPurpose,
+) -> _CheckInEmailCopy:
+    """Resolve role-specific copy without mixing recipient and sender language."""
+    spec = CHECK_IN_SPECS[purpose]
+    current_answer = cast(bool | None, getattr(entry, spec.status_attr))
+    if purpose == CheckInPurpose.DISPATCH:
+        if initial:
+            reminder = "Please let us know how your Secret Santa gift is coming along."
+        elif current_answer is False:
+            reminder = (
+                "You chose Not Dispatched Yet (No). Please send your gift as soon as possible."
+            )
+        elif entry.status == ParticipantStatus.REVEALED:
+            reminder = "We have not received your gift dispatch confirmation yet."
+        else:
+            reminder = "You have not unwrapped your match or confirmed dispatch yet."
+        return _CheckInEmailCopy(
+            title=ParticipantText.CHECK_IN if initial else ParticipantText.DISPATCH_REMINDER,
+            reminder=reminder,
+            question="Have you dispatched your gift?",
+            positive_label=ParticipantText.DISPATCHED,
+            date_label="Dispatch by",
+            date_value=settings.dispatch_date_label,
+            arrival_label="Target arrival",
+            arrival_value=arrival,
+        )
+    if purpose == CheckInPurpose.RECEIPT:
+        if initial:
+            reminder = "Please let us know whether your Secret Santa gift has arrived."
+        elif current_answer is False:
+            reminder = (
+                "You marked your gift as Not Received Yet (No). Let us know as soon as it arrives."
+            )
+        else:
+            reminder = "We have not heard whether your Secret Santa gift has arrived yet."
+        return _CheckInEmailCopy(
+            title=ParticipantText.RECEIPT_CHECK_IN if initial else ParticipantText.RECEIPT_REMINDER,
+            reminder=reminder,
+            question="Have you received your gift?",
+            positive_label=ParticipantText.RECEIVED,
+            date_label="Expected by",
+            date_value=arrival,
+            arrival_label="Reveal",
+            arrival_value=settings.reveal_date_label,
+        )
+    raise ValueError(f"Unsupported check-in email purpose: '{purpose}'.")
+
+
+def prepare_check_in_email(
     *,
     entry: EncryptedEntry,
     draw_id: str,
     settings: AppSettings,
     initial: bool,
     arrival_date_label: str | None = None,
+    purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
 ) -> PreparedEmail:
-    """Build a dispatch request or reminder without exposing the recipient's details."""
+    """Build a purpose-scoped request or reminder without exposing the recipient's details."""
+    spec = CHECK_IN_SPECS[purpose]
     arrival = settings.target_arrival(arrival_date_label)
-    title = ParticipantText.CHECK_IN if initial else ParticipantText.DISPATCH_REMINDER
-    if initial:
-        reminder = "Please let us know how your Secret Santa gift is coming along."
-    elif entry.dispatched is False:
-        reminder = "You chose Not Dispatched Yet (No). Please send your gift as soon as possible."
-    elif entry.status == ParticipantStatus.REVEALED:
-        reminder = "We have not received your gift dispatch confirmation yet."
-    else:
-        reminder = "You have not unwrapped your match or confirmed dispatch yet."
+    copy = _check_in_email_copy(entry, settings, arrival, initial=initial, purpose=purpose)
     actions = [
         (
             label,
-            create_dispatch_email_link(
-                settings=settings, draw_id=draw_id, giver_id=entry.giver_id, answer=answer
+            create_check_in_email_link(
+                settings=settings,
+                draw_id=draw_id,
+                giver_id=entry.giver_id,
+                answer=answer,
+                purpose=purpose,
             ),
             background,
             border,
         )
         for answer, label, background, border in (
-            (DispatchAnswer.YES, ParticipantText.DISPATCHED, DISPATCH_YES_BACKGROUND, BRAND_FOREST),
+            (DispatchAnswer.YES, copy.positive_label, DISPATCH_YES_BACKGROUND, BRAND_FOREST),
             (DispatchAnswer.NO, ParticipantText.NOT_YET, DISPATCH_NO_BACKGROUND, BRAND_CRIMSON),
         )
     ]
-    question = "Have you dispatched your gift?"
     portal = settings.email_portal_url(ROUTE_INDEX)
     forgot_pin = settings.email_portal_url(ROUTE_FORGOT_PIN)
-    seconds = settings.dispatch_email_max_age_seconds
+    seconds = int(getattr(settings, spec.email_max_age_setting))
     days, remainder = divmod(seconds, SECONDS_PER_DAY)
     lifetime = f"{seconds} seconds" if remainder else f"{days} day{'s' if days != 1 else ''}"
     notice = f"Links expire after {lifetime}. Please do not forward this email."
     fallback = "For corrections or expired links, use your original invitation PIN in the portal."
-    lines = [f"Hi {entry.giver_name},", "", reminder, "", question, ""]
+    lines = [f"Hi {entry.giver_name},", "", copy.reminder, "", copy.question, ""]
     lines.extend(f"{label}: {link}" for label, link, _, _ in actions)
     lines.extend(
         [
             "",
-            f"Dispatch by: {settings.dispatch_date_label}.",
-            f"Target arrival: {arrival}.",
+            f"{copy.date_label}: {copy.date_value}.",
+            f"{copy.arrival_label}: {copy.arrival_value}.",
             notice,
             "",
             fallback,
@@ -399,24 +490,110 @@ def prepare_dispatch_email(
     )
     return _render_prepared_email(
         giver_email=entry.giver_email,
-        subject_suffix=question if initial else title,
+        subject_suffix=copy.question if initial else copy.title,
         plain_body="\n".join(lines),
         template_name="emails/dispatch_reminder.html",
         context={
-            "title": title,
+            "title": copy.title,
             "giver_name": entry.giver_name,
-            "reminder": reminder,
+            "reminder": copy.reminder,
             "actions": actions,
             "dispatch_button_text": DISPATCH_BUTTON_TEXT,
-            "question": question,
+            "question": copy.question,
             "notice": notice,
             "fallback": fallback,
             "forgot_pin": forgot_pin,
             "portal_url": portal,
-            "dispatch_date_label": settings.dispatch_date_label,
-            "arrival_date_label": arrival,
+            "date_label": copy.date_label,
+            "date_value": copy.date_value,
+            "arrival_label": copy.arrival_label,
+            "arrival_date_label": copy.arrival_value,
         },
         settings=settings,
+    )
+
+
+def prepare_check_in_update_email(
+    *,
+    entry: EncryptedEntry,
+    draw_id: str,
+    settings: AppSettings,
+    purposes: tuple[CheckInPurpose, ...],
+    arrival_date_label: str | None = None,
+) -> PreparedEmail:
+    """Build one signed update email for the unresolved dispatch/receipt stages."""
+    if not purposes:
+        raise ValueError("At least one unresolved check-in is required.")
+    arrival = settings.target_arrival(arrival_date_label)
+    link = create_check_in_update_link(
+        settings=settings,
+        draw_id=draw_id,
+        giver_id=entry.giver_id,
+        purposes=purposes,
+    )
+    labels = [
+        "Gift receipt" if purpose == CheckInPurpose.RECEIPT else "Gift dispatch"
+        for purpose in purposes
+    ]
+    seconds = min(
+        int(getattr(settings, CHECK_IN_SPECS[purpose].email_max_age_setting))
+        for purpose in purposes
+    )
+    days, remainder = divmod(seconds, SECONDS_PER_DAY)
+    lifetime = f"{seconds} seconds" if remainder else f"{days} day{'s' if days != 1 else ''}"
+    notice = f"Links expire after {lifetime}. Please do not forward this email."
+    fallback = "For corrections or expired links, use your original invitation PIN in the portal."
+    portal = settings.email_portal_url(ROUTE_INDEX)
+    forgot_pin = settings.email_portal_url(ROUTE_FORGOT_PIN)
+    plain_lines = [
+        f"Hi {entry.giver_name},",
+        "",
+        "Please update the remaining Secret Santa gift status items.",
+        f"Open updates: {', '.join(labels)}.",
+        "",
+        f"Review and confirm updates: {link}",
+        f"Expected by: {arrival}.",
+        notice,
+        "",
+        fallback,
+        f"{ParticipantText.PORTAL}: {portal}",
+        f"{ParticipantText.FORGOT_PIN} {forgot_pin}",
+    ]
+    return _render_prepared_email(
+        giver_email=entry.giver_email,
+        subject_suffix=ParticipantText.CHECK_IN_UPDATE,
+        plain_body="\n".join(plain_lines),
+        template_name="emails/check_in_update.html",
+        context={
+            "giver_name": entry.giver_name,
+            "open_labels": labels,
+            "link": link,
+            "arrival_date_label": arrival,
+            "notice": notice,
+            "fallback": fallback,
+            "forgot_pin": forgot_pin,
+            "portal_url": portal,
+        },
+        settings=settings,
+    )
+
+
+def prepare_dispatch_email(
+    *,
+    entry: EncryptedEntry,
+    draw_id: str,
+    settings: AppSettings,
+    initial: bool,
+    arrival_date_label: str | None = None,
+) -> PreparedEmail:
+    """Build a dispatch request or reminder without exposing the recipient's details."""
+    return prepare_check_in_email(
+        entry=entry,
+        draw_id=draw_id,
+        settings=settings,
+        initial=initial,
+        arrival_date_label=arrival_date_label,
+        purpose=CheckInPurpose.DISPATCH,
     )
 
 
@@ -536,55 +713,6 @@ async def draft_reminder_eml_files(
     return await write_prepared_eml_files(named, output_dir)
 
 
-def _is_render_runtime() -> bool:
-    """Return True when running inside the hosted Render web platform."""
-    return os.environ.get(RENDER_PLATFORM_ENV, "").strip().lower() in TRUTHY_ENV_VALUES
-
-
-class OutlookMailItemProtocol(Protocol):
-    """Typed protocol for a Desktop Outlook MailItem COM object."""
-
-    To: str
-    Subject: str
-    Body: str
-    HTMLBody: str
-
-    def Save(self) -> None:  # noqa: N802
-        """Save mail item to the user's Outlook Drafts folder."""
-
-    def Send(self) -> None:  # noqa: N802
-        """Queue and send mail item via the user's authenticated Outlook session."""
-
-
-class OutlookApplicationProtocol(Protocol):
-    """Typed protocol for the Desktop Outlook Application COM object."""
-
-    def CreateItem(self, item_type: int) -> OutlookMailItemProtocol:  # noqa: N802
-        """Create a new Outlook item (0 = olMailItem)."""
-
-
-OutlookAppFactory = Callable[[], OutlookApplicationProtocol]
-
-
-class PartialDeliveryError(RuntimeError):
-    """A complete per-message acknowledgement containing at least one failure."""
-
-    def __init__(self, total: int, failed: list[int]) -> None:
-        self.failed = frozenset(failed)
-        self.sent = total - len(failed)
-        super().__init__(f"Campaign results: sent={self.sent}, failed={len(failed)}.")
-
-
-def outlook_errors() -> tuple[type[Exception], ...]:
-    """Include native automation failures only on machines with pywin32."""
-    errors: tuple[type[Exception], ...] = (OSError, RuntimeError, ValueError)
-    try:
-        native = importlib.import_module("pywintypes")
-    except ImportError:
-        return errors
-    return (*errors, native.com_error)
-
-
 def _coerce_prepared_email(message: MailMessageInput) -> PreparedEmail:
     """Return PreparedEmail directly, or extract fields once if given a legacy EmailMessage."""
     if isinstance(message, PreparedEmail):
@@ -600,76 +728,22 @@ def _coerce_prepared_email(message: MailMessageInput) -> PreparedEmail:
     )
 
 
-def _dispatch_outlook_sync(
-    messages: Sequence[MailMessageInput],
-    mode: OutlookMode,
-    app_factory: OutlookAppFactory | None,
-) -> int:
-    coinit_done = False
-    pythoncom_mod: object | None = None
-    if app_factory is None:
-        try:
-            pythoncom_mod = importlib.import_module("pythoncom")
-            win32_client = importlib.import_module("win32com.client")
-        except ImportError as exc:
-            msg = (
-                "Desktop Outlook automation requires Windows + pywin32 installed "
-                "('uv pip install pywin32')."
-            )
-            raise RuntimeError(msg) from exc
-
-        co_init = getattr(pythoncom_mod, "CoInitialize", None)
-        if callable(co_init):
-            co_init()
-            coinit_done = True
-    try:
-        outlook_app: OutlookApplicationProtocol = (
-            app_factory()
-            if app_factory is not None
-            else win32_client.Dispatch("Outlook.Application")
-        )
-        failed: list[int] = []
-        errors = outlook_errors()
-        for index, raw_msg in enumerate(track(f"Outlook {mode} processed", messages)):
-            prepared = _coerce_prepared_email(raw_msg)
-            try:
-                item = outlook_app.CreateItem(OUTLOOK_OL_MAIL_ITEM)
-                item.To = prepared.to
-                item.Subject = prepared.subject
-                item.Body = prepared.plain_body
-                if prepared.html_body:
-                    item.HTMLBody = prepared.html_body
-                if mode == OutlookMode.DRAFTS:
-                    item.Save()
-                elif mode == OutlookMode.SEND:
-                    item.Send()
-            except errors:
-                if mode != OutlookMode.SEND:
-                    raise
-                failed.append(index)
-        if failed:
-            raise PartialDeliveryError(len(messages), failed)
-        return len(messages)
-    finally:
-        if coinit_done and pythoncom_mod is not None:
-            co_uninit = getattr(pythoncom_mod, "CoUninitialize", None)
-            if callable(co_uninit):
-                co_uninit()
-
-
 async def dispatch_messages_via_outlook(
     messages: Sequence[MailMessageInput],
     *,
+    settings: AppSettings,
     mode: OutlookMode,
     app_factory: OutlookAppFactory | None = None,
 ) -> int:
-    """Create Drafts or Send participant mails via Desktop Classic Outlook (local Windows only)."""
-    if mode == OutlookMode.NONE:
-        return 0
-    if _is_render_runtime():
-        msg = "Desktop Outlook automation is strictly disabled on the Render platform."
-        raise RuntimeError(msg)
-    return await asyncio.to_thread(_dispatch_outlook_sync, messages, mode, app_factory)
+    """Delegate legacy CLI Outlook sends through the isolated email plugin."""
+    from backend.email.registry import dispatch_messages_via_outlook as plugin_dispatch
+
+    return await plugin_dispatch(
+        [_coerce_prepared_email(message) for message in messages],
+        settings=settings,
+        mode=mode,
+        app_factory=app_factory,
+    )
 
 
 def build_eml_zip_bytes(
@@ -682,14 +756,6 @@ def build_eml_zip_bytes(
             safe_name = Path(filename).name
             zf.writestr(safe_name, email_msg.as_bytes())
     return buffer.getvalue()
-
-
-class WebhookConfigurationError(RuntimeError):
-    """Raised when the Google Apps Script webhook URL or secret is missing or invalid."""
-
-
-class SeedBlocksMailError(RuntimeError):
-    """Raised when an email would be sent while DETERMINISTIC_SEED is set."""
 
 
 def ensure_mail_allowed(settings: AppSettings) -> None:
@@ -708,7 +774,7 @@ async def _validate_webhook_request_hop(request: httpx.Request) -> None:
         validate_https_webhook_url(str(request.url))
     except ValueError as exc:
         msg = f"Google Apps Script webhook target rejected by SSRF policy: {exc}"
-        raise WebhookConfigurationError(msg) from exc
+        raise EmailConfigurationError(msg) from exc
 
 
 async def dispatch_messages_via_google_script(
@@ -723,12 +789,12 @@ async def dispatch_messages_via_google_script(
     cleaned_secret = webhook_secret.strip()
     if not cleaned_url or not cleaned_secret:
         msg = "Google Apps Script webhook URL and secret must both be configured."
-        raise WebhookConfigurationError(msg)
+        raise EmailConfigurationError(msg)
     try:
         validated_url = validate_https_webhook_url(cleaned_url)
     except ValueError as exc:
         msg = f"Invalid Google Apps Script webhook URL: {exc}"
-        raise WebhookConfigurationError(msg) from exc
+        raise EmailConfigurationError(msg) from exc
     if not messages:
         return 0
 

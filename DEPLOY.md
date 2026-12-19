@@ -37,8 +37,7 @@ This guide has two parts:
    - `APP_ENV=test` (for rehearsal) or `APP_ENV=live` (for the real draw).
    - `DATABASE_PLUGIN=postgres` or `DATABASE_PLUGIN=mongodb` (no default; one primary database per deployment).
    - `DATABASE_URL=<database URL>`: for `postgres` a `postgres://` or `postgresql://` URL with host and database name, where `ssl` is the only allowed option (see [Preparing a PostgreSQL `DATABASE_URL`](#111-preparing-a-postgresql-database_url)); for `mongodb` a `mongodb://` or `mongodb+srv://` URL with a host (the database name comes from the URL path and defaults to `secret_santa`). The CLI and app need a reachable PostgreSQL or MongoDB server, such as a local install or a free hosted tier like Neon or MongoDB Atlas. They refuse to start if either value is missing or invalid.
-   - Optional: `REDIS_URL` for the Redis stage buffer.
-   - `MASTER_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, and `ADMIN_PIN_HASH` from Step 4 (**save `MASTER_ENCRYPTION_KEY` — Render needs the exact same value** to decrypt the outer envelope; leave `ADMIN_PIN=` blank when using `ADMIN_PIN_HASH`).
+   - `MASTER_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, and `ADMIN_PIN_HASH` from Step 4 (**save `MASTER_ENCRYPTION_KEY` — Render needs the exact same value** to decrypt participant and registration fields; leave `ADMIN_PIN=` blank when using `ADMIN_PIN_HASH`).
    - `ADMIN_SECRET_PATH` and `PORTAL_BASE_URL`.
    - Optional during `APP_ENV=test`: set `TEST_SAFE_RECIPIENT_OVERRIDE=johndoe@example.com` so every test email is routed only to your own inbox.
 6. Check the result with `python cli.py check-env`. It lists every setting as set or not set and prints modes, flags, numbers and dates. Secrets, URLs, paths and email addresses show only `present` or `absent`. It ends with any problems by setting name, and exits with code 1 if there are any.
@@ -110,7 +109,7 @@ Ensure your workbook has a sheet with exact headers:
 Every `init-draw` run:
 1. Validates the Excel sheet and normalizes phone/email fields.
 2. Pairs everyone into a single closed loop and runs the **Pre-Flight Zero-Knowledge Self-Test** in memory.
-3. Encrypts the entire `DrawManifest` outer envelope with `MASTER_ENCRYPTION_KEY` and saves it to your active database (`PostgreSQL` or `MongoDB`).
+3. Encrypts per-participant assignment, PIN and registration fields with `MASTER_ENCRYPTION_KEY`, then saves focused rows or documents to the active database (`PostgreSQL` or `MongoDB`).
 4. Writes double-clickable `.eml` files (`X-Unsent: 1`) into a new run folder under `drafts\invites\<draw-id>\`.
 
 Choose **any** of the 3 email delivery workflows below (works with MFA-enabled corporate Desktop Classic Outlook, or you can initialize and send everything online from the hosted organizer console):
@@ -159,15 +158,21 @@ In TEST, email links default to `http://127.0.0.1:8000`, which has no pages; set
 
 ### 1.5 Send Reminders or Direct Matches to Unrevealed Participants
 
-1. **Individualistic Reminders (`send-reminders`)**:
+1. **Reveal / Ordering Reminders (`send-reminders`)** *(the first invitation/PIN email is already created by `init-draw`)*:
    ```powershell
    python cli.py send-reminders --arrival-date "20th Dec" --outlook-send
    ```
-2. **Urgent Gift Dispatch Reminders (`send-dispatch-reminders`)** *(emails only participants who answered **No** or haven't confirmed gift dispatch yet)*:
+2. **Gift Dispatch Reminders (`send-dispatch-reminders`)** *(emails only participants who answered **No** or haven't confirmed gift dispatch yet)*:
    ```powershell
    python cli.py send-dispatch-reminders --arrival-date "18th Dec" --outlook-send
    ```
-3. **Deadline Direct Reveal Fallback (`send-unrevealed`)**:
+3. **Gift Receipt Requests and Reminders** *(requests go to everyone; reminders target `No` or unanswered receipts)*:
+   ```powershell
+   python cli.py send-receipt-request --arrival-date "24th Dec" --draft-only
+   python cli.py send-receipt-reminders --arrival-date "24th Dec" --outlook-send
+   ```
+   The first receipt request or reminder is blocked until the configured `RECEIPT_MIN_DISPATCHED_PERCENT` has confirmed dispatch. Add `--force` only when the organizer has explicitly approved an early send. Once a receipt campaign has recorded successful delivery, later reminders and retries remain unlocked.
+4. **Deadline Direct Reveal Fallback (`send-unrevealed`)**:
    ```powershell
    # Populate Desktop Outlook Drafts + write .eml files ONLY for still-PENDING participants:
    python cli.py send-unrevealed --unrevealed-file "$HOME\Downloads\unrevealed_<draw_id>.xlsx" --outlook-drafts
@@ -187,23 +192,25 @@ Each nonempty CLI campaign writes to `<output-dir>/<draw-id>/<campaign>_<UTC tim
 
 #### Retrying a partial campaign
 
-Update and redeploy `Code.gs` for per-message failures. Older relays can still acknowledge a fully successful send. The encrypted draw stores the latest acknowledged recipient results for each campaign. A normal campaign replaces the previous result for that type; it is **not** a retry.
+The encrypted draw stores the latest acknowledged recipient result for each campaign. A normal campaign replaces the previous result for that type; it is **not** a retry. Apps Script, SMTP and Outlook settle failures into the same durable queue.
 
-After checking Sent Items and Outbox, use **Retry failed** under **Latest results** on the **Actions** tab (Apps Script only), or retry through Classic Outlook:
+After checking Sent Items and Outbox, use **Retry failed** under **Latest results** on the **Actions** tab, or retry through Classic Outlook or SMTP:
 
 ```powershell
 python cli.py retry-campaign --kind dispatch_request --outlook-send
+# SMTP alternative:
+python cli.py retry-campaign --kind dispatch_request --smtp-send
 ```
 
-Kinds: `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `unrevealed_fallback`. The retry rebuilds messages for failed participants who are still eligible. It never initializes another draw. Use one sender at a time. A provider acknowledgement means submission, not inbox delivery. If the process stops mid-send, storage fails or the relay response is missing, check sent mail before taking further action. Unconfirmed results cannot be retried reliably from a count alone.
+Kinds: `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `receipt_request`, `receipt_reminders`, `unrevealed_fallback`. The retry rebuilds messages for failed participants who are still eligible. It never initializes another draw. Use one consumer at a time. A provider acknowledgement means submission, not inbox delivery. If the process stops mid-send or settlement fails, the queue marks the ticket for organizer review after its lease expires. Check sent mail before choosing mark sent or retry.
 
 ---
 
-### 1.6 Preview the dispatch emails before sending
+### 1.6 Preview check-in emails before sending
 
-The email center and CLI share two campaigns: **Dispatch requests** (`send-dispatch-request`, email heading **Gift Dispatch Check-in**) for everyone and **Dispatch reminders** (`send-dispatch-reminders`, heading **Urgent Gift Dispatch Reminder**) for participants who have not confirmed dispatch. Both produce signed response links and a portal fallback, without including PINs. Use the ZIP or local draft option to review them before delivery.
+The email center and CLI share two dispatch campaigns: **Dispatch requests** (`send-dispatch-request`, heading **Gift Dispatch Check-in**) for everyone and **Dispatch reminders** (`send-dispatch-reminders`, heading **Urgent Gift Dispatch Reminder**) for participants who have not confirmed dispatch. They also share **Receipt requests** (`send-receipt-request`) and **Receipt reminders** (`send-receipt-reminders`). Requests cover the roster; reminders target only `False` or unanswered answers. Every campaign produces signed purpose-specific response links and a portal fallback without including PINs. Use the ZIP or local draft option to review them before delivery.
 
-The dispatch panel appears above the gift after PIN entry only for people included in a successful dispatch check-in or reminder send through the Google relay or `--outlook-send`. ZIP downloads and drafts do not confirm sending. The portal cannot detect messages sent manually outside the application. After a separate CLI send, allow the web server's manifest cache to refresh and reopen the match. Older draws without a recorded send start with the panel hidden.
+The dispatch panel appears above the gift after PIN entry only for people included in a successful dispatch check-in or reminder send acknowledged by any queue consumer or direct CLI transport. ZIP downloads and drafts do not confirm sending. The portal cannot detect messages sent manually outside the application. After a separate CLI send, allow the web server's manifest cache to refresh and reopen the match. Older draws without a recorded send start with the panel hidden.
 
 **Dispatch by** is the shipping deadline (`DISPATCH_DATE`). **Target arrival** defaults to reveal day (`REVEAL_DATE`), inclusive. An arrival override such as `--arrival-date 2026-12-21` changes only the target arrival for that campaign and its participants' dispatch panel.
 
@@ -220,37 +227,52 @@ python cli.py send-dispatch-request --draft-only --output-dir drafts/check-in-pr
 
 Check the actual delivery path with a designated test inbox before a live campaign. The browser needs JavaScript, and any mail link rewriting must preserve the part after `#`. Do not forward personalized links or paste them into logs.
 
-Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS` (default seven days). After a recorded send to that participant, use **Resend dispatch email** on the portal or **Renew link** on an expired link. Neither action records an answer. Drafts, ZIP exports and manual sends outside the app do not enable resends. Changing a confirmed **Yes** to **No** requires the portal PIN.
+Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS`, and receipt links after `RECEIPT_EMAIL_MAX_AGE_SECONDS` (both default seven days). A combined update link uses the shortest lifetime among its included purposes. After a recorded send, **Resend check-in email** can request all unresolved stages or one selected stage; an expired combined link exposes **Renew link** and preserves that token's original unresolved scope. None of these actions records an answer. Drafts, ZIP exports and manual sends outside the app do not enable resends. Changing a confirmed **Yes** to **No** requires the portal PIN.
 
 ---
 
 ### 1.7 Participant email recovery
 
-**Forgot PIN?** sends a one-use link to the registered address, never the PIN itself. Open the link in a browser with JavaScript and select **Recover PIN**. The default 15-minute lifetime starts when the sender prepares the email, not when the participant requests it. Recovery does not count as a reveal, change dispatch status or regenerate the draw. Older draws without an encrypted PIN require organizer help.
+**Forgot PIN?** sends a one-use link to the registered address, never the PIN itself. Open the link in a browser with JavaScript and select **Recover PIN**. The default 60-minute lifetime starts when the sender prepares the email, not when the participant requests it, and can be configured up to 240 minutes. Recovery does not count as a reveal, change dispatch status or regenerate the draw. Older draws without an encrypted PIN require organizer help.
 
-Both recovery actions prefer a configured Google Apps Script relay. A relay failure does not silently switch providers. Without a relay or an enabled queue the portal directs participants to the organizer.
+The portal exposes one participant action, **Resend check-in email**. The participant supplies only a registered email; the server selects the message from current state. One open stage produces the existing purpose-specific dispatch or receipt email with direct Yes/Not yet buttons. If both stages are open, the participant receives one combined PIN-free email with a stage dropdown. Confirmed `True` stages are omitted; if both are complete, the neutral response produces no participant email. Phase-specific resend URLs remain compatible. The portal queues eligible recovery mail even when consumers are offline; Apps Script, SMTP and Outlook claim the same durable queue.
 
-**Outlook-only setup**
+**Apps Script queue consumer**
 
-1. On the portal and local CLI, set `OUTLOOK_RECOVERY_ENABLED=true` and the same `DATABASE_PLUGIN` and `DATABASE_URL`. The queue lives in the same database as the draw; there is no separate queue database. `participant_email_requests` and `participant_email_worker` and their indexes are created on startup if missing. Grant permission to create them or provision them in advance. The second table or collection keeps one worker timestamp per draw and environment, including idle polls. It does not change existing request rows.
-2. Keep the same active draw, environment, encryption and signing settings, `PORTAL_BASE_URL` and link lifetimes on both sides. Leave the relay unconfigured on the portal. In TEST use a synthetic draw and set `TEST_SAFE_RECIPIENT_OVERRIDE` on the sender to a designated test inbox.
-3. Open signed-in Classic Outlook on Windows. From the app directory run **one** of these commands. Neither command creates `.eml` drafts or starts Outlook on the hosted server. `OUTLOOK_MODE` does not authorize queue sends.
+1. Keep `GOOGLE_SCRIPT_SECRET` on the portal. In Apps Script project settings, add `CONSUMER_SECRET` with the same value and `PORTAL_BASE_URL` with the portal origin.
+2. Paste [Code.gs](Code.gs) into the project and run `installEmailQueueTrigger` once. Approve its `UrlFetchApp`, trigger and `MailApp` permissions. No Apps Script Web App deployment is required.
+3. The one-minute trigger calls the authenticated claim and finish endpoints. It renders nothing itself: the backend re-checks current state, renders each message and returns a signed settlement receipt.
+
+**Local SMTP or Outlook consumer**
+
+1. Keep the same `DATABASE_PLUGIN`, `DATABASE_URL`, active environment, encryption and signing settings, `PORTAL_BASE_URL` and link lifetimes on the portal and sender. The queue stores only draw, giver, kind, state and timing/options, never PINs, addresses or pairings.
+2. For SMTP on Windows, macOS or Linux, set `SMTP_HOST`, `SMTP_PORT` (`587` STARTTLS or `465` implicit TLS), `SMTP_SENDER_EMAIL` and `SMTP_APP_PASSWORD` only on the machine/container that sends mail. Keep these values blank on Render. For Classic Outlook on Windows, sign in to Outlook and use `--outlook-send` instead.
+3. Start one `process-email-requests` or `watch-email-requests` command with `--smtp-send` or `--outlook-send`. It registers its transport, refreshes the queue heartbeat on every pass and clears only its local heartbeat on graceful shutdown.
 
 ```powershell
 # One batch of up to 50 requests
+python cli.py process-email-requests --smtp-send
+# Windows Classic Outlook alternative:
 python cli.py process-email-requests --outlook-send
 
-# Check immediately and every 60 seconds until Ctrl+C
+# Continuous worker until Ctrl+C
+python cli.py watch-email-requests --smtp-send
+# Windows Classic Outlook alternative:
 python cli.py watch-email-requests --outlook-send
+
+# Self-hosted Docker profile (same image, SMTP credentials from .env)
+docker compose --profile email-worker up
 ```
 
-Requests wait while the worker is offline. Pending requests expire after seven days. Duplicate requests are combined by environment, draw, participant and action. The queue stores identifiers and PIN link digests, not email addresses, raw links or PINs. A successful count means Outlook accepted the message, not that it reached the inbox.
+Requests remain queued while every consumer is offline and are processed after one starts. Recovery jobs run before campaigns, with at most 50 ready jobs per pass. A fresh queue heartbeat changes the status from waiting/offline to active. Queue rows default to seven days and use `EMAIL_QUEUE_RETENTION_HOURS` for a configurable 1–720-hour window on newly queued or settled rows. A successful count means the selected transport accepted the message, not that it reached the inbox.
 
-The dashboard's **Email requests** section shows current counts by request type, oldest pending age and last worker check-in (UTC). Counts describe the latest unexpired request per participant and type, not lifetime totals. The CLI reports current-pass results separately from `pending` and `awaiting_retry`.
+The organizer **Overview** shows concise progress and actionable email state. Open **Activity** for the resolved provider, queue heartbeat, counts by request type, oldest pending age, participant dispatch/receipt state and phase-aware exports. Before confirmed sends, the export is **Unrevealed**; after dispatch it promotes **Undispatched**; after receipt it promotes **Unreceived**. Draft ZIPs do not advance that phase.
 
-Failed sends are not retried by the watcher. Check Outbox and Sent Items before retrying, especially after an interruption. After the recovery cooldown (default five minutes), run `python cli.py process-email-requests --outlook-send --retry-failed`. This includes pending requests and abandoned claims older than five minutes. To disable the queue, stop the watcher and turn off the setting on both sides. This leaves both tables intact.
+Confirmed failed sends are not retried automatically. Check Sent Items or provider logs before using an explicit retry. For recovery rows, use `--retry-failed`; for organizer campaigns, use **Retry failed** on Actions. A five-minute lease that expires without a confirmed finish appears as **Needs review** and is never silently resent. The organizer chooses **Mark sent** after checking the provider, or **Retry** after confirming no mail was accepted.
 
-Use **one web worker and one running instance**. Client limits are process-local (default ten requests per five minutes across both actions). Apps Script PIN links are also process-local and expire on restart. Outlook PIN links survive restarts while the same queue and draw remain active. The default participant cooldown is five minutes per action.
+Use one web process and one active consumer at a time for predictable operations. Atomic claims prevent simultaneous consumers from claiming the same row. Stopping every consumer does not stop new queue requests. One-time PIN links issued by any queue consumer remain consumable from persistent queue state.
+
+Use **one web worker and one running instance**. Client limits are process-local (default ten requests per five minutes across both actions). Queue-backed PIN links survive restarts while the same queue and draw remain active. The default participant cooldown is five minutes per action.
 
 ### Sharing registration
 
@@ -292,11 +314,11 @@ The preview expires when the draw or selection changes. Applying it re-encrypts 
 
 ## Part 2: Deploying the Web Portal on Render
 
-Nginx serves the React portal and proxies browser API requests, organizer downloads, `/health` and `/ping` to FastAPI. Email delivery stays disabled on the web portal unless you explicitly configure the optional Google Apps Script HTTPS relay (`GOOGLE_SCRIPT_WEBHOOK_URL` + `GOOGLE_SCRIPT_SECRET`).
+Nginx serves the React portal and proxies browser API requests, organizer downloads, `/health` and `/ping` to FastAPI. The web portal always queues mail; delivery occurs only when Apps Script, a local SMTP worker or a local Outlook worker consumes the queue.
 
 ### Rehearse locally with Docker
 
-Run from the Version 3 repository with a test-only `.env` and synthetic data. Keep relay and Outlook delivery disabled. Docker needs BuildKit; the Redis profile uses Docker Compose v2.24 or newer.
+Run from the Version 3 repository with a test-only `.env` and synthetic data. Keep relay and Outlook delivery disabled. Docker needs BuildKit; Compose requires Docker Compose v2.24 or newer.
 
 ```powershell
 docker build --tag secret-santa:v3 .
@@ -320,9 +342,9 @@ For Compose, optionally set `PORT` in the test `.env`, then run `docker compose 
 - **PostgreSQL** (`postgres:17.6-bookworm`, database `secret_santa`, user `santa`): set `POSTGRES_PASSWORD` in `.env`, then `DATABASE_PLUGIN=postgres` and `DATABASE_URL=postgresql://santa:<POSTGRES_PASSWORD>@postgres:5432/secret_santa`. Run `docker compose --profile postgres up --build`.
 - **MongoDB** (`mongo:8.0.13-noble`, root user `santa`): set `MONGO_PASSWORD` in `.env`, then `DATABASE_PLUGIN=mongodb` and `DATABASE_URL=mongodb://santa:<MONGO_PASSWORD>@mongodb:27017/secret_santa?authSource=admin`. Run `docker compose --profile mongodb up --build`.
 
-To test the stage buffer, also set `REDIS_URL=redis://redis:6379/0` and add `--profile redis` to the command. Leave `REDIS_URL` unset to run without Redis. The `postgres`, `mongodb` and `redis` services have no published ports and are reachable only on the private internal `data` network, under the hosts `postgres`, `mongodb` and `redis`.
+The `postgres` and `mongodb` services have no published ports and are reachable only on the private internal `data` network, under the hosts `postgres` and `mongodb`. The web service writes directly to the selected primary store; there is no secondary buffer or flush worker.
 
-Keep the `redis-data` volume across stops and restarts. Stop the web service gracefully first so it can flush the buffer. After stopping Redis, back up its volume and the primary store separately. Restore into an isolated copy using the matching draw configuration before restarting the app. Do not remove the Redis volume while writes are pending. Its append-only file syncs once per second; a forced stop can also interrupt writes that have not reached the primary store. Live deployments need their own persistent primary store and, if enabled, a private, authenticated Redis service.
+Back up and restore the selected primary store as one consistent database. Restore into an isolated copy with the matching encryption and draw settings before restarting the app. Live deployments need their own persistent primary store.
 
 ### 2.1 Select the Version 3 test revision
 
@@ -351,8 +373,6 @@ In Render -> **Service -> Environment**, set these variables. The checked-in `re
 | `APP_ENV` | `live` *(or `test` while rehearsing against a separate test database)* |
 | `DATABASE_PLUGIN` | `postgres` or `mongodb` (no default) |
 | `DATABASE_URL` | Secret URL for that plugin: `postgres://` / `postgresql://` with host and database name and only `?ssl=require` as an option (see [Preparing a PostgreSQL `DATABASE_URL`](#111-preparing-a-postgresql-database_url)), or `mongodb://` / `mongodb+srv://` with a host (MongoDB Atlas) |
-| `REDIS_URL` | *(Optional)* Private, authenticated Redis URL for the stage buffer |
-| `STORAGE_FLUSH_INTERVAL_SECONDS` | `30` |
 | `MASTER_ENCRYPTION_KEY` | **Exact same** `>= 32`-char `MASTER_ENCRYPTION_KEY` used when running `cli.py init-draw` locally |
 | `ADMIN_SECRET_PATH` | Your secret path starting with `/` (e.g., `/reveal_yourself/admin/superuser`) |
 | `ADMIN_PIN` *(or `ADMIN_PIN_HASH`)* | Your Admin PIN (`>= 6` chars) or its 64-char SHA-256 hex hash |
@@ -367,7 +387,8 @@ In Render -> **Service -> Environment**, set these variables. The checked-in `re
 | `EVENT_CURRENCY` | Currency code, e.g. `INR`. |
 | `DISPATCH_DATE` | Shipping deadline in `YYYY-MM-DD` format, e.g. `2026-12-15`. |
 | `REVEAL_DATE` | Reveal day and default arrival deadline, e.g. `2026-12-22`. |
-| `PIN_RECOVERY_MINUTES` | One-time recovery link validity, 1-60 minutes (default 15). |
+| `EMAIL_QUEUE_RETENTION_HOURS` | Queue lifetime on the portal and each consumer, 1-720 hours (default 168). Use the same value everywhere. |
+| `PIN_RECOVERY_MINUTES` | One-time recovery link validity, 1-240 minutes (default 60). |
 | `RECOVERY_EMAIL_COOLDOWN_SECONDS` | Participant cooldown and client request window, 1-3600 seconds (default 300). |
 | `RECOVERY_IP_MAX_REQUESTS` | Requests per client per window, 1-100 (default 10). |
 
@@ -392,9 +413,9 @@ For mail, `PORTAL_BASE_URL` takes precedence over `RENDER_EXTERNAL_URL`. Local T
 ### Rehearse cutover and rollback
 
 1. Verify the exact test revision in Render's deploy history. Leave Render in charge of HTTPS and the public `PORT`; Uvicorn remains private. Confirm `/health` and run the browser smoke checks against the test URL. Review startup and shutdown logs without capturing private links or credentials.
-2. With synthetic data only, exercise registration, match reveal, dispatch and recovery links, organizer sign-in and downloads. Check durable queue and primary-store state after restart. Run the separate Docker and Compose lifecycle checks with Redis disabled and enabled; the hosted smoke suite does not verify Redis persistence or process shutdown.
-3. Before production cutover, pause CLI and Outlook writers, let the old web process finish requests and flush pending writes, and confirm it has stopped before the replacement can use the same store. [Render's normal deploy and restart can overlap instances](https://render.com/docs/deploys#zero-downtime-deploys), even with one configured instance. Keep cutover blocked until a stop-before-start procedure has been rehearsed and approved.
-4. Rehearse rollback to the last verified revision against the current synthetic data. Stop and flush the replacement first. Verify that rollback preserves confirmed rotations, pending email requests, and delivery history without restoring an older snapshot over newer data.
+2. With synthetic data only, exercise registration, match reveal, dispatch and recovery links, organizer sign-in and downloads. Check durable queue and primary-store state after restart. Run the separate Docker and Compose lifecycle checks; the hosted smoke suite does not verify database failure recovery or process shutdown.
+3. Before production cutover, pause CLI and Outlook writers, let the old web process finish current requests, and confirm it has stopped before the replacement can use the same store. [Render's normal deploy and restart can overlap instances](https://render.com/docs/deploys#zero-downtime-deploys), even with one configured instance. Keep cutover blocked until a stop-before-start procedure has been rehearsed and approved.
+4. Rehearse rollback to the last verified revision against the current synthetic data. Stop the replacement first. Verify that rollback preserves confirmed rotations, pending email requests, and delivery history without restoring an older snapshot over newer data.
 
 ### 2.4 Go-Live Checklist
 

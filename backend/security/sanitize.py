@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from backend.constants import (
+    ALLOWED_LIVE_SMTP_PORTS,
     FORBIDDEN_WEBHOOK_HOST_SUFFIXES,
     FORBIDDEN_WEBHOOK_HOSTNAMES,
     FORMULA_DANGEROUS_PREFIXES,
@@ -17,7 +19,21 @@ from backend.constants import (
 )
 
 _EMAIL_PATTERN = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
+_SMTP_HOST_PATTERN = re.compile(
+    r"^(?=.{1,253}\.?$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?$"
+)
 _PHONE_ALLOWED_PATTERN = re.compile(r"^\+?[0-9][0-9\-\s()]{5,24}$")
+
+
+@dataclass(frozen=True)
+class SmtpSettings:
+    """Normalized values safe to pass to the direct SMTP transport."""
+
+    smtp_host: str
+    smtp_port: int
+    smtp_sender_email: str
+    smtp_app_password: str = field(repr=False)
 
 
 def neutralize_formula_prefix(value: str) -> str:
@@ -106,6 +122,56 @@ def is_reserved_test_email(address: str) -> bool:
     """Report whether an address uses a domain reserved for testing, so no real person gets it."""
     domain = address.rpartition("@")[2].strip().lower()
     return domain in RESERVED_TEST_EMAIL_DOMAINS or domain.endswith(RESERVED_TEST_EMAIL_SUFFIXES)
+
+
+def validate_smtp_settings(
+    *,
+    smtp_host: str,
+    smtp_port: int,
+    smtp_sender_email: str,
+    smtp_app_password: str,
+    live: bool,
+    require_complete: bool,
+) -> SmtpSettings:
+    """Normalize direct SMTP settings and reject host, port, header, and credential hazards."""
+    host = smtp_host.strip().rstrip(".")
+    sender = smtp_sender_email.strip()
+    password = smtp_app_password.strip()
+    if any(ch in password for ch in ("\r", "\n", "\x00")):
+        raise ValueError("SMTP_APP_PASSWORD contains forbidden control characters.")
+    if live and smtp_port not in ALLOWED_LIVE_SMTP_PORTS:
+        raise ValueError("SMTP_PORT must use 587 STARTTLS or 465 implicit TLS in LIVE mode.")
+    if require_complete and not (host and sender and password):
+        raise ValueError("SMTP_HOST, SMTP_SENDER_EMAIL, and SMTP_APP_PASSWORD must all be set.")
+    if host:
+        if any(ch.isspace() or ord(ch) < 32 for ch in host):
+            raise ValueError("SMTP_HOST contains forbidden whitespace or control characters.")
+        if "://" in host or any(ch in host for ch in ("/", "@", "?", "#")):
+            raise ValueError("SMTP_HOST must be a plain hostname without a URL or credentials.")
+        lowered_host = host.lower()
+        try:
+            ip_value = ipaddress.ip_address(lowered_host)
+        except ValueError:
+            ip_value = None
+        if ip_value is None and not _SMTP_HOST_PATTERN.fullmatch(host):
+            raise ValueError("SMTP_HOST must be a valid plain hostname or IP address.")
+        if live:
+            if lowered_host in FORBIDDEN_WEBHOOK_HOSTNAMES or lowered_host.endswith(
+                FORBIDDEN_WEBHOOK_HOST_SUFFIXES
+            ):
+                raise ValueError("SMTP_HOST must not target a local or internal hostname in LIVE.")
+            if ip_value is not None and not ip_value.is_global:
+                raise ValueError(
+                    "SMTP_HOST must not target a local or reserved IP address in LIVE."
+                )
+    if sender:
+        sender = validate_and_normalize_email(sender)
+    return SmtpSettings(
+        smtp_host=host,
+        smtp_port=smtp_port,
+        smtp_sender_email=sender,
+        smtp_app_password=password,
+    )
 
 
 def validate_https_webhook_url(raw_url: str) -> str:

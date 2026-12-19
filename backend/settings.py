@@ -31,25 +31,33 @@ from backend.constants import (
     DEFAULT_ADMIN_SECRET_PATH,
     DEFAULT_ADMIN_SESSION_IDLE_SECONDS,
     DEFAULT_DISPATCH_MONTH_DAY,
+    DEFAULT_EMAIL_QUEUE_RETENTION_HOURS,
     DEFAULT_REVEAL_MONTH_DAY,
+    DEFAULT_SMTP_PORT,
     FORBIDDEN_ADMIN_PATHS,
+    MAX_EMAIL_QUEUE_RETENTION_HOURS,
     MIN_ADMIN_PIN_LENGTH,
+    MIN_EMAIL_QUEUE_RETENTION_HOURS,
     MIN_MFA_SECRET_BASE32_LENGTH,
     MIN_SECRET_LENGTH,
     MIN_WEBHOOK_SECRET_LENGTH,
     RENDER_EXTERNAL_URL_ENV,
     SELF_PING_INTERVAL_SECONDS,
     SHA256_HEX_LENGTH,
-    STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
     TEST_PORTAL_BASE_URL,
     AppEnv,
     DatabasePluginName,
+    EmailWorkerPlugin,
     EnvironmentSettingName,
     OutlookMode,
 )
 from backend.event import arrival_label, budget_label, event_date_label
 from backend.models.domain import DrawManifest, EnvironmentSettings
-from backend.security.sanitize import validate_https_webhook_url
+from backend.security.sanitize import (
+    validate_and_normalize_email,
+    validate_https_webhook_url,
+    validate_smtp_settings,
+)
 
 
 class AppSettings(BaseSettings):
@@ -65,14 +73,9 @@ class AppSettings(BaseSettings):
 
     app_env: AppEnv = Field(default=AppEnv.TEST)
 
-    # The one primary database plugin (no default: deploys fail closed) + optional Redis buffer
+    # The one primary database plugin (no default: deploys fail closed)
     database_plugin: DatabasePluginName | None = Field(default=None)
     database_url: SecretStr = Field(default=SecretStr(""))
-    redis_url: SecretStr = Field(default=SecretStr(""))
-    storage_flush_interval_seconds: float = Field(
-        default=STORAGE_BATCH_FLUSH_INTERVAL_SECONDS,
-        gt=0.0,
-    )
 
     # Cryptographic master key for organizer unrevealed fallback & PIN vault decryption
     master_encryption_key: SecretStr = Field(
@@ -100,9 +103,20 @@ class AppSettings(BaseSettings):
         gt=0.0,
     )
 
-    # Optional Google Apps Script HTTPS mail relay (port 443)
+    # Optional Apps Script queue consumer identity and shared credential.
     google_script_webhook_url: str = Field(default="")
     google_script_secret: SecretStr = Field(default=SecretStr(""))
+
+    # Direct SMTP credentials remain deployment-local and never move to the database.
+    smtp_host: str = Field(default="")
+    smtp_port: int = Field(default=DEFAULT_SMTP_PORT, ge=1, le=65535)
+    smtp_sender_email: str = Field(default="")
+    smtp_app_password: SecretStr = Field(default=SecretStr(""))
+    email_queue_retention_hours: int = Field(
+        default=DEFAULT_EMAIL_QUEUE_RETENTION_HOURS,
+        ge=MIN_EMAIL_QUEUE_RETENTION_HOURS,
+        le=MAX_EMAIL_QUEUE_RETENTION_HOURS,
+    )
 
     # Optional deterministic seed (strictly TEST only)
     deterministic_seed: int | None = Field(default=None)
@@ -187,12 +201,29 @@ class AppSettings(BaseSettings):
         self._set_runtime_value(EnvironmentSettingName.PAIRING_SWAPS_ENABLED, value)
 
     @property
-    def outlook_recovery_enabled(self) -> bool:
-        return self._runtime_environment.outlook_recovery_enabled
+    def email_worker_poll_seconds(self) -> int:
+        """Return the active worker poll interval in seconds."""
+        return self._runtime_environment.email_worker_poll_seconds
 
-    @outlook_recovery_enabled.setter
-    def outlook_recovery_enabled(self, value: bool) -> None:
-        self._set_runtime_value(EnvironmentSettingName.OUTLOOK_RECOVERY_ENABLED, value)
+    @email_worker_poll_seconds.setter
+    def email_worker_poll_seconds(self, value: int) -> None:
+        """Set the active worker poll interval in runtime settings."""
+        self._set_runtime_value(EnvironmentSettingName.EMAIL_WORKER_POLL_SECONDS, value)
+
+    @property
+    def email_queue_retention_seconds(self) -> int:
+        """Return the configured queue retention converted to seconds."""
+        return int(timedelta(hours=self.email_queue_retention_hours).total_seconds())
+
+    @property
+    def email_worker_plugin(self) -> EmailWorkerPlugin | None:
+        """Return the active worker's last registered plugin, if any."""
+        return self._runtime_environment.email_worker_plugin
+
+    @property
+    def email_worker_checked_at(self) -> datetime | None:
+        """Return the active worker's latest heartbeat time, if any."""
+        return self._runtime_environment.email_worker_checked_at
 
     @property
     def event_name(self) -> str:
@@ -250,6 +281,22 @@ class AppSettings(BaseSettings):
     @dispatch_email_max_age_seconds.setter
     def dispatch_email_max_age_seconds(self, value: int) -> None:
         self._set_runtime_value(EnvironmentSettingName.DISPATCH_EMAIL_MAX_AGE_SECONDS, value)
+
+    @property
+    def receipt_email_max_age_seconds(self) -> int:
+        return self._runtime_environment.receipt_email_max_age_seconds
+
+    @receipt_email_max_age_seconds.setter
+    def receipt_email_max_age_seconds(self, value: int) -> None:
+        self._set_runtime_value(EnvironmentSettingName.RECEIPT_EMAIL_MAX_AGE_SECONDS, value)
+
+    @property
+    def receipt_min_dispatched_percent(self) -> int:
+        return self._runtime_environment.receipt_min_dispatched_percent
+
+    @receipt_min_dispatched_percent.setter
+    def receipt_min_dispatched_percent(self, value: int) -> None:
+        self._set_runtime_value(EnvironmentSettingName.RECEIPT_MIN_DISPATCHED_PERCENT, value)
 
     @property
     def pin_recovery_minutes(self) -> int:
@@ -435,6 +482,28 @@ class AppSettings(BaseSettings):
             return ""
         return validate_https_webhook_url(cleaned)
 
+    @field_validator("smtp_sender_email")
+    @classmethod
+    def validate_smtp_sender(cls, value: str) -> str:
+        """Normalize the optional SMTP sender and reject header control characters."""
+        return validate_and_normalize_email(value) if value.strip() else ""
+
+    @model_validator(mode="after")
+    def validate_smtp_configuration(self) -> AppSettings:
+        """Validate optional SMTP values without requiring the local plugin everywhere."""
+        validated = validate_smtp_settings(
+            smtp_host=self.smtp_host,
+            smtp_port=self.smtp_port,
+            smtp_sender_email=self.smtp_sender_email,
+            smtp_app_password=self.smtp_app_password.get_secret_value(),
+            live=self.is_live,
+            require_complete=False,
+        )
+        self.smtp_host = validated.smtp_host
+        self.smtp_sender_email = validated.smtp_sender_email
+        self.smtp_app_password = SecretStr(validated.smtp_app_password)
+        return self
+
     def _validate_live_storage_and_webhook(self) -> None:
         """Require a database plugin and validate the optional HTTPS webhook in LIVE mode."""
         # Full URL checks need the plugin package; registry.validate_plugin_settings does them.
@@ -444,12 +513,11 @@ class AppSettings(BaseSettings):
         if not self.database_url.get_secret_value().strip():
             raise ValueError("DATABASE_URL is required in LIVE mode.")
 
-        if self.google_script_webhook_url and (
-            len(self.google_script_secret.get_secret_value().strip()) < MIN_WEBHOOK_SECRET_LENGTH
-        ):
+        consumer_secret = self.google_script_secret.get_secret_value().strip()
+        if consumer_secret and len(consumer_secret) < MIN_WEBHOOK_SECRET_LENGTH:
             msg = (
                 f"GOOGLE_SCRIPT_SECRET must be at least {MIN_WEBHOOK_SECRET_LENGTH} "
-                "characters when GOOGLE_SCRIPT_WEBHOOK_URL is configured in LIVE mode."
+                "characters when the Apps Script queue consumer is enabled in LIVE mode."
             )
             raise ValueError(msg)
 

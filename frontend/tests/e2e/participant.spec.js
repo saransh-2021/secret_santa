@@ -21,6 +21,17 @@ test.beforeEach(async ({ page }) => {
     (route) => route.fulfill({ json: portal }),
   )
 })
+test('participant login offers one phase-aware resend action', async ({ page }) => {
+  await page.goto(routes.home)
+  await expect(page.getByRole('button', { name: 'Resend check-in email' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /resend dispatch email/i })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /resend receipt email/i })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Resend check-in email' }).click()
+  await expect(page.getByLabel('Registered email')).toBeVisible()
+  await expect(page.getByLabel('Gift update')).toHaveCount(0)
+  await expect(page.getByText(/we will send the check-in that needs your response/i)).toBeVisible()
+})
+
 test('background snow falls without blocking controls and respects reduced motion', async ({
   page,
 }) => {
@@ -63,6 +74,8 @@ for (const visible of [false, true]) {
           recipient: { name: 'Recipient', address: 'Address' },
           dispatch_visible: visible,
           dispatch_request: visible ? { arrival_date_label: 'Dec 21' } : null,
+          receipt_visible: false,
+          receipt_request: null,
           reveal_count: 2,
         },
       }),
@@ -89,6 +102,100 @@ for (const visible of [false, true]) {
     await expect(page.getByLabel('Private PIN')).toHaveValue('')
   })
 }
+test('receipt panel stays hidden until a confirmed request and submits independently', async ({
+  page,
+}) => {
+  const submissions = []
+  await page.route('**' + API_PREFIX + actions.reveal, (route) =>
+    route.fulfill({
+      json: {
+        event,
+        recipient: { name: 'Recipient', address: 'Address' },
+        dispatch_visible: false,
+        dispatch_request: null,
+        received: null,
+        receipt_visible: true,
+        receipt_request: { arrival_date_label: 'Dec 24' },
+        reveal_count: 1,
+      },
+    }),
+  )
+  await page.route('**' + API_PREFIX + actions.receiptStatus, (route) => {
+    submissions.push(route.request().postData() ?? '')
+    return route.fulfill({ json: { received: true, received_at: 'now' } })
+  })
+  await page.goto(routes.home)
+  await page.getByRole('combobox').selectOption('giver')
+  await page.getByLabel('Private PIN').fill('test-only')
+  await page.getByLabel('Private PIN').press('Enter')
+  await expect(page.getByRole('heading', { name: 'Gift receipt check-in' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Gift dispatch check-in' })).toHaveCount(0)
+  await expect(page.getByText('Dec 24', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Received!' }).click()
+  await expect.poll(() => submissions.length).toBe(1)
+  expect(submissions[0]).toContain('received=yes')
+  await expect(page.getByText('Received', { exact: true })).toBeVisible()
+})
+
+test('combined update link selects an unanswered stage before confirmation', async ({ page }) => {
+  const submissions = []
+  await page.route('**' + API_PREFIX + routes.checkInEmail, (route) => {
+    submissions.push(route.request().postData() ?? '')
+    return route.fulfill({
+      json: {
+        event,
+        purposes: ['dispatch', 'receipt'],
+        message: 'Choose the gift update to submit.',
+      },
+    })
+  })
+  await page.goto(routes.checkInEmail + '#combined-token')
+  await expect(page.getByLabel('Gift update')).toHaveValue('receipt')
+  await page.getByLabel('Gift update').selectOption('dispatch')
+  await page.getByRole('button', { name: 'Dispatched!' }).click()
+  await expect.poll(() => submissions.length).toBe(2)
+  expect(submissions[1]).toContain('name="check_in_purpose"')
+  expect(submissions[1]).toContain('dispatch')
+  expect(submissions[1]).toContain('name="answer"')
+  expect(submissions[1]).toContain('yes')
+  expect(submissions[1]).toContain('name="confirm"')
+})
+
+test('expired combined update link renews without requesting an email', async ({ page }) => {
+  let renewal = ''
+  await page.route('**' + API_PREFIX + routes.checkInEmail, (route) => {
+    renewal = route.request().postData() ?? ''
+    if (renewal.includes('name="resend"')) {
+      return route.fulfill({ json: { message: 'A fresh gift update link is on its way.' } })
+    }
+    return route.fulfill({
+      status: 410,
+      json: { detail: 'This link has expired.', renewable: true },
+    })
+  })
+  await page.goto(routes.checkInEmail + '#expired-combined-token')
+  await expect(page.getByRole('button', { name: 'Renew link' })).toBeVisible()
+  await expect(page.getByLabel('Registered email')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Renew link' }).click()
+  await expect.poll(() => renewal).toContain('name="resend"')
+  expect(renewal).toContain('expired-combined-token')
+  expect(renewal).not.toContain('name="email"')
+})
+
+test('receipt email preview requires confirmation and clears the fragment', async ({ page }) => {
+  const submissions = []
+  await page.route('**' + API_PREFIX + routes.receipt, (route) => {
+    submissions.push(route.request().postData() ?? '')
+    return route.fulfill({ json: { event, choice: false, message: 'Check your answer' } })
+  })
+  await page.goto(routes.receipt + '#test-receipt-link')
+  await expect(page.getByRole('button', { name: /confirm not yet/i })).toBeVisible()
+  expect(page.url()).not.toContain('#')
+  expect(submissions).toHaveLength(1)
+  expect(submissions[0]).toContain('receipt_token=test-receipt-link')
+  expect(submissions[0]).not.toContain('confirm=')
+})
+
 test('link preview requires confirmation and clears the fragment', async ({ page }) => {
   const submissions = []
   await page.route('**' + API_PREFIX + routes.dispatch, (route) => {
@@ -121,7 +228,7 @@ test('PIN link is not consumed on load', async ({ page }) => {
   expect(posts).toBe(1)
 })
 test('deep links reload, back navigation and failure states', async ({ page }) => {
-  for (const path of [routes.register, routes.forgot, routes.resend]) {
+  for (const path of [routes.register, routes.forgot, routes.resendCheckIn]) {
     await page.goto(path)
     await page.reload()
     await expect(page.getByLabel(/email/i).first()).toBeVisible()

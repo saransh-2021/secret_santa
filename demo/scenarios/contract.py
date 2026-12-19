@@ -12,7 +12,7 @@ from backend.event import event_date_label
 from backend.models.domain import DrawManifest, ParticipantInput
 from backend.security.crypto import decrypt_participant_pin
 from backend.services.matcher import generate_verified_draw
-from demo.database import DemoStagedDatabase, build_demo_database
+from demo.database import DemoDatabase, build_demo_database
 from demo.settings import DemoSettings, build_demo_settings
 
 
@@ -90,7 +90,7 @@ class SeedContext:
     """Owned database, settings, roster and extension state for one scenario seed."""
 
     settings: DemoSettings
-    database: DemoStagedDatabase
+    database: DemoDatabase
     participants: tuple[ParticipantInput, ...]
     today: date
     pbkdf2_iterations: int
@@ -226,7 +226,7 @@ async def reveal_participants(
     *,
     repeat_first: bool = False,
 ) -> DrawManifest:
-    """Record the requested reveal count through the staged repository."""
+    """Record the requested reveal count through the direct repository."""
     manifest = await context.database.manifests.fetch_manifest()
     if manifest is None:
         manifest = await initialize_draw(context)
@@ -238,7 +238,6 @@ async def reveal_participants(
             giver_id,
             _scenario_timestamp(context, index),
         )
-    await context.database.manifests.flush()
     saved = await context.database.manifests.fetch_manifest()
     if saved is None:
         raise RuntimeError("The scenario draw was not initialized.")
@@ -256,7 +255,7 @@ async def request_dispatch(context: SeedContext, giver_ids: Sequence[str]) -> No
 
 
 async def set_dispatch_answers(context: SeedContext, answers: Sequence[bool]) -> None:
-    """Persist participant Yes/No answers through the staged repository."""
+    """Persist participant Yes/No answers through the direct repository."""
     manifest = await _require_active_draw(context, "dispatch answers")
     for index, answer in enumerate(answers):
         await context.database.manifests.record_dispatch_status(
@@ -264,7 +263,6 @@ async def set_dispatch_answers(context: SeedContext, answers: Sequence[bool]) ->
             dispatched=answer,
             updated_at_iso=_scenario_timestamp(context, index),
         )
-    await context.database.manifests.flush()
 
 
 async def mark_fallback(context: SeedContext, index: int) -> None:

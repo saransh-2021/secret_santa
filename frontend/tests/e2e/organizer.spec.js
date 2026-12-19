@@ -11,6 +11,9 @@ const entries = Array.from({ length: 3 }, (_, index) => ({
   giver_name: `Member ${index}`,
   status: 'PENDING',
   dispatched: null,
+  dispatched_at: null,
+  received: index === 0 ? true : index === 1 ? false : null,
+  received_at: null,
   reveal_count: 0,
 }))
 const rows = entries.map((entry, index) => ({
@@ -29,9 +32,24 @@ const overview = {
   board: true,
   editor: true,
   relay: true,
-  queue_enabled: true,
+  email_provider: 'apps_script',
+  delivery_mode: 'webhook',
+  provider_label: 'Send via Apps Script',
+  provider_ready: true,
+  provider_note: null,
+  worker_checked_at: null,
+  worker_stale: false,
+  queue_enabled: false,
   queue: null,
-  counts: { pending_count: 3 },
+  counts: {
+    pending_count: 3,
+    dispatched_yes_count: 0,
+    received_yes_count: 1,
+    received_no_count: 1,
+    not_received_count: 2,
+  },
+  receipt_min_dispatched_percent: 30,
+  receipt_required_dispatched: 1,
   submissions: {
     [actions.toggle]: 'toggle',
     [actions.upload]: 'upload',
@@ -39,9 +57,18 @@ const overview = {
     [actions.reset]: 'reset',
     [actions.manual]: 'manual',
   },
-  deliveries: { invites: { sent: ['id1'], failed: ['id0'], recorded_at: 'latest' } },
+  deliveries: {
+    invites: {
+      sent: ['id1'],
+      failed: ['id0'],
+      recorded_at: 'latest',
+      queued_count: 0,
+      sending_count: 0,
+      skipped_count: 0,
+    },
+  },
 }
-async function setup(page) {
+async function setup(page, overrides = {}) {
   const calls = []
   let open = true
   await page.route(
@@ -75,7 +102,7 @@ async function setup(page) {
       }
       if (suffix === pages.editor) return route.fulfill({ json: { rows, changes: [] } })
       if (suffix === pages.board) return route.fulfill({ json: { pairs: rows } })
-      return route.fulfill({ json: { ...overview, registration_open: open } })
+      return route.fulfill({ json: { ...overview, ...overrides, registration_open: open } })
     },
   )
   return calls
@@ -106,6 +133,58 @@ test('setup keeps preview separate and submissions refresh safely', async ({ pag
   await expect(page.getByText('Draw integrity')).toBeVisible()
   expect(calls.at(-1)).toBe(actions.upload)
 })
+test('overview stays concise and Activity exposes detailed receipt exports', async ({ page }) => {
+  await setup(page, {
+    deliveries: {
+      dispatch_request: { sent: ['id0'], failed: [], recorded_at: 'dispatch' },
+      receipt_request: { sent: ['id0'], failed: [], recorded_at: 'receipt' },
+    },
+  })
+  let downloaded = 0
+  await page.route('**' + root + exportsByKind.receipt, (route) => {
+    downloaded++
+    return route.fulfill({
+      headers: { 'Content-Disposition': 'attachment; filename="unreceived_sample.xlsx"' },
+      body: 'fixture',
+    })
+  })
+  await page.goto(root)
+  await expect(page.getByRole('heading', { name: 'Draw overview' })).toBeVisible()
+  await expect(page.getByRole('table')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Unreceived' })).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Activity', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Participant activity' })).toBeVisible()
+  await expect(page.getByRole('columnheader', { name: 'Received' })).toBeVisible()
+  await expect(page.getByText('Received', { exact: true }).first()).toBeVisible()
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Unreceived', exact: true }).click()
+  await download
+  expect(downloaded).toBe(1)
+
+  await page.getByRole('button', { name: 'Choose participant export' }).click()
+  await expect(page.getByRole('menuitem', { name: 'Unrevealed' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: 'Undispatched' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: 'Unreceived' })).toBeVisible()
+  await expect(page.getByRole('menuitem').allTextContents()).resolves.toEqual([
+    'Unreceived',
+    'Undispatched',
+    'Unrevealed',
+  ])
+})
+
+test('receipt campaigns show the dispatch gate and submit the force override', async ({ page }) => {
+  await setup(page)
+  await page.goto(root + pages.actions)
+  await page.getByLabel('Campaign').selectOption('receipt_request')
+  await expect(page.getByText('0 of 1 (30%) marked Dispatched')).toBeVisible()
+  await page.getByRole('checkbox', { name: 'Send early anyway' }).check()
+  await page.getByLabel('Delivery').selectOption('webhook')
+  const request = page.waitForRequest('**' + api + actions.email)
+  await page.getByRole('button', { name: 'Send campaign' }).click()
+  expect((await request).postData()).toContain('name="force_early"')
+})
+
 test('campaign failure stays on Actions and duplicate clicks send once', async ({ page }) => {
   await setup(page)
   let attempts = 0
@@ -125,6 +204,46 @@ test('campaign failure stays on Actions and duplicate clicks send once', async (
   await page.reload()
   expect(attempts).toBe(1)
 })
+test('active worker queue and stale warning use server-provided state', async ({ page }) => {
+  await page.route(
+    (url) => url.pathname.startsWith(api),
+    (route) =>
+      route.fulfill({
+        json: {
+          ...overview,
+          email_provider: 'local_worker',
+          delivery_mode: 'queue',
+          provider_label: 'Queue for active worker (SMTP)',
+          provider_ready: true,
+          worker_stale: true,
+          queue_enabled: true,
+          deliveries: {
+            invites: {
+              sent: [],
+              failed: [],
+              recorded_at: 'latest',
+              queued_count: 2,
+              sending_count: 1,
+              skipped_count: 1,
+            },
+          },
+        },
+      }),
+  )
+  await page.goto(root + pages.actions)
+  await page.getByLabel('Delivery').selectOption('queue')
+  await expect(page.getByRole('button', { name: 'Queue campaign' })).toBeVisible()
+  await expect(page.getByText(/Sending · 1 sending · 2 pending/)).toBeVisible()
+  await expect(page.getByRole('alert')).toContainText('waiting for an active consumer')
+  await page.goto(root)
+  await expect(page.getByRole('alert')).toContainText(
+    'Queued mail is waiting for an active consumer',
+  )
+  await expect(page.getByText('Email requests · Queue for active worker (SMTP)')).toBeVisible()
+  await page.getByRole('button', { name: 'View activity' }).click()
+  await expect(page.getByText('Email requests · Queue for active worker (SMTP)')).toBeVisible()
+})
+
 test('download expiry clears the view and login never repeats it', async ({ page }) => {
   const calls = await setup(page)
   let downloads = 0
@@ -203,7 +322,7 @@ test('server deadlines expire without polling and disabled features are absent',
   await page.goto(root)
   await expect(page.getByRole('button', { name: 'Pairing editor' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Reveal day' })).toHaveCount(0)
-  await expect(page.getByText('Request data unavailable')).toBeVisible()
+  await expect(page.getByText(/Email queue ·/)).toHaveCount(0)
   await page.clock.fastForward(61000)
   await expect(page.getByText('Draw integrity')).toHaveCount(0)
   await page.getByLabel('Organizer PIN').fill('test')
@@ -315,11 +434,20 @@ test('formats UTC timestamps and shows active draw roster on Setup when form sig
       }),
   )
   await page.goto(root)
+  await page.getByRole('button', { name: 'Activity', exact: true }).click()
   await expect(page.getByText('Wed, 16 Dec 2026 at 22:24 UTC')).toBeVisible()
   const headerAligns = await page
     .locator('table th')
     .evaluateAll((cells) => cells.map((cell) => getComputedStyle(cell).textAlign))
-  expect(headerAligns).toEqual(['center', 'center', 'center', 'center', 'center', 'center'])
+  expect(headerAligns).toEqual([
+    'center',
+    'center',
+    'center',
+    'center',
+    'center',
+    'center',
+    'center',
+  ])
   await page.getByText('Verification details').click()
   await expect(page.getByText('11 December 2026 at 11:48:01.700 UTC')).toBeVisible()
   await expect(page.locator('.organizer-shell')).not.toContainText('+00:00')

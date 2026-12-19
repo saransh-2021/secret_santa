@@ -1,5 +1,6 @@
 export const pages = {
   overview: '',
+  activity: '/activity',
   setup: '/setup',
   actions: '/actions',
   board: '/pairings',
@@ -12,6 +13,7 @@ export const actions = {
   fromRoster: '/init-draw-from-registrations',
   upload: '/init-draw',
   email: '/email-action',
+  review: '/email-review',
   manual: '/confirm-fallback',
   reset: '/reset-status',
 }
@@ -20,5 +22,22 @@ export const exportsByKind = {
   registrations: '/download-registrations.xlsx',
   pending: '/download-unrevealed.xlsx',
   dispatch: '/download-undispatched.xlsx',
+  receipt: '/download-unreceived.xlsx',
   board: '/download-pairings.xlsx',
+}
+
+const receiptCampaigns = ['receipt_request', 'receipt_reminders']
+const dispatchCampaigns = ['dispatch_request', 'dispatch_reminders']
+
+function hasDelivered(deliveries, kinds) {
+  return kinds.some((kind) => deliveries?.[kind]?.sent.length > 0)
+}
+
+export function reportOptions(deliveries) {
+  const unrevealed = { label: 'Unrevealed', path: exportsByKind.pending }
+  const undispatched = { label: 'Undispatched', path: exportsByKind.dispatch }
+  const unreceived = { label: 'Unreceived', path: exportsByKind.receipt }
+  if (hasDelivered(deliveries, receiptCampaigns)) return [unreceived, undispatched, unrevealed]
+  if (hasDelivered(deliveries, dispatchCampaigns)) return [undispatched, unrevealed]
+  return [unrevealed]
 }

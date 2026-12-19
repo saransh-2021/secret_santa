@@ -41,7 +41,6 @@ _EXCLUDED_BINARY_MODULES = (
     "beanie",
     "lazy_model",
     "aiosqlite",
-    "redis",
     "win32com",
 )
 FORBIDDEN_RUNTIME_PACKAGES = (
@@ -52,7 +51,6 @@ FORBIDDEN_RUNTIME_PACKAGES = (
     "lazy-model==0.4.0",
     "dnspython==2.9.2",
     "greenlet==3.5.6",
-    "redis==8.2.0",
     "pywin32==312; sys_platform == 'win32'",
 )
 _REQUIRED_PORTAL_FILES = (

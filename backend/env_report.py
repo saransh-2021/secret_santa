@@ -70,8 +70,6 @@ SETTING_SECTIONS: dict[str, tuple[Setting, ...]] = {
     "Database and storage": (
         Setting("database_plugin", Need.REQUIRED, UsedBy.ALL),
         Setting("database_url", Need.REQUIRED, UsedBy.ALL),
-        Setting("redis_url", Need.OPTIONAL, UsedBy.ALL),
-        Setting("storage_flush_interval_seconds", Need.OPTIONAL, UsedBy.ALL),
     ),
     "Encryption and organizer sign-in": (
         Setting("master_encryption_key", Need.LIVE, UsedBy.ALL),
@@ -95,9 +93,14 @@ SETTING_SECTIONS: dict[str, tuple[Setting, ...]] = {
     "Email delivery": (
         Setting("google_script_webhook_url", Need.OPTIONAL, UsedBy.PORTAL),
         Setting("google_script_secret", Need.OPTIONAL, UsedBy.PORTAL),
+        Setting("smtp_host", Need.OPTIONAL, UsedBy.CLI),
+        Setting("smtp_port", Need.OPTIONAL, UsedBy.CLI),
+        Setting("smtp_sender_email", Need.OPTIONAL, UsedBy.CLI),
+        Setting("smtp_app_password", Need.OPTIONAL, UsedBy.CLI),
+        Setting("email_queue_retention_hours", Need.OPTIONAL, UsedBy.ALL),
         Setting("outlook_mode", Need.OPTIONAL, UsedBy.CLI),
-        Setting("outlook_recovery_enabled", Need.OPTIONAL, UsedBy.ALL),
         Setting("test_safe_recipient_override", Need.OPTIONAL, UsedBy.ALL),
+        Setting("email_worker_poll_seconds", Need.OPTIONAL, UsedBy.ALL),
     ),
     "Event details": (
         Setting("event_name", Need.OPTIONAL, UsedBy.ALL),
@@ -109,6 +112,8 @@ SETTING_SECTIONS: dict[str, tuple[Setting, ...]] = {
     "Email links and recovery limits": (
         Setting("dispatch_email_max_age_seconds", Need.OPTIONAL, UsedBy.ALL),
         Setting("pin_recovery_minutes", Need.OPTIONAL, UsedBy.ALL),
+        Setting("receipt_email_max_age_seconds", Need.OPTIONAL, UsedBy.ALL),
+        Setting("receipt_min_dispatched_percent", Need.OPTIONAL, UsedBy.ALL),
         Setting("recovery_email_cooldown_seconds", Need.OPTIONAL, UsedBy.PORTAL),
         Setting("recovery_ip_max_requests", Need.OPTIONAL, UsedBy.PORTAL),
     ),

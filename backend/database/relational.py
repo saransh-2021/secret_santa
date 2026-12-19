@@ -3,23 +3,27 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from backend.constants import (
     AES_NONCE_BYTES,
     KDF_SALT_BYTES,
+    SETTINGS_REVISION_KEY,
+    AppEnv,
     EmailCampaignKind,
     ParticipantStatus,
     RecoveryState,
 )
 from backend.models.domain import (
     CampaignDelivery,
-    DispatchRequest,
+    CheckInRequest,
     DrawManifest,
     EncryptedBlob,
     EncryptedEntry,
+    EnvironmentSettings,
     ProofReport,
+    canonical_storage_datetime,
 )
 
 
@@ -58,30 +62,79 @@ def open_blob(raw: bytes | None) -> EncryptedBlob | None:
     )
 
 
+def require_open_blob(raw: bytes) -> EncryptedBlob:
+    """Unpack a required encrypted column or fail closed."""
+    blob = open_blob(raw)
+    if blob is None:
+        raise ValueError("Required encrypted blob cannot be empty.")
+    return blob
+
+
+def canonical_settings_write(
+    settings: EnvironmentSettings, expected_updated_at: datetime | None
+) -> EnvironmentSettings:
+    """Validate settings and ensure a conditional write advances its CAS version."""
+    canonical = EnvironmentSettings.model_validate(settings.model_dump())
+    if expected_updated_at is None:
+        return canonical
+    expected = canonical_storage_datetime(expected_updated_at)
+    if canonical.updated_at > expected:
+        return canonical
+    return EnvironmentSettings.model_validate(
+        canonical.model_dump() | {"updated_at": expected + timedelta(milliseconds=1)}
+    )
+
+
+def settings_rows(settings: EnvironmentSettings, revision: int) -> list[dict[str, Any]]:
+    """Map runtime settings to one atomic-save revision plus one row per key."""
+    values = settings.model_dump(mode="json", exclude={"environment", "updated_at"})
+    rows = [
+        {"key": key, "value": value, "updated_at": settings.updated_at}
+        for key, value in values.items()
+    ]
+    rows.append(
+        {
+            "key": SETTINGS_REVISION_KEY,
+            "value": revision,
+            "updated_at": settings.updated_at,
+        }
+    )
+    return rows
+
+
+def assemble_settings(
+    rows: Sequence[Mapping[str, Any]], *, environment: AppEnv
+) -> EnvironmentSettings:
+    """Restore typed runtime settings, injecting deployment mode only at the boundary."""
+    by_key = {
+        str(row.get("key", row.get("_id"))): row["value"]
+        for row in rows
+        if str(row.get("key", row.get("_id"))) != SETTINGS_REVISION_KEY
+    }
+    revision = next(
+        row for row in rows if str(row.get("key", row.get("_id"))) == SETTINGS_REVISION_KEY
+    )
+    return EnvironmentSettings.model_validate(
+        {"environment": environment, **by_key, "updated_at": revision["updated_at"]}
+    )
+
+
 def draw_row(manifest: DrawManifest) -> dict[str, Any]:
     """Map immutable draw metadata and proof results into one readable row."""
     proof = manifest.proof_report
     return {
         "draw_id": manifest.draw_id,
-        "environment": manifest.environment.value,
         "created_at": _as_datetime(manifest.created_at),
-        "schema_version": manifest.schema_version,
-        "event_title": manifest.event_title,
-        "budget_label": manifest.budget_label,
-        "dispatch_date_label": manifest.dispatch_date_label,
-        "reveal_date_label": manifest.reveal_date_label,
         "manifest_hash": manifest.manifest_hash,
         "initial_manifest_hash": manifest.initial_manifest_hash,
-        "proof_participant_count": proof.participant_count,
-        "proof_cycle_length": proof.cycle_length,
-        "proof_bijection": proof.bijection_verified,
-        "proof_no_self_match": proof.zero_self_matches,
-        "proof_no_mutual_swap": proof.zero_mutual_swaps,
-        "proof_single_cycle": proof.single_cycle_verified,
-        "proof_pin_locks_open": proof.user_pin_decrypt_verified,
-        "proof_master_locks_open": proof.fallback_key_decrypt_verified,
-        "proof_commitments_match": proof.commitment_hashes_verified,
-        "proof_verified_at": _as_datetime(proof.verified_at),
+        "details": {
+            "schema_version": manifest.schema_version,
+            "event_title": manifest.event_title,
+            "budget_label": manifest.budget_label,
+            "dispatch_date_label": manifest.dispatch_date_label,
+            "reveal_date_label": manifest.reveal_date_label,
+        },
+        "proof": proof.model_dump(mode="json"),
     }
 
 
@@ -114,20 +167,41 @@ def participant_row(draw_id: str, entry: EncryptedEntry) -> dict[str, Any]:
         ),
         "dispatched": entry.dispatched,
         "dispatched_at": _as_datetime(entry.dispatched_at) if entry.dispatched_at else None,
+        "receipt_requested_at": (
+            _as_datetime(entry.receipt_request.sent_at) if entry.receipt_request else None
+        ),
+        "receipt_arrival_label": (
+            entry.receipt_request.arrival_date_label if entry.receipt_request else None
+        ),
+        "received": entry.received,
+        "received_at": _as_datetime(entry.received_at) if entry.received_at else None,
     }
 
 
-def _entry(row: Mapping[str, Any]) -> EncryptedEntry:
+def assemble_entry(row: Mapping[str, Any]) -> EncryptedEntry:
     """Assemble one domain participant from its readable row."""
     user_blob = open_blob(row["pairing_for_giver"])
     fallback_blob = open_blob(row["pairing_for_organizer"])
     if user_blob is None or fallback_blob is None:
         raise ValueError("Participant pairing locks cannot be empty.")
-    requested_at = row.get("dispatch_requested_at")
-    arrival_label = row.get("dispatch_arrival_label")
-    request = (
-        DispatchRequest(sent_at=_iso(requested_at), arrival_date_label=str(arrival_label))
-        if requested_at is not None and arrival_label
+    dispatch_requested_at = row.get("dispatch_requested_at")
+    dispatch_arrival_label = row.get("dispatch_arrival_label")
+    dispatch_request = (
+        CheckInRequest(
+            sent_at=_iso(dispatch_requested_at),
+            arrival_date_label=str(dispatch_arrival_label),
+        )
+        if dispatch_requested_at is not None and dispatch_arrival_label
+        else None
+    )
+    receipt_requested_at = row.get("receipt_requested_at")
+    receipt_arrival_label = row.get("receipt_arrival_label")
+    receipt_request = (
+        CheckInRequest(
+            sent_at=_iso(receipt_requested_at),
+            arrival_date_label=str(receipt_arrival_label),
+        )
+        if receipt_requested_at is not None and receipt_arrival_label
         else None
     )
     return EncryptedEntry(
@@ -148,9 +222,12 @@ def _entry(row: Mapping[str, Any]) -> EncryptedEntry:
         else None,
         reveal_count=int(row["reveal_count"]),
         previously_disclosed=bool(row["previously_disclosed"]),
-        dispatch_request=request,
+        dispatch_request=dispatch_request,
         dispatched=row.get("dispatched"),
         dispatched_at=_iso(row["dispatched_at"]) if row.get("dispatched_at") is not None else None,
+        receipt_request=receipt_request,
+        received=row.get("received"),
+        received_at=_iso(row["received_at"]) if row.get("received_at") is not None else None,
     )
 
 
@@ -201,31 +278,23 @@ def assemble_manifest(
     draw_row: Mapping[str, Any],
     participant_rows: Sequence[Mapping[str, Any]],
     email_rows: Sequence[Mapping[str, Any]],
+    *,
+    environment: AppEnv,
 ) -> DrawManifest:
-    """Build the application DrawManifest from target draw, participant, and email rows."""
+    """Build the DrawManifest, injecting deployment mode only at the repository boundary."""
     ordered = sorted(participant_rows, key=lambda row: str(row["giver_id"]))
-    entries = [_entry(row) for row in ordered]
-    proof = ProofReport(
-        participant_count=int(draw_row["proof_participant_count"]),
-        bijection_verified=bool(draw_row["proof_bijection"]),
-        zero_self_matches=bool(draw_row["proof_no_self_match"]),
-        zero_mutual_swaps=bool(draw_row["proof_no_mutual_swap"]),
-        single_cycle_verified=bool(draw_row["proof_single_cycle"]),
-        cycle_length=int(draw_row["proof_cycle_length"]),
-        user_pin_decrypt_verified=bool(draw_row["proof_pin_locks_open"]),
-        fallback_key_decrypt_verified=bool(draw_row["proof_master_locks_open"]),
-        commitment_hashes_verified=bool(draw_row["proof_commitments_match"]),
-        verified_at=_iso(draw_row["proof_verified_at"]),
-    )
+    entries = [assemble_entry(row) for row in ordered]
+    details = draw_row["details"]
+    proof = ProofReport.model_validate(draw_row["proof"])
     return DrawManifest(
-        schema_version=int(draw_row["schema_version"]),
+        schema_version=int(details["schema_version"]),
         draw_id=str(draw_row.get("draw_id", draw_row.get("_id"))),
-        environment=str(draw_row["environment"]),
+        environment=environment,
         created_at=_iso(draw_row["created_at"]),
-        event_title=str(draw_row["event_title"]),
-        budget_label=str(draw_row["budget_label"]),
-        dispatch_date_label=str(draw_row["dispatch_date_label"]),
-        reveal_date_label=str(draw_row["reveal_date_label"]),
+        event_title=str(details["event_title"]),
+        budget_label=str(details["budget_label"]),
+        dispatch_date_label=str(details["dispatch_date_label"]),
+        reveal_date_label=str(details["reveal_date_label"]),
         proof_report=proof,
         entries=entries,
         manifest_hash=str(draw_row["manifest_hash"]),

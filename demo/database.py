@@ -1,121 +1,244 @@
-"""Encrypted, disposable in-memory database plugin for the local demo."""
+"""Disposable direct relational database and email queue for the local demo."""
 
 from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
+from typing import cast
 from uuid import uuid4
 
 from backend.constants import (
+    DISPATCH_KINDS,
+    RECEIPT_KINDS,
     RECOVERY_BATCH_SIZE,
     RECOVERY_CLAIM_SECONDS,
-    RECOVERY_QUEUE_TTL_SECONDS,
+    CheckInPurpose,
+    EmailCampaignKind,
+    EmailReviewAction,
+    EmailWorkerPlugin,
     RecoveryKind,
     RecoveryState,
 )
-from backend.database.buffer.in_memory import InMemoryStagedRepository
-from backend.database.envelope_store import (
-    EnvelopeManifestStore,
-    ManifestValues,
-    RegistrationValues,
-)
-from backend.database.envelopes import EnvelopeCodec
 from backend.database.exceptions import (
     CLAIM_LOST_MESSAGE,
+    CampaignConflictError,
     ManifestOverwriteError,
+    ManifestStorageError,
     QueueUnavailableError,
 )
 from backend.database.interface import (
+    CommittedManifestStore,
     DatabaseDriver,
+    EmailJobKind,
     EmailRequest,
     QueueSummary,
     RecoveryQueueRepository,
     pin_digest,
+    utc_now_milliseconds,
 )
-from backend.database.registry import StagedDatabase
-from backend.models.domain import DrawManifest, EnvironmentSettings
+from backend.database.mutations import (
+    apply_check_in_status_mutation,
+    apply_dispatch_status_mutation,
+    apply_fallback_sent_mutation,
+    apply_reset_status_mutation,
+    apply_reveal_mutation,
+    validate_update_preserves_immutability,
+)
+from backend.database.registry import RelationalDatabase
+from backend.database.relational import canonical_settings_write
+from backend.database.repository import RelationalManifestRepository
+from backend.models.domain import (
+    CampaignDelivery,
+    CheckInRequest,
+    DrawManifest,
+    EncryptedEntry,
+    EnvironmentSettings,
+    ParticipantInput,
+    canonical_storage_datetime,
+)
 from backend.settings import AppSettings
 
 
-class DemoCommittedStore(EnvelopeManifestStore):
-    """Keep encrypted draw and signup envelopes in process memory only."""
+class DemoCommittedStore(CommittedManifestStore):
+    """Keep focused relational draw rows and encrypted fields in process memory."""
 
     def __init__(self, settings: AppSettings, *, pbkdf2_iterations: int) -> None:
-        """Bind one isolated store to the demo environment and session key."""
-        super().__init__(
-            settings.app_env,
-            EnvelopeCodec(
-                settings.master_encryption_key.get_secret_value(),
-                iterations=pbkdf2_iterations,
-            ),
-        )
+        """Initialize one isolated, disposable committed store."""
+        del settings, pbkdf2_iterations
         self._lock = asyncio.Lock()
-        self._manifest: ManifestValues | None = None
-        self._registrations: RegistrationValues | None = None
+        self._manifest: DrawManifest | None = None
+        self._registrations: list[ParticipantInput] = []
+        self._registration_open: bool | None = None
         self._environment_settings: EnvironmentSettings | None = None
 
-    @property
-    def manifest_envelope(self) -> str | None:
-        """Expose the stored envelope for encryption contract tests."""
-        return self._manifest.encrypted_envelope if self._manifest else None
-
-    async def _read_manifest_envelope(self) -> str | None:
-        """Return the stored encrypted draw row."""
+    async def read_active_draw(self) -> DrawManifest | None:
+        """Return an independent copy of the active draw."""
         async with self._lock:
-            return self._manifest.encrypted_envelope if self._manifest else None
+            return self._manifest.model_copy(deep=True) if self._manifest is not None else None
 
-    async def _insert_manifest(self, values: ManifestValues) -> None:
-        """Insert the first draw or refuse a silent replacement."""
+    async def create_draw(
+        self, manifest: DrawManifest, *, force_reinitialize: bool = False
+    ) -> None:
+        """Create the first active draw or replace it only when explicitly forced."""
         async with self._lock:
-            if self._manifest is not None:
+            if self._manifest is not None and not force_reinitialize:
                 raise ManifestOverwriteError("Active DrawManifest already exists.")
-            self._manifest = values
+            self._manifest = manifest.model_copy(deep=True)
 
-    async def _upsert_manifest(self, values: ManifestValues) -> None:
-        """Replace the active encrypted draw."""
+    async def mark_fallback_sent(
+        self, draw_id: str, giver_ids: Sequence[str], sent_at_iso: str
+    ) -> None:
+        """Persist fallback status for selected pending participants."""
         async with self._lock:
-            self._manifest = values
+            current = self._required_manifest(draw_id)
+            self._manifest = apply_fallback_sent_mutation(current, giver_ids, sent_at_iso)
 
-    async def _compare_and_set_manifest(
+    async def reset_participant_status(
         self,
-        values: ManifestValues,
+        draw_id: str,
         *,
-        expected_draw_id: str,
-        expected_manifest_hash: str,
-        expected_envelope: str | None,
-    ) -> bool:
-        """Replace the row only when its draw id, hash and changed envelope still match."""
+        giver_ids: Sequence[str] | None,
+        only_fallback_sent: bool,
+    ) -> None:
+        """Reset selected participant status without changing pairing material."""
         async with self._lock:
-            current = self._manifest
-            if (
-                current is None
-                or current.draw_id != expected_draw_id
-                or current.manifest_hash != expected_manifest_hash
-                or (
-                    expected_envelope is not None
-                    and current.encrypted_envelope != expected_envelope
+            current = self._required_manifest(draw_id)
+            self._manifest = apply_reset_status_mutation(
+                current, giver_ids=giver_ids, only_fallback_sent=only_fallback_sent
+            )
+
+    async def record_reveal(
+        self, draw_id: str, giver_id: str, revealed_at_iso: str
+    ) -> EncryptedEntry:
+        """Apply and commit one participant reveal."""
+        async with self._lock:
+            current = self._required_manifest(draw_id)
+            updated, entry = apply_reveal_mutation(current, giver_id, revealed_at_iso)
+            self._manifest = updated
+            return entry
+
+    async def record_dispatch(
+        self,
+        draw_id: str,
+        giver_id: str,
+        *,
+        dispatched: bool,
+        updated_at_iso: str,
+    ) -> EncryptedEntry:
+        """Apply and commit one dispatch answer."""
+        async with self._lock:
+            current = self._required_manifest(draw_id)
+            updated, entry = apply_dispatch_status_mutation(
+                current,
+                giver_id,
+                dispatched=dispatched,
+                updated_at_iso=updated_at_iso,
+            )
+            if updated is not current:
+                self._manifest = updated
+            return entry
+
+    async def record_receipt(
+        self,
+        draw_id: str,
+        giver_id: str,
+        *,
+        received: bool,
+        updated_at_iso: str,
+    ) -> EncryptedEntry:
+        """Apply and commit one receipt answer."""
+        async with self._lock:
+            current = self._required_manifest(draw_id)
+            updated, entry = apply_check_in_status_mutation(
+                current,
+                giver_id,
+                answer=received,
+                updated_at_iso=updated_at_iso,
+                purpose=CheckInPurpose.RECEIPT,
+            )
+            if updated is not current:
+                self._manifest = updated
+            return entry
+
+    async def record_campaign_result(
+        self,
+        draw_id: str,
+        kind: EmailCampaignKind,
+        delivery: CampaignDelivery,
+        *,
+        previous: CampaignDelivery | None = None,
+        manual: bool = False,
+    ) -> None:
+        """Persist campaign outcomes and the participant fields controlled by them."""
+        async with self._lock:
+            current = self._required_manifest(draw_id)
+            if previous is not None and current.deliveries.get(kind) != previous:
+                raise ManifestOverwriteError("The campaign changed before the result write.")
+            targets = set(delivery.sent).union(delivery.failed)
+            if not targets.issubset(entry.giver_id for entry in current.entries):
+                raise ManifestOverwriteError("The campaign audience changed.")
+            updated = (
+                apply_fallback_sent_mutation(current, delivery.sent, delivery.recorded_at)
+                if kind == EmailCampaignKind.UNREVEALED_FALLBACK
+                else current.model_copy(deep=True)
+            )
+            if kind in DISPATCH_KINDS or kind in RECEIPT_KINDS:
+                request = CheckInRequest(
+                    sent_at=delivery.recorded_at,
+                    arrival_date_label=delivery.arrival_date_label,
                 )
-            ):
-                return False
-            self._manifest = values
-            return True
+                for entry in updated.entries:
+                    if entry.giver_id in delivery.sent:
+                        if kind in DISPATCH_KINDS:
+                            entry.dispatch_request = request
+                        else:
+                            entry.receipt_request = request
+            if not manual:
+                if previous is not None:
+                    delivery = delivery.model_copy(update={"sent": previous.sent + delivery.sent})
+                updated.deliveries[kind] = delivery
+            validate_update_preserves_immutability(current, updated)
+            self._manifest = updated
 
-    async def _read_registrations_envelope(self) -> str | None:
-        """Return the stored encrypted signup row."""
+    async def swap_pairings(
+        self,
+        original: DrawManifest,
+        updated: DrawManifest,
+        selected: Sequence[str],
+    ) -> None:
+        """Publish one pairing rotation only from the exact reviewed state."""
+        del selected
         async with self._lock:
-            return self._registrations.encrypted_envelope if self._registrations else None
+            if self._manifest != original:
+                raise ManifestOverwriteError("The draw changed. Preview again.")
+            self._manifest = updated.model_copy(deep=True)
 
-    async def _upsert_registrations(self, values: RegistrationValues) -> None:
-        """Replace the encrypted signup row and registration-open flag."""
+    async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
+        """Return independent copies of signup rows and the registration-open flag."""
         async with self._lock:
-            self._registrations = values
+            participants = [
+                participant.model_copy(deep=True) for participant in self._registrations
+            ]
+            return participants, self._registration_open
+
+    async def write_registrations(
+        self, participants: Sequence[ParticipantInput], *, registration_open: bool
+    ) -> None:
+        """Replace signup rows and the registration-open flag."""
+        async with self._lock:
+            self._registrations = [
+                participant.model_copy(deep=True) for participant in participants
+            ]
+            self._registration_open = registration_open
 
     async def read_environment_settings(self) -> EnvironmentSettings | None:
-        """Return the latest runtime settings row, when one has been stored."""
+        """Return an independent copy of runtime settings, when present."""
         async with self._lock:
-            return self._environment_settings
+            current = self._environment_settings
+            return current.model_copy(deep=True) if current is not None else None
 
     async def write_environment_settings(
         self,
@@ -123,236 +246,515 @@ class DemoCommittedStore(EnvelopeManifestStore):
         *,
         expected_updated_at: datetime | None = None,
     ) -> None:
-        """Persist a settings row, refusing a compare-and-set update after it changed."""
+        """Persist typed runtime settings with compare-and-set version checks."""
         async with self._lock:
             current = self._environment_settings
-            if (
-                expected_updated_at is not None
-                and current is not None
-                and current.updated_at != expected_updated_at
-            ):
-                raise ManifestOverwriteError(
-                    "Environment settings changed concurrently; refusing stale write."
-                )
-            self._environment_settings = settings
+            expected = (
+                canonical_storage_datetime(expected_updated_at)
+                if expected_updated_at is not None
+                else None
+            )
+            if current is not None and (expected is None or current.updated_at != expected):
+                raise ManifestOverwriteError("Environment settings changed concurrently.")
+            if expected_updated_at is not None and current is None:
+                raise ManifestOverwriteError("Environment settings changed concurrently.")
+            self._environment_settings = canonical_settings_write(
+                settings, expected_updated_at
+            ).model_copy(deep=True)
+
+    async def check_in(self, plugin: EmailWorkerPlugin) -> None:
+        """Refresh the in-memory email worker heartbeat."""
+        current = await self.read_environment_settings()
+        if current is None:
+            raise ManifestStorageError("Environment settings are unavailable.")
+        desired = current.model_copy(
+            update={
+                "email_worker_plugin": plugin,
+                "email_worker_checked_at": utc_now_milliseconds(),
+            }
+        )
+        await self.write_environment_settings(desired, expected_updated_at=current.updated_at)
+
+    async def check_out(self) -> None:
+        """Clear the in-memory email worker heartbeat."""
+        current = await self.read_environment_settings()
+        if current is None:
+            raise ManifestStorageError("Environment settings are unavailable.")
+        desired = current.model_copy(update={"email_worker_checked_at": None})
+        await self.write_environment_settings(desired, expected_updated_at=current.updated_at)
+
+    def _required_manifest(self, draw_id: str) -> DrawManifest:
+        """Return the active manifest copy or fail a stale write."""
+        current = self._manifest
+        if current is None or current.draw_id != draw_id:
+            raise ManifestOverwriteError("The active draw changed before the status write.")
+        return current.model_copy(deep=True)
 
 
 @dataclass(slots=True)
 class _QueueRow:
-    """One bounded recovery intent row."""
+    """One disposable email intent with claim, timing and safe token data."""
 
-    scope: str
-    giver_id: str
-    kind: RecoveryKind
     state: RecoveryState
     ready_at: int
-    expires_at: int
+    expires_at: int | None
     claim: str | None = None
-    token_digest: str | None = None
+    pin_digest: str | None = None
     pin_until: int | None = None
+    queued_at: int = 0
+    updated_at: int = 0
+    arrival_date_label: str = ""
+    include_revealed: bool = False
+    sent_at: int | None = None
 
 
 class DemoRecoveryQueue(RecoveryQueueRepository):
-    """Atomic in-memory recovery queue with the production lifecycle contract."""
+    """Follow the production recovery and campaign queue contract in memory."""
 
-    def __init__(self, settings: AppSettings) -> None:
-        """Start with an empty queue bound to this demo environment."""
+    def __init__(self, settings: AppSettings, store: DemoCommittedStore) -> None:
+        """Start with an empty queue bound to one disposable environment."""
         super().__init__(
             environment=settings.app_env,
             cooldown_seconds=settings.recovery_email_cooldown_seconds,
+            retention_seconds=lambda: settings.email_queue_retention_seconds,
         )
-        self._lock = asyncio.Lock()
-        self._rows: dict[tuple[str, str, RecoveryKind], _QueueRow] = {}
+        self._store = store
+        self._rows: dict[tuple[str, str, EmailJobKind], _QueueRow] = {}
         self._worker_checks: dict[str, int] = {}
 
+    def _expire(self, now: int) -> None:
+        """Drop jobs after their bounded retention window."""
+        self._rows = {
+            key: row
+            for key, row in self._rows.items()
+            if row.expires_at is None or row.expires_at > now
+        }
+
     @staticmethod
-    def _ready(row: _QueueRow, now: int, *, retry_failed: bool) -> bool:
-        """Return whether one request is ready for the requested worker mode."""
-        if row.expires_at <= now or row.ready_at > now:
-            return False
-        return row.state is RecoveryState.PENDING or (
-            retry_failed and row.state in {RecoveryState.FAILED, RecoveryState.SENDING}
-        )
+    def _ready(row: _QueueRow, now: int, retry_failed: bool) -> bool:
+        """Return whether a row is ready for the requested worker mode."""
+        states = {RecoveryState.PENDING}
+        if retry_failed:
+            states.add(RecoveryState.FAILED)
+        unexpired = row.expires_at is None or now < row.expires_at
+        return row.state in states and row.ready_at <= now and unexpired
 
     async def check_in(self, manifest: DrawManifest) -> None:
-        """Record a worker poll for this draw."""
+        """Record a worker poll independently of individual jobs."""
         now = int(time.time())
-        async with self._lock:
-            self._worker_checks[self.scope(manifest)] = now
+        self._worker_checks = {
+            key: checked
+            for key, checked in self._worker_checks.items()
+            if checked >= now - self.retention_seconds
+        }
+        self._worker_checks[self.scope(manifest)] = now
 
     async def summary(self, manifest: DrawManifest) -> QueueSummary:
-        """Group active rows by kind and effective state."""
+        """Group current recovery states and uncertain review jobs."""
         now = int(time.time())
         scope = self.scope(manifest)
-        grouped: dict[tuple[RecoveryKind, RecoveryState], list[int]] = {}
-        async with self._lock:
-            for row in self._rows.values():
-                if row.scope != scope or row.expires_at <= now:
-                    continue
-                effective = row.state
-                if row.state is RecoveryState.SENDING and row.ready_at <= now:
-                    effective = RecoveryState.FAILED
-                bucket = grouped.setdefault((row.kind, effective), [])
-                bucket.append(row.ready_at)
-            checked_at = self._worker_checks.get(scope)
-        rows = (
-            (kind.value, state.value, len(ready_times), min(ready_times))
-            for (kind, state), ready_times in grouped.items()
+        rows: list[tuple[str, str, int, int]] = []
+        for (row_scope, _, kind), row in self._rows.items():
+            if not isinstance(kind, RecoveryKind):
+                continue
+            if row_scope != scope or (row.expires_at is not None and row.expires_at <= now):
+                continue
+            state = row.state
+            if state == RecoveryState.SENDING and row.ready_at <= now:
+                state = RecoveryState.NEEDS_REVIEW
+            rows.append((kind.value, state.value, 1, row.ready_at))
+        summary = QueueSummary.from_rows(rows, now=now, checked_at=self._worker_checks.get(scope))
+        return QueueSummary(
+            counts=summary.counts,
+            oldest_pending=summary.oldest_pending,
+            checked_at=summary.checked_at,
+            review_jobs=tuple(await self.review_jobs(manifest)),
         )
-        return QueueSummary.from_rows(rows, now=now, checked_at=checked_at)
 
     async def enqueue(
         self, manifest: DrawManifest, giver_id: str | None, kind: RecoveryKind
     ) -> bool:
-        """Insert a new intent or requeue a sent intent after its cooldown."""
+        """Queue one recovery request unless a live intent already exists."""
+        now = int(time.time())
+        self._expire(now)
         if giver_id is None:
             return False
-        now = int(time.time())
-        scope = self.scope(manifest)
-        key = (scope, giver_id, kind)
-        async with self._lock:
-            self._rows = {
-                row_key: row for row_key, row in self._rows.items() if row.expires_at > now
-            }
-            existing = self._rows.get(key)
-            if existing is not None and (
-                existing.state is not RecoveryState.SENT or existing.ready_at > now
-            ):
-                return False
-            self._rows[key] = _QueueRow(
-                scope=scope,
-                giver_id=giver_id,
-                kind=kind,
-                state=RecoveryState.PENDING,
-                ready_at=now,
-                expires_at=now + RECOVERY_QUEUE_TTL_SECONDS,
-            )
-            return True
+        key = (self.scope(manifest), giver_id, kind)
+        existing = self._rows.get(key)
+        if existing is not None and not (
+            existing.state == RecoveryState.SENT and existing.ready_at <= now
+        ):
+            return False
+        fresh = _QueueRow(
+            state=RecoveryState.PENDING,
+            ready_at=now,
+            expires_at=now + self.retention_seconds,
+            queued_at=now,
+            updated_at=now,
+        )
+        if existing is not None:
+            fresh.pin_digest = existing.pin_digest
+            fresh.pin_until = existing.pin_until
+        self._rows[key] = fresh
+        return True
 
     async def pending(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
-        """Return one oldest-first batch of ready request identifiers."""
+        """List ready recovery jobs in stable oldest-first order."""
         now = int(time.time())
         scope = self.scope(manifest)
-        async with self._lock:
-            ready = [
-                row
-                for row in self._rows.values()
-                if row.scope == scope and self._ready(row, now, retry_failed=retry_failed)
+        ready = sorted(
+            (row.ready_at, giver_id, kind)
+            for (row_scope, giver_id, kind), row in self._rows.items()
+            if row_scope == scope
+            and isinstance(kind, RecoveryKind)
+            and self._ready(row, now, retry_failed)
+        )
+        return [
+            EmailRequest(scope, giver_id, kind, draw_id=manifest.draw_id)
+            for _, giver_id, kind in ready[:RECOVERY_BATCH_SIZE]
+        ]
+
+    async def enqueue_campaign(
+        self,
+        manifest: DrawManifest,
+        *,
+        giver_ids: Sequence[str],
+        kind: EmailCampaignKind,
+        arrival_date_label: str = "",
+        include_revealed: bool = False,
+    ) -> int:
+        """Queue a fresh campaign and refuse active duplicate rows."""
+        now = int(time.time())
+        scope = self.scope(manifest)
+        targets = self.campaign_targets(manifest, giver_ids)
+        for giver_id in targets:
+            row = self._rows.get((scope, giver_id, kind))
+            unexpired = row is not None and (row.expires_at is None or row.expires_at > now)
+            active_sending = (
+                row is not None and row.state == RecoveryState.SENDING and row.ready_at > now
+            )
+            if (
+                unexpired
+                and row is not None
+                and (row.state == RecoveryState.PENDING or active_sending)
+            ):
+                raise CampaignConflictError("Campaign delivery is already pending.")
+        for giver_id in targets:
+            self._rows[(scope, giver_id, kind)] = _QueueRow(
+                state=RecoveryState.PENDING,
+                ready_at=now,
+                expires_at=now + self.retention_seconds,
+                queued_at=now,
+                updated_at=now,
+                arrival_date_label=arrival_date_label,
+                include_revealed=include_revealed,
+            )
+        return len(targets)
+
+    async def ready_jobs(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
+        """Return recovery jobs first, then bounded campaign jobs."""
+        recovery = await self.pending(manifest, retry_failed=retry_failed)
+        if len(recovery) >= RECOVERY_BATCH_SIZE:
+            return recovery
+        now = int(time.time())
+        scope = self.scope(manifest)
+        campaigns = sorted(
+            (row.ready_at, giver_id, kind, row)
+            for (row_scope, giver_id, kind), row in self._rows.items()
+            if row_scope == scope
+            and isinstance(kind, EmailCampaignKind)
+            and self._ready(row, now, retry_failed)
+        )
+        jobs = [
+            EmailRequest(
+                scope,
+                giver_id,
+                kind,
+                draw_id=manifest.draw_id,
+                arrival_date_label=row.arrival_date_label,
+                include_revealed=row.include_revealed,
+            )
+            for _, giver_id, kind, row in campaigns
+        ]
+        return [*recovery, *jobs[: RECOVERY_BATCH_SIZE - len(recovery)]]
+
+    async def campaign_retry_at(
+        self, manifest: DrawManifest, kind: EmailCampaignKind
+    ) -> datetime | None:
+        """Return the latest campaign update timestamp for stale-write retries."""
+        updates = [
+            row.updated_at
+            for (row_scope, _, row_kind), row in self._rows.items()
+            if row_scope == self.scope(manifest) and row_kind == kind
+        ]
+        return datetime.fromtimestamp(max(updates), UTC) if updates else None
+
+    async def failed_campaign_targets(
+        self, manifest: DrawManifest, kind: EmailCampaignKind
+    ) -> tuple[str, ...]:
+        """Return confirmed failed campaign targets in stable order."""
+        now = int(time.time())
+        scope = self.scope(manifest)
+        targets = [
+            giver_id
+            for (row_scope, giver_id, row_kind), row in self._rows.items()
+            if row_scope == scope
+            and row_kind == kind
+            and (row.expires_at is None or row.expires_at > now)
+            and row.state == RecoveryState.FAILED
+        ]
+        return tuple(sorted(targets))
+
+    async def has_active_campaign(self, manifest: DrawManifest, kind: EmailCampaignKind) -> bool:
+        """Return whether a pending or active lease blocks campaign writes."""
+        now = int(time.time())
+        scope = self.scope(manifest)
+        return any(
+            row_scope == scope
+            and row_kind == kind
+            and (row.expires_at is None or row.expires_at > now)
+            and (
+                row.state == RecoveryState.PENDING
+                or (row.state == RecoveryState.SENDING and row.ready_at > now)
+            )
+            for (row_scope, _, row_kind), row in self._rows.items()
+        )
+
+    async def campaign_progress(
+        self, manifest: DrawManifest
+    ) -> dict[EmailCampaignKind, dict[str, object]]:
+        """Group active campaign jobs into UI-safe progress counts."""
+        scope = self.scope(manifest)
+        now = int(time.time())
+        progress: dict[EmailCampaignKind, dict[str, object]] = {}
+        for (row_scope, _, row_kind), row in self._rows.items():
+            if row_scope != scope or not isinstance(row_kind, EmailCampaignKind):
+                continue
+            if row.expires_at is not None and row.expires_at <= now:
+                continue
+            item = progress.setdefault(
+                row_kind,
+                {
+                    "queued_count": 0,
+                    "sending_count": 0,
+                    "skipped_count": 0,
+                    "arrival_date_label": row.arrival_date_label,
+                    "include_revealed": row.include_revealed,
+                    "recorded_at": datetime.fromtimestamp(row.updated_at, UTC).isoformat(),
+                },
+            )
+            state = row.state
+            if state == RecoveryState.SENDING and row.ready_at <= now:
+                state = RecoveryState.NEEDS_REVIEW
+            if state == RecoveryState.PENDING:
+                item["queued_count"] = cast(int, item["queued_count"]) + 1
+            elif state == RecoveryState.SENDING:
+                item["sending_count"] = cast(int, item["sending_count"]) + 1
+            elif state == RecoveryState.SKIPPED:
+                item["skipped_count"] = cast(int, item["skipped_count"]) + 1
+        review_jobs = await self.review_jobs(manifest)
+        for kind in progress:
+            progress[kind]["needs_review"] = [
+                job.giver_id
+                for job in review_jobs
+                if job.kind == kind and job.draw_id == manifest.draw_id
             ]
-            ready.sort(key=lambda row: (row.ready_at, row.giver_id, row.kind.value))
-            return [
-                EmailRequest(row.scope, row.giver_id, row.kind)
-                for row in ready[:RECOVERY_BATCH_SIZE]
-            ]
+            progress[kind]["failed"] = list(await self.failed_campaign_targets(manifest, kind))
+        return progress
+
+    async def retry_campaign(
+        self,
+        manifest: DrawManifest,
+        *,
+        kind: EmailCampaignKind,
+        giver_ids: Sequence[str],
+        retry_at: datetime,
+    ) -> int:
+        """Requeue selected failed rows unchanged since the supplied retry time."""
+        now = int(time.time())
+        retry_timestamp = retry_at.timestamp()
+        scope = self.scope(manifest)
+        matched = 0
+        for giver_id in self.campaign_targets(manifest, giver_ids):
+            row = self._rows.get((scope, giver_id, kind))
+            if row is None or row.updated_at > retry_timestamp:
+                continue
+            if row.expires_at is not None and row.expires_at <= now:
+                continue
+            if row.state != RecoveryState.FAILED:
+                continue
+            row.state = RecoveryState.PENDING
+            row.claim = None
+            row.ready_at = now
+            row.expires_at = now + self.retention_seconds
+            row.updated_at = now
+            matched += 1
+        return matched
 
     async def claim(self, job: EmailRequest, *, retry_failed: bool) -> str | None:
-        """Atomically reserve a ready job for one worker."""
+        """Lease a ready job and return its claim token."""
         now = int(time.time())
-        key = (job.scope, job.giver_id, job.kind)
-        async with self._lock:
-            row = self._rows.get(key)
-            if row is None or not self._ready(row, now, retry_failed=retry_failed):
-                return None
-            claim = uuid4().hex
-            row.state = RecoveryState.SENDING
-            row.claim = claim
-            row.ready_at = now + RECOVERY_CLAIM_SECONDS
-            return claim
+        row = self._rows.get((job.scope, job.giver_id, job.kind))
+        if row is None or not self._ready(row, now, retry_failed):
+            return None
+        row.state = RecoveryState.SENDING
+        row.claim = uuid4().hex
+        row.ready_at = now + RECOVERY_CLAIM_SECONDS
+        return row.claim
 
-    async def finish(self, claim: str, *, sent: bool, token: str = "", pin_until: int = 0) -> None:
-        """Release one owned claim, retaining only a sent token digest."""
+    async def finish(
+        self,
+        claim: str,
+        *,
+        sent: bool,
+        state: RecoveryState | None = None,
+        token: str = "",
+        pin_until: int = 0,
+    ) -> None:
+        """Settle a claimed job as sent, failed or skipped."""
         now = int(time.time())
-        values = self.finish_values(sent=sent, token=token, pin_until=pin_until, now=now)
-        async with self._lock:
-            row = next((item for item in self._rows.values() if item.claim == claim), None)
-            if row is None:
-                raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
-            ready_at = values["ready_at"]
-            expires_at = values["expires_at"]
-            if not isinstance(ready_at, int) or not isinstance(expires_at, int):
-                raise TypeError("Recovery queue timing values must be integers.")
-            row.state = RecoveryState(str(values["state"]))
+        for row in self._rows.values():
+            if row.claim != claim:
+                continue
+            row.state = state or (RecoveryState.SENT if sent else RecoveryState.FAILED)
             row.claim = None
-            row.ready_at = ready_at
-            row.expires_at = expires_at
-            digest = values.get("pin_digest")
-            row.token_digest = str(digest) if isinstance(digest, str) else None
-            until = values.get("pin_until")
-            row.pin_until = int(until) if isinstance(until, int) else None
+            row.ready_at = now + self.cooldown_seconds
+            row.updated_at = now
+            row.sent_at = now if row.state == RecoveryState.SENT else None
+            row.expires_at = now + self.retention_seconds
+            row.pin_digest = pin_digest(token) if sent and token else None
+            row.pin_until = pin_until if sent and token else None
+            return
+        raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
+
+    async def store_claim_token(self, claim: str, token: str, pin_until: int) -> None:
+        """Persist a one-time PIN digest on an owned send claim."""
+        for row in self._rows.values():
+            if row.claim == claim:
+                row.pin_digest = pin_digest(token)
+                row.pin_until = pin_until
+                return
+        raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
+
+    async def review_jobs(self, manifest: DrawManifest) -> list[EmailRequest]:
+        """Return unexpired jobs whose send result needs organizer review."""
+        now = int(time.time())
+        scope = self.scope(manifest)
+        return [
+            EmailRequest(
+                scope,
+                giver_id,
+                kind,
+                draw_id=manifest.draw_id if isinstance(kind, EmailCampaignKind) else None,
+                arrival_date_label=row.arrival_date_label,
+                include_revealed=row.include_revealed,
+            )
+            for (row_scope, giver_id, kind), row in self._rows.items()
+            if row_scope == scope
+            and (row.expires_at is None or row.expires_at > now)
+            and (
+                row.state == RecoveryState.NEEDS_REVIEW
+                or (row.state == RecoveryState.SENDING and row.ready_at <= now)
+            )
+        ]
+
+    async def claim_review(self, job: EmailRequest) -> str | None:
+        """Reserve one uncertain job for an organizer decision."""
+        now = int(time.time())
+        row = self._rows.get((job.scope, job.giver_id, job.kind))
+        if row is None or (row.expires_at is not None and row.expires_at <= now):
+            return None
+        uncertain = row.state == RecoveryState.NEEDS_REVIEW or (
+            row.state == RecoveryState.SENDING and row.ready_at <= now
+        )
+        if not uncertain:
+            return None
+        row.state = RecoveryState.SENDING
+        row.claim = uuid4().hex
+        row.ready_at = now + RECOVERY_CLAIM_SECONDS
+        row.updated_at = now
+        return row.claim
+
+    async def finish_review(self, claim: str, action: EmailReviewAction) -> None:
+        """Settle an owned organizer review as sent or explicitly retried."""
+        now = int(time.time())
+        for row in self._rows.values():
+            if row.claim != claim:
+                continue
+            if action == EmailReviewAction.MARK_SENT:
+                row.state = RecoveryState.SENT
+                row.ready_at = now + self.cooldown_seconds
+                row.sent_at = now
+            else:
+                row.state = RecoveryState.PENDING
+                row.ready_at = now
+                row.sent_at = None
+                row.pin_digest = None
+                row.pin_until = None
+            row.claim = None
+            row.expires_at = now + self.retention_seconds
+            row.updated_at = now
+            return
+        raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
 
     async def consume(self, manifest: DrawManifest, token: str) -> str | None:
-        """Use an unexpired PIN token digest exactly once."""
+        """Use a valid PIN recovery token exactly once."""
         now = int(time.time())
         digest = pin_digest(token)
         scope = self.scope(manifest)
-        async with self._lock:
-            for row in self._rows.values():
-                if (
-                    row.scope == scope
-                    and row.kind is RecoveryKind.PIN
-                    and row.token_digest == digest
-                    and row.pin_until is not None
-                    and row.pin_until > now
-                ):
-                    row.token_digest = None
-                    row.pin_until = None
-                    return row.giver_id
+        for (row_scope, giver_id, kind), row in self._rows.items():
+            if (
+                row_scope == scope
+                and kind == RecoveryKind.PIN
+                and row.pin_digest == digest
+                and row.pin_until is not None
+                and row.pin_until > now
+            ):
+                row.pin_digest = None
+                row.pin_until = None
+                return giver_id
         return None
 
 
 class DemoDatabaseDriver(DatabaseDriver):
-    """Own the committed envelope store and recovery queue for one demo process."""
+    """Own the direct committed store and email queue for one demo process."""
 
     def __init__(self, settings: AppSettings, *, pbkdf2_iterations: int) -> None:
-        """Create one in-memory store and queue using session-owned settings."""
+        """Create one disposable in-memory store and queue."""
         self._store = DemoCommittedStore(settings, pbkdf2_iterations=pbkdf2_iterations)
-        self._queue = DemoRecoveryQueue(settings)
+        self._queue = DemoRecoveryQueue(settings, self._store)
         self.closed = False
 
     @property
     def committed_store(self) -> DemoCommittedStore:
-        """Return the encrypted committed row store."""
+        """Return the focused in-memory committed row store."""
         return self._store
 
     @property
     def recovery_queue(self) -> DemoRecoveryQueue:
-        """Return the in-memory participant request queue."""
+        """Return the in-memory email request queue."""
         return self._queue
 
     async def open(self) -> None:
-        """Open the in-memory driver."""
+        """Open the disposable in-memory driver."""
         self.closed = False
 
     async def close(self) -> None:
-        """Release the in-memory driver; process memory is disposable."""
+        """Close the driver and release its disposable process state."""
         self.closed = True
 
 
-class DemoStagedDatabase(StagedDatabase):
-    """Expose the staged repository plus its session-owned settings store."""
+class DemoDatabase(RelationalDatabase):
+    """Expose the direct relational repository over one session-owned driver."""
 
     @property
     def is_closed(self) -> bool:
-        """Report whether the session-owned driver has completed shutdown."""
+        """Return whether the demo driver completed shutdown."""
         driver = self._driver
-        if not isinstance(driver, DemoDatabaseDriver):
-            return False
-        return driver.closed
-
-    @property
-    def environment_settings(self) -> DemoCommittedStore:
-        """Return the durable settings rows owned by the demo driver."""
-        driver = self._driver
-        if not isinstance(driver, DemoDatabaseDriver):
-            raise TypeError("Demo database requires DemoDatabaseDriver.")
-        return driver.committed_store
+        return isinstance(driver, DemoDatabaseDriver) and driver.closed
 
 
-def build_demo_database(settings: AppSettings, *, pbkdf2_iterations: int) -> DemoStagedDatabase:
-    """Compose the production stage buffer over the isolated in-memory driver."""
+def build_demo_database(settings: AppSettings, *, pbkdf2_iterations: int) -> DemoDatabase:
+    """Compose the production repository over an isolated in-memory driver."""
     driver = DemoDatabaseDriver(settings, pbkdf2_iterations=pbkdf2_iterations)
-    manifests = InMemoryStagedRepository(
-        driver.committed_store,
-        flush_interval_seconds=settings.storage_flush_interval_seconds,
-    )
-    return DemoStagedDatabase(driver, manifests)
+    return DemoDatabase(driver, RelationalManifestRepository(driver.committed_store))

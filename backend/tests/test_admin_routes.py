@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import json
-import secrets
 import zipfile
+from datetime import UTC, datetime, timedelta
 from email import policy
 from email.parser import BytesParser
 from http import HTTPStatus
@@ -30,8 +29,10 @@ from backend.constants import (
     ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS,
     ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE,
     ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED,
+    ADMIN_SUBROUTE_DOWNLOAD_UNRECEIVED,
     ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
     ADMIN_SUBROUTE_EMAIL_ACTION,
+    ADMIN_SUBROUTE_EMAIL_REVIEW,
     ADMIN_SUBROUTE_INIT_DRAW,
     ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
     ADMIN_SUBROUTE_LOGOUT,
@@ -41,12 +42,16 @@ from backend.constants import (
     ADMIN_SUBROUTE_SETUP_PAGE,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
     API_PREFIX,
+    EMAIL_CONSUMER_AUTH_HEADER,
     EXPECTED_INPUT_HEADERS,
     MAX_EXCEL_FILE_BYTES,
     PAIRINGS_EXPORT_HEADERS,
     ROUTE_DISPATCH_EMAIL,
     ROUTE_DISPATCH_STATUS,
+    ROUTE_EMAIL_CONSUMER_CLAIM,
+    ROUTE_EMAIL_CONSUMER_FINISH,
     ROUTE_INDEX,
+    ROUTE_RECOVER_PIN,
     ROUTE_REGISTER,
     ROUTE_REVEAL,
     AppEnv,
@@ -54,6 +59,8 @@ from backend.constants import (
     DispatchExportLabel,
     EmailCampaignKind,
     EmailDeliveryMode,
+    EmailReviewAction,
+    EmailWorkerPlugin,
     ParticipantStatus,
     RecoveryKind,
     RecoveryState,
@@ -61,19 +68,18 @@ from backend.constants import (
     ResetScope,
 )
 from backend.database import ManifestRepository, ManifestStorageError
-from backend.database.buffer.in_memory import InMemoryStagedRepository
+from backend.database.repository import RelationalManifestRepository
 from backend.main import create_app
-from backend.models.domain import ParticipantInput
+from backend.models.domain import EnvironmentSettings, ParticipantInput
 from backend.security.mfa import AdminAuthenticator, AdminSessionManager
 from backend.services.excel_io import read_unrevealed_excel
-from backend.services.mailer import PreparedEmail, dispatch_messages_via_google_script
 from backend.services.matcher import (
     DrawGenerationBundle,
     generate_verified_draw,
     verify_pairing_invariants,
 )
 from backend.settings import AppSettings
-from backend.tests.fakes import InMemoryDatabasePlugin, InMemoryDriver
+from backend.tests.fakes import InMemoryDatabasePlugin, InMemoryDriver, InMemoryEmailPlugin
 
 TEST_MFA_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
 TEST_ADMIN_PIN = "SantaAdmin#2026"
@@ -124,7 +130,7 @@ def _database(repo: ManifestRepository) -> InMemoryDatabasePlugin:
 
 async def _build_admin_env(
     _tmp_path: Path,
-) -> tuple[AppSettings, InMemoryStagedRepository, DrawGenerationBundle]:
+) -> tuple[AppSettings, RelationalManifestRepository, DrawGenerationBundle]:
     """Build admin test settings, make a verified draw and store it in a fresh repository."""
     settings = AppSettings(
         app_env=AppEnv.TEST,
@@ -133,6 +139,8 @@ async def _build_admin_env(
         admin_mfa_secret=SecretStr(TEST_MFA_SECRET),
         admin_session_secret=SecretStr("s" * 48),
         master_encryption_key=SecretStr("m" * 48),
+        google_script_webhook_url="https://script.google.com/macros/s/test/exec",
+        google_script_secret=SecretStr("test-webhook-secret"),
     )
     bundle = generate_verified_draw(_participants(), settings, pbkdf2_iterations=1_000)
     repo = InMemoryDriver().fresh_repository()
@@ -240,7 +248,9 @@ async def test_active_draw_keeps_its_event_details_after_settings_change(tmp_pat
 async def test_dashboard_reports_outlook_backlog_and_worker(tmp_path: Path) -> None:
     """The dashboard shows queued Outlook jobs per kind and when the worker last checked in."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
-    settings.outlook_recovery_enabled = True
+    settings._runtime_environment = settings._runtime_environment.model_copy(
+        update={"email_worker_plugin": EmailWorkerPlugin.OUTLOOK}
+    )
     settings.google_script_webhook_url = ""
     settings.database_url = SecretStr(f"sqlite:///{(tmp_path / 'queue.db').as_posix()}")
     driver = InMemoryDriver()
@@ -271,12 +281,16 @@ async def test_dashboard_reports_outlook_backlog_and_worker(tmp_path: Path) -> N
             RecoveryState.SENDING: 0,
             RecoveryState.SENT: 0,
             RecoveryState.FAILED: 0,
+            RecoveryState.NEEDS_REVIEW: 0,
+            RecoveryState.SKIPPED: 0,
         }
         assert initial_data["queue"]["counts"][RecoveryKind.DISPATCH] == {
             RecoveryState.PENDING: 2,
             RecoveryState.SENDING: 0,
             RecoveryState.SENT: 0,
             RecoveryState.FAILED: 0,
+            RecoveryState.NEEDS_REVIEW: 0,
+            RecoveryState.SKIPPED: 0,
         }
         await queue.check_in(draw)
         for job in await queue.pending(draw, retry_failed=False):
@@ -294,13 +308,400 @@ async def test_dashboard_reports_outlook_backlog_and_worker(tmp_path: Path) -> N
             RecoveryState.SENDING: 0,
             RecoveryState.SENT: 0,
             RecoveryState.FAILED: 0,
+            RecoveryState.NEEDS_REVIEW: 0,
+            RecoveryState.SKIPPED: 0,
         }
         assert after_data["queue"]["counts"][RecoveryKind.DISPATCH] == {
             RecoveryState.PENDING: 0,
             RecoveryState.SENDING: 0,
             RecoveryState.SENT: 1,
             RecoveryState.FAILED: 1,
+            RecoveryState.NEEDS_REVIEW: 0,
+            RecoveryState.SKIPPED: 0,
         }
+
+
+async def test_admin_campaign_uses_injected_email_plugin(tmp_path: Path) -> None:
+    """An injected EmailPlugin delivers organizer campaigns without monkey-patching."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    auth = AdminAuthenticator(settings=settings)
+    email = InMemoryEmailPlugin()
+    app = create_app(
+        settings=settings,
+        database=_database(repo),
+        email=email,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        response = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.DISPATCH_REQUEST,
+                "delivery_mode": EmailDeliveryMode.WEBHOOK,
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+    assert response.status_code == HTTPStatus.OK
+    assert len(email.sent_batches) == 1
+    assert len(email.sent_batches[0]) == len(bundle.manifest.entries)
+
+
+async def test_dashboard_exposes_dynamic_worker_provider_contract(tmp_path: Path) -> None:
+    """Overview and Actions expose provider routing plus per-campaign queue progress."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings.google_script_webhook_url = ""
+    settings.google_script_secret = SecretStr("")
+    settings.apply_environment_settings(
+        EnvironmentSettings.from_app_settings(settings).model_copy(
+            update={
+                "email_worker_plugin": EmailWorkerPlugin.SMTP,
+                "email_worker_checked_at": datetime.now(UTC),
+            }
+        )
+    )
+    database = _database(repo)
+    await database.recovery_queue.enqueue_campaign(
+        bundle.manifest,
+        giver_ids=(bundle.manifest.entries[0].giver_id,),
+        kind=EmailCampaignKind.INVITES,
+    )
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=database,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        for route in (ADMIN_API, f"{ADMIN_API}{ADMIN_SUBROUTE_ACTIONS_PAGE}"):
+            response = await client.get(route)
+            assert response.status_code == HTTPStatus.OK
+            payload = response.json()
+            assert payload["email_provider"] == "local_worker"
+            assert payload["delivery_mode"] == EmailDeliveryMode.QUEUE
+            assert payload["provider_label"] == "Queue for active worker (SMTP)"
+            assert payload["provider_ready"] is True
+            assert payload["provider_note"] is None
+            assert payload["worker_checked_at"] is not None
+            assert payload["worker_stale"] is False
+            progress = payload["deliveries"][EmailCampaignKind.INVITES]["queued_count"]
+            assert progress == 1
+            assert payload["deliveries"][EmailCampaignKind.INVITES]["sending_count"] == 0
+            assert payload["deliveries"][EmailCampaignKind.INVITES]["skipped_count"] == 0
+
+
+async def test_admin_campaign_queues_intent_without_decryption_when_worker_active(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An active worker accepts campaign IDs without preparing or decrypting messages."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings.google_script_webhook_url = ""
+    settings.google_script_secret = SecretStr("")
+    settings.apply_environment_settings(
+        EnvironmentSettings.from_app_settings(settings).model_copy(
+            update={
+                "email_worker_plugin": EmailWorkerPlugin.SMTP,
+                "email_worker_checked_at": datetime.now(UTC),
+            }
+        )
+    )
+    database = _database(repo)
+    auth = AdminAuthenticator(settings=settings)
+    prepare = AsyncMock(side_effect=AssertionError("queued mail must not be decrypted"))
+    monkeypatch.setattr("backend.routes.admin.build_campaign_batch", prepare)
+    app = create_app(
+        settings=settings,
+        database=database,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        response = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.INVITES,
+                "delivery_mode": EmailDeliveryMode.QUEUE,
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+    assert response.status_code == HTTPStatus.OK
+    prepare.assert_not_awaited()
+    jobs = await database.recovery_queue.ready_jobs(bundle.manifest, retry_failed=False)
+    assert {(job.giver_id, job.kind) for job in jobs} == {
+        (entry.giver_id, EmailCampaignKind.INVITES) for entry in bundle.manifest.entries
+    }
+
+
+async def test_admin_queues_stale_safe_campaign_retry(tmp_path: Path) -> None:
+    """Queued retry requeues only failed recipients and refuses an old concurrency token."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings.google_script_webhook_url = ""
+    settings.google_script_secret = SecretStr("")
+    settings.apply_environment_settings(
+        EnvironmentSettings.from_app_settings(settings).model_copy(
+            update={
+                "email_worker_plugin": EmailWorkerPlugin.SMTP,
+                "email_worker_checked_at": datetime.now(UTC),
+            }
+        )
+    )
+    database = _database(repo)
+    await database.recovery_queue.enqueue_campaign(
+        bundle.manifest,
+        giver_ids=tuple(entry.giver_id for entry in bundle.manifest.entries),
+        kind=EmailCampaignKind.INVITES,
+    )
+    jobs = await database.recovery_queue.ready_jobs(bundle.manifest, retry_failed=False)
+    first = await database.recovery_queue.claim(jobs[0], retry_failed=False)
+    assert first is not None
+    await database.recovery_queue.finish(first, sent=False)
+    retry_at = await database.recovery_queue.campaign_retry_at(
+        bundle.manifest, EmailCampaignKind.INVITES
+    )
+    assert retry_at is not None
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=database,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        stale = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.INVITES,
+                "delivery_mode": EmailDeliveryMode.QUEUE,
+                "draw_id": bundle.manifest.draw_id,
+                "retry_at": (retry_at - timedelta(seconds=1)).isoformat(),
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+        retried = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.INVITES,
+                "delivery_mode": EmailDeliveryMode.QUEUE,
+                "draw_id": bundle.manifest.draw_id,
+                "retry_at": retry_at.isoformat(),
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+    assert stale.status_code == HTTPStatus.CONFLICT
+    assert retried.status_code == HTTPStatus.OK
+    ready = await database.recovery_queue.ready_jobs(bundle.manifest, retry_failed=False)
+    assert jobs[0].giver_id in {job.giver_id for job in ready}
+    assert (
+        await database.recovery_queue.failed_campaign_targets(
+            bundle.manifest, EmailCampaignKind.INVITES
+        )
+        == ()
+    )
+
+
+async def test_admin_queue_accepts_without_consumer_and_keeps_zip_available(
+    tmp_path: Path,
+) -> None:
+    """A durable queue accepts work before any consumer and ZIP drafts remain available."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    settings.google_script_webhook_url = ""
+    settings.google_script_secret = SecretStr("")
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=_database(repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        queue_response = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.INVITES,
+                "delivery_mode": EmailDeliveryMode.QUEUE,
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+        zip_response = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.INVITES,
+                "delivery_mode": EmailDeliveryMode.ZIP,
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+    assert queue_response.status_code == HTTPStatus.OK
+    assert zip_response.status_code == HTTPStatus.OK
+    assert zip_response.headers["content-type"].startswith("application/zip")
+
+
+async def test_admin_queue_accepts_registered_offline_worker(tmp_path: Path) -> None:
+    """A registered worker accepts durable campaigns without a current heartbeat."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings.google_script_webhook_url = ""
+    settings.google_script_secret = SecretStr("")
+    database = _database(repo)
+    worker_row = EnvironmentSettings.from_app_settings(settings).model_copy(
+        update={"email_worker_plugin": EmailWorkerPlugin.SMTP, "email_worker_checked_at": None}
+    )
+    await database.environment_settings.write_environment_settings(worker_row)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=database,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        response = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.INVITES,
+                "delivery_mode": EmailDeliveryMode.QUEUE,
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+    assert response.status_code == HTTPStatus.OK
+    jobs = await database.recovery_queue.ready_jobs(bundle.manifest, retry_failed=False)
+    assert {job.giver_id for job in jobs} == {entry.giver_id for entry in bundle.manifest.entries}
+
+
+async def test_apps_script_consumer_claims_and_settles_queued_mail(tmp_path: Path) -> None:
+    """Apps Script authenticates, renders a leased job and confirms its send outcome."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    database = _database(repo)
+    giver_id = bundle.manifest.entries[0].giver_id
+    await database.recovery_queue.enqueue_campaign(
+        bundle.manifest,
+        giver_ids=(giver_id,),
+        kind=EmailCampaignKind.DISPATCH_REQUEST,
+    )
+    app = create_app(settings=settings, database=database, pbkdf2_iterations=1_000)
+    headers = {EMAIL_CONSUMER_AUTH_HEADER: settings.google_script_secret.get_secret_value()}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=BASE_URL
+    ) as client:
+        denied = await client.post(
+            f"{API_PREFIX}{ROUTE_EMAIL_CONSUMER_CLAIM}",
+            headers={EMAIL_CONSUMER_AUTH_HEADER: "wrong-secret"},
+        )
+        claimed = await client.post(f"{API_PREFIX}{ROUTE_EMAIL_CONSUMER_CLAIM}", headers=headers)
+        assert denied.status_code == HTTPStatus.UNAUTHORIZED
+        assert claimed.status_code == HTTPStatus.OK
+        jobs = claimed.json()["jobs"]
+        assert len(jobs) == 1
+        assert jobs[0]["message"]["to"] == bundle.manifest.entries[0].giver_email
+        finished = await client.post(
+            f"{API_PREFIX}{ROUTE_EMAIL_CONSUMER_FINISH}",
+            headers=headers,
+            json={"settlement_receipt": jobs[0]["settlement_receipt"], "sent": True},
+        )
+    assert finished.status_code == HTTPStatus.OK
+    assert finished.json()["state"] == RecoveryState.SENT
+    stored = await repo.fetch_manifest()
+    assert stored is not None
+    assert stored.entries[0].dispatch_request is not None
+    assert await database.recovery_queue.ready_jobs(stored, retry_failed=False) == []
+
+
+async def test_apps_script_consumer_persists_one_time_pin_link(tmp_path: Path) -> None:
+    """A queued PIN link remains consumable after the Apps Script send is settled."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings.portal_base_url = "https://santa.example.com"
+    database = _database(repo)
+    giver = bundle.manifest.entries[0]
+    await database.recovery_queue.enqueue(bundle.manifest, giver.giver_id, RecoveryKind.PIN)
+    app = create_app(settings=settings, database=database, pbkdf2_iterations=1_000)
+    headers = {EMAIL_CONSUMER_AUTH_HEADER: settings.google_script_secret.get_secret_value()}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=BASE_URL
+    ) as client:
+        claimed = await client.post(f"{API_PREFIX}{ROUTE_EMAIL_CONSUMER_CLAIM}", headers=headers)
+        job = claimed.json()["jobs"][0]
+        finished = await client.post(
+            f"{API_PREFIX}{ROUTE_EMAIL_CONSUMER_FINISH}",
+            headers=headers,
+            json={"settlement_receipt": job["settlement_receipt"], "sent": True},
+        )
+        assert finished.status_code == HTTPStatus.OK
+        email_link = urlsplit(
+            next(word for word in job["message"]["plain_body"].split() if word.startswith("https:"))
+        )
+        first = await client.post(
+            f"{API_PREFIX}{ROUTE_RECOVER_PIN}",
+            data={"token": email_link.fragment},
+            headers={"Origin": BASE_URL, "X-Requested-With": "XMLHttpRequest"},
+        )
+        replay = await client.post(
+            f"{API_PREFIX}{ROUTE_RECOVER_PIN}",
+            data={"token": email_link.fragment},
+            headers={"Origin": BASE_URL, "X-Requested-With": "XMLHttpRequest"},
+        )
+    assert first.status_code == HTTPStatus.OK
+    assert first.json()["pin"] == bundle.pins_by_giver_id[giver.giver_id]
+    assert replay.status_code == HTTPStatus.FORBIDDEN
+
+
+async def test_admin_resolves_uncertain_campaign_as_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Organizer mark-sent applies the campaign side effect and removes review work."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    now = 100
+    monkeypatch.setattr("backend.tests.fakes.time.time", lambda: now)
+    database = _database(repo)
+    giver = bundle.manifest.entries[0]
+    assert (
+        await database.recovery_queue.enqueue_campaign(
+            bundle.manifest,
+            giver_ids=(giver.giver_id,),
+            kind=EmailCampaignKind.DISPATCH_REQUEST,
+        )
+        == 1
+    )
+    job = (await database.recovery_queue.ready_jobs(bundle.manifest, retry_failed=False))[0]
+    assert await database.recovery_queue.claim(job, retry_failed=False) is not None
+    now += 301
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=database,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        actions_page = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_ACTIONS_PAGE}")
+        assert actions_page.status_code == HTTPStatus.OK
+        assert actions_page.json()["queue"]["reviews"] == [
+            {
+                "giver_id": giver.giver_id,
+                "kind": EmailCampaignKind.DISPATCH_REQUEST,
+                "draw_id": bundle.manifest.draw_id,
+            }
+        ]
+        reviewed = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_REVIEW}",
+            data={
+                "giver_id": giver.giver_id,
+                "email_kind": EmailCampaignKind.DISPATCH_REQUEST,
+                "draw_id": bundle.manifest.draw_id,
+                "review_action": EmailReviewAction.MARK_SENT,
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_REVIEW),
+            },
+        )
+    assert reviewed.status_code == HTTPStatus.OK
+    assert await database.recovery_queue.review_jobs(bundle.manifest) == []
+    stored = await repo.fetch_manifest()
+    assert stored is not None
+    assert stored.entries[0].dispatch_request is not None
 
 
 async def test_admin_partial_campaign_and_manual_fallback(
@@ -310,34 +711,14 @@ async def test_admin_partial_campaign_and_manual_fallback(
     settings, repo, bundle = await _build_admin_env(tmp_path)
     settings.test_safe_recipient_override = ""
     auth = AdminAuthenticator(settings=settings)
+    email = InMemoryEmailPlugin(failed_indexes=[1])
     app = create_app(
         settings=settings,
         database=_database(repo),
+        email=email,
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )
-    recipients: list[list[str]] = []
-
-    def respond(request: httpx.Request) -> httpx.Response:
-        """Fake relay reply that fails the second message on the first call only."""
-        messages = json.loads(request.content)["messages"]
-        recipients.append([message["to"] for message in messages])
-        failed = [1] if len(recipients) == 1 else []
-        return httpx.Response(
-            HTTPStatus.OK,
-            json={"ok": True, "sent_count": len(messages) - len(failed), "failed_indexes": failed},
-        )
-
-    async def relay(messages: list[PreparedEmail], **_kwargs: str) -> int:
-        """Send messages through the real relay code against the fake reply."""
-        return await dispatch_messages_via_google_script(
-            messages,
-            webhook_url="https://script.google.com/macros/s/deployment_id/exec",
-            webhook_secret=secrets.token_urlsafe(),
-            transport=httpx.MockTransport(respond),
-        )
-
-    monkeypatch.setattr("backend.routes.admin.dispatch_messages_via_google_script", relay)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=BASE_URL, headers=API_HEADERS
     ) as client:
@@ -371,8 +752,10 @@ async def test_admin_partial_campaign_and_manual_fallback(
         }
         retry["submission_id"] = await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION)
         assert (await client.post(url, data=retry)).status_code == HTTPStatus.CONFLICT
-        assert len(recipients) == 2
-        assert recipients[-1] == [bundle.manifest.entries[1].giver_email]
+        assert len(email.sent_batches) == 2
+        assert [message.to for message in email.sent_batches[-1]] == [
+            bundle.manifest.entries[1].giver_email
+        ]
         confirm = f"{ADMIN_API}{ADMIN_SUBROUTE_CONFIRM_FALLBACK}"
         manual = {
             "giver_id": "p_002",
@@ -399,14 +782,14 @@ async def test_dispatch_aside_opens_only_after_confirmed_admin_delivery(
     """Givers see the dispatch panel only after the admin's mail send is confirmed."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
+    email = InMemoryEmailPlugin(failed_indexes=[0, 1, 2])
     app = create_app(
         settings=settings,
         database=_database(repo),
+        email=email,
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )
-    relay = AsyncMock(side_effect=RuntimeError("delivery failed"))
-    monkeypatch.setattr("backend.routes.admin.dispatch_messages_via_google_script", relay)
     pin = bundle.pins_by_giver_id["p_001"]
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=BASE_URL, headers=API_HEADERS
@@ -446,8 +829,7 @@ async def test_dispatch_aside_opens_only_after_confirmed_admin_delivery(
         assert (await client.post(url, data=data)).status_code == HTTPStatus.BAD_GATEWAY
         assert (await participant())["dispatch_visible"] is False
 
-        relay.side_effect = None
-        relay.return_value = len(bundle.manifest.entries)
+        email.failed_indexes = ()
         data["submission_id"] = await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION)
         sent = await client.post(url, data=data)
         assert sent.status_code == HTTPStatus.OK
@@ -469,16 +851,16 @@ async def test_dispatch_delivery_storage_failure_reports_sent_without_opening_pa
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """If saving fails after mail is sent, the admin is told it was sent and no panel opens."""
-    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings, repo, _ = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
+    email = InMemoryEmailPlugin()
     app = create_app(
         settings=settings,
         database=_database(repo),
+        email=email,
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )
-    relay = AsyncMock(return_value=len(bundle.manifest.entries))
-    monkeypatch.setattr("backend.routes.admin.dispatch_messages_via_google_script", relay)
     storage_err = ManifestStorageError("internal storage details", retryable=False)
     monkeypatch.setattr(repo._store, "record_campaign_result", AsyncMock(side_effect=storage_err))
     async with httpx.AsyncClient(
@@ -496,10 +878,73 @@ async def test_dispatch_delivery_storage_failure_reports_sent_without_opening_pa
         assert result.status_code == HTTPStatus.SERVICE_UNAVAILABLE
         assert "Mail sent" in result.json()["detail"]
         assert "internal storage details" not in result.text
-        relay.assert_awaited_once()
+        assert len(email.sent_batches) == 1
     current = await repo.fetch_manifest()
     assert current is not None
     assert all(entry.dispatch_request is None for entry in current.entries)
+
+
+async def test_receipt_campaign_gate_dashboard_and_unreceived_export(tmp_path: Path) -> None:
+    """Receipt campaigns gate early sends, then report and export independent answers."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    authenticator = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=_database(repo),
+        admin_authenticator=authenticator,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, authenticator.sessions.create_session_token())
+        for kind in (EmailCampaignKind.RECEIPT_REQUEST, EmailCampaignKind.RECEIPT_REMINDERS):
+            blocked = await client.post(
+                f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+                data={
+                    "email_kind": kind,
+                    "delivery_mode": EmailDeliveryMode.ZIP,
+                    "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+                },
+            )
+            assert blocked.status_code == HTTPStatus.CONFLICT
+            assert "1 dispatched gifts" in blocked.json()["detail"]
+
+        forced = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.RECEIPT_REQUEST,
+                "delivery_mode": EmailDeliveryMode.ZIP,
+                "force_early": "true",
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+        assert forced.status_code == HTTPStatus.OK
+        unchanged = await repo.fetch_manifest()
+        assert unchanged is not None
+        assert all(entry.receipt_request is None for entry in unchanged.entries)
+
+        await repo.record_receipt_status("p_001", received=True, updated_at_iso="receipt-yes")
+        await repo.record_receipt_status("p_002", received=False, updated_at_iso="receipt-no")
+        dash = await client.get(ADMIN_API)
+        assert dash.status_code == HTTPStatus.OK
+        data = dash.json()
+        assert data["receipt_min_dispatched_percent"] == 30
+        assert data["receipt_required_dispatched"] == 1
+        assert data["counts"]["received_yes_count"] == 1
+        assert data["counts"]["received_no_count"] == 1
+        assert data["counts"]["not_received_count"] == 2
+        assert [entry["received"] for entry in data["entries"]] == [True, False, None]
+
+        export = await client.get(f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_DOWNLOAD_UNRECEIVED}")
+        assert export.status_code == HTTPStatus.OK
+        rows = _xlsx_rows(export.content)
+        assert rows[0][4] == "Gift Received"
+        assert [row[0] for row in rows[1:]] == ["p_002", "p_003"]
+        assert [row[4] for row in rows[1:]] == [
+            DispatchExportLabel.NO,
+            DispatchExportLabel.UNANSWERED,
+        ]
+
+    assert bundle.manifest.draw_id == unchanged.draw_id
 
 
 @pytest.mark.parametrize("from_email", [False, True])
@@ -693,9 +1138,7 @@ def test_admin_session_manager_rejects_expired_tampered_or_restarted_tokens() ->
     assert manager_boot_2.verify_session_token(token) is False
 
 
-async def test_failed_admin_actions_keep_the_originating_page(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_failed_admin_actions_keep_the_originating_page(tmp_path: Path) -> None:
     """A failed admin action returns an error, burns its id and leaves the page unchanged."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
@@ -705,8 +1148,6 @@ async def test_failed_admin_actions_keep_the_originating_page(
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )
-    relay = AsyncMock(side_effect=RuntimeError("delivery unavailable"))
-    monkeypatch.setattr("backend.routes.admin.dispatch_messages_via_google_script", relay)
     cases: list[tuple[str, str, dict[str, str], HTTPStatus]] = [
         (ADMIN_SUBROUTE_SETUP_PAGE, ADMIN_SUBROUTE_INIT_DRAW, {}, HTTPStatus.BAD_REQUEST),
         (
@@ -740,7 +1181,7 @@ async def test_failed_admin_actions_keep_the_originating_page(
                 "email_kind": EmailCampaignKind.DISPATCH_REQUEST,
                 "delivery_mode": EmailDeliveryMode.WEBHOOK,
             },
-            HTTPStatus.BAD_GATEWAY,
+            HTTPStatus.CONFLICT,
         ),
     ]
     async with httpx.AsyncClient(
@@ -765,15 +1206,12 @@ async def test_failed_admin_actions_keep_the_originating_page(
             assert refreshed.status_code == HTTPStatus.OK
             assert refreshed.json()["message"] is None
             assert refreshed.json()["submissions"][action] != identifier
-    relay.assert_awaited_once()
     assert await repo.refresh_if_clean() == bundle.manifest
 
 
-async def test_campaign_redirect_and_repeated_submission(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A campaign send redirects to the actions page and rejects a repeated submission."""
-    settings, repo, bundle = await _build_admin_env(tmp_path)
+async def test_campaign_queue_redirect_and_repeated_submission(tmp_path: Path) -> None:
+    """A campaign queues, redirects and rejects a repeated form submission."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
     auth = AdminAuthenticator(settings=settings)
     app = create_app(
         settings=settings,
@@ -781,8 +1219,6 @@ async def test_campaign_redirect_and_repeated_submission(
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )
-    relay = AsyncMock(return_value=len(bundle.manifest.entries))
-    monkeypatch.setattr("backend.routes.admin.dispatch_messages_via_google_script", relay)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url=BASE_URL,
@@ -814,7 +1250,7 @@ async def test_campaign_redirect_and_repeated_submission(
 
         data = {
             "email_kind": EmailCampaignKind.DISPATCH_REQUEST,
-            "delivery_mode": EmailDeliveryMode.WEBHOOK,
+            "delivery_mode": EmailDeliveryMode.QUEUE,
             "submission_id": submission_id,
         }
         result = await client.post(url, data=data)
@@ -823,10 +1259,9 @@ async def test_campaign_redirect_and_repeated_submission(
         actions_url = f"{ADMIN_API}{ADMIN_SUBROUTE_ACTIONS_PAGE}"
         page = await client.get(actions_url)
         assert page.status_code == HTTPStatus.OK
-        assert "Dispatched 3" in (page.json()["message"] or "")
+        assert "Queued 3" in (page.json()["message"] or "")
         assert (await client.get(actions_url)).json()["message"] is None
         assert (await client.post(url, data=data)).status_code == HTTPStatus.CONFLICT
-        relay.assert_awaited_once()
 
 
 async def test_reset_requires_explicit_scope_and_valid_target(tmp_path: Path) -> None:
@@ -902,7 +1337,7 @@ async def test_expired_admin_browser_actions_return_to_login_without_repeating(
     auth = AdminAuthenticator(settings=settings, clock=lambda: now)
     app = create_app(settings=settings, database=_database(repo), admin_authenticator=auth)
     relay = AsyncMock()
-    monkeypatch.setattr("backend.routes.admin.dispatch_messages_via_google_script", relay)
+    monkeypatch.setattr("backend.services.mailer.dispatch_messages_via_google_script", relay)
     before = await repo.fetch_manifest()
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -1754,8 +2189,8 @@ async def test_workbook_upload_rejects_missing_oversized_and_invalid_files(
     assert await repo.refresh_if_clean() == bundle.manifest
 
 
-async def test_campaign_rejects_unknown_kind_and_unconfigured_webhook(tmp_path: Path) -> None:
-    """A campaign with an unknown kind or no webhook set up is refused with a 400."""
+async def test_campaign_rejects_unknown_kind_and_legacy_webhook_mode(tmp_path: Path) -> None:
+    """Unknown campaigns and the removed immediate-webhook mode are rejected."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     settings.google_script_webhook_url = ""
     auth = AdminAuthenticator(settings=settings)
@@ -1781,8 +2216,8 @@ async def test_campaign_rejects_unknown_kind_and_unconfigured_webhook(tmp_path: 
                 "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
             },
         )
-        assert unconfigured.status_code == HTTPStatus.BAD_REQUEST
-        assert "webhook" in unconfigured.json()["detail"].lower()
+        assert unconfigured.status_code == HTTPStatus.CONFLICT
+        assert "configuration changed" in unconfigured.json()["detail"].lower()
         settings.deterministic_seed = 1
         seeded = await client.post(
             url,
@@ -1816,6 +2251,7 @@ async def test_admin_reads_fail_closed_without_leaking_storage_details(
         for subroute in (
             ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
             ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED,
+            ADMIN_SUBROUTE_DOWNLOAD_UNRECEIVED,
             ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS,
         )
     ]
@@ -1845,6 +2281,9 @@ async def test_admin_reads_fail_closed_without_leaking_storage_details(
             "dispatched_yes_count": 0,
             "dispatched_no_count": 0,
             "not_dispatched_count": 0,
+            "received_yes_count": 0,
+            "received_no_count": 0,
+            "not_received_count": 0,
         }
         board = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_PAIRINGS_PAGE}")
         assert board.status_code == HTTPStatus.OK

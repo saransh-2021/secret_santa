@@ -5,7 +5,7 @@ import { Registration } from '../features/registration/registration'
 import { Recovery } from '../features/recovery/recovery'
 import { prefetchOn } from '../shared/ui/prefetch'
 import { useApi } from './providers'
-import { routes } from './router'
+import { checkInByPath, linkRouteRequiresToken, routes } from './router'
 import { Snowfall } from './snowfall'
 export function App({ path, token, revision, navigate }) {
   const api = useApi()
@@ -20,6 +20,7 @@ export function App({ path, token, revision, navigate }) {
   const isPortal = path === routes.home || path === routes.register
   const linkKey = `${path}:${token}`
   const link = links[linkKey]
+  const checkIn = checkInByPath(path)
   useEffect(() => {
     setError(undefined)
     if (isPortal && portalRef.current && !portalDirtyRef.current) {
@@ -27,13 +28,17 @@ export function App({ path, token, revision, navigate }) {
         !portalRef.current.draw_ready || portalRef.current.participants.length > 0
       if (path === routes.home ? hasHomeRoster : registerLoadedRef.current) return
     }
-    if (!isPortal && linksRef.current[linkKey] && !(path === routes.dispatch && token)) return
+    if (!isPortal && linksRef.current[linkKey] && !(checkIn && token)) return
     let current = true
     async function load() {
       if (isPortal) return { portal: await api.read(path) }
-      if (path === routes.dispatch && token)
+      if (checkIn && token)
         return {
-          link: await api.submit(path, new URLSearchParams({ dispatch_token: token })),
+          link: await api.submit(path, new URLSearchParams({ [checkIn.tokenField]: token })),
+        }
+      if (path === routes.checkInEmail && token)
+        return {
+          link: await api.submit(path, new URLSearchParams({ check_in_token: token })),
         }
       return { link: await api.read(path) }
     }
@@ -72,7 +77,7 @@ export function App({ path, token, revision, navigate }) {
     return () => {
       current = false
     }
-  }, [api, isPortal, linkKey, path, revision, token])
+  }, [api, checkIn, isPortal, linkKey, path, revision, token])
   const event = portal?.event ?? link?.event
   const primeHome = () => {
     const loaded = portalRef.current
@@ -95,8 +100,7 @@ export function App({ path, token, revision, navigate }) {
       )
     }
     const pageLink = links[`${page.path}:${page.token}`]
-    const needsToken =
-      (page.path === routes.dispatch || page.path === routes.recover) && !page.token
+    const needsToken = linkRouteRequiresToken(page.path) && !page.token
     if (!pageLink && !error?.renewable && !(needsToken && event)) return null
     return (
       <Recovery

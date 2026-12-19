@@ -2,22 +2,20 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
-from decimal import Decimal
+from datetime import datetime
 
 from sqlalchemy import (
     CHAR,
+    JSON,
     BigInteger,
     Boolean,
     CheckConstraint,
-    Date,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
     Integer,
     LargeBinary,
-    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -25,27 +23,18 @@ from sqlalchemy import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from backend.constants import (
-    DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS,
     DRAW_ID_MAX_LENGTH,
     DRAWS_TABLE,
     EMAIL_KIND_VALUES,
     EMAIL_STATE_VALUES,
     EMAILS_TABLE,
-    ENVIRONMENT_KEY_LENGTH,
-    ENVIRONMENTS_TABLE,
-    MANIFESTS_TABLE,
-    MAX_PIN_RECOVERY_MINUTES,
-    MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS,
-    MAX_RECOVERY_REQUESTS_PER_CLIENT,
     PARTICIPANT_STATUS_VALUES,
     PARTICIPANTS_TABLE,
     RECOVERY_QUEUE_TABLE,
     RECOVERY_WORKER_TABLE,
-    REGISTRATIONS_TABLE,
     RELATIONAL_REGISTRATIONS_TABLE,
+    SETTINGS_TABLE,
     SHA256_HEX_LENGTH,
-    TIMESTAMP_MAX_LENGTH,
-    AppEnv,
 )
 
 
@@ -54,96 +43,26 @@ class Base(DeclarativeBase):
 
 
 class EnvironmentRecord(Base):
-    """Runtime settings, active draw and worker state for one environment."""
+    """One typed runtime setting stored as a key/value row."""
 
-    __tablename__ = ENVIRONMENTS_TABLE
-    __table_args__ = (
-        CheckConstraint(
-            "environment IN (" + ", ".join(f"'{value.value}'" for value in AppEnv) + ")",
-            name="ck_environments_environment",
-        ),
-        CheckConstraint("event_budget > 0", name="ck_environments_event_budget_positive"),
-        CheckConstraint(
-            "dispatch_email_max_age_seconds > 0",
-            name="ck_environments_dispatch_email_max_age_positive",
-        ),
-        CheckConstraint(
-            f"pin_recovery_minutes > 0 AND pin_recovery_minutes <= {MAX_PIN_RECOVERY_MINUTES}",
-            name="ck_environments_pin_recovery_minutes_range",
-        ),
-        CheckConstraint(
-            "recovery_email_cooldown_seconds > 0 "
-            f"AND recovery_email_cooldown_seconds <= {MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS}",
-            name="ck_environments_recovery_email_cooldown_range",
-        ),
-        CheckConstraint(
-            f"recovery_ip_max_requests > 0 "
-            f"AND recovery_ip_max_requests <= {MAX_RECOVERY_REQUESTS_PER_CLIENT}",
-            name="ck_environments_recovery_ip_requests_range",
-        ),
-        CheckConstraint(
-            "dispatch_date IS NULL OR reveal_date IS NULL OR dispatch_date <= reveal_date",
-            name="ck_environments_event_date_order",
-        ),
-    )
+    __tablename__ = SETTINGS_TABLE
 
-    environment: Mapped[str] = mapped_column(String(ENVIRONMENT_KEY_LENGTH), primary_key=True)
-    active_draw_id: Mapped[str | None] = mapped_column(
-        ForeignKey(f"{DRAWS_TABLE}.draw_id", use_alter=True, name="fk_environments_active_draw"),
-    )
-    registration_open: Mapped[bool] = mapped_column(Boolean)
-    reveal_day_pairings_enabled: Mapped[bool] = mapped_column(Boolean)
-    pairing_swaps_enabled: Mapped[bool] = mapped_column(Boolean)
-    outlook_recovery_enabled: Mapped[bool] = mapped_column(Boolean)
-    event_name: Mapped[str] = mapped_column(Text)
-    event_budget: Mapped[Decimal] = mapped_column(Numeric(12, 2))
-    event_currency: Mapped[str] = mapped_column(CHAR(3))
-    dispatch_date: Mapped[date | None] = mapped_column(Date)
-    reveal_date: Mapped[date | None] = mapped_column(Date)
-    dispatch_email_max_age_seconds: Mapped[int] = mapped_column(
-        Integer, default=DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS
-    )
-    pin_recovery_minutes: Mapped[int] = mapped_column(Integer)
-    recovery_email_cooldown_seconds: Mapped[int] = mapped_column(Integer)
-    recovery_ip_max_requests: Mapped[int] = mapped_column(Integer)
-    email_worker_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[object] = mapped_column(JSON)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class DrawRecord(Base):
-    """One Secret Santa draw with a proof summary and integrity seal."""
+    """One draw with grouped metadata, proof results and integrity seals."""
 
     __tablename__ = DRAWS_TABLE
-    __table_args__ = (
-        CheckConstraint("schema_version > 0", name="ck_draws_schema_version_positive"),
-        CheckConstraint(
-            "proof_participant_count >= 0", name="ck_draws_participant_count_nonnegative"
-        ),
-        CheckConstraint("proof_cycle_length >= 0", name="ck_draws_cycle_length_nonnegative"),
-    )
 
     draw_id: Mapped[str] = mapped_column(String(DRAW_ID_MAX_LENGTH), primary_key=True)
-    environment: Mapped[str] = mapped_column(
-        String(ENVIRONMENT_KEY_LENGTH), ForeignKey(f"{ENVIRONMENTS_TABLE}.environment")
-    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    schema_version: Mapped[int] = mapped_column(Integer)
-    event_title: Mapped[str] = mapped_column(Text)
-    budget_label: Mapped[str] = mapped_column(Text)
-    dispatch_date_label: Mapped[str] = mapped_column(Text)
-    reveal_date_label: Mapped[str] = mapped_column(Text)
     manifest_hash: Mapped[str] = mapped_column(CHAR(SHA256_HEX_LENGTH))
     initial_manifest_hash: Mapped[str | None] = mapped_column(CHAR(SHA256_HEX_LENGTH))
-    proof_participant_count: Mapped[int] = mapped_column(Integer)
-    proof_cycle_length: Mapped[int] = mapped_column(Integer)
-    proof_bijection: Mapped[bool] = mapped_column(Boolean)
-    proof_no_self_match: Mapped[bool] = mapped_column(Boolean)
-    proof_no_mutual_swap: Mapped[bool] = mapped_column(Boolean)
-    proof_single_cycle: Mapped[bool] = mapped_column(Boolean)
-    proof_pin_locks_open: Mapped[bool] = mapped_column(Boolean)
-    proof_master_locks_open: Mapped[bool] = mapped_column(Boolean)
-    proof_commitments_match: Mapped[bool] = mapped_column(Boolean)
-    proof_verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    details: Mapped[dict[str, object]] = mapped_column(JSON)
+    proof: Mapped[dict[str, object]] = mapped_column(JSON)
 
 
 class ParticipantRecord(Base):
@@ -179,21 +98,18 @@ class ParticipantRecord(Base):
     dispatch_arrival_label: Mapped[str | None] = mapped_column(Text)
     dispatched: Mapped[bool | None] = mapped_column(Boolean)
     dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    receipt_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    receipt_arrival_label: Mapped[str | None] = mapped_column(Text)
+    received: Mapped[bool | None] = mapped_column(Boolean)
+    received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class RelationalRegistrationRecord(Base):
     """One pre-draw signup with encrypted contact details."""
 
     __tablename__ = RELATIONAL_REGISTRATIONS_TABLE
-    __table_args__ = (
-        UniqueConstraint("environment", "email", name="uq_registrations_environment_email"),
-    )
+    __table_args__ = (UniqueConstraint("email", name="uq_registrations_email"),)
 
-    environment: Mapped[str] = mapped_column(
-        String(ENVIRONMENT_KEY_LENGTH),
-        ForeignKey(f"{ENVIRONMENTS_TABLE}.environment"),
-        primary_key=True,
-    )
     giver_id: Mapped[str] = mapped_column(Text, primary_key=True)
     name: Mapped[str] = mapped_column(Text)
     email: Mapped[str] = mapped_column(Text)
@@ -230,35 +146,16 @@ class EmailRecord(Base):
     giver_id: Mapped[str] = mapped_column(Text, primary_key=True)
     kind: Mapped[str] = mapped_column(String, primary_key=True)
     state: Mapped[str] = mapped_column(String)
+    queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     claim: Mapped[str | None] = mapped_column(Text)
     token_digest: Mapped[str | None] = mapped_column(CHAR(SHA256_HEX_LENGTH))
     token_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     arrival_date_label: Mapped[str | None] = mapped_column(Text)
+    include_revealed: Mapped[bool] = mapped_column(Boolean, default=False)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-
-
-class ManifestRecord(Base):
-    """One encrypted active draw per environment."""
-
-    __tablename__ = MANIFESTS_TABLE
-
-    environment: Mapped[str] = mapped_column(String(ENVIRONMENT_KEY_LENGTH), primary_key=True)
-    draw_id: Mapped[str] = mapped_column(String(DRAW_ID_MAX_LENGTH))
-    manifest_hash: Mapped[str] = mapped_column(String(SHA256_HEX_LENGTH))
-    encrypted_envelope: Mapped[str] = mapped_column(Text)
-    updated_at: Mapped[str] = mapped_column(String(TIMESTAMP_MAX_LENGTH))
-
-
-class RegistrationRecord(Base):
-    """Encrypted signups and the open flag (inside the envelope) per environment."""
-
-    __tablename__ = REGISTRATIONS_TABLE
-
-    environment: Mapped[str] = mapped_column(String(ENVIRONMENT_KEY_LENGTH), primary_key=True)
-    encrypted_envelope: Mapped[str] = mapped_column(Text)
-    updated_at: Mapped[str] = mapped_column(String(TIMESTAMP_MAX_LENGTH))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class RecoveryRequestRecord(Base):

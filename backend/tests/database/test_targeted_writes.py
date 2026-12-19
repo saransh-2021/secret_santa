@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-from datetime import datetime
 from typing import Any
 
 import pytest
@@ -37,6 +36,7 @@ from backend.database.plugins.postgres.models import (
     ParticipantRecord,
 )
 from backend.database.plugins.postgres.repository import PostgresDriver
+from backend.database.relational import draw_row, settings_rows
 from backend.models.domain import CampaignDelivery, DrawManifest, EncryptedBlob, EnvironmentSettings
 from backend.services.matcher import generate_verified_draw
 from backend.services.pairing_swaps import plan_reroll, prepare_swap
@@ -44,7 +44,7 @@ from backend.settings import AppSettings
 from backend.tests.fakes import (
     InMemoryCommittedStore,
     InMemoryDriver,
-    make_staged_repository,
+    make_relational_repository,
     sample_manifest,
 )
 from backend.tests.test_matcher_and_proof import _make_participants
@@ -54,33 +54,6 @@ from backend.tests.test_pairing_swaps import ITERATIONS, _cycle
 def _sealed(blob: EncryptedBlob) -> bytes:
     """Pack one encrypted blob into the target row's opaque byte value."""
     return bytes.fromhex(blob.salt_hex + blob.nonce_hex + blob.ciphertext_hex)
-
-
-def _draw_values(manifest: DrawManifest) -> dict[str, Any]:
-    """Map a manifest into the readable draw columns needed by the seed fixture."""
-    proof = manifest.proof_report
-    return {
-        "draw_id": manifest.draw_id,
-        "environment": manifest.environment.value,
-        "created_at": datetime.fromisoformat(manifest.created_at),
-        "schema_version": manifest.schema_version,
-        "event_title": manifest.event_title,
-        "budget_label": manifest.budget_label,
-        "dispatch_date_label": manifest.dispatch_date_label,
-        "reveal_date_label": manifest.reveal_date_label,
-        "manifest_hash": manifest.manifest_hash,
-        "initial_manifest_hash": manifest.initial_manifest_hash,
-        "proof_participant_count": proof.participant_count,
-        "proof_cycle_length": proof.cycle_length,
-        "proof_bijection": proof.bijection_verified,
-        "proof_no_self_match": proof.zero_self_matches,
-        "proof_no_mutual_swap": proof.zero_mutual_swaps,
-        "proof_single_cycle": proof.single_cycle_verified,
-        "proof_pin_locks_open": proof.user_pin_decrypt_verified,
-        "proof_master_locks_open": proof.fallback_key_decrypt_verified,
-        "proof_commitments_match": proof.commitment_hashes_verified,
-        "proof_verified_at": datetime.fromisoformat(proof.verified_at),
-    }
 
 
 def _participant_values(manifest: DrawManifest) -> dict[str, Any]:
@@ -116,14 +89,16 @@ async def _seed_target_rows(driver: DatabaseDriver, manifest: DrawManifest) -> N
     environment = EnvironmentSettings.from_app_settings(AppSettings(app_env=AppEnv.TEST))
     if isinstance(driver, PostgresDriver):
         async with driver._engine.begin() as conn:
-            await conn.execute(insert(EnvironmentRecord).values(**environment.model_dump()))
-            await conn.execute(insert(DrawRecord).values(**_draw_values(manifest)))
+            await conn.execute(insert(EnvironmentRecord).values(settings_rows(environment, 1)))
+            await conn.execute(insert(DrawRecord).values(**draw_row(manifest)))
             await conn.execute(insert(ParticipantRecord).values(**_participant_values(manifest)))
         return
     assert isinstance(driver, MongoDriver)
-    env_values = environment.model_dump()
-    env_document = EnvironmentDocument(id=env_values.pop("environment"), **env_values)
-    draw_values = _draw_values(manifest)
+    env_documents = [
+        EnvironmentDocument(id=row["key"], value=row["value"], updated_at=row["updated_at"])
+        for row in settings_rows(environment, 1)
+    ]
+    draw_values = draw_row(manifest)
     draw_document = DrawDocument(id=draw_values.pop("draw_id"), **draw_values)
     participant_values = _participant_values(manifest)
     participant_document = ParticipantDocument(
@@ -132,9 +107,10 @@ async def _seed_target_rows(driver: DatabaseDriver, manifest: DrawManifest) -> N
         ),
         **participant_values,
     )
-    await driver._database[EnvironmentDocument.Settings.name].insert_one(
-        env_document.model_dump(by_alias=True)
-    )
+    for env_document in env_documents:
+        await driver._database[EnvironmentDocument.Settings.name].insert_one(
+            env_document.model_dump(by_alias=True)
+        )
     await driver._database[DrawDocument.Settings.name].insert_one(
         draw_document.model_dump(by_alias=True)
     )
@@ -220,7 +196,7 @@ async def test_repository_initialization_failure_keeps_previous_active_manifest(
 ) -> None:
     """A failed final activation never changes the repository's active manifest."""
     driver = InMemoryDriver()
-    repository = make_staged_repository(driver.store)
+    repository = make_relational_repository(driver.store)
     old = sample_manifest("draw-repository-active-old")
     new = sample_manifest("draw-repository-inactive-new")
     await repository.initialize_manifest(old)
@@ -279,7 +255,7 @@ async def test_driver_activation_failure_preserves_old_active_draw(
 async def test_repository_service_calls_commit_targeted_writes_immediately() -> None:
     """Reveal and dispatch service calls do not enqueue a whole-manifest commit."""
     driver = InMemoryDriver()
-    repository = make_staged_repository(driver.store)
+    repository = make_relational_repository(driver.store)
     manifest = sample_manifest("draw-repository-targeted")
     await repository.initialize_manifest(manifest)
     driver.store.manifest_writes = 0
@@ -430,7 +406,7 @@ async def test_tampered_pairing_row_fails_manifest_integrity(
             {"_id": {"draw_id": manifest.draw_id, "giver_id": giver_id}},
             {"$set": {"commitment_hash": "f" * 64}},
         )
-    repository = make_staged_repository(driver.committed_store)
+    repository = make_relational_repository(driver.committed_store)
     with pytest.raises(ManifestImmutabilityError):
         await repository.fetch_manifest()
 
@@ -449,6 +425,14 @@ async def test_pairing_swap_lost_race_changes_nothing(driver: DatabaseDriver) ->
     await store.record_reveal(original.draw_id, plan.order[0], "2026-12-18T10:00:00+00:00")
     before = await store.read_active_draw()
     assert before is not None
+
+    if isinstance(driver, MongoDriver) and hasattr(driver._database.client, "start_session"):
+        hello = await driver._database.command({"hello": 1})
+        if not hello.get("setName"):
+            with pytest.raises(ManifestStorageError, match="replica-set transaction support"):
+                await store.swap_pairings(original, updated, plan.order)
+            assert await store.read_active_draw() == before
+            return
 
     with pytest.raises(ManifestOverwriteError):
         await store.swap_pairings(original, updated, plan.order)

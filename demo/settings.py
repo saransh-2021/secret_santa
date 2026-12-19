@@ -45,7 +45,6 @@ def build_demo_settings(*, port: int) -> DemoSettings:
         app_env=AppEnv.TEST,
         database_plugin=None,
         database_url=SecretStr(""),
-        redis_url=SecretStr(""),
         master_encryption_key=SecretStr(secrets.token_urlsafe(48)),
         admin_secret_path=f"/demo-organizer/{secrets.token_urlsafe(16)}",
         admin_pin=SecretStr(generate_base62_pin()),
@@ -64,6 +63,5 @@ def build_demo_settings(*, port: int) -> DemoSettings:
         google_script_secret=SecretStr(""),
         deterministic_seed=None,
         outlook_mode=OutlookMode.NONE,
-        outlook_recovery_enabled=True,
         test_safe_recipient_override="",
     )

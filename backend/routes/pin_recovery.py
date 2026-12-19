@@ -10,17 +10,24 @@ from fastapi import APIRouter, BackgroundTasks, Form, Request, Response
 from backend.api import failure
 from backend.api.participant import Event, Link
 from backend.constants import (
+    CHECK_IN_SPECS,
     MAX_RECOVERY_EMAIL_LENGTH,
     ROUTE_FORGOT_PIN,
     ROUTE_RECOVER_PIN,
-    ROUTE_RESEND_DISPATCH,
+    ROUTE_RESEND_CHECK_IN,
+    CheckInPurpose,
     RecoveryKind,
 )
 from backend.database import ManifestRepository, ManifestStorageError, QueueUnavailableError
 from backend.security.crypto import CryptoDecryptionError
 from backend.security.sanitize import validate_and_normalize_email
 from backend.services.campaigns import resolve_manifest_pins
-from backend.services.recovery import RecoveryMailer, eligible_for_recovery
+from backend.services.recovery import (
+    RecoveryMailer,
+    check_in_purpose_for_recovery,
+    eligible_for_recovery,
+    open_check_in_recovery_kind,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +37,11 @@ def build_pin_recovery_router(
     repository: ManifestRepository,
     recovery: RecoveryMailer,
     pbkdf2_iterations: int,
+    purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
 ) -> APIRouter:
-    """Mount JSON endpoints for PIN requests, dispatch resends, and one-use PIN redemption."""
+    """Mount PIN requests, purpose resends, and one-use PIN redemption endpoints."""
     router = APIRouter()
+    resend_specs = {spec.resend_route: spec for spec in CHECK_IN_SPECS.values()}
     unavailable = "Email recovery is unavailable. Please contact your organizer."
 
     def respond(
@@ -49,7 +58,9 @@ def build_pin_recovery_router(
         ).response(status)
 
     @router.get(ROUTE_FORGOT_PIN)
-    @router.get(ROUTE_RESEND_DISPATCH)
+    @router.get(ROUTE_RESEND_CHECK_IN)
+    @router.get(CHECK_IN_SPECS[CheckInPurpose.DISPATCH].resend_route)
+    @router.get(CHECK_IN_SPECS[CheckInPurpose.RECEIPT].resend_route)
     async def request_form() -> Response:
         """Show the email request form, or an error when email recovery is off."""
         if not recovery.enabled:
@@ -57,11 +68,15 @@ def build_pin_recovery_router(
         return respond(HTTPStatus.OK)
 
     @router.post(ROUTE_FORGOT_PIN)
-    @router.post(ROUTE_RESEND_DISPATCH)
+    @router.post(ROUTE_RESEND_CHECK_IN)
+    @router.post(CHECK_IN_SPECS[CheckInPurpose.DISPATCH].resend_route)
+    @router.post(CHECK_IN_SPECS[CheckInPurpose.RECEIPT].resend_route)
     async def request_email(
-        request: Request, tasks: BackgroundTasks, email: str = Form(default="")
+        request: Request,
+        tasks: BackgroundTasks,
+        email: str = Form(default=""),
     ) -> Response:
-        """Ask for a PIN or dispatch email, with the same reply for every address."""
+        """Request a PIN or server-selected check-in email with a neutral reply."""
         if not recovery.enabled:
             return respond(HTTPStatus.SERVICE_UNAVAILABLE, unavailable)
         if not recovery.allow_client(request):
@@ -77,11 +92,23 @@ def build_pin_recovery_router(
         except ManifestStorageError:
             logger.exception("Storage unavailable during recovery request")
             return respond(HTTPStatus.SERVICE_UNAVAILABLE, unavailable)
-        dispatch = request.url.path.endswith(ROUTE_RESEND_DISPATCH)
-        kind = RecoveryKind.DISPATCH if dispatch else RecoveryKind.PIN
+        check_in_spec = next(
+            (spec for route, spec in resend_specs.items() if request.url.path.endswith(route)),
+            None,
+        )
+        unified_resend = request.url.path.endswith(ROUTE_RESEND_CHECK_IN)
+        kind = (
+            RecoveryKind.CHECK_IN
+            if unified_resend
+            else (check_in_spec.recovery_kind if check_in_spec else RecoveryKind.PIN)
+        )
+        if unified_resend:
+            check_in_spec = None
         if manifest is not None:
             matches = [entry for entry in manifest.entries if entry.giver_email.lower() == address]
             entry = matches[0] if len(matches) == 1 else None
+            if entry is not None and unified_resend:
+                kind = open_check_in_recovery_kind(entry) or kind
             if entry is not None and not eligible_for_recovery(entry, kind):
                 entry = None
             if recovery.queue is not None:
@@ -91,18 +118,30 @@ def build_pin_recovery_router(
                     logger.exception("Unable to queue participant email")
                     return respond(HTTPStatus.SERVICE_UNAVAILABLE, unavailable)
             elif entry is not None:
-                send = recovery.request_dispatch if dispatch else recovery.request_pin
-                tasks.add_task(send, manifest, entry)
+                purpose = check_in_purpose_for_recovery(kind)
+                if unified_resend and kind == RecoveryKind.CHECK_IN:
+                    tasks.add_task(recovery.request_check_in_updates, manifest, entry, kind)
+                elif unified_resend and purpose is not None:
+                    tasks.add_task(recovery.request_check_in, manifest, entry, purpose)
+                elif check_in_spec:
+                    tasks.add_task(
+                        recovery.request_check_in,
+                        manifest,
+                        entry,
+                        check_in_spec.purpose,
+                    )
+                else:
+                    tasks.add_task(recovery.request_pin, manifest, entry)
         if recovery.queue is not None:
             return respond(
                 HTTPStatus.ACCEPTED,
-                "Eligible requests are queued for the next Outlook send by your organizer. "
+                "Eligible requests are queued for your organizer's active mail worker. "
                 "If no email arrives, contact your organizer.",
             )
-        if dispatch:
+        if check_in_spec or unified_resend:
             return respond(
                 HTTPStatus.ACCEPTED,
-                "If your organizer has already sent you a dispatch email, check your inbox "
+                "If your organizer has already sent you a check-in email, check your inbox "
                 "for fresh links. If they don't arrive, contact your organizer.",
             )
         return respond(

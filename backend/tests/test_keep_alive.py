@@ -31,15 +31,15 @@ class _ReadCountingStore(InMemoryCommittedStore):
         super().__init__()
         self.reads = 0
 
-    async def read_committed_manifest(self) -> DrawManifest | None:
-        """Count the read, then return the stored manifest."""
+    async def read_active_draw(self) -> DrawManifest | None:
+        """Count the focused draw read, then return the stored draw."""
         self.reads += 1
-        return await super().read_committed_manifest()
+        return await super().read_active_draw()
 
-    async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
-        """Count the read, then return the stored registrations."""
+    async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
+        """Count the focused signup read, then return stored registrations."""
         self.reads += 1
-        return await super().read_committed_registrations()
+        return await super().read_registrations()
 
 
 def test_ping_constants_and_url_validation_anti_ssrf() -> None:

@@ -10,14 +10,17 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from backend.constants import (
+    MAX_PARTICIPANTS,
     RECOVERY_QUEUE_TTL_SECONDS,
     AppEnv,
+    CheckInPurpose,
     DatabasePluginName,
     EmailCampaignKind,
+    EmailReviewAction,
+    EmailWorkerPlugin,
     RecoveryKind,
     RecoveryState,
 )
-from backend.database.exceptions import TargetedWriteUnavailableError
 from backend.models.domain import (
     CampaignDelivery,
     DrawManifest,
@@ -37,6 +40,7 @@ class QueueSummary:
     counts: dict[RecoveryKind, dict[RecoveryState, int]]
     oldest_pending: timedelta | None
     checked_at: str | None
+    review_jobs: tuple[EmailRequest, ...] = ()
 
     def total(self, state: RecoveryState) -> int:
         """Return the backlog across both request types."""
@@ -60,18 +64,30 @@ class QueueSummary:
         )
 
 
+type EmailJobKind = RecoveryKind | EmailCampaignKind
+
+
 @dataclass(frozen=True)
 class EmailRequest:
-    """A pending job identified without storing a mailbox, PIN or link."""
+    """A pending intent identified without storing a mailbox, PIN or link."""
 
     scope: str
     giver_id: str
-    kind: RecoveryKind
+    kind: EmailJobKind
+    draw_id: str | None = None
+    arrival_date_label: str = ""
+    include_revealed: bool = False
 
 
 def pin_digest(token: str) -> str:
     """Digest stored in place of a one-time link token."""
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def utc_now_milliseconds() -> datetime:
+    """Return UTC now rounded to the precision persisted by domain timestamp models."""
+    now = datetime.now(UTC)
+    return now.replace(microsecond=(now.microsecond // 1000) * 1000)
 
 
 class CommittedManifestStore(abc.ABC):
@@ -105,6 +121,17 @@ class CommittedManifestStore(abc.ABC):
         """Atomically record one participant dispatch answer and return the entry."""
 
     @abc.abstractmethod
+    async def record_receipt(
+        self,
+        draw_id: str,
+        giver_id: str,
+        *,
+        received: bool,
+        updated_at_iso: str,
+    ) -> EncryptedEntry:
+        """Atomically record one participant receipt answer and return the entry."""
+
+    @abc.abstractmethod
     async def record_campaign_result(
         self,
         draw_id: str,
@@ -126,6 +153,22 @@ class CommittedManifestStore(abc.ABC):
         """Conditionally publish one verified pairing rotation."""
 
     @abc.abstractmethod
+    async def mark_fallback_sent(
+        self, draw_id: str, giver_ids: Sequence[str], sent_at_iso: str
+    ) -> None:
+        """Mark only still-pending fallback participants as sent."""
+
+    @abc.abstractmethod
+    async def reset_participant_status(
+        self,
+        draw_id: str,
+        *,
+        giver_ids: Sequence[str] | None,
+        only_fallback_sent: bool,
+    ) -> None:
+        """Reset selected participant status fields without changing pairings."""
+
+    @abc.abstractmethod
     async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
         """Read signup rows and the persisted registration-open flag."""
 
@@ -140,114 +183,30 @@ class CommittedManifestStore(abc.ABC):
         """Read runtime event and feature settings for the configured environment."""
 
     @abc.abstractmethod
-    async def write_environment_settings(self, settings: EnvironmentSettings) -> None:
-        """Persist runtime event and feature settings for the configured environment."""
-
-
-class LegacyCommittedManifestStore(abc.ABC):
-    """Compatibility boundary for envelope plugins until their focused migrations land."""
-
-    @property
-    def targeted_writes_enabled(self) -> bool:
-        """Return True when focused row operations are available for migrated data."""
-        return False
-
-    async def read_active_draw(self) -> DrawManifest | None:
-        """Assemble the active relational draw, or raise when target rows are unavailable."""
-        raise TargetedWriteUnavailableError("Relational draw rows are unavailable.")
-
-    async def create_draw(
-        self, manifest: DrawManifest, *, force_reinitialize: bool = False
-    ) -> None:
-        """Insert an inactive relational draw and activate it, or use legacy fallback."""
-        del manifest, force_reinitialize
-        raise TargetedWriteUnavailableError("Relational draw rows are unavailable.")
-
-    async def record_reveal(
-        self, draw_id: str, giver_id: str, revealed_at_iso: str
-    ) -> EncryptedEntry | None:
-        """Atomically record a relational reveal, or raise when the row is unavailable."""
-        raise NotImplementedError
-
-    async def record_dispatch(
-        self,
-        draw_id: str,
-        giver_id: str,
-        *,
-        dispatched: bool,
-        updated_at_iso: str,
-    ) -> EncryptedEntry | None:
-        """Atomically record a relational dispatch answer, or raise when unavailable."""
-        raise NotImplementedError
-
-    async def record_campaign_result(
-        self,
-        draw_id: str,
-        kind: EmailCampaignKind,
-        delivery: CampaignDelivery,
-        *,
-        previous: CampaignDelivery | None = None,
-        manual: bool = False,
-    ) -> None:
-        """Upsert relational campaign outcomes, or raise when target rows are unavailable."""
-        raise NotImplementedError
-
-    async def swap_pairings(
-        self,
-        original: DrawManifest,
-        updated: DrawManifest,
-        selected: Sequence[str],
-    ) -> None:
-        """Atomically swap selected participants and the draw seal, or use legacy fallback."""
-        del original, updated, selected
-        raise TargetedWriteUnavailableError("Relational pairing rows are unavailable.")
-
-    @abc.abstractmethod
-    async def read_committed_manifest(self) -> DrawManifest | None:
-        """Return the committed draw for this environment, or None if there is none."""
-
-    @abc.abstractmethod
-    async def write_committed_manifest(
-        self,
-        manifest: DrawManifest,
-        *,
-        expected_draw_id: str | None = None,
-        expected_manifest_hash: str | None = None,
-        allow_overwrite: bool = True,
-    ) -> None:
-        """Write the draw; with expected values set, write only if they still match (CAS)."""
-
-    @abc.abstractmethod
-    async def read_committed_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
-        """Return signups and the open flag; None means the flag was never stored."""
-
-    @abc.abstractmethod
-    async def write_committed_registrations(
-        self, participants: Sequence[ParticipantInput], *, registration_open: bool
-    ) -> None:
-        """Replace the stored signups and open flag."""
-
-    @abc.abstractmethod
-    async def read_environment_settings(self) -> EnvironmentSettings | None:
-        """Read the typed runtime settings row for this environment."""
-
-    @abc.abstractmethod
     async def write_environment_settings(
         self,
         settings: EnvironmentSettings,
         *,
         expected_updated_at: datetime | None = None,
     ) -> None:
-        """Persist settings, conditionally refusing an update when the row changed."""
+        """Persist runtime settings, conditionally refusing an older version."""
+
+    @abc.abstractmethod
+    async def check_in(self, plugin: EmailWorkerPlugin) -> None:
+        """Refresh the environment-level email worker heartbeat and transport name."""
+
+    @abc.abstractmethod
+    async def check_out(self) -> None:
+        """Clear the environment-level email worker heartbeat on graceful shutdown."""
 
 
 class ManifestRepository(abc.ABC):
-    """Draw and signup operations the application uses, with staged writes."""
+    """Draw and signup operations the application uses."""
 
     @property
     @abc.abstractmethod
     def is_dirty(self) -> bool:
-        """Return True while staged changes wait to be committed."""
+        """Return True when any repository changes are not yet committed."""
 
     @abc.abstractmethod
     async def fetch_registrations(self) -> list[ParticipantInput]:
@@ -276,15 +235,15 @@ class ManifestRepository(abc.ABC):
 
     @abc.abstractmethod
     async def flush(self) -> bool:
-        """Commit staged changes in one write; return True if anything was written."""
+        """Commit pending changes if any; return True when a write occurred."""
 
     @abc.abstractmethod
     async def refresh_if_clean(self) -> DrawManifest | None:
-        """Reload committed state unless staged changes are pending."""
+        """Reload committed state when no repository changes are pending."""
 
     @abc.abstractmethod
     async def fetch_manifest(self) -> DrawManifest | None:
-        """Return the active draw, including staged changes."""
+        """Return the current active draw."""
 
     @abc.abstractmethod
     async def initialize_manifest(
@@ -306,13 +265,19 @@ class ManifestRepository(abc.ABC):
 
     @abc.abstractmethod
     async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
-        """Stage a participant reveal."""
+        """Persist a participant reveal and return the updated entry."""
 
     @abc.abstractmethod
     async def mark_dispatch_requested(
         self, *, draw_id: str, giver_ids: Sequence[str], arrival_date_label: str
     ) -> None:
         """Persist acknowledged dispatch check-ins."""
+
+    @abc.abstractmethod
+    async def mark_receipt_requested(
+        self, *, draw_id: str, giver_ids: Sequence[str], arrival_date_label: str
+    ) -> None:
+        """Persist acknowledged gift-receipt check-ins."""
 
     @abc.abstractmethod
     async def record_campaign(
@@ -335,7 +300,56 @@ class ManifestRepository(abc.ABC):
         updated_at_iso: str,
         email_draw_id: str | None = None,
     ) -> EncryptedEntry:
-        """Stage a participant's gift dispatch answer."""
+        """Persist a participant's gift dispatch answer."""
+
+    @abc.abstractmethod
+    async def record_receipt_status(
+        self,
+        giver_id: str,
+        *,
+        received: bool,
+        updated_at_iso: str,
+        email_draw_id: str | None = None,
+    ) -> EncryptedEntry:
+        """Stage a participant's gift-receipt answer."""
+
+    async def record_check_in_status(
+        self,
+        giver_id: str,
+        *,
+        answer: bool,
+        updated_at_iso: str,
+        purpose: CheckInPurpose,
+        email_draw_id: str | None = None,
+    ) -> EncryptedEntry:
+        """Route one purpose through its backward-compatible repository status method."""
+        if purpose == CheckInPurpose.DISPATCH:
+            if email_draw_id is None:
+                return await self.record_dispatch_status(
+                    giver_id,
+                    dispatched=answer,
+                    updated_at_iso=updated_at_iso,
+                )
+            return await self.record_dispatch_status(
+                giver_id,
+                dispatched=answer,
+                updated_at_iso=updated_at_iso,
+                email_draw_id=email_draw_id,
+            )
+        if purpose == CheckInPurpose.RECEIPT:
+            if email_draw_id is None:
+                return await self.record_receipt_status(
+                    giver_id,
+                    received=answer,
+                    updated_at_iso=updated_at_iso,
+                )
+            return await self.record_receipt_status(
+                giver_id,
+                received=answer,
+                updated_at_iso=updated_at_iso,
+                email_draw_id=email_draw_id,
+            )
+        raise ValueError(f"Unsupported check-in purpose: '{purpose}'.")
 
     @abc.abstractmethod
     async def mark_fallback_sent(self, giver_ids: Sequence[str], sent_at_iso: str) -> DrawManifest:
@@ -349,29 +363,54 @@ class ManifestRepository(abc.ABC):
 
     @abc.abstractmethod
     async def start_background_sync(self) -> None:
-        """Start the periodic commit worker."""
+        """Start any repository-owned background synchronization."""
 
     @abc.abstractmethod
     async def stop_background_sync(self) -> None:
-        """Stop the worker, commit staged changes and release buffer resources."""
+        """Stop and finalize any repository-owned synchronization."""
 
     @abc.abstractmethod
     async def close(self) -> None:
-        """Release buffer resources."""
+        """Release repository-owned resources."""
 
 
 class RecoveryQueueRepository(abc.ABC):
     """Participant email request queue; never stores a mailbox, PIN or link."""
 
-    def __init__(self, *, environment: AppEnv, cooldown_seconds: int) -> None:
-        """Store the environment name and the wait between sends to one giver."""
+    def __init__(
+        self,
+        *,
+        environment: AppEnv,
+        cooldown_seconds: int,
+        retention_seconds: int | Callable[[], int] = RECOVERY_QUEUE_TTL_SECONDS,
+    ) -> None:
+        """Store identity, cooldown and the live request retention policy."""
         self.environment = environment
         self.cooldown_seconds = cooldown_seconds
+        self._retention_seconds = retention_seconds
+
+    @property
+    def retention_seconds(self) -> int:
+        """Return the current queue retention window for newly written rows."""
+        if callable(self._retention_seconds):
+            return self._retention_seconds()
+        return self._retention_seconds
 
     def scope(self, manifest: DrawManifest) -> str:
-        """Separate active draws and environments even in a shared database."""
-        key = f"{self.environment}:{manifest.draw_id}:{manifest.recovery_scope}"
+        """Separate active draws without storing deployment mode in queue identity."""
+        key = f"{manifest.draw_id}:{manifest.recovery_scope}"
         return hashlib.sha256(key.encode()).hexdigest()
+
+    @staticmethod
+    def campaign_targets(manifest: DrawManifest, giver_ids: Sequence[str]) -> tuple[str, ...]:
+        """Return a bounded unique target list containing only active-draw participants."""
+        unique = tuple(dict.fromkeys(giver_ids))
+        if len(unique) > MAX_PARTICIPANTS:
+            raise ValueError("Campaign target count exceeds the participant limit.")
+        participant_ids = {entry.giver_id for entry in manifest.entries}
+        if not set(unique).issubset(participant_ids):
+            raise ValueError("Campaign target is not part of the active draw.")
+        return unique
 
     def finish_values(
         self, *, sent: bool, token: str, pin_until: int, now: int
@@ -381,12 +420,39 @@ class RecoveryQueueRepository(abc.ABC):
             "state": (RecoveryState.SENT if sent else RecoveryState.FAILED).value,
             "claim": None,
             "ready_at": now + self.cooldown_seconds,
-            "expires_at": now + RECOVERY_QUEUE_TTL_SECONDS,
+            "expires_at": now + self.retention_seconds,
+            "pin_digest": pin_digest(token) if sent and token else None,
+            "pin_until": pin_until if sent and token else None,
         }
-        if sent and token:
-            values["pin_digest"] = pin_digest(token)
-            values["pin_until"] = pin_until
         return values
+
+    def review_values(
+        self, action: EmailReviewAction, now: datetime
+    ) -> tuple[dict[str, object], dict[str, object]]:
+        """Build campaign and recovery settlement values for one organizer review."""
+        sent = action == EmailReviewAction.MARK_SENT
+        state = (RecoveryState.SENT if sent else RecoveryState.PENDING).value
+        campaign_values: dict[str, object] = {
+            "state": state,
+            "claim": None,
+            "ready_at": now,
+            "expires_at": now + timedelta(seconds=self.retention_seconds),
+            "sent_at": now if sent else None,
+            "updated_at": now,
+        }
+        unix_now = int(now.timestamp())
+        recovery_values: dict[str, object] = {
+            "state": state,
+            "claim": None,
+            "ready_at": unix_now + (self.cooldown_seconds if sent else 0),
+            "expires_at": unix_now + self.retention_seconds,
+        }
+        if not sent:
+            campaign_values["token_digest"] = None
+            campaign_values["token_until"] = None
+            recovery_values["pin_digest"] = None
+            recovery_values["pin_until"] = None
+        return campaign_values, recovery_values
 
     @abc.abstractmethod
     async def check_in(self, manifest: DrawManifest) -> None:
@@ -394,7 +460,7 @@ class RecoveryQueueRepository(abc.ABC):
 
     @abc.abstractmethod
     async def summary(self, manifest: DrawManifest) -> QueueSummary:
-        """Report current request states; expired claims count as failed."""
+        """Report current request states; expired claims count as needs-review."""
 
     @abc.abstractmethod
     async def enqueue(
@@ -404,15 +470,88 @@ class RecoveryQueueRepository(abc.ABC):
 
     @abc.abstractmethod
     async def pending(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
-        """List ready requests; only manual retries include failed or abandoned sends."""
+        """List ready recovery requests; manual retries include only confirmed failures."""
+
+    @abc.abstractmethod
+    async def enqueue_campaign(
+        self,
+        manifest: DrawManifest,
+        *,
+        giver_ids: Sequence[str],
+        kind: EmailCampaignKind,
+        arrival_date_label: str = "",
+        include_revealed: bool = False,
+    ) -> int:
+        """Enqueue a fresh intent-only campaign, rejecting active duplicate rows."""
+
+    @abc.abstractmethod
+    async def ready_jobs(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
+        """Return ready recovery jobs first, then campaigns, bounded by one batch."""
+
+    @abc.abstractmethod
+    async def campaign_retry_at(
+        self, manifest: DrawManifest, kind: EmailCampaignKind
+    ) -> datetime | None:
+        """Return the latest campaign row update token for an explicit retry."""
+
+    @abc.abstractmethod
+    async def failed_campaign_targets(
+        self, manifest: DrawManifest, kind: EmailCampaignKind
+    ) -> tuple[str, ...]:
+        """Return confirmed failed giver IDs in stable order."""
+
+    @abc.abstractmethod
+    async def has_active_campaign(self, manifest: DrawManifest, kind: EmailCampaignKind) -> bool:
+        """Return whether any pending or actively leased row blocks paired writes."""
+
+    @abc.abstractmethod
+    async def campaign_progress(
+        self, manifest: DrawManifest
+    ) -> dict[EmailCampaignKind, dict[str, object]]:
+        """Return queue counts and option snapshots grouped by campaign kind."""
+
+    @abc.abstractmethod
+    async def retry_campaign(
+        self,
+        manifest: DrawManifest,
+        *,
+        kind: EmailCampaignKind,
+        giver_ids: Sequence[str],
+        retry_at: datetime,
+    ) -> int:
+        """Requeue unchanged confirmed-failure rows and return the matched count."""
 
     @abc.abstractmethod
     async def claim(self, job: EmailRequest, *, retry_failed: bool) -> str | None:
         """Atomically reserve a still-eligible job; return the claim token or None."""
 
     @abc.abstractmethod
-    async def finish(self, claim: str, *, sent: bool, token: str = "", pin_until: int = 0) -> None:
-        """Release a claim, storing only the digest of a sent one-time link."""
+    async def finish(
+        self,
+        claim: str,
+        *,
+        sent: bool,
+        state: RecoveryState | None = None,
+        token: str = "",
+        pin_until: int = 0,
+    ) -> None:
+        """Release a claim with sent, failed or skipped state and safe token data."""
+
+    @abc.abstractmethod
+    async def store_claim_token(self, claim: str, token: str, pin_until: int) -> None:
+        """Persist a one-time token digest on an owned pending send claim."""
+
+    @abc.abstractmethod
+    async def review_jobs(self, manifest: DrawManifest) -> list[EmailRequest]:
+        """Return unexpired jobs whose send outcome requires organizer review."""
+
+    @abc.abstractmethod
+    async def claim_review(self, job: EmailRequest) -> str | None:
+        """Reserve one expired or review-state job for an organizer decision."""
+
+    @abc.abstractmethod
+    async def finish_review(self, claim: str, action: EmailReviewAction) -> None:
+        """Settle an owned review claim as acknowledged sent or explicitly retried."""
 
     @abc.abstractmethod
     async def consume(self, manifest: DrawManifest, token: str) -> str | None:
@@ -424,8 +563,8 @@ class DatabaseDriver(abc.ABC):
 
     @property
     @abc.abstractmethod
-    def committed_store(self) -> LegacyCommittedManifestStore:
-        """Return the legacy envelope store while plugins migrate to focused operations."""
+    def committed_store(self) -> CommittedManifestStore:
+        """Return the focused relational store used by the application."""
 
     @property
     @abc.abstractmethod
@@ -447,12 +586,12 @@ class DatabasePlugin(abc.ABC):
     @property
     @abc.abstractmethod
     def manifests(self) -> ManifestRepository:
-        """Return the staged draw and signup repository."""
+        """Return the draw and signup repository."""
 
     @property
     @abc.abstractmethod
-    def environment_settings(self) -> LegacyCommittedManifestStore:
-        """Return the durable environment settings store."""
+    def environment_settings(self) -> CommittedManifestStore:
+        """Return the durable runtime settings store."""
 
     @property
     @abc.abstractmethod
@@ -461,11 +600,11 @@ class DatabasePlugin(abc.ABC):
 
     @abc.abstractmethod
     async def connect(self) -> None:
-        """Open the database and start the commit worker."""
+        """Open the database connection and initialize storage."""
 
     @abc.abstractmethod
     async def disconnect(self) -> None:
-        """Commit staged changes, then release every connection."""
+        """Finalize repository work and release every connection."""
 
 
 @dataclass(frozen=True)

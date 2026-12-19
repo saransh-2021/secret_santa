@@ -18,7 +18,9 @@ from backend.constants import (
     SECURITY_RESPONSE_HEADERS,
 )
 from backend.database import DatabasePlugin, ManifestStorageError, build_database
+from backend.email import EmailPlugin
 from backend.routes.admin import build_admin_routers
+from backend.routes.email_consumer import build_email_consumer_router
 from backend.routes.public import build_probe_router, build_public_api_router
 from backend.security.mfa import AdminAuthenticator
 from backend.security.rate_limit import SlidingWindowRateLimiter
@@ -31,6 +33,7 @@ def create_app(
     *,
     settings: AppSettings | None = None,
     database: DatabasePlugin | None = None,
+    email: EmailPlugin | None = None,
     admin_rate_limiter: SlidingWindowRateLimiter | None = None,
     admin_authenticator: AdminAuthenticator | None = None,
     keep_alive_service: SelfPingKeepAliveService | None = None,
@@ -95,10 +98,16 @@ def create_app(
         return failure(HTTPStatus.UNPROCESSABLE_ENTITY, "Check your form fields.")
 
     probes = build_probe_router(settings=active_settings)
+    email_consumer = build_email_consumer_router(
+        settings=active_settings,
+        database=active_database,
+        pbkdf2_iterations=pbkdf2_iterations,
+    )
     public_api = build_public_api_router(
         settings=active_settings,
         repository=active_database.manifests,
         recovery_queue=active_database.recovery_queue,
+        email=email,
         pbkdf2_iterations=pbkdf2_iterations,
     )
     admin_downloads, admin_api = build_admin_routers(
@@ -107,9 +116,11 @@ def create_app(
         recovery_queue=active_database.recovery_queue,
         authenticator=active_authenticator,
         rate_limiter=active_admin_limiter,
+        email=email,
         pbkdf2_iterations=pbkdf2_iterations,
     )
     app.include_router(probes)
+    app.include_router(email_consumer, prefix=API_PREFIX)
     app.include_router(public_api, prefix=API_PREFIX, dependencies=[Depends(browser_api)])
     app.include_router(admin_downloads, prefix=active_settings.admin_secret_path)
     app.include_router(

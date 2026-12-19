@@ -246,7 +246,7 @@ async def test_scenario_seed_contract_and_first_interaction(scenario_id: str) ->
         target.giver_id,
         "2026-12-18T12:00:00+00:00",
     )
-    assert await context.database.manifests.flush()
+    assert context.database.manifests.is_dirty is False
     repeated = await context.database.manifests.fetch_manifest()
     assert repeated is not None
     assert repeated.entries[0].reveal_count == target.reveal_count + 1

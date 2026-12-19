@@ -91,9 +91,12 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
         "APP_ENV=test",
         "DATABASE_PLUGIN=",
         "DATABASE_URL=",
-        "REDIS_URL=",
         "GOOGLE_SCRIPT_WEBHOOK_URL=",
         "GOOGLE_SCRIPT_SECRET=",
+        "SMTP_HOST=",
+        "SMTP_PORT=587",
+        "SMTP_SENDER_EMAIL=",
+        "SMTP_APP_PASSWORD=",
         "OUTLOOK_MODE=none",
         "python cli.py settings show",
         "python cli.py settings set <name> <value>",
@@ -106,7 +109,6 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
         assert documented_var in env_example_text
     for removed in ("GITHUB_", "STORAGE_BACKEND", "MONGODB_URI", "MONGODB_DATABASE"):
         assert removed not in env_example_text
-    assert "SMTP_" not in env_example_text
 
     readme_path = PROJECT_ROOT / "README.md"
     deploy_path = PROJECT_ROOT / "DEPLOY.md"
@@ -127,7 +129,6 @@ def test_compose_uses_shared_image_and_private_optional_data_services() -> None:
     assert "depends_on" not in web
     assert web["stop_grace_period"] == "60s"
     for name, mount in (
-        ("redis", "/data"),
         ("postgres", "/var/lib/postgresql/data"),
         ("mongodb", "/data/db"),
     ):
@@ -138,6 +139,23 @@ def test_compose_uses_shared_image_and_private_optional_data_services() -> None:
         assert all(compose["networks"][network]["internal"] for network in service["networks"])
         assert f"{name}-data:{mount}" in service["volumes"]
         assert f"{name}-data" in compose["volumes"]
+
+    worker = compose["services"]["email-worker"]
+    assert worker["profiles"] == ["email-worker"]
+    assert worker["image"] == web["image"]
+    assert worker["command"] == [
+        "python",
+        "-m",
+        "cli",
+        "watch-email-requests",
+        "--smtp-send",
+    ]
+    assert worker["cap_drop"] == ["ALL"]
+    assert worker["security_opt"] == ["no-new-privileges:true"]
+    assert "ports" not in worker
+    assert set(worker["networks"]) == set(web["networks"])
+    assert compose["networks"]["data"]["internal"] is True
+    assert "default" in worker["networks"]
 
 
 def test_container_spa_routes_are_read_only_and_exact() -> None:
@@ -265,6 +283,7 @@ def test_container_generates_react_only_routes(
         "/api/reveal",
         "/private-organizer/api/actions",
         *("/private-organizer" + suffix for suffix in downloads),
+        "/private-organizer/download-unreceived.xlsx",
     ):
         assert any(re.match(pattern, path) for pattern in proxy_patterns)
     for path in ("/reveal", "/register", "/private-organizer/setup", "/unknown"):

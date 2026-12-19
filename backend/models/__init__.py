@@ -1,1 +1,1 @@
-"""Typed domain models for participants, encrypted draw manifests, and ZK proof reports."""
+"""Typed domain models for participants, focused draw storage, and ZK proof reports."""

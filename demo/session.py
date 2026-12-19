@@ -20,7 +20,7 @@ from backend.main import create_app
 from backend.models.domain import DrawManifest
 from backend.security.mfa import AdminAuthenticator
 from backend.services.keep_alive import SelfPingKeepAliveService
-from demo.database import DemoStagedDatabase, build_demo_database
+from demo.database import DemoDatabase, build_demo_database
 from demo.portal import PortalAssets, discover_portal_root, load_portal_assets
 from demo.scenarios import DEFAULT_SCENARIO, get_scenario, list_scenarios
 from demo.scenarios.contract import (
@@ -81,7 +81,7 @@ class DemoSession:
         *,
         settings: DemoSettings,
         portal: PortalAssets,
-        database: DemoStagedDatabase,
+        database: DemoDatabase,
         hooks: SessionHooks,
         scenario: ScenarioSpec,
         pbkdf2_iterations: int,

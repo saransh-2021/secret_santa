@@ -61,11 +61,11 @@ Downloading a `.zip` draft archive does not change participant status. Dispatch,
 
 The scenario picker covers registration, draw invitations, participant return visits, pairing adjustments, reminders, direct reveal fallback, dispatch progress, completed gifts and Reveal Day. Reset controls are grouped into the same workflow sections.
 
-Choose **Reset demo**, confirm either **Restart this scenario** or a different scenario, and the launcher prepares a fresh backend before swapping it in. Cancel leaves the current session unchanged. Failed preparation also leaves the active session available. Old tabs, cookies, submission IDs, PINs and recovery tokens cannot affect the new draw.
+Choose **Reset demo**, then **Restart current** or a different scenario. The progress bar stays visible while a fresh backend is prepared. If preparation fails, the active session remains available. Old tabs, cookies, submission IDs, PINs and recovery tokens cannot affect the new draw.
 
 ## Shutdown and storage
 
-Stop the launcher with the terminal interrupt command or close the standalone process. There is no database file, Redis process, mail queue or persistent session to clean. The process-memory database drains its background stage worker during shutdown.
+Stop the launcher with the terminal interrupt command or close the standalone process. Draw rows, signups, runtime settings and email jobs exist only in process memory. Writes commit immediately through the direct relational repository; no Redis process, staging worker, database file or persistent session exists.
 
 The demo state is shared by everyone using the loopback server on that computer. Every included participant and address is fictional. Do not enter private participant data into a demo process.
 

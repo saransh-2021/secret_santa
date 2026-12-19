@@ -20,6 +20,7 @@ def build_postgres_driver(settings: AppSettings) -> DatabaseDriver:
         master_encryption_key=settings.master_encryption_key.get_secret_value(),
         cooldown_seconds=settings.recovery_email_cooldown_seconds,
         pbkdf2_iterations=PBKDF2_ITERATIONS,
+        retention_seconds=lambda: settings.email_queue_retention_seconds,
     )
 
 

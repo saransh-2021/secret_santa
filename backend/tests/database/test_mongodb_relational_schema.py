@@ -14,9 +14,10 @@ from pydantic import ValidationError
 from backend.constants import (
     DRAWS_TABLE,
     EMAILS_TABLE,
-    ENVIRONMENTS_TABLE,
     PARTICIPANTS_TABLE,
     RELATIONAL_REGISTRATIONS_TABLE,
+    SETTINGS_REVISION_KEY,
+    SETTINGS_TABLE,
     AppEnv,
     EmailCampaignKind,
     ParticipantStatus,
@@ -29,9 +30,10 @@ from backend.database.plugins.mongodb.models import (
     EnvironmentDocument,
     ParticipantDocument,
     ParticipantDocumentId,
-    RegistrationDocumentId,
     RelationalRegistrationDocument,
 )
+from backend.database.relational import settings_rows
+from backend.models.domain import EnvironmentSettings
 from backend.tests.database.conftest import (
     TEST_MONGODB_URL_ENV,
     _live_mongo_driver,
@@ -46,46 +48,53 @@ GIVER_ID = "p_001"
 
 def _target_documents() -> dict[str, Document]:
     """Build one valid document for each target collection."""
+    revision = next(
+        row
+        for row in settings_rows(
+            EnvironmentSettings(
+                environment=AppEnv.TEST,
+                active_draw_id=DRAW_ID,
+                registration_open=False,
+                reveal_day_pairings_enabled=True,
+                event_name="Secret Santa",
+                event_budget=Decimal("500.00"),
+                event_currency="INR",
+                dispatch_date=date(2026, 12, 15),
+                reveal_date=date(2026, 12, 22),
+                email_worker_checked_at=NOW,
+                updated_at=NOW,
+            ),
+            1,
+        )
+        if row["key"] == SETTINGS_REVISION_KEY
+    )
     environment = EnvironmentDocument(
-        id=AppEnv.TEST.value,
-        active_draw_id=DRAW_ID,
-        registration_open=False,
-        reveal_day_pairings_enabled=True,
-        pairing_swaps_enabled=False,
-        outlook_recovery_enabled=False,
-        event_name="Secret Santa",
-        event_budget=Decimal("500.00"),
-        event_currency="INR",
-        dispatch_date=date(2026, 12, 15),
-        reveal_date=date(2026, 12, 22),
-        dispatch_email_max_age_seconds=604800,
-        pin_recovery_minutes=15,
-        recovery_email_cooldown_seconds=300,
-        recovery_ip_max_requests=10,
-        email_worker_checked_at=NOW,
-        updated_at=NOW,
+        id=revision["key"], value=revision["value"], updated_at=revision["updated_at"]
     )
     draw = DrawDocument(
         id=DRAW_ID,
-        environment=AppEnv.TEST.value,
         created_at=NOW,
-        schema_version=1,
-        event_title="Secret Santa 2026",
-        budget_label="Rs 500/-",
-        dispatch_date_label="Dec 15th",
-        reveal_date_label="Dec 22nd",
         manifest_hash="a" * 64,
         initial_manifest_hash=None,
-        proof_participant_count=2,
-        proof_cycle_length=2,
-        proof_bijection=True,
-        proof_no_self_match=True,
-        proof_no_mutual_swap=False,
-        proof_single_cycle=True,
-        proof_pin_locks_open=True,
-        proof_master_locks_open=True,
-        proof_commitments_match=True,
-        proof_verified_at=NOW,
+        details={
+            "schema_version": 1,
+            "event_title": "Secret Santa 2026",
+            "budget_label": "Rs 500/-",
+            "dispatch_date_label": "Dec 15th",
+            "reveal_date_label": "Dec 22nd",
+        },
+        proof={
+            "participant_count": 2,
+            "cycle_length": 2,
+            "bijection_verified": True,
+            "zero_self_matches": True,
+            "zero_mutual_swaps": False,
+            "single_cycle_verified": True,
+            "user_pin_decrypt_verified": True,
+            "fallback_key_decrypt_verified": True,
+            "commitment_hashes_verified": True,
+            "verified_at": NOW.isoformat(),
+        },
     )
     participant = ParticipantDocument(
         id=ParticipantDocumentId(draw_id=DRAW_ID, giver_id=GIVER_ID),
@@ -103,9 +112,7 @@ def _target_documents() -> dict[str, Document]:
         previously_disclosed=False,
     )
     registration = RelationalRegistrationDocument(
-        id=RegistrationDocumentId(environment=AppEnv.TEST.value, giver_id=GIVER_ID),
-        environment=AppEnv.TEST.value,
-        giver_id=GIVER_ID,
+        id=GIVER_ID,
         name="John Doe",
         email="johndoe@example.com",
         sealed_contact=b"sealed-contact",
@@ -121,10 +128,12 @@ def _target_documents() -> dict[str, Document]:
         giver_id=GIVER_ID,
         kind=EmailCampaignKind.INVITES.value,
         state=RecoveryState.SENT.value,
+        queued_at=NOW,
         sent_at=NOW,
+        updated_at=NOW,
     )
     return {
-        ENVIRONMENTS_TABLE: environment,
+        SETTINGS_TABLE: environment,
         DRAWS_TABLE: draw,
         PARTICIPANTS_TABLE: participant,
         RELATIONAL_REGISTRATIONS_TABLE: registration,
@@ -146,11 +155,6 @@ async def test_target_documents_preserve_compound_ids_and_binary_values() -> Non
         assert isinstance(raw["pairing_for_organizer"], bytes)
         assert isinstance(raw["sealed_pin"], bytes)
         assert isinstance(raw["commitment_salt"], bytes)
-
-        invalid_environment = documents[ENVIRONMENTS_TABLE].model_dump()
-        invalid_environment["dispatch_date"] = date(2026, 12, 23)
-        with pytest.raises(ValidationError, match="dispatch_date"):
-            EnvironmentDocument.model_validate(invalid_environment)
 
         with pytest.raises(ValidationError, match="compound _id"):
             ParticipantDocument(
@@ -198,7 +202,7 @@ async def test_target_collections_create_rows_and_indexes_in_local_mongodb() -> 
                 for index in participant_indexes.values()
             )
             assert any(
-                index["key"] == [("environment", 1), ("email", 1)] and index["unique"] is True
+                index["key"] == [("email", 1)] and index["unique"] is True
                 for index in registration_indexes.values()
             )
             assert {
@@ -209,13 +213,12 @@ async def test_target_collections_create_rows_and_indexes_in_local_mongodb() -> 
                 (("draw_id", 1), ("kind", 1), ("token_digest", 1)),
             }
 
-            stored_environment = await driver._database[ENVIRONMENTS_TABLE].find_one(
-                {"_id": AppEnv.TEST.value}
+            stored_environment = await driver._database[SETTINGS_TABLE].find_one(
+                {"_id": SETTINGS_REVISION_KEY}
             )
             assert stored_environment is not None
-            assert EnvironmentDocument.model_validate(stored_environment).event_budget == Decimal(
-                "500.00"
-            )
+            stored_settings = EnvironmentDocument.model_validate(stored_environment)
+            assert stored_settings.value == 1
 
             stored = await driver._database[PARTICIPANTS_TABLE].find_one(
                 {

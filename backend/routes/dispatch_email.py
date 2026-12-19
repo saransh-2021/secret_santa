@@ -12,24 +12,28 @@ from fastapi import APIRouter, Form, Request, Response
 from backend.api import failure
 from backend.api.participant import Event, Link
 from backend.constants import (
-    ROUTE_DISPATCH_EMAIL,
+    CHECK_IN_SPECS,
+    CheckInPurpose,
     DispatchAnswer,
     ParticipantText,
-    RecoveryKind,
 )
 from backend.database import ManifestRepository, ManifestStorageError, QueueUnavailableError
 from backend.models.domain import DrawManifest, EncryptedEntry
-from backend.security.dispatch_email import ExpiredDispatchLink, read_dispatch_link
+from backend.security.dispatch_email import ExpiredCheckInLink, read_check_in_link
 from backend.services.recovery import RecoveryDeliveryError, RecoveryMailer, eligible_for_recovery
 
 logger = logging.getLogger(__name__)
 
 
-def build_dispatch_email_router(
-    *, repository: ManifestRepository, recovery: RecoveryMailer
+def build_check_in_email_router(
+    *,
+    repository: ManifestRepository,
+    recovery: RecoveryMailer,
+    purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
 ) -> APIRouter:
-    """Mount JSON endpoints for dispatch email preview, confirmation, and link renewal."""
+    """Mount purpose-scoped email preview, confirmation, and link renewal endpoints."""
     router = APIRouter()
+    spec = CHECK_IN_SPECS[purpose]
     limited = "Please wait a few minutes before requesting another email."
 
     def respond(
@@ -57,7 +61,7 @@ def build_dispatch_email_router(
                 request, HTTPStatus.SERVICE_UNAVAILABLE, "Contact your organizer for a new link."
             )
         try:
-            if not await recovery.resend_dispatch(manifest, entry):
+            if not await recovery.resend_check_in(manifest, entry, purpose):
                 return respond(request, HTTPStatus.TOO_MANY_REQUESTS, limited)
         except (RecoveryDeliveryError, QueueUnavailableError):
             logger.exception("Dispatch link delivery failed for giver_id=%s", entry.giver_id)
@@ -68,44 +72,58 @@ def build_dispatch_email_router(
             )
         if recovery.queue is not None:
             return respond(
-                request, HTTPStatus.ACCEPTED, "Your request is queued for the next Outlook send."
+                request,
+                HTTPStatus.ACCEPTED,
+                "Your request is queued for the active mail worker.",
             )
-        return respond(request, message="Check your inbox for fresh dispatch links.")
+        noun = "receipt" if purpose == CheckInPurpose.RECEIPT else "dispatch"
+        return respond(request, message=f"Check your inbox for fresh {noun} links.")
 
-    async def save(request: Request, draw_id: str, giver_id: str, dispatched: bool) -> Response:
-        """Record the confirmed dispatch answer and reply with a thank-you note."""
-        saved = await repository.record_dispatch_status(
+    async def save(request: Request, draw_id: str, giver_id: str, answered_yes: bool) -> Response:
+        """Record one confirmed email answer and reply with purpose-specific copy."""
+        updated_at = datetime.now(UTC).isoformat()
+        saved = await repository.record_check_in_status(
             giver_id,
+            answer=answered_yes,
+            updated_at_iso=updated_at,
+            purpose=purpose,
             email_draw_id=draw_id,
-            dispatched=dispatched,
-            updated_at_iso=datetime.now(UTC).isoformat(),
         )
-        if saved.dispatched and not dispatched:
+        if getattr(saved, spec.status_attr) and not answered_yes:
+            noun = "dispatched" if purpose == CheckInPurpose.DISPATCH else "received"
             return respond(
                 request,
-                message=(
-                    "Your gift is already marked as dispatched. Use the portal for corrections."
-                ),
+                message=f"Your gift is already marked as {noun}. Use the portal for corrections.",
             )
-        message = (
-            "Thank you! Your gift is marked as dispatched."
-            if dispatched
-            else (
-                f"Thank you! When you send your gift, use {ParticipantText.DISPATCHED} "
-                "in the same email."
+        if purpose == CheckInPurpose.DISPATCH:
+            message = (
+                "Thank you! Your gift is marked as dispatched."
+                if answered_yes
+                else (
+                    f"Thank you! When you send your gift, use {ParticipantText.DISPATCHED} "
+                    "in the same email."
+                )
             )
-        )
+        else:
+            message = (
+                "Thank you! Your gift is marked as received."
+                if answered_yes
+                else (
+                    f"Thank you! When your gift arrives, use {ParticipantText.RECEIVED} "
+                    "in the same email."
+                )
+            )
         return respond(request, message=message)
 
-    @router.get(ROUTE_DISPATCH_EMAIL)
+    @router.get(spec.email_route)
     async def email_landing(request: Request) -> Response:
         """Show the dispatch link landing page."""
         return respond(request)
 
-    @router.post(ROUTE_DISPATCH_EMAIL)
+    @router.post(spec.email_route)
     async def email_response(
         request: Request,
-        dispatch_token: str = Form(default=""),
+        dispatch_token: str = Form(default="", alias=spec.token_form_field),
         confirm: Literal["1"] | None = Form(default=None),
         resend: Literal["1"] | None = Form(default=None),
     ) -> Response:
@@ -117,8 +135,11 @@ def build_dispatch_email_router(
             if manifest is None:
                 return respond(request, HTTPStatus.NOT_FOUND, "There is no active draw.")
             request.state.event_settings = recovery.settings.for_draw(manifest)
-            link = read_dispatch_link(
-                dispatch_token, settings=recovery.settings, draw_id=manifest.draw_id
+            link = read_check_in_link(
+                dispatch_token,
+                settings=recovery.settings,
+                draw_id=manifest.draw_id,
+                purpose=purpose,
             )
             invalid = "This link is invalid. Use your PIN in the portal."
             if link is None:
@@ -128,32 +149,42 @@ def build_dispatch_email_router(
             )
             if entry is None:
                 return respond(request, HTTPStatus.FORBIDDEN, invalid)
-            eligible = eligible_for_recovery(entry, RecoveryKind.DISPATCH)
+            eligible = eligible_for_recovery(entry, spec.recovery_kind)
             if resend:
-                if confirm or not isinstance(link, ExpiredDispatchLink):
+                if confirm or not isinstance(link, ExpiredCheckInLink):
                     return respond(
                         request, HTTPStatus.BAD_REQUEST, "Only expired links can be renewed."
                     )
                 if not eligible:
                     return respond(request, HTTPStatus.FORBIDDEN, "Please contact your organizer.")
                 return await renew(request, manifest, entry)
-            if isinstance(link, ExpiredDispatchLink):
+            if isinstance(link, ExpiredCheckInLink):
                 return respond(
                     request,
                     HTTPStatus.FORBIDDEN,
                     "This link has expired. You can still use your PIN in the portal.",
                     expired_token=dispatch_token if recovery.enabled and eligible else None,
                 )
-            dispatched = link.answer == DispatchAnswer.YES
+            answered_yes = link.answer == DispatchAnswer.YES
             if confirm:
-                return await save(request, manifest.draw_id, entry.giver_id, dispatched)
-            message = (
-                "You have dispatched your gift."
-                if dispatched
-                else "You have not dispatched your gift yet."
-            )
+                return await save(request, manifest.draw_id, entry.giver_id, answered_yes)
+            if purpose == CheckInPurpose.DISPATCH:
+                message = (
+                    "You have dispatched your gift."
+                    if answered_yes
+                    else "You have not dispatched your gift yet."
+                )
+            else:
+                message = (
+                    "You have received your gift."
+                    if answered_yes
+                    else "You have not received your gift yet."
+                )
             return respond(
-                request, message=message, dispatch_token=dispatch_token, is_dispatched=dispatched
+                request,
+                message=message,
+                dispatch_token=dispatch_token,
+                is_dispatched=answered_yes,
             )
         except (ManifestStorageError, KeyError):
             logger.exception("Unable to process dispatch confirmation")
@@ -162,3 +193,14 @@ def build_dispatch_email_router(
             )
 
     return router
+
+
+def build_dispatch_email_router(
+    *, repository: ManifestRepository, recovery: RecoveryMailer
+) -> APIRouter:
+    """Mount dispatch email preview, confirmation, and link renewal endpoints."""
+    return build_check_in_email_router(
+        repository=repository,
+        recovery=recovery,
+        purpose=CheckInPurpose.DISPATCH,
+    )

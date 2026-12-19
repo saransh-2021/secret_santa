@@ -42,6 +42,9 @@ class Match(Page):
     dispatched: bool | None
     dispatch_request: DispatchRequest | None
     dispatch_visible: bool
+    received: bool | None
+    receipt_request: DispatchRequest | None
+    receipt_visible: bool
     commitment_prefix: str
     draw_id: str
 
@@ -49,3 +52,7 @@ class Match(Page):
 class Link(Page):
     pin: str | None = None
     choice: bool | None = None
+
+
+class CheckInLink(Page):
+    purposes: tuple[str, ...]

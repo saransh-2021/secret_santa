@@ -1,11 +1,12 @@
 """Authorized organizer views, separate from the encrypted storage representation."""
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.participant import Event, Page
 from backend.constants import (
     ADMIN_SUBROUTE_CONFIRM_FALLBACK,
     ADMIN_SUBROUTE_EMAIL_ACTION,
+    ADMIN_SUBROUTE_EMAIL_REVIEW,
     ADMIN_SUBROUTE_INIT_DRAW,
     ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
     ADMIN_SUBROUTE_RESET_STATUS,
@@ -16,8 +17,9 @@ from backend.constants import (
     RecoveryState,
 )
 from backend.database import QueueSummary
-from backend.models.domain import CampaignDelivery, DrawManifest, ParticipantInput, ProofReport
+from backend.models.domain import DrawManifest, ParticipantInput, ProofReport
 from backend.security.mfa import AdminSession
+from backend.services.campaigns import required_receipt_dispatched_count
 from backend.settings import AppSettings
 
 
@@ -30,18 +32,43 @@ class StatusRow(BaseModel):
     giver_email: str | None = None
     status: ParticipantStatus
     dispatched: bool | None
+    received: bool | None
     reveal_count: int
     first_revealed_at: str | None
     last_revealed_at: str | None
     dispatched_at: str | None
+    received_at: str | None
+
+
+class EmailReview(BaseModel):
+    """UI-safe identity of one uncertain queued email job."""
+
+    giver_id: str
+    kind: str
+    draw_id: str | None = None
 
 
 class Backlog(BaseModel):
-    """Summary of waiting email requests in the recovery queue."""
+    """Summary of waiting and review-required email requests."""
 
     counts: dict[RecoveryKind, dict[RecoveryState, int]]
     oldest_seconds: float | None
     checked_at: str | None
+    reviews: list[EmailReview] = Field(default_factory=list)
+
+
+class DeliveryStatus(BaseModel):
+    """UI-safe campaign delivery progress combining queue and historical results."""
+
+    recorded_at: str | None = None
+    queued_count: int = 0
+    sending_count: int = 0
+    sent: list[str] = Field(default_factory=list)
+    failed: list[str] = Field(default_factory=list)
+    needs_review: list[str] = Field(default_factory=list)
+    skipped_count: int = 0
+    arrival_date_label: str = ""
+    include_revealed: bool = False
 
 
 class Dashboard(Page):
@@ -57,9 +84,18 @@ class Dashboard(Page):
     manifest_hash: str | None
     counts: dict[str, int]
     submissions: dict[str, str]
-    deliveries: dict[EmailCampaignKind, CampaignDelivery]
+    deliveries: dict[EmailCampaignKind, DeliveryStatus]
+    email_provider: str
+    delivery_mode: str
+    provider_label: str
+    provider_ready: bool
+    provider_note: str | None
+    worker_checked_at: str | None
+    worker_stale: bool
     queue_enabled: bool
     queue: Backlog | None
+    receipt_min_dispatched_percent: int
+    receipt_required_dispatched: int
     board: bool
     editor: bool
     relay: bool
@@ -75,6 +111,14 @@ def dashboard(
     summary: QueueSummary | None,
     notice: str | None,
     *,
+    email_provider: str,
+    delivery_mode: str,
+    provider_label: str,
+    provider_ready: bool,
+    provider_note: str | None,
+    worker_checked_at: str | None,
+    worker_stale: bool,
+    delivery_progress: dict[EmailCampaignKind, dict[str, object]] | None = None,
     setup: bool,
     actions: bool,
 ) -> Dashboard:
@@ -86,6 +130,7 @@ def dashboard(
             ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
             ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
             ADMIN_SUBROUTE_EMAIL_ACTION,
+            ADMIN_SUBROUTE_EMAIL_REVIEW,
             ADMIN_SUBROUTE_RESET_STATUS,
             ADMIN_SUBROUTE_CONFIRM_FALLBACK,
         )
@@ -95,6 +140,18 @@ def dashboard(
     if setup or actions:
         for row in entries:
             row.giver_email = None
+    historical = manifest.deliveries if manifest is not None else {}
+    deliveries = {
+        kind: DeliveryStatus.model_validate(
+            {
+                **(delivery.model_dump() if (delivery := historical.get(kind)) else {}),
+                **((delivery_progress or {}).get(kind, {})),
+            }
+        )
+        for kind in EmailCampaignKind
+        if (manifest and kind in manifest.deliveries)
+        or (delivery_progress and kind in delivery_progress)
+    }
     return Dashboard(
         event=Event.model_validate(event_settings),
         proof=manifest.proof_report if manifest else None,
@@ -108,20 +165,39 @@ def dashboard(
         manifest_hash=manifest.manifest_hash if manifest else None,
         counts=counts,
         submissions=submissions,
-        deliveries=manifest.deliveries if manifest else {},
-        queue_enabled=settings.outlook_recovery_enabled,
+        deliveries=deliveries,
+        queue_enabled=True,
+        receipt_min_dispatched_percent=settings.receipt_min_dispatched_percent,
+        receipt_required_dispatched=(
+            required_receipt_dispatched_count(manifest, settings.receipt_min_dispatched_percent)
+            if manifest
+            else 0
+        ),
+        email_provider=email_provider,
+        delivery_mode=delivery_mode,
+        provider_label=provider_label,
+        provider_ready=provider_ready,
+        provider_note=provider_note,
+        worker_checked_at=worker_checked_at,
+        worker_stale=worker_stale,
         queue=Backlog(
             counts=summary.counts,
             checked_at=summary.checked_at,
             oldest_seconds=summary.oldest_pending.total_seconds()
             if summary.oldest_pending is not None
             else None,
+            reviews=[
+                EmailReview(
+                    giver_id=job.giver_id,
+                    kind=job.kind.value,
+                    draw_id=job.draw_id,
+                )
+                for job in summary.review_jobs
+            ],
         )
         if summary
         else None,
         board=settings.reveal_day_pairings_enabled,
         editor=settings.pairing_swaps_enabled,
-        relay=bool(
-            settings.google_script_webhook_url and settings.google_script_secret.get_secret_value()
-        ),
+        relay=delivery_mode == "webhook" and provider_ready,
     )

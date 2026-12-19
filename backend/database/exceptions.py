@@ -30,7 +30,7 @@ class ManifestNotFoundError(ManifestStorageError):
 
 
 class TargetedWriteUnavailableError(ManifestStorageError):
-    """The focused target row is not present yet; legacy envelope fallback is allowed."""
+    """The focused target row is unavailable for a required write."""
 
 
 class ManifestOverwriteError(ManifestStorageError):
@@ -59,6 +59,10 @@ class RegistrationClosedError(ManifestStorageError):
 
 class QueueUnavailableError(RuntimeError):
     """Queue storage could not confirm the requested operation."""
+
+
+class CampaignConflictError(QueueUnavailableError):
+    """A campaign is already pending or actively sending."""
 
 
 CLAIM_LOST_MESSAGE = "Email request ownership changed."

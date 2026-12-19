@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.constants import EnvironmentSettingName
+from backend.constants import ROUTE_RECEIPT_EMAIL, EnvironmentSettingName
 from backend.env_report import LIVE_IGNORES_OVERRIDE, SETTING_SECTIONS, Need
 from backend.models.domain import EnvironmentSettings
 from backend.settings import AppSettings
@@ -21,6 +21,9 @@ SECRET_VALUES = {
     "MASTER_ENCRYPTION_KEY": "k" * 48,
     "ADMIN_SECRET_PATH": "/hidden-organizer",
     "PORTAL_BASE_URL": "https://santa.example.com",
+    "SMTP_HOST": "smtp.hidden.example",
+    "SMTP_SENDER_EMAIL": "sender-hidden@example.com",
+    "SMTP_APP_PASSWORD": "smtp-app-password-hidden",
 }
 
 
@@ -55,6 +58,32 @@ def _lines(output: str) -> dict[str, str]:
             report[cells[0]] = cells[1]
     assert set(report) == set(SETTINGS_BY_KEY)
     return report
+
+
+def test_receipt_settings_defaults_and_bounds_are_reported() -> None:
+    """Receipt workflow limits are optional, safe, and fail closed at validation."""
+    settings = AppSettings()
+    section = SETTING_SECTIONS["Email links and recovery limits"]
+    names = [setting.name for setting in section]
+
+    assert settings.receipt_email_max_age_seconds == 604800
+    assert settings.receipt_min_dispatched_percent == 30
+    assert names == [
+        "dispatch_email_max_age_seconds",
+        "pin_recovery_minutes",
+        "receipt_email_max_age_seconds",
+        "receipt_min_dispatched_percent",
+        "recovery_email_cooldown_seconds",
+        "recovery_ip_max_requests",
+    ]
+    with pytest.raises(ValueError, match="greater than 0"):
+        AppSettings(receipt_email_max_age_seconds=0)
+    with pytest.raises(ValueError, match="greater than or equal to 0"):
+        AppSettings(receipt_min_dispatched_percent=-1)
+    with pytest.raises(ValueError, match="less than or equal to 100"):
+        AppSettings(receipt_min_dispatched_percent=101)
+    with pytest.raises(ValueError, match="reserved or predictable paths"):
+        AppSettings(admin_secret_path=ROUTE_RECEIPT_EMAIL)
 
 
 def test_every_setting_has_one_section() -> None:
@@ -118,8 +147,11 @@ def test_report_prints_safe_values_and_hides_secrets(
     assert report["ADMIN_SECRET_PATH"] == "present (.env)"
     assert report["PAIRING_SWAPS_ENABLED"] == "on (database)"
     assert report["REVEAL_DAY_PAIRINGS_ENABLED"] == "off (database)"
-    assert report["REDIS_URL"] == "absent"
     assert report["ADMIN_SESSION_IDLE_SECONDS"] == "900 (default)"
+    assert report["SMTP_HOST"] == "present (.env)"
+    assert report["SMTP_PORT"] == "587 (default)"
+    assert report["SMTP_SENDER_EMAIL"] == "present (.env)"
+    assert report["SMTP_APP_PASSWORD"] == "present (.env)"
     assert output.count("| SETTING") == len(SETTING_SECTIONS)
     assert "Settings are valid." in output
 
