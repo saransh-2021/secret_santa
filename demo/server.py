@@ -226,6 +226,7 @@ def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict
         "__SCENARIO_GROUP__": html.escape(session.scenario.group),
         "__SCENARIO_SUMMARY__": html.escape(session.scenario.summary),
         "__SCENARIO_TRY_TEXT__": html.escape(session.scenario.try_text),
+        "__SCENARIO_ACTION_LABEL__": html.escape(session.scenario.action.label),
         "__SCENARIO_OPTIONS__": _render_scenario_options(session),
         "__SAMPLE_DOWNLOAD__": _render_sample_download(session),
         "__ORGANIZER_PATH__": html.escape(session.settings.admin_secret_path, quote=True),

@@ -37,7 +37,7 @@ Use `python -m demo --no-browser` for a headless run.
 
 ## Participant walkthrough
 
-1. On `/__demo/`, choose one of the 17 starting points. The default is **Ready to unwrap**.
+1. On `/__demo/`, choose one of the 17 starting points. The default is **Ready to unwrap and dispatch**.
 2. Copy a fictional participant PIN from **Participant passes**. These are decrypted only from `pin_encrypted_blob`; the control page never decrypts or displays pairings.
 3. Open **Participant portal**, select the matching name, paste the PIN, and pull the gift ribbon.
 4. Confirm whether the gift has been dispatched. The organizer dashboard updates through the real production API and repository.

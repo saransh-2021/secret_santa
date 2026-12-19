@@ -70,6 +70,16 @@ def test_stage_release_tree_requires_complete_portal(tmp_path: Path) -> None:
         stage_release_tree(project, tmp_path / "staged", portal_root=tmp_path / "missing")
 
 
+def test_release_link_parser_accepts_new_tab_attributes() -> None:
+    """Smoke checks find a portal link regardless of new-tab attribute order."""
+    document = (
+        '<a target="_blank" rel="noopener noreferrer" '
+        'href="/demo-organizer/private" class="action">Organizer portal</a>'
+    )
+
+    assert packaging._link_href(document, "Organizer portal") == "/demo-organizer/private"
+
+
 def test_readiness_does_not_retry_definite_http_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     """A bound server returning an HTTP error fails immediately, without 180 retries."""
 

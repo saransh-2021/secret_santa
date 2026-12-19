@@ -4,171 +4,475 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Secret Santa Local Demo</title>
+  <script>
+    try {
+      const savedTheme = localStorage.getItem('secret-santa-demo-theme');
+      document.documentElement.dataset.theme = savedTheme || (
+        matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+      );
+    } catch {
+      document.documentElement.dataset.theme = 'light';
+    }
+  </script>
   <style>
     :root {
       color-scheme: light;
-      --ink: #17201b;
-      --paper: #f5f1e8;
-      --green: #176b4d;
-      --rose: #a33c35;
-      --line: #c9c5b9;
+      --background: #f3f6f4;
+      --surface: #ffffff;
+      --surface-muted: #eaf0ed;
+      --ink: #17231d;
+      --muted: #5d6c64;
+      --line: #ced8d2;
+      --accent: #176b4d;
+      --accent-strong: #0f513b;
+      --accent-soft: #ddf1e8;
+      --warm: #b44d29;
+      --warm-soft: #fae8df;
+      --danger: #a73535;
+      --danger-strong: #852828;
+      --shadow: 0 18px 45px rgba(27, 49, 38, 0.09);
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --background: #111915;
+      --surface: #19241e;
+      --surface-muted: #223029;
+      --ink: #f2f7f4;
+      --muted: #b4c2ba;
+      --line: #3a4b42;
+      --accent: #6bd3ac;
+      --accent-strong: #a0ebcc;
+      --accent-soft: #183e30;
+      --warm: #ffad85;
+      --warm-soft: #42291e;
+      --danger: #ff8f89;
+      --danger-strong: #ffaaa6;
+      --shadow: 0 18px 45px rgba(0, 0, 0, 0.28);
     }
     * { box-sizing: border-box; }
-    body { margin: 0; background: var(--paper); color: var(--ink); font: 16px Georgia, serif; }
-    main { width: min(1040px, calc(100% - 32px)); margin: 0 auto; padding: 36px 0; }
+    body {
+      min-width: 320px;
+      margin: 0;
+      background:
+        linear-gradient(180deg, var(--surface-muted) 0, var(--background) 240px),
+        var(--background);
+      color: var(--ink);
+      font-family: "Avenir Next", Avenir, "Trebuchet MS", sans-serif;
+      font-size: 16px;
+      line-height: 1.55;
+    }
+    main { width: min(1120px, calc(100% - 40px)); margin: 0 auto; padding: 30px 0 56px; }
     header {
       display: flex;
-      align-items: end;
+      align-items: center;
       justify-content: space-between;
       gap: 20px;
-      border-bottom: 1px solid var(--line);
-      padding-bottom: 18px;
+      padding: 4px 0 24px;
     }
-    h1, h2, h3 {
-      font-family: Impact, Haettenschweiler, sans-serif;
-      font-weight: 400;
-      letter-spacing: 0;
-      margin: 0;
-    }
-    h1 { font-size: 4rem; color: var(--green); }
-    h2 { font-size: 1.6rem; }
-    a { color: var(--green); font-weight: 700; }
-    .warning, .group, .countdown, label, button, select { font-family: Arial, sans-serif; }
-    .warning { margin: 18px 0 28px; }
-    .scenario-band {
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-mark {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
-      gap: 24px;
-      padding: 24px 0;
-      border-bottom: 1px solid var(--line);
+      width: 44px;
+      height: 44px;
+      place-items: center;
+      border-radius: 8px;
+      background: var(--accent);
+      color: var(--surface);
+      font-size: .86rem;
+      font-weight: 800;
     }
-    .group { color: #695f4c; font-size: .82rem; font-weight: 700; text-transform: uppercase; }
-    .try-text { max-width: 64ch; }
-    .actions, .grid, .reset-actions {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 16px;
+    h1, h2, p { margin-top: 0; }
+    h1, h2 { letter-spacing: 0; }
+    h1 { margin-bottom: 0; font-size: 1.8rem; line-height: 1.15; }
+    .brand p { margin: 2px 0 0; color: var(--muted); font-size: .9rem; }
+    h2 { margin-bottom: 12px; font-size: 1.08rem; }
+    .header-actions { display: flex; align-items: center; gap: 10px; }
+    a { color: var(--accent-strong); }
+    a, button, select { transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease; }
+    a:focus-visible, button:focus-visible, select:focus-visible {
+      outline: 3px solid var(--warm);
+      outline-offset: 3px;
     }
-    .action {
-      padding: 18px;
-      border: 2px solid var(--ink);
-      background: #fffdf7;
+    .header-link, .theme-toggle, .action {
+      min-height: 44px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      font: inherit;
+      font-size: .9rem;
+      font-weight: 750;
       text-decoration: none;
     }
-    .grid { margin-top: 24px; }
-    .panel { border-top: 4px solid var(--green); padding: 18px 0; }
-    .reset { border-top-color: var(--rose); }
+    .header-link, .theme-toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 9px 14px;
+      background: var(--surface);
+      color: var(--ink);
+    }
+    .theme-toggle { cursor: pointer; }
+    .warning {
+      margin: 0 0 18px;
+      padding: 11px 14px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--muted);
+      font-size: .88rem;
+    }
+    .reset-bar {
+      display: grid;
+      grid-template-columns: minmax(220px, 1fr) minmax(0, 1.65fr);
+      align-items: center;
+      gap: 20px;
+      margin-bottom: 18px;
+      padding: 14px 18px;
+      border: 1px solid var(--line);
+      border-left: 4px solid var(--danger);
+      border-radius: 8px;
+      background: var(--surface);
+    }
+    .reset-bar-copy { min-width: 0; }
+    .reset-bar-copy h2 { margin-bottom: 2px; }
+    .reset-bar-copy p { margin-bottom: 0; color: var(--muted); font-size: .82rem; }
+    .reset-actions { display: grid; grid-template-columns: auto minmax(220px, 1fr) auto; align-items: end; gap: 10px; }
+    .reset-actions label { min-width: 0; }
+    .reset-progress {
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 12px;
+    }
+    .reset-progress[hidden] { display: none; }
+    .reset-progress-track {
+      position: relative;
+      height: 7px;
+      overflow: hidden;
+      border-radius: 999px;
+      background: var(--surface-muted);
+    }
+    .reset-progress-fill {
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 38%;
+      border-radius: inherit;
+      background: var(--accent);
+      animation: reset-progress-slide 1.1s ease-in-out infinite;
+    }
+    .reset-progress p { margin: 0; color: var(--muted); font-size: .82rem; font-weight: 700; }
+    @keyframes reset-progress-slide {
+      from { transform: translateX(-110%); }
+      to { transform: translateX(275%); }
+    }
+    .scenario-band {
+      display: grid;
+      grid-template-columns: minmax(0, 1.5fr) minmax(260px, .9fr);
+      gap: 28px;
+      padding: 26px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
+    }
+    .group {
+      margin-bottom: 8px;
+      color: var(--warm);
+      font-size: .75rem;
+      font-weight: 800;
+      text-transform: uppercase;
+    }
+    #active-scenario { margin-bottom: 10px; font-size: 1.75rem; line-height: 1.2; }
+    .scenario-summary { max-width: 62ch; margin-bottom: 12px; color: var(--ink); font-size: 1.02rem; }
+    .try-text { max-width: 64ch; margin-bottom: 0; color: var(--muted); }
+    .actions { display: grid; align-content: center; gap: 10px; }
+    .action {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-width: 0;
+      padding: 11px 14px;
+      background: var(--surface-muted);
+      color: var(--ink);
+    }
+    .action::after { content: "\2197"; margin-left: 12px; color: var(--accent-strong); }
+    .action.primary { border-color: var(--accent); background: var(--accent); color: var(--surface); }
+    .action.primary::after { color: inherit; }
+    .action:hover { border-color: var(--accent); background: var(--accent-soft); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+      margin-top: 18px;
+    }
+    .panel {
+      min-width: 0;
+      padding: 20px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--surface);
+    }
+    .panel-header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+    .panel-note { margin: 0; color: var(--muted); font-size: .78rem; }
     ul { list-style: none; margin: 0; padding: 0; }
     li {
       display: grid;
-      grid-template-columns: 1fr auto;
-      gap: 8px;
-      padding: 12px 0;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 10px;
+      padding: 11px 0;
       border-bottom: 1px solid var(--line);
     }
-    code { grid-column: 1 / -1; font-size: .95rem; overflow-wrap: anywhere; }
-    button, select {
-      min-height: 42px;
-      border: 1px solid var(--ink);
-      padding: 8px 10px;
-      font-size: .95rem;
+    li:last-child { border-bottom: 0; }
+    .copy {
+      min-height: 36px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 6px 10px;
+      background: var(--surface-muted);
+      color: var(--ink);
+      cursor: pointer;
+      font: inherit;
+      font-size: .8rem;
+      font-weight: 750;
     }
-    button { background: var(--ink); color: white; cursor: pointer; }
-    select { width: 100%; background: #fffdf7; color: var(--ink); }
-    label { display: grid; gap: 6px; font-size: .88rem; font-weight: 700; }
-    .danger { background: var(--rose); }
-    .secret { font-size: 1.35rem; word-break: break-all; }
-    .countdown { color: #695f4c; }
-    @media (max-width: 700px) {
-      h1 { font-size: 3rem; }
-      header, .scenario-band { grid-template-columns: 1fr; }
+    code {
+      grid-column: 1 / -1;
+      padding: 7px 9px;
+      border-radius: 6px;
+      background: var(--surface-muted);
+      color: var(--ink);
+      font-family: "Cascadia Code", Consolas, monospace;
+      font-size: .86rem;
+      overflow-wrap: anywhere;
+    }
+    .credential {
+      margin-bottom: 16px;
+      padding: 12px 14px;
+      border-left: 4px solid var(--accent);
+      background: var(--accent-soft);
+    }
+    .credential-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .credential p { margin: 0 0 3px; color: var(--muted); font-size: .78rem; font-weight: 750; text-transform: uppercase; }
+    .secret { display: block; color: var(--ink); font-family: "Cascadia Code", Consolas, monospace; font-size: 1.15rem; word-break: break-all; }
+    .countdown { margin-bottom: 0; color: var(--muted); font-size: .85rem; }
+    button:not(.copy):not(.theme-toggle), select {
+      min-height: 44px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font: inherit;
+      font-size: .9rem;
+    }
+    button:not(.copy):not(.theme-toggle) { background: var(--ink); color: var(--surface); cursor: pointer; font-weight: 750; }
+    select { width: 100%; background: var(--surface); color: var(--ink); }
+    label { display: grid; gap: 6px; color: var(--muted); font-size: .8rem; font-weight: 750; }
+    .danger { background: var(--danger) !important; color: var(--surface) !important; }
+    .danger:hover { background: var(--danger-strong) !important; }
+    @media (prefers-reduced-motion: reduce) {
+      .reset-progress-fill { animation: none; width: 65%; opacity: .75; }
+    }
+    @media (max-width: 760px) {
+      main { width: min(100% - 24px, 1120px); padding-top: 18px; }
+      header { align-items: flex-start; }
+      .header-actions { align-items: stretch; flex-direction: column-reverse; }
+      .reset-bar, .scenario-band, .grid { grid-template-columns: 1fr; }
+      .reset-actions { grid-template-columns: 1fr 1fr; }
+      .reset-actions label { grid-column: 1 / -1; grid-row: 1; }
+      .scenario-band { padding: 20px; }
+      #active-scenario { font-size: 1.45rem; }
+    }
+    @media (max-width: 480px) {
       header { display: grid; }
+      .header-actions { display: grid; grid-template-columns: 1fr 1fr; }
+      .reset-actions { grid-template-columns: 1fr; }
+      .reset-actions label { grid-column: auto; }
     }
   </style>
 </head>
 <body>
 <main>
   <header>
-    <div><h1>Secret Santa</h1><p>Local demo controls</p></div>
-    <a href="/">Open Participant</a>
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">SS</span>
+      <div><h1>Secret Santa</h1><p>Local demo control room</p></div>
+    </div>
+    <div class="header-actions">
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to dark mode" aria-pressed="false">
+        Dark mode
+      </button>
+      <a class="header-link" href="/" target="_blank" rel="noopener noreferrer">Open participant</a>
+    </div>
   </header>
   <p class="warning">
-    Fictional and shared on this computer. Everything is temporary and resets when this process exits.
+    All participants are fictional. Demo data stays on this computer. Switching scenarios replaces all demo data; closing the process clears it.
   </p>
+  <section class="reset-bar" aria-labelledby="reset-title">
+    <div class="reset-bar-copy">
+      <h2 id="reset-title">Reset demo</h2>
+      <p>Prepare a fresh session, then switch every tab to the selected starting point.</p>
+    </div>
+    <div class="reset-actions">
+      <button id="restart-scenario">Restart current</button>
+      <label for="scenario-picker">Starting point
+        <select id="scenario-picker">__SCENARIO_OPTIONS__</select>
+      </label>
+      <button id="choose-scenario" class="danger">Switch scenario</button>
+    </div>
+    <div class="reset-progress" id="reset-progress" hidden aria-live="polite">
+      <div class="reset-progress-track" role="progressbar" aria-label="Preparing demo scenario">
+        <span class="reset-progress-fill"></span>
+      </div>
+      <p id="reset-progress-text">Preparing scenario...</p>
+    </div>
+  </section>
   <section class="scenario-band" aria-labelledby="active-scenario">
     <div>
       <p class="group">__SCENARIO_GROUP__</p>
       <h2 id="active-scenario">__SCENARIO_TITLE__</h2>
-      <p>__SCENARIO_SUMMARY__</p>
-      <p class="try-text"><strong>What to try:</strong> __SCENARIO_TRY_TEXT__</p>
+      <p class="scenario-summary">__SCENARIO_SUMMARY__</p>
+      <p class="try-text"><strong>Try this:</strong> __SCENARIO_ACTION_LABEL__: __SCENARIO_TRY_TEXT__</p>
     </div>
     <div class="actions">
-      <a class="action" href="/">Participant portal</a>
-      <a class="action" href="__ORGANIZER_PATH__">Organizer portal</a>
+      <a class="action primary" href="/" target="_blank" rel="noopener noreferrer">Participant portal</a>
+      <a class="action" href="__ORGANIZER_PATH__" target="_blank" rel="noopener noreferrer">Organizer portal</a>
       __SAMPLE_DOWNLOAD__
     </div>
   </section>
   <section class="grid">
-    <div class="panel"><h2>Participant passes</h2><ul>__PASS_ROWS__</ul></div>
     <div class="panel">
-      <h2>Organizer sign-in</h2>
-      <p>PIN <strong class="secret" id="organizer-pin">__ORGANIZER_PIN__</strong></p>
-      <p>
-        Authenticator
+      <div class="panel-header"><h2>Participant passes</h2><p class="panel-note">Fictional PINs</p></div>
+      <ul>__PASS_ROWS__</ul>
+    </div>
+    <div class="panel">
+      <div class="panel-header"><h2>Organizer sign-in</h2><p class="panel-note">Live code</p></div>
+      <div class="credential">
+        <div class="credential-heading">
+          <p>PIN</p>
+          <button class="copy" type="button" data-copy-target="organizer-pin">Copy</button>
+        </div>
+        <strong class="secret" id="organizer-pin">__ORGANIZER_PIN__</strong>
+      </div>
+      <div class="credential">
+        <div class="credential-heading">
+          <p>Authenticator</p>
+          <button class="copy" type="button" data-copy-target="organizer-totp">Copy</button>
+        </div>
         <strong class="secret" id="organizer-totp">__ORGANIZER_TOTP__</strong>
-      </p>
+      </div>
       <p class="countdown"><span id="countdown">__TOTP_SECONDS__</span>s remaining</p>
     </div>
     __EXTENSION_CARDS__
-    <div class="panel reset">
-      <h2>Reset demo</h2>
-      <p>Confirming clears this draw for every open tab. Cancel leaves it unchanged.</p>
-      <div class="reset-actions">
-        <button id="restart-scenario">Restart this scenario</button>
-        <div>
-          <label for="scenario-picker">Choose another scenario</label>
-          <select id="scenario-picker">__SCENARIO_OPTIONS__</select>
-          <button id="choose-scenario" class="danger">Choose scenario</button>
-        </div>
-      </div>
-    </div>
   </section>
 </main>
 <script id="demo-data" type="application/json">__LIVE_PAYLOAD__</script>
 <script>
   const initial = JSON.parse(document.querySelector('#demo-data').textContent);
+  const themeToggle = document.querySelector('#theme-toggle');
+
+  function renderThemeToggle() {
+    const dark = document.documentElement.dataset.theme === 'dark';
+    themeToggle.textContent = dark ? 'Light mode' : 'Dark mode';
+    themeToggle.setAttribute('aria-label', dark ? 'Switch to light mode' : 'Switch to dark mode');
+    themeToggle.setAttribute('aria-pressed', String(dark));
+  }
+
+  themeToggle.addEventListener('click', () => {
+    const nextTheme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = nextTheme;
+    try {
+      localStorage.setItem('secret-santa-demo-theme', nextTheme);
+    } catch {
+      // Keep the current in-page theme when storage is unavailable.
+    }
+    renderThemeToggle();
+  });
+  renderThemeToggle();
+
+  async function copyValue(value) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return;
+    } catch {
+      const input = document.createElement('textarea');
+      input.value = value;
+      input.style.position = 'fixed';
+      input.style.opacity = '0';
+      document.body.append(input);
+      input.select();
+      const copied = document.execCommand('copy');
+      input.remove();
+      if (!copied) throw new Error('Copy unavailable');
+    }
+  }
 
   document.addEventListener('click', async (event) => {
-    const button = event.target.closest('[data-value]');
+    const button = event.target.closest('[data-value], [data-copy-target]');
     if (!button) return;
-    await navigator.clipboard.writeText(button.dataset.value);
-    button.textContent = 'Copied';
+    const target = button.dataset.copyTarget
+      ? document.querySelector(`#${button.dataset.copyTarget}`)
+      : null;
+    const value = target ? target.textContent.trim() : button.dataset.value;
+    if (!value) return;
+    const label = button.textContent;
+    button.textContent = 'Copying';
+    try {
+      await copyValue(value);
+      button.textContent = 'Copied';
+    } catch {
+      button.textContent = 'Copy failed';
+    }
+    window.setTimeout(() => { button.textContent = label; }, 1200);
   });
 
-  async function resetDemo(scenarioId, action) {
-    if (!window.confirm(`${action}? This clears the current demo for every open tab.`)) return;
+  const resetBar = document.querySelector('.reset-bar');
+  const resetProgress = document.querySelector('#reset-progress');
+  const resetProgressText = document.querySelector('#reset-progress-text');
+  const resetControls = [
+    document.querySelector('#restart-scenario'),
+    document.querySelector('#scenario-picker'),
+    document.querySelector('#choose-scenario')
+  ];
+
+  function setResetLoading(scenarioTitle, loading) {
+    resetBar.setAttribute('aria-busy', String(loading));
+    resetProgress.hidden = !loading;
+    resetProgressText.textContent = `Preparing ${scenarioTitle}...`;
+    for (const control of resetControls) control.disabled = loading;
+  }
+
+  async function resetDemo(scenarioId, scenarioTitle) {
+    setResetLoading(scenarioTitle, true);
     const body = new URLSearchParams({
       scenario_id: scenarioId,
       csrf_token: initial.csrf_token
     });
-    const response = await fetch('/__demo/reset', {
-      method: 'POST',
-      headers: {'X-Requested-With': 'XMLHttpRequest'},
-      body
-    });
-    if (!response.ok) {
-      const data = await response.json();
-      window.alert(data.detail || 'The demo could not be reset.');
-      return;
+    try {
+      const response = await fetch('/__demo/reset', {
+        method: 'POST',
+        headers: {'X-Requested-With': 'XMLHttpRequest'},
+        body
+      });
+      if (!response.ok) {
+        const data = await response.json();
+        window.alert(data.detail || 'The demo could not be reset.');
+        return;
+      }
+      location.reload();
+    } catch {
+      window.alert('The demo could not be reset. The active session was kept.');
+    } finally {
+      setResetLoading(scenarioTitle, false);
     }
-    location.reload();
   }
 
   document.querySelector('#restart-scenario').addEventListener('click', () => {
-    resetDemo(initial.scenario.id, 'Restart this scenario');
+    resetDemo(initial.scenario.id, initial.scenario.title);
   });
   document.querySelector('#choose-scenario').addEventListener('click', () => {
-    resetDemo(document.querySelector('#scenario-picker').value, 'Choose this scenario');
+    const picker = document.querySelector('#scenario-picker');
+    const selected = picker.options[picker.selectedIndex];
+    resetDemo(picker.value, selected.textContent.trim());
   });
 
   setInterval(async () => {

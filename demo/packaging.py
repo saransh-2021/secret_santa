@@ -18,6 +18,7 @@ import urllib.request
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from http.client import HTTPResponse
 from pathlib import Path
 from queue import Empty, Queue
@@ -70,6 +71,40 @@ class _PolledProcess(Protocol):
 
     def poll(self) -> int | None:
         """Return an exit code once the process has stopped, otherwise None."""
+
+
+class _LinkParser(HTMLParser):
+    """Find one anchor href by its visible text, regardless of attribute order."""
+
+    def __init__(self, label: str) -> None:
+        """Track the requested link label while parsing one document."""
+        super().__init__()
+        self.label = label
+        self.href: str | None = None
+        self._candidate_href: str | None = None
+        self._candidate_text: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Capture anchor text and href candidates from start tags."""
+        if tag != "a":
+            return
+        attributes = dict(attrs)
+        self._candidate_href = attributes.get("href")
+        self._candidate_text = []
+
+    def handle_data(self, data: str) -> None:
+        """Collect text inside the current anchor candidate."""
+        if self._candidate_href is not None:
+            self._candidate_text.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        """Store the href when one anchor matches the requested label."""
+        if tag != "a":
+            return
+        if self.href is None and "".join(self._candidate_text).strip() == self.label:
+            self.href = self._candidate_href
+        self._candidate_href = None
+        self._candidate_text = []
 
 
 @dataclass(frozen=True, slots=True)
@@ -430,16 +465,24 @@ def _smoke_participant_unwrap(base_url: str) -> dict[str, object]:
     return organizer
 
 
+def _link_href(document: str, label: str) -> str | None:
+    """Return the href for an anchor with the requested visible label."""
+    parser = _LinkParser(label)
+    parser.feed(document)
+    parser.close()
+    return parser.href
+
+
 def _smoke_organizer_login(base_url: str, organizer: dict[str, object]) -> None:
     """Authenticate with the temporary organizer PIN and live TOTP code."""
     with _open_loopback(base_url + "/__demo/") as page:
         control_html = page.read().decode("utf-8")
-    match = re.search(r'<a class="action" href="([^"]+)">Organizer portal</a>', control_html)
-    if match is None:
+    organizer_href = _link_href(control_html, "Organizer portal")
+    if organizer_href is None:
         raise ReleaseBuildError("Organizer portal link is unavailable in the release artifact.")
     _post_form(
         base_url,
-        match.group(1) + "/api",
+        organizer_href + "/api",
         {"admin_pin": str(organizer["pin"]), "totp_code": str(organizer["totp"])},
     )
 

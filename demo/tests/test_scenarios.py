@@ -31,18 +31,18 @@ from demo.scenarios.contract import (
 from demo.server import create_demo_app
 
 _EXPECTED = {
-    "start-empty": (False, 0, True, Counter(), Counter(), False, False),
-    "registration-open": (False, 6, True, Counter(), Counter(), False, False),
-    "registration-closed": (False, 6, False, Counter(), Counter(), False, False),
-    "spreadsheet-import": (False, 0, True, Counter(), Counter(), False, False),
+    "start-empty": (False, 0, True, Counter(), Counter(), True, True),
+    "registration-open": (False, 6, True, Counter(), Counter(), True, True),
+    "registration-closed": (False, 6, False, Counter(), Counter(), True, True),
+    "spreadsheet-import": (False, 0, True, Counter(), Counter(), True, True),
     "draw-ready": (
         True,
         6,
         False,
         Counter({ParticipantStatus.PENDING: 6}),
         Counter({None: 6}),
-        False,
-        False,
+        True,
+        True,
     ),
     "ready-to-unwrap": (
         True,
@@ -50,8 +50,8 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.PENDING: 6}),
         Counter({None: 6}),
-        False,
-        False,
+        True,
+        True,
     ),
     "return-visit": (
         True,
@@ -59,8 +59,8 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.REVEALED: 1, ParticipantStatus.PENDING: 5}),
         Counter({None: 6}),
-        False,
-        False,
+        True,
+        True,
     ),
     "adjust-pairings": (
         True,
@@ -69,7 +69,7 @@ _EXPECTED = {
         Counter({ParticipantStatus.PENDING: 6}),
         Counter({None: 6}),
         True,
-        False,
+        True,
     ),
     "unwrap-reminders": (
         True,
@@ -77,8 +77,8 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.REVEALED: 4, ParticipantStatus.PENDING: 2}),
         Counter({None: 6}),
-        False,
-        False,
+        True,
+        True,
     ),
     "deadline-fallback": (
         True,
@@ -86,8 +86,8 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.REVEALED: 5, ParticipantStatus.PENDING: 1}),
         Counter({None: 6}),
-        False,
-        False,
+        True,
+        True,
     ),
     "manual-direct-reveal": (
         True,
@@ -95,8 +95,8 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.REVEALED: 4, ParticipantStatus.PENDING: 2}),
         Counter({None: 6}),
-        False,
-        False,
+        True,
+        True,
     ),
     "in-progress": (
         True,
@@ -110,8 +110,8 @@ _EXPECTED = {
             }
         ),
         Counter({True: 2, None: 4}),
-        False,
-        False,
+        True,
+        True,
     ),
     "correct-a-status": (
         True,
@@ -125,8 +125,8 @@ _EXPECTED = {
             }
         ),
         Counter({None: 6}),
-        False,
-        False,
+        True,
+        True,
     ),
     "first-dispatch-request": (
         True,
@@ -134,8 +134,8 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.REVEALED: 1, ParticipantStatus.PENDING: 5}),
         Counter({None: 6}),
-        False,
-        False,
+        True,
+        True,
     ),
     "dispatch-progress": (
         True,
@@ -143,8 +143,8 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.REVEALED: 6}),
         Counter({True: 3, False: 1, None: 2}),
-        False,
-        False,
+        True,
+        True,
     ),
     "all-gifts-sent": (
         True,
@@ -152,8 +152,8 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.REVEALED: 6}),
         Counter({True: 6}),
-        False,
-        False,
+        True,
+        True,
     ),
     "reveal-day": (
         True,
@@ -161,7 +161,7 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.REVEALED: 6}),
         Counter({True: 6}),
-        False,
+        True,
         True,
     ),
 }
@@ -212,7 +212,15 @@ async def test_scenario_seed_contract_and_first_interaction(scenario_id: str) ->
     assert context.settings.pairing_swaps_enabled is editor
     assert context.settings.reveal_day_pairings_enabled is board
     assert scenario.action.label
-    assert scenario.action.path
+    assert scenario.action.path in {
+        "",
+        "/",
+        "/register",
+        "/setup",
+        "/actions",
+        "/pairings",
+        "/pairing-editor",
+    }
     assert scenario.try_text
 
     if manifest is None:

@@ -28,7 +28,6 @@ async def _sent(context: SeedContext) -> None:
 async def _reveal_day(context: SeedContext) -> None:
     """Seed the completed Reveal Day board for today."""
     set_event_dates(context, dispatch_after=-7, reveal_after=0)
-    context.settings.reveal_day_pairings_enabled = True
     manifest = await initialize_draw(context)
     await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
     await reveal_participants(context, 6)
@@ -38,20 +37,21 @@ async def _reveal_day(context: SeedContext) -> None:
 SCENARIOS = (
     ScenarioSpec(
         "all-gifts-sent",
-        "All gifts sent",
+        "All gifts confirmed sent",
         _GROUP,
-        "Everyone revealed and dispatched while pairings remain hidden.",
-        "Check zero outstanding counts and empty reminder eligibility.",
-        ScenarioAction("Open organizer overview", "/"),
+        "All six participants revealed and confirmed dispatch. Pairings remain hidden "
+        "until opened.",
+        "Check zero outstanding totals and confirm Actions has no eligible reminders.",
+        ScenarioAction("Open organizer overview", ""),
         _sent,
     ),
     ScenarioSpec(
         "reveal-day",
-        "Reveal Day",
+        "Reveal Day is today",
         _GROUP,
-        "Every gift is sent and the Reveal Day board is enabled for today.",
-        "Reveal one row, reveal all, and export pairings without delivery addresses.",
-        ScenarioAction("Open Reveal Day board", "/"),
+        "The reveal date is today. Every participant revealed and confirmed gift dispatch.",
+        "Open the board, reveal one row, reveal all, and export names without delivery addresses.",
+        ScenarioAction("Open Reveal Day board", "/pairings"),
         _reveal_day,
     ),
 )

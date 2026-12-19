@@ -34,7 +34,9 @@ def test_demo_settings_ignore_environment_and_dotenv(
     assert settings.database_url.get_secret_value() == ""
     assert settings.redis_url.get_secret_value() == ""
     assert settings.google_script_webhook_url == ""
-    assert settings.outlook_recovery_enabled is False
+    assert settings.reveal_day_pairings_enabled is True
+    assert settings.pairing_swaps_enabled is True
+    assert settings.outlook_recovery_enabled is True
     assert settings.deterministic_seed is None
     assert settings.portal_base_url == "http://127.0.0.1:54321"
     assert settings.app_url == ""

@@ -37,27 +37,26 @@ async def _return_visit(context: SeedContext) -> None:
 
 
 async def _adjust_pairings(context: SeedContext) -> None:
-    """Enable pairing edits and seed a verified draw."""
+    """Seed a verified draw whose pending pairings can be edited."""
     set_event_dates(context, dispatch_after=7, reveal_after=14)
-    context.settings.pairing_swaps_enabled = True
     await initialize_draw(context)
 
 
 SCENARIOS = (
     ScenarioSpec(
         "draw-ready",
-        "Draw ready to announce",
+        "Verified draw ready",
         _GROUP,
-        "A verified draw has six pending participants.",
-        "Check the proof and download invitation drafts.",
-        ScenarioAction("Open organizer actions", "/"),
+        "A verified draw exists. All six participants are pending and no dispatch request is open.",
+        "Check the proof, then download and inspect the invitation drafts in Actions.",
+        ScenarioAction("Open organizer actions", "/actions"),
         _draw_ready,
     ),
     ScenarioSpec(
         "ready-to-unwrap",
-        "Ready to unwrap",
+        "Ready to unwrap and dispatch",
         _GROUP,
-        "Six participants are pending and dispatch check-in is open.",
+        "A verified draw exists. All six participants are pending and dispatch check-in is open.",
         "Copy a participant PIN, unwrap the match, and confirm gift dispatch.",
         ScenarioAction("Open participant portal", "/"),
         _ready_to_unwrap,
@@ -65,20 +64,20 @@ SCENARIOS = (
     ),
     ScenarioSpec(
         "return-visit",
-        "Return visit",
+        "Return after first unwrap",
         _GROUP,
-        "One participant has already unwrapped once.",
-        "Open the same match again and compare the updated reveal count.",
+        "One participant has unwrapped once; dispatch check-in is open for all six.",
+        "Open Participant 1 with the same PIN and confirm the reveal count increases.",
         ScenarioAction("Open participant portal", "/"),
         _return_visit,
     ),
     ScenarioSpec(
         "adjust-pairings",
-        "Adjust pairings",
+        "Adjust pending pairings",
         _GROUP,
-        "A verified draw is eligible for a three-giver rotation.",
-        "Preview and confirm a pairing rotation, then check the new proof.",
-        ScenarioAction("Open pairing editor", "/"),
+        "A verified draw exists and all six pending givers are eligible for a three-way rotation.",
+        "Preview a rotation, confirm it, and check the updated proof and unchanged PINs.",
+        ScenarioAction("Open pairing editor", "/pairing-editor"),
         _adjust_pairings,
     ),
 )

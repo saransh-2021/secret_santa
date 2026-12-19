@@ -84,16 +84,44 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
     with TestClient(app, base_url="http://127.0.0.1:54321") as client:
         page = client.get("/__demo/")
         assert page.status_code == HTTPStatus.OK
-        assert "Ready to unwrap" in page.text
+        assert "Ready to unwrap and dispatch" in page.text
         assert "Registration and setup" in page.text
         assert "Reveal Day" in page.text
+        assert "Open participant portal: Copy a participant PIN" in page.text
+        assert 'class="scenario-action"' not in page.text
+        assert 'id="reset-progress"' in page.text
+        assert 'role="progressbar"' in page.text
+        assert "window.confirm(" not in page.text
+        assert "Switching scenarios replaces all demo data" in page.text
         assert "Reset demo" in page.text
         assert "Demo inbox" in page.text
+        assert page.text.count('target="_blank" rel="noopener noreferrer"') >= 3
+        assert 'aria-label="Switch to dark mode"' in page.text
+        assert page.text.index('<section class="reset-bar"') < page.text.index(
+            '<section class="scenario-band"'
+        )
+        assert 'data-copy-target="organizer-pin"' in page.text
+        assert 'data-copy-target="organizer-totp"' in page.text
         assert client.get("/__demo/inbox").json() == {"status": "empty"}
         helper = client.get("/__demo/api/session").json()
         assert helper["csrf_token"]
         assert len(helper["scenarios"]) == 17
         assert helper["scenario"]["id"] == "ready-to-unwrap"
+
+        organizer_path = app.state.demo_session.settings.admin_secret_path
+        login = client.post(
+            f"{organizer_path}/api/",
+            headers={"Origin": "http://127.0.0.1:54321", "X-Requested-With": "XMLHttpRequest"},
+            data={
+                "admin_pin": helper["organizer"]["pin"],
+                "totp_code": helper["organizer"]["totp"],
+            },
+        )
+        assert login.status_code == HTTPStatus.OK
+        dashboard = client.get(f"{organizer_path}/api/").json()
+        assert dashboard["board"] is True
+        assert dashboard["editor"] is True
+        assert dashboard["queue_enabled"] is True
 
 
 def test_helper_reuses_pin_passes_for_unchanged_manifest(
@@ -133,6 +161,7 @@ def test_spreadsheet_scenario_downloads_real_sample_workbook(tmp_path: Path) -> 
     with TestClient(app, base_url="http://127.0.0.1:54321") as client:
         page = client.get("/__demo/")
         assert "/__demo/sample.xlsx" in page.text
+        assert "Open organizer setup: Download the sample workbook" in page.text
         workbook = client.get("/__demo/sample.xlsx")
         assert workbook.status_code == HTTPStatus.OK
         assert workbook.headers["Content-Type"].endswith("spreadsheetml.sheet")

@@ -52,8 +52,8 @@ def build_demo_settings(*, port: int) -> DemoSettings:
         admin_pin_hash=SecretStr(""),
         admin_mfa_secret=SecretStr(pyotp.random_base32()),
         admin_session_secret=SecretStr(secrets.token_urlsafe(48)),
-        reveal_day_pairings_enabled=False,
-        pairing_swaps_enabled=False,
+        reveal_day_pairings_enabled=True,
+        pairing_swaps_enabled=True,
         trust_proxy_headers=False,
         event_name="Secret Santa Demo",
         dispatch_date=today + timedelta(days=7),
@@ -64,6 +64,6 @@ def build_demo_settings(*, port: int) -> DemoSettings:
         google_script_secret=SecretStr(""),
         deterministic_seed=None,
         outlook_mode=OutlookMode.NONE,
-        outlook_recovery_enabled=False,
+        outlook_recovery_enabled=True,
         test_safe_recipient_override="",
     )
