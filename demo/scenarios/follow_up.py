@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from demo.email import DemoEmailCategory, DemoInboxMode
 from demo.scenarios.contract import (
     ScenarioAction,
     ScenarioSpec,
@@ -65,6 +66,8 @@ SCENARIOS = (
         "Download reminder drafts in Actions and verify only the two pending people are included.",
         ScenarioAction("Open organizer actions", "/actions"),
         _reminders,
+        inbox_mode=DemoInboxMode.ORGANIZER,
+        inbox_categories=(DemoEmailCategory.UNWRAP_REMINDER,),
     ),
     ScenarioSpec(
         "deadline-fallback",
@@ -74,6 +77,8 @@ SCENARIOS = (
         "Download the pending participant's direct-reveal draft or record a manual handoff.",
         ScenarioAction("Open organizer actions", "/actions"),
         _deadline,
+        inbox_mode=DemoInboxMode.ORGANIZER,
+        inbox_categories=(DemoEmailCategory.DIRECT_REVEAL,),
     ),
     ScenarioSpec(
         "manual-direct-reveal",
@@ -83,6 +88,8 @@ SCENARIOS = (
         "Download the direct-reveal drafts, then record one manual fallback handoff in Actions.",
         ScenarioAction("Open organizer actions", "/actions"),
         _manual,
+        inbox_mode=DemoInboxMode.ORGANIZER,
+        inbox_categories=(DemoEmailCategory.DIRECT_REVEAL,),
     ),
     ScenarioSpec(
         "in-progress",
@@ -92,6 +99,8 @@ SCENARIOS = (
         "Compare the overview totals with the unrevealed and undispatched exports.",
         ScenarioAction("Open organizer overview", ""),
         _progress,
+        inbox_mode=DemoInboxMode.ORGANIZER,
+        inbox_categories=(DemoEmailCategory.DISPATCH,),
     ),
     ScenarioSpec(
         "correct-a-status",

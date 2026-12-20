@@ -109,8 +109,9 @@ export function Actions({ data, submit, download }) {
           {gateBlocked && (
             <div className="rounded-md border border-rule bg-cream/55 px-3 py-2.5 text-sm">
               <p>
-                {data.counts.dispatched_yes_count ?? 0} of {data.receipt_required_dispatched} (
-                {data.receipt_min_dispatched_percent}%) marked Dispatched
+                {data.counts.dispatched_yes_count ?? 0} confirmed ·{' '}
+                {data.receipt_required_dispatched} required ({data.receipt_min_dispatched_percent}%
+                rule)
               </p>
               <label className="mt-2 flex items-center gap-2">
                 <input type="checkbox" name="force_early" />

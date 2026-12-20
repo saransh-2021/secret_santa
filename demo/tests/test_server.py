@@ -81,12 +81,19 @@ def test_demo_server_serves_real_portal_and_controls(tmp_path: Path) -> None:
         assert helper.status_code == HTTPStatus.OK
         payload = helper.json()
         assert len(payload["participant_passes"]) == 6
-        assert set(payload["participant_passes"][0]) == {"giver_id", "name", "pin"}
+        assert set(payload["participant_passes"][0]) == {"giver_id", "name", "email", "pin"}
         assert all(
-            set(participant) == {"giver_id", "name", "pin"}
+            set(participant) == {"giver_id", "name", "email", "pin"}
             for participant in payload["participant_passes"]
         )
-        assert "recipient" not in helper.text.lower()
+        assert payload["participant_passes"][0]["email"] == "johndoe1@example.com"
+        for secret_field in (
+            "user_encrypted_blob",
+            "fallback_encrypted_blob",
+            "match_commitment_hash",
+            "recipient_payload",
+        ):
+            assert secret_field not in helper.text
 
         portal_data = client.get("/api/").json()
         assert portal_data["draw_ready"] is True

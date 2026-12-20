@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from demo.email import DemoEmailCategory, DemoInboxMode
 from demo.scenarios.contract import (
     ScenarioAction,
     ScenarioSpec,
@@ -41,6 +42,8 @@ SCENARIOS = (
         "Unwrap again, then verify that downloading dispatch drafts alone does not open check-in.",
         ScenarioAction("Open participant portal", "/"),
         _first_request,
+        inbox_mode=DemoInboxMode.ORGANIZER,
+        inbox_categories=(DemoEmailCategory.DISPATCH,),
     ),
     ScenarioSpec(
         "dispatch-progress",
@@ -50,5 +53,7 @@ SCENARIOS = (
         "Change one answer, then download reminders for the participants without a Yes answer.",
         ScenarioAction("Open participant portal", "/"),
         _progress,
+        inbox_mode=DemoInboxMode.ORGANIZER,
+        inbox_categories=(DemoEmailCategory.DISPATCH,),
     ),
 )

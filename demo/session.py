@@ -21,6 +21,7 @@ from backend.models.domain import DrawManifest
 from backend.security.mfa import AdminAuthenticator
 from backend.services.keep_alive import SelfPingKeepAliveService
 from demo.database import DemoDatabase, build_demo_database
+from demo.email import DemoEmailPlugin
 from demo.portal import PortalAssets, discover_portal_root, load_portal_assets
 from demo.scenarios import DEFAULT_SCENARIO, get_scenario, list_scenarios
 from demo.scenarios.contract import (
@@ -49,6 +50,7 @@ class SessionPayload(TypedDict):
     scenario: ScenarioPayload
     scenarios: list[ScenarioPayload]
     participant_passes: list[ParticipantPass]
+    email_count: int
     organizer: OrganizerPass
 
 
@@ -82,6 +84,7 @@ class DemoSession:
         settings: DemoSettings,
         portal: PortalAssets,
         database: DemoDatabase,
+        email: DemoEmailPlugin,
         hooks: SessionHooks,
         scenario: ScenarioSpec,
         pbkdf2_iterations: int,
@@ -90,6 +93,7 @@ class DemoSession:
         self.settings = settings
         self.portal = portal
         self.database = database
+        self.email = email
         self.hooks = hooks
         self.scenario = scenario
         self.pbkdf2_iterations = pbkdf2_iterations
@@ -100,6 +104,7 @@ class DemoSession:
             participants=shared_roster(),
             today=datetime.now(UTC).date(),
             pbkdf2_iterations=pbkdf2_iterations,
+            extra={"email": email},
         )
         self._seeded = False
         self._participant_pass_key: str | None = None
@@ -108,13 +113,15 @@ class DemoSession:
         self.authenticator = AdminAuthenticator(settings=settings)
         keep_alive = SelfPingKeepAliveService(ping_url=None)
         app_factory = cast(Callable[..., FastAPI], create_app)
+        app_kwargs = dict(hooks.create_app_kwargs)
+        app_kwargs.setdefault("email", email)
         self.backend_app = app_factory(
             settings=settings,
             database=database,
             admin_authenticator=self.authenticator,
             keep_alive_service=keep_alive,
             pbkdf2_iterations=pbkdf2_iterations,
-            **hooks.create_app_kwargs,
+            **app_kwargs,
         )
         self.hook_app = FastAPI(
             docs_url=None,
@@ -180,6 +187,7 @@ class DemoSession:
             "scenario": self.scenario.to_payload(),
             "scenarios": [scenario.to_payload() for scenario in list_scenarios()],
             "participant_passes": await self._participant_passes_for(manifest),
+            "email_count": self.email.message_count,
             "organizer": {
                 "pin": self.settings.admin_pin.get_secret_value(),
                 "totp": totp.at(now),
@@ -201,11 +209,25 @@ def build_demo_session(
     root = discover_portal_root() if portal_root is None else portal_root
     portal = load_portal_assets(root, admin_root=settings.admin_secret_path)
     database = build_demo_database(settings, pbkdf2_iterations=pbkdf2_iterations)
+    scenario = get_scenario(scenario_id)
+    email = DemoEmailPlugin(
+        settings.portal_base_url,
+        scenario_title=scenario.title,
+        inbox_mode=scenario.inbox_mode,
+        inbox_categories=scenario.inbox_categories,
+    )
+    base_hooks = hooks or SessionHooks()
+    composed_hooks = SessionHooks(
+        create_app_kwargs=base_hooks.create_app_kwargs,
+        routers=(email.build_router(), *base_hooks.routers),
+        cards=base_hooks.cards,
+    )
     return DemoSession(
         settings=settings,
         portal=portal,
         database=database,
-        hooks=hooks or SessionHooks(),
-        scenario=get_scenario(scenario_id),
+        email=email,
+        hooks=composed_hooks,
+        scenario=scenario,
         pbkdf2_iterations=pbkdf2_iterations,
     )

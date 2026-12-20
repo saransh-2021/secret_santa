@@ -12,6 +12,7 @@ SCENARIO_MODULES: Final[tuple[str, ...]] = (
     "demo.scenarios.invitations",
     "demo.scenarios.follow_up",
     "demo.scenarios.dispatch",
+    "demo.scenarios.communications",
     "demo.scenarios.event_close",
 )
 DEFAULT_SCENARIO = "ready-to-unwrap"

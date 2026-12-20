@@ -8,11 +8,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import TypedDict
 
+from backend.constants import RECEIPT_KINDS, EmailCampaignKind, RecoveryKind
 from backend.event import event_date_label
 from backend.models.domain import DrawManifest, ParticipantInput
 from backend.security.crypto import decrypt_participant_pin
+from backend.services.campaigns import build_campaign_batch, enforce_receipt_campaign_gate
 from backend.services.matcher import generate_verified_draw
+from backend.services.recovery import RecoveryMailer
 from demo.database import DemoDatabase, build_demo_database
+from demo.email import DemoEmailCategory, DemoEmailPlugin, DemoInboxMode
 from demo.settings import DemoSettings, build_demo_settings
 
 
@@ -45,6 +49,8 @@ class ScenarioPayload(TypedDict):
     try_text: str
     sample_workbook: bool
     action: ScenarioActionPayload
+    inbox_mode: str
+    inbox_categories: list[str]
 
 
 SeedFunction = Callable[["SeedContext"], Awaitable[None]]
@@ -63,6 +69,8 @@ class ScenarioSpec:
     seed: SeedFunction
     sample_workbook: bool = False
     is_default: bool = False
+    inbox_mode: DemoInboxMode = DemoInboxMode.EMPTY
+    inbox_categories: tuple[DemoEmailCategory, ...] = ()
 
     def to_payload(self) -> ScenarioPayload:
         """Return zero-secret metadata for the demo scenario API."""
@@ -74,14 +82,17 @@ class ScenarioSpec:
             "try_text": self.try_text,
             "sample_workbook": self.sample_workbook,
             "action": self.action.to_payload(),
+            "inbox_mode": self.inbox_mode.value,
+            "inbox_categories": [category.value for category in self.inbox_categories],
         }
 
 
 class ParticipantPass(TypedDict):
-    """A fictional participant's PIN pass without pairing information."""
+    """A fictional participant's recovery address and PIN pass without pairings."""
 
     giver_id: str
     name: str
+    email: str
     pin: str
 
 
@@ -119,7 +130,12 @@ class SeedContext:
                 giver_id=entry.giver_id,
                 iterations=self.pbkdf2_iterations,
             )
-            return {"giver_id": entry.giver_id, "name": entry.giver_name, "pin": pin}
+            return {
+                "giver_id": entry.giver_id,
+                "name": entry.giver_name,
+                "email": entry.giver_email,
+                "pin": pin,
+            }
 
         return list(
             await asyncio.gather(*(decrypt(index) for index in range(len(manifest.entries))))
@@ -131,15 +147,23 @@ def build_seed_context(
     port: int,
     pbkdf2_iterations: int,
     today: date | None = None,
+    scenario: ScenarioSpec | None = None,
 ) -> SeedContext:
     """Build one isolated context with the shared fictional six-person roster."""
     settings = build_demo_settings(port=port)
+    email = DemoEmailPlugin(
+        settings.portal_base_url,
+        scenario_title=scenario.title if scenario else "Demo scenario",
+        inbox_mode=scenario.inbox_mode if scenario else DemoInboxMode.EMPTY,
+        inbox_categories=scenario.inbox_categories if scenario else (),
+    )
     return SeedContext(
         settings=settings,
         database=build_demo_database(settings, pbkdf2_iterations=pbkdf2_iterations),
         participants=shared_roster(),
         today=today or datetime.now(UTC).date(),
         pbkdf2_iterations=pbkdf2_iterations,
+        extra={"email": email},
     )
 
 
@@ -263,6 +287,71 @@ async def set_dispatch_answers(context: SeedContext, answers: Sequence[bool]) ->
             dispatched=answer,
             updated_at_iso=_scenario_timestamp(context, index),
         )
+
+
+async def request_receipt(context: SeedContext, giver_ids: Sequence[str]) -> None:
+    """Record a real organizer gift-receipt request for the selected givers."""
+    manifest = await _require_active_draw(context, "receipt requests")
+    await context.database.manifests.mark_receipt_requested(
+        draw_id=manifest.draw_id,
+        giver_ids=giver_ids,
+        arrival_date_label=context.settings.reveal_date_label,
+    )
+
+
+async def set_receipt_answers(context: SeedContext, answers: Sequence[bool]) -> None:
+    """Persist participant gift-received answers through the direct repository."""
+    manifest = await _require_active_draw(context, "receipt answers")
+    for index, answer in enumerate(answers):
+        await context.database.manifests.record_receipt_status(
+            manifest.entries[index].giver_id,
+            received=answer,
+            updated_at_iso=_scenario_timestamp(context, index),
+        )
+
+
+async def send_check_in_update(context: SeedContext, giver_id: str) -> None:
+    """Send one real combined dispatch/receipt refresh through the demo inbox."""
+    manifest = await _require_active_draw(context, "combined check-in email")
+    entry = next((item for item in manifest.entries if item.giver_id == giver_id), None)
+    if entry is None:
+        raise RuntimeError("The combined check-in participant is unavailable.")
+    email = context.extra.get("email")
+    if not isinstance(email, DemoEmailPlugin):
+        raise RuntimeError("The scenario requires the built-in demo email inbox.")
+    recovery = RecoveryMailer(context.settings, queue=None, email=email)
+    sent = await recovery.resend_check_in_updates(manifest, entry, RecoveryKind.CHECK_IN)
+    if not sent:
+        raise RuntimeError("The combined check-in email was not sent.")
+
+
+async def send_campaign(
+    context: SeedContext,
+    kind: EmailCampaignKind,
+    *,
+    giver_ids: Sequence[str] | None = None,
+    include_revealed: bool = False,
+) -> None:
+    """Send one production campaign through the current demo inbox plugin."""
+    manifest = await _require_active_draw(context, "email campaign")
+    if kind in RECEIPT_KINDS:
+        enforce_receipt_campaign_gate(
+            manifest,
+            percent=context.settings.receipt_min_dispatched_percent,
+        )
+    email = context.extra.get("email")
+    if not isinstance(email, DemoEmailPlugin):
+        raise RuntimeError("The scenario requires the built-in demo email inbox.")
+    batch = await build_campaign_batch(
+        manifest=manifest,
+        kind=kind,
+        settings=context.settings,
+        include_revealed=include_revealed,
+        ordered_giver_ids=giver_ids,
+        pbkdf2_iterations=context.pbkdf2_iterations,
+    )
+    sent_count = await email.send_messages([prepared for _, prepared in batch.named_emails])
+    await batch.record_delivery(context.database.manifests, manifest.draw_id, sent_count)
 
 
 async def mark_fallback(context: SeedContext, index: int) -> None:

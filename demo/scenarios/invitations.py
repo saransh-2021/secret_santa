@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from demo.email import DemoEmailCategory, DemoInboxMode
 from demo.scenarios.contract import (
     ScenarioAction,
     ScenarioSpec,
@@ -51,6 +52,8 @@ SCENARIOS = (
         "Check the proof, then download and inspect the invitation drafts in Actions.",
         ScenarioAction("Open organizer actions", "/actions"),
         _draw_ready,
+        inbox_mode=DemoInboxMode.ORGANIZER,
+        inbox_categories=(DemoEmailCategory.INVITE,),
     ),
     ScenarioSpec(
         "ready-to-unwrap",
@@ -61,6 +64,8 @@ SCENARIOS = (
         ScenarioAction("Open participant portal", "/"),
         _ready_to_unwrap,
         is_default=True,
+        inbox_mode=DemoInboxMode.PARTICIPANT,
+        inbox_categories=(DemoEmailCategory.DISPATCH,),
     ),
     ScenarioSpec(
         "return-visit",
@@ -70,6 +75,8 @@ SCENARIOS = (
         "Open Participant 1 with the same PIN and confirm the reveal count increases.",
         ScenarioAction("Open participant portal", "/"),
         _return_visit,
+        inbox_mode=DemoInboxMode.PARTICIPANT,
+        inbox_categories=(DemoEmailCategory.DISPATCH,),
     ),
     ScenarioSpec(
         "adjust-pairings",

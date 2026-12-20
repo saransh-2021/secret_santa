@@ -12,7 +12,7 @@ import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
-from backend.constants import ADMIN_SESSION_COOKIE_NAME
+from backend.constants import ADMIN_SESSION_COOKIE_NAME, EmailCampaignKind, EmailDeliveryMode
 from demo.scenarios import register_scenario, unregister_scenario
 from demo.scenarios.contract import ScenarioAction, ScenarioSpec, SeedContext
 from demo.server import create_demo_app
@@ -70,9 +70,9 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
     """The helper page owns scenario, credential and extension controls."""
     router = APIRouter()
 
-    @router.get("/inbox")
+    @router.get("/extension-inbox")
     async def inbox() -> dict[str, str]:
-        """Return an empty inbox payload for the extension hook contract."""
+        """Return an extension payload without replacing the built-in demo inbox."""
         return {"status": "empty"}
 
     hooks = SessionHooks(
@@ -88,6 +88,7 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         assert "Registration and setup" in page.text
         assert "Reveal Day" in page.text
         assert "Open participant portal: Copy a participant PIN" in page.text
+        assert "johndoe1@example.com" in page.text
         assert 'class="scenario-action"' not in page.text
         assert 'id="reset-progress"' in page.text
         assert 'role="progressbar"' in page.text
@@ -95,18 +96,36 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         assert "Switching scenarios replaces all demo data" in page.text
         assert "Reset demo" in page.text
         assert "Demo inbox" in page.text
-        assert page.text.count('target="_blank" rel="noopener noreferrer"') >= 3
+        assert (
+            '<span class="action-label">Demo inbox <span id="email-count">(0)</span></span>'
+            in page.text
+        )
+        assert 'aria-label="Copy PIN for Participant 1"' in page.text
+        assert 'aria-label="Copy organizer PIN"' in page.text
+        assert 'aria-label="Copy authenticator code"' in page.text
+        assert ">Copy PIN<" not in page.text
+        assert ">Copy<" not in page.text
+        assert 'href="/__demo/inbox"' in page.text
+        assert page.text.count('target="_blank" rel="noopener noreferrer"') == 3
         assert 'aria-label="Switch to dark mode"' in page.text
+        assert "☀" in page.text
+        assert "☾" in page.text
+        assert 'class="header-link"' not in page.text
+        assert 'class="credential"' in page.text
         assert page.text.index('<section class="reset-bar"') < page.text.index(
             '<section class="scenario-band"'
         )
         assert 'data-copy-target="organizer-pin"' in page.text
         assert 'data-copy-target="organizer-totp"' in page.text
-        assert client.get("/__demo/inbox").json() == {"status": "empty"}
+        assert client.get("/__demo/extension-inbox").json() == {"status": "empty"}
+        empty_inbox = client.get("/__demo/inbox")
+        assert empty_inbox.status_code == HTTPStatus.OK
+        assert "No demo email yet" in empty_inbox.text
         helper = client.get("/__demo/api/session").json()
         assert helper["csrf_token"]
-        assert len(helper["scenarios"]) == 17
+        assert len(helper["scenarios"]) == 24
         assert helper["scenario"]["id"] == "ready-to-unwrap"
+        assert helper["email_count"] == 0
 
         organizer_path = app.state.demo_session.settings.admin_secret_path
         login = client.post(
@@ -122,6 +141,103 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         assert dashboard["board"] is True
         assert dashboard["editor"] is True
         assert dashboard["queue_enabled"] is True
+
+        resend = client.post(
+            "/api/resend-dispatch",
+            headers={"Origin": "http://127.0.0.1:54321", "X-Requested-With": "XMLHttpRequest"},
+            data={"email": "johndoe1@example.com"},
+        )
+        assert resend.status_code == HTTPStatus.ACCEPTED
+        inbox_page = client.get("/__demo/inbox")
+        assert "Have you dispatched your gift?" in inbox_page.text
+        assert client.get("/__demo/api/session").json()["email_count"] == 1
+
+
+def test_demo_admin_campaign_sends_to_local_inbox(tmp_path: Path) -> None:
+    """Organizer email actions use the injected demo provider and capture one batch."""
+    app = _demo_app(tmp_path, scenario_id="draw-ready")
+    base = "http://127.0.0.1:54321"
+    with TestClient(app, base_url=base) as client:
+        helper = client.get("/__demo/api/session").json()
+        organizer_path = app.state.demo_session.settings.admin_secret_path
+        login = client.post(
+            f"{organizer_path}/api/",
+            headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
+            data={
+                "admin_pin": helper["organizer"]["pin"],
+                "totp_code": helper["organizer"]["totp"],
+            },
+        )
+        assert login.status_code == HTTPStatus.OK
+        actions = client.get(f"{organizer_path}/api/actions").json()
+        assert actions["email_provider"] == "demo"
+        assert actions["delivery_mode"] == EmailDeliveryMode.WEBHOOK
+        sent = client.post(
+            f"{organizer_path}/api/email-action",
+            headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
+            data={
+                "email_kind": EmailCampaignKind.INVITES,
+                "delivery_mode": EmailDeliveryMode.WEBHOOK,
+                "submission_id": actions["submissions"]["/email-action"],
+            },
+        )
+        assert sent.status_code == HTTPStatus.OK
+        assert client.get("/__demo/api/session").json()["email_count"] == 6
+        assert "Your Private Reveal PIN" in client.get("/__demo/inbox").text
+
+
+def test_demo_email_scenarios_use_production_recovery_routes(tmp_path: Path) -> None:
+    """PIN, receipt and combined check-in mail flows reach the local inbox."""
+    pin_app = _demo_app(tmp_path, scenario_id="pin-recovery-email-ready")
+    with TestClient(pin_app, base_url="http://127.0.0.1:54321") as client:
+        sent = client.post(
+            "/api/forgot-pin",
+            headers={"Origin": "http://127.0.0.1:54321", "X-Requested-With": "XMLHttpRequest"},
+            data={"email": "johndoe1@example.com"},
+        )
+        assert sent.status_code == HTTPStatus.ACCEPTED
+        assert "Recover your private PIN" in client.get("/__demo/inbox").text
+
+    receipt_app = _demo_app(tmp_path / "receipt", scenario_id="receipt-emails-delivered")
+    with TestClient(receipt_app, base_url="http://127.0.0.1:54321") as client:
+        helper = client.get("/__demo/api/session").json()
+        assert helper["email_count"] == 6
+        assert helper["scenario"]["inbox_mode"] == "preloaded"
+        assert helper["scenario"]["inbox_categories"] == ["Receipt check-in"]
+        inbox_page = client.get("/__demo/inbox")
+        assert "Receipt emails received" in inbox_page.text
+        assert "Receipt check-in" in inbox_page.text
+        assert "Have you received your gift?" in inbox_page.text
+        assert "/receipt-confirm#" in inbox_page.text
+
+    organizer_app = _demo_app(tmp_path / "organizer-send", scenario_id="receipt-request-ready")
+    with TestClient(organizer_app, base_url="http://127.0.0.1:54321") as client:
+        helper = client.get("/__demo/api/session").json()
+        assert helper["email_count"] == 0
+        assert helper["scenario"]["inbox_mode"] == "organizer"
+        inbox_page = client.get("/__demo/inbox")
+        assert "Open Organizer Actions to send" in inbox_page.text
+
+    request_app = _demo_app(
+        tmp_path / "participant-request", scenario_id="pin-recovery-email-ready"
+    )
+    with TestClient(request_app, base_url="http://127.0.0.1:54321") as client:
+        helper = client.get("/__demo/api/session").json()
+        assert helper["email_count"] == 0
+        assert helper["scenario"]["inbox_mode"] == "participant"
+        inbox_page = client.get("/__demo/inbox")
+        assert "Open the participant portal and request" in inbox_page.text
+
+    combined_app = _demo_app(tmp_path / "combined", scenario_id="combined-check-in-ready")
+    with TestClient(combined_app, base_url="http://127.0.0.1:54321") as client:
+        helper = client.get("/__demo/api/session").json()
+        assert helper["email_count"] == 1
+        assert helper["scenario"]["inbox_mode"] == "preloaded"
+        assert helper["scenario"]["inbox_categories"] == ["Combined check-in"]
+        inbox_page = client.get("/__demo/inbox")
+        assert "Combined check-in email received" in inbox_page.text
+        assert "Open updates: Gift dispatch, Gift receipt." in inbox_page.text
+        assert inbox_page.text.count("Open updates: Gift dispatch, Gift receipt.") == 1
 
 
 def test_helper_reuses_pin_passes_for_unchanged_manifest(
@@ -192,6 +308,13 @@ def test_reset_rotates_session_and_rejects_old_claims(tmp_path: Path) -> None:
         setup = client.get(f"{old_path}/api/setup")
         assert setup.status_code == HTTPStatus.OK
         old_submission = setup.json()["submissions"]["/init-draw"]
+        resend = client.post(
+            "/api/resend-dispatch",
+            headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
+            data={"email": "johndoe1@example.com"},
+        )
+        assert resend.status_code == HTTPStatus.ACCEPTED
+        assert client.get("/__demo/api/session").json()["email_count"] == 1
 
         reset = client.post(
             "/__demo/reset",
@@ -208,6 +331,7 @@ def test_reset_rotates_session_and_rejects_old_claims(tmp_path: Path) -> None:
         assert new["organizer"]["pin"] != old["organizer"]["pin"]
         assert old["draw_id"] != new["draw_id"]
         assert old_session.database.is_closed
+        assert client.get("/__demo/api/session").json()["email_count"] == 0
 
         forbidden = client.post(
             f"{new_session.settings.admin_secret_path}/api/init-draw",

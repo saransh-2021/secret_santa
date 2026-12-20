@@ -232,6 +232,7 @@ def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict
         "__ORGANIZER_PATH__": html.escape(session.settings.admin_secret_path, quote=True),
         "__CSRF_TOKEN__": html.escape(session.csrf_token, quote=True),
         "__PASS_ROWS__": _render_participant_passes(payload),
+        "__EMAIL_COUNT__": str(payload["email_count"]),
         "__EXTENSION_CARDS__": "".join(_render_card(card) for card in session.hooks.cards),
         "__ORGANIZER_PIN__": html.escape(organizer["pin"]),
         "__ORGANIZER_TOTP__": html.escape(organizer["totp"]),
@@ -241,12 +242,16 @@ def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict
 
 
 def _render_participant_passes(payload: SessionPayload) -> str:
-    """Render fictional identities and PIN-only passes as escaped list rows."""
+    """Render fictional identities and PIN-only passes as compact escaped rows."""
     rows = "".join(
-        '<li><span>{name}</span><button class="copy" data-value="{pin}">Copy PIN</button>'
-        "<code>{pin}</code></li>".format(
+        '<li><span class="pass-identity"><strong>{name}</strong><small>{email}</small></span>'
+        '<code>{pin}</code><button class="copy" type="button" data-value="{pin}" '
+        'aria-label="Copy PIN for {name}" title="Copy PIN">'
+        '<span aria-hidden="true">{icon}</span></button></li>'.format(
             name=html.escape(item["name"]),
+            email=html.escape(item["email"]),
             pin=html.escape(item["pin"], quote=True),
+            icon="&#x2398;",
         )
         for item in payload["participant_passes"]
     )

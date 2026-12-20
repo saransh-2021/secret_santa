@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from backend.constants import ParticipantStatus
 from backend.database import DatabasePlugin
 from backend.models.domain import ParticipantInput
+from demo.email import DemoEmailPlugin
 from demo.scenarios import (
     DEFAULT_SCENARIO,
     SCENARIO_MODULES,
@@ -164,6 +165,69 @@ _EXPECTED = {
         True,
         True,
     ),
+    "invitation-emails-delivered": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({None: 6}),
+        True,
+        True,
+    ),
+    "pin-recovery-email-ready": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({None: 6}),
+        True,
+        True,
+    ),
+    "receipt-gate-locked": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({True: 1, None: 5}),
+        True,
+        True,
+    ),
+    "receipt-request-ready": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({True: 2, None: 4}),
+        True,
+        True,
+    ),
+    "receipt-emails-delivered": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({True: 2, None: 4}),
+        True,
+        True,
+    ),
+    "receipt-progress": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({True: 2, None: 4}),
+        True,
+        True,
+    ),
+    "combined-check-in-ready": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({None: 6}),
+        True,
+        True,
+    ),
 }
 
 
@@ -190,7 +254,11 @@ def _write_portal(root: Path) -> None:
 async def test_scenario_seed_contract_and_first_interaction(scenario_id: str) -> None:
     """Each preset starts in its advertised state and supports a real first interaction."""
     scenario = get_scenario(scenario_id)
-    context = build_seed_context(port=54321, pbkdf2_iterations=1_000)
+    context = build_seed_context(
+        port=54321,
+        pbkdf2_iterations=1_000,
+        scenario=scenario,
+    )
     await scenario.seed(context)
     manifest = await context.database.manifests.fetch_manifest()
     registrations = await context.database.manifests.fetch_registrations()
@@ -220,6 +288,9 @@ async def test_scenario_seed_contract_and_first_interaction(scenario_id: str) ->
         "/actions",
         "/pairings",
         "/pairing-editor",
+        "/forgot-pin",
+        "/resend-check-in",
+        "/__demo/inbox",
     }
     assert scenario.try_text
 
@@ -236,10 +307,35 @@ async def test_scenario_seed_contract_and_first_interaction(scenario_id: str) ->
 
     assert Counter(entry.status for entry in manifest.entries) == statuses
     assert Counter(entry.dispatched for entry in manifest.entries) == dispatches
+    expected_receipts = {
+        "receipt-progress": Counter({True: 2, False: 1, None: 3}),
+    }.get(scenario_id, Counter({None: 6}))
+    assert Counter(entry.received for entry in manifest.entries) == expected_receipts
+    expected_receipt_requests = {
+        "receipt-emails-delivered": 6,
+        "receipt-progress": 6,
+        "combined-check-in-ready": 6,
+    }.get(scenario_id, 0)
+    assert (
+        sum(entry.receipt_request is not None for entry in manifest.entries)
+        == expected_receipt_requests
+    )
+    email = context.extra["email"]
+    assert isinstance(email, DemoEmailPlugin)
+    expected_email_count = {
+        "invitation-emails-delivered": 6,
+        "receipt-emails-delivered": 6,
+        "receipt-progress": 6,
+        "combined-check-in-ready": 1,
+    }.get(scenario_id, 0)
+    assert email.message_count == expected_email_count
+    assert email.scenario_inbox_mode == scenario.inbox_mode
+    assert email.scenario_inbox_categories == scenario.inbox_categories
     assert all(entry.giver_email.endswith("@example.com") for entry in manifest.entries)
     pass_rows = await context.participant_passes()
     assert len(pass_rows) == 6
-    assert all(set(row) == {"giver_id", "name", "pin"} for row in pass_rows)
+    assert all(set(row) == {"giver_id", "name", "email", "pin"} for row in pass_rows)
+    assert [row["email"] for row in pass_rows] == [entry.giver_email for entry in manifest.entries]
     immutable_before = [entry.immutable_fingerprint() for entry in manifest.entries]
     target = manifest.entries[0]
     await context.database.manifests.record_reveal(
@@ -256,8 +352,8 @@ async def test_scenario_seed_contract_and_first_interaction(scenario_id: str) ->
 async def test_scenario_registry_and_relative_dates_cross_year_boundary() -> None:
     """The registry is ordered, the default is ready, and relative dates stay in the next year."""
     scenarios = list_scenarios()
-    assert len(scenarios) == 17
-    assert len(SCENARIO_MODULES) == 5
+    assert len(scenarios) == 24
+    assert len(SCENARIO_MODULES) == 6
     assert [scenario.group for scenario in scenarios] == sorted(
         (scenario.group for scenario in scenarios),
         key=lambda group: next(
@@ -267,22 +363,26 @@ async def test_scenario_registry_and_relative_dates_cross_year_boundary() -> Non
         ),
     )
     assert get_scenario(DEFAULT_SCENARIO).scenario_id == "ready-to-unwrap"
-    assert len({scenario.scenario_id for scenario in scenarios}) == 17
+    assert len({scenario.scenario_id for scenario in scenarios}) == 24
 
+    deadline = get_scenario("deadline-fallback")
     context = build_seed_context(
         port=54321,
         pbkdf2_iterations=1_000,
         today=date(2026, 12, 30),
+        scenario=deadline,
     )
-    await get_scenario("deadline-fallback").seed(context)
+    await deadline.seed(context)
     assert context.settings.dispatch_date == date(2026, 12, 30)
     assert context.settings.reveal_date == date(2027, 1, 6)
+    reveal_day_spec = get_scenario("reveal-day")
     reveal_day = build_seed_context(
         port=54321,
         pbkdf2_iterations=1_000,
         today=date(2026, 12, 30),
+        scenario=reveal_day_spec,
     )
-    await get_scenario("reveal-day").seed(reveal_day)
+    await reveal_day_spec.seed(reveal_day)
     assert reveal_day.settings.dispatch_date == date(2026, 12, 23)
     assert reveal_day.settings.reveal_date == date(2026, 12, 30)
 
@@ -294,6 +394,7 @@ def _group_module(group: str) -> str:
         "Invitations and participants": "invitations",
         "Organizer follow-up": "follow_up",
         "Gift dispatch": "dispatch",
+        "Email and gift receipt": "communications",
         "Event close": "event_close",
     }[group]
 
