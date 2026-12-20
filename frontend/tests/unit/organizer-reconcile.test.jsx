@@ -5,6 +5,7 @@ import { ApiProvider } from '../../src/app/providers'
 import { Activity } from '../../src/features/organizer/activity'
 import { Actions } from '../../src/features/organizer/campaigns/actions'
 import { Dashboard } from '../../src/features/organizer/dashboard'
+import { Email } from '../../src/features/organizer/email'
 import {
   reconcileBoard,
   reconcileEditor,
@@ -226,9 +227,9 @@ describe('organizer structural reconciliation', () => {
 
 describe('memoized organizer leaves', () => {
   test('renders only the changed overview metric card', () => {
-    const onOpenActivity = vi.fn()
+    const onOpenEmail = vi.fn()
     const previous = makeDashboard()
-    const view = render(<Dashboard data={previous} onOpenActivity={onOpenActivity} />)
+    const view = render(<Dashboard data={previous} onOpenEmail={onOpenEmail} />)
     expect(screen.getByText('Unwrapped').parentElement.classList).not.toContain(
       'organizer-cell-updated',
     )
@@ -238,7 +239,7 @@ describe('memoized organizer leaves', () => {
     incoming.counts.pending_count -= 1
 
     view.rerender(
-      <Dashboard data={reconcileOverview(previous, incoming)} onOpenActivity={onOpenActivity} />,
+      <Dashboard data={reconcileOverview(previous, incoming)} onOpenEmail={onOpenEmail} />,
     )
 
     expect(renderCounts.OverviewMetric).toBe(1)
@@ -333,11 +334,11 @@ describe('memoized organizer leaves', () => {
     expect(renderCounts.PairingRow).toBe(1)
   })
 
-  test('preserves action controls while rendering only the changed campaign row', () => {
+  test('preserves email controls while rendering only the changed campaign row', () => {
     const previous = makeDashboard()
     const download = vi.fn()
     const submit = vi.fn()
-    const view = render(<Actions data={previous} download={download} submit={submit} />)
+    const view = render(<Email data={previous} download={download} submit={submit} />)
     fireEvent.change(screen.getByRole('combobox', { name: 'Campaign' }), {
       target: { value: 'receipt_request' },
     })
@@ -348,6 +349,27 @@ describe('memoized organizer leaves', () => {
       target: { value: 'December 24' },
     })
     fireEvent.click(screen.getByRole('checkbox', { name: 'Send early anyway' }))
+    resetCounts()
+    const incoming = changed(previous)
+    incoming.deliveries.invites.queued_count = 2
+
+    view.rerender(
+      <Email data={reconcileOverview(previous, incoming)} download={download} submit={submit} />,
+    )
+
+    expect(screen.getByRole('combobox', { name: 'Campaign' }).value).toBe('receipt_request')
+    expect(screen.getByRole('combobox', { name: 'Delivery' }).value).toBe('queue')
+    expect(screen.getByRole('textbox', { name: 'Expected arrival (optional)' }).value).toBe(
+      'December 24',
+    )
+    expect(screen.getByRole('checkbox', { name: 'Send early anyway' }).checked).toBe(true)
+    expect(renderCounts.CampaignResultRow).toBe(1)
+  })
+
+  test('preserves reveal tool controls during data reconciliation', () => {
+    const previous = makeDashboard()
+    const submit = vi.fn()
+    const view = render(<Actions data={previous} submit={submit} />)
     fireEvent.change(screen.getAllByRole('combobox', { name: 'Participant' })[0], {
       target: { value: 'p_002' },
     })
@@ -362,20 +384,11 @@ describe('memoized organizer leaves', () => {
     fireEvent.change(screen.getAllByRole('combobox', { name: 'Participant' })[1], {
       target: { value: 'p_003' },
     })
-    resetCounts()
     const incoming = changed(previous)
     incoming.deliveries.invites.queued_count = 2
 
-    view.rerender(
-      <Actions data={reconcileOverview(previous, incoming)} download={download} submit={submit} />,
-    )
+    view.rerender(<Actions data={reconcileOverview(previous, incoming)} submit={submit} />)
 
-    expect(screen.getByRole('combobox', { name: 'Campaign' }).value).toBe('receipt_request')
-    expect(screen.getByRole('combobox', { name: 'Delivery' }).value).toBe('queue')
-    expect(screen.getByRole('textbox', { name: 'Expected arrival (optional)' }).value).toBe(
-      'December 24',
-    )
-    expect(screen.getByRole('checkbox', { name: 'Send early anyway' }).checked).toBe(true)
     expect(screen.getAllByRole('combobox', { name: 'Participant' })[0].value).toBe('p_002')
     expect(
       screen.getByRole('checkbox', {
@@ -384,7 +397,6 @@ describe('memoized organizer leaves', () => {
     ).toBe(true)
     expect(screen.getByRole('combobox', { name: 'Reset scope' }).value).toBe('single')
     expect(screen.getAllByRole('combobox', { name: 'Participant' })[1].value).toBe('p_003')
-    expect(renderCounts.CampaignResultRow).toBe(1)
   })
 
   test('preserves editor shortlist and renders only the changed pairing row', () => {

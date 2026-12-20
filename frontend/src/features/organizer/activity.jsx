@@ -1,5 +1,4 @@
 import { memo } from 'react'
-import { Mail } from 'lucide-react'
 import { formatUtcActivity, formatUtcVerifiedAt, latestIsoTimestamp } from '../../shared/time'
 import { StatusPill } from '../../shared/ui/status-pill'
 import { ExportMenu } from './export-menu'
@@ -10,38 +9,6 @@ function statusTone(status) {
   if (status === participantStatus.revealed) return 'good'
   if (status === participantStatus.fallbackSent) return 'info'
   return 'warm'
-}
-
-export const QueueKindRow = memo(function QueueKindRow({ kind, row }) {
-  const highlightRef = useUpdateHighlight(row)
-  return (
-    <div ref={highlightRef}>
-      <strong className="capitalize">{kind}</strong>
-      <span>{row.pending} pending</span>
-      <span>{row.sending} sending</span>
-      <span>{row.sent} sent</span>
-      <span>{row.failed} failed</span>
-      <span>{row.needs_review ?? 0} need review</span>
-    </div>
-  )
-})
-
-function QueueDetails({ queue }) {
-  if (!queue) return <p className="text-sm text-(--organizer-muted)">Request data unavailable</p>
-  return (
-    <>
-      <p className="text-sm text-(--organizer-muted)">
-        Oldest pending:{' '}
-        {queue.oldest_seconds === null ? 'None' : `${Math.floor(queue.oldest_seconds / 60)} min`} ·
-        Worker check-in: {queue.checked_at ? formatUtcActivity(queue.checked_at) : 'Unavailable'}
-      </p>
-      <div className="organizer-queue-grid">
-        {Object.entries(queue.counts).map(([kind, row]) => (
-          <QueueKindRow key={kind} kind={kind} row={row} />
-        ))}
-      </div>
-    </>
-  )
 }
 
 export const ActivityParticipantRow = memo(function ActivityParticipantRow({ entry }) {
@@ -89,7 +56,7 @@ export function Activity({ data, download }) {
         <div>
           <h2>Participant activity</h2>
           <p className="mt-1 text-sm text-(--organizer-muted)">
-            Detailed status, exports, recovery queues, and integrity evidence.
+            Detailed status, exports, and integrity evidence.
           </p>
         </div>
         {data.draw_id && (
@@ -134,18 +101,6 @@ export function Activity({ data, download }) {
           </table>
         </div>
       </section>
-
-      {data.queue_enabled && (
-        <section className="organizer-flat-section">
-          <div className="flex items-center gap-2">
-            <Mail className="size-4 text-(--organizer-muted)" aria-hidden="true" />
-            <h3>Email requests · {data.provider_label}</h3>
-          </div>
-          <div className="mt-3">
-            <QueueDetails queue={data.queue} />
-          </div>
-        </section>
-      )}
 
       {data.proof && (
         <section className="organizer-flat-section">
