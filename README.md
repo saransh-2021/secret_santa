@@ -108,6 +108,7 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
   2. **Individualistic Reminders**: Queue only `PENDING` participants, re-including their Private PIN and arrival deadline.
   3. **Direct Reveal Fallback**: Queue only `PENDING` participants. Drafts and ZIPs do not change status. Acknowledged consumer sends or manual confirmation mark participants `FALLBACK_SENT`. See [campaign progress and selective retries](DEPLOY.md#retrying-a-partial-campaign).
 - **Interactive Reveal Day Pairings Board**: Feature-flag gated (`REVEAL_DAY_PAIRINGS_ENABLED=true`). A fixed-layout table with **Participant (Recipient)** and **Secret Santa** columns. Each Santa stays hidden until the organizer clicks **Reveal** on that row, or **Reveal all**.
+- **Organizer Settings Tab**: View, change and restore the database-backed event, feature, email-timing and recovery settings without restarting the app. It shares the CLI's typed validation and conditional write path. LIVE saves require an explicit `LIVE` confirmation; deployment credentials and secrets never enter this page.
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -379,6 +380,8 @@ python cli.py check-env           # lists set/missing settings, never prints sec
 ```
 
 You need a reachable PostgreSQL or MongoDB database (local or a free hosted tier such as Neon or MongoDB Atlas). Use your own `ADMIN_SECRET_PATH`; the example value is the public built-in default.
+
+The organizer **Settings** tab and `python cli.py settings show`, `settings set <name> <value>` and `settings del <name>` edit the same database-backed runtime values. A stale browser or CLI write is refused instead of overwriting newer worker or organizer state. LIVE CLI changes require `--env live`; LIVE browser changes require typing `LIVE`. Database URLs, encryption keys, organizer credentials, SMTP/webhook secrets and hidden paths remain deployment configuration and are not editable in either the Settings tab or the runtime `settings` CLI command.
 
 ---
 

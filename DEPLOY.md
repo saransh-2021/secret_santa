@@ -42,6 +42,10 @@ This guide has two parts:
    - Optional during `APP_ENV=test`: set `TEST_SAFE_RECIPIENT_OVERRIDE=johndoe@example.com` so every test email is routed only to your own inbox.
 6. Check the result with `python cli.py check-env`. It lists every setting as set or not set and prints modes, flags, numbers and dates. Secrets, URLs, paths and email addresses show only `present` or `absent`. It ends with any problems by setting name, and exits with code 1 if there are any.
 
+After the database is available, use the organizer **Settings** tab or `python cli.py settings show`, `settings set <name> <value>` and `settings del <name>` for database-backed event, feature, email-timing and recovery settings. Both paths use the same typed model and conditional write version. Browser saves submit a fresh one-time action ID and reject stale versions; LIVE CLI changes require `--env live`, while LIVE browser saves require typing `LIVE`.
+
+Keep bootstrap and secret values in `.env` or the hosting dashboard: `DATABASE_PLUGIN`, `DATABASE_URL`, encryption and signing keys, organizer PIN/MFA/session secrets, `ADMIN_SECRET_PATH`, portal/webhook URLs, provider credentials and SMTP values. They are deliberately absent from the Settings page and cannot be changed through the runtime `settings` command. Changing runtime event values does not rewrite labels already saved with an active draw.
+
 ### 1.1.1 Preparing a PostgreSQL `DATABASE_URL`
 
 The app uses the URL exactly as you give it. It must look like this:
