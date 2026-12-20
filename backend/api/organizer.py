@@ -89,7 +89,7 @@ class RuntimeSetting(BaseModel):
 
 
 class OrganizerSettings(Page):
-    """Editable database-backed settings without bootstrap or secret configuration."""
+    """Editable runtime values and versions without deployment or secret configuration."""
 
     environment: AppEnv
     settings: dict[EnvironmentSettingName, RuntimeSetting]
@@ -134,7 +134,7 @@ def organizer_settings(
     manifest: DrawManifest | None,
     notice: str | None,
 ) -> OrganizerSettings:
-    """Build the safe settings projection and one-time write submission token."""
+    """Build a secret-free current/default projection with one scoped write token."""
     return OrganizerSettings(
         event=Event.model_validate(settings.for_draw(manifest)),
         message=notice,

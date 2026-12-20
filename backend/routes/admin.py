@@ -202,7 +202,7 @@ def _settings_text_value(form: FormData, name: str) -> str:
 
 
 def _parse_settings_form(form: FormData) -> _SettingsFormUpdate:
-    """Allow-list and parse one organizer settings form before it reaches the service."""
+    """Reject unknown, duplicate or file values before parsing one settings update."""
     if any(key not in _SETTINGS_FIELDS | _SETTINGS_FORM_CONTROLS for key in form):
         raise _SettingsFormError("Unsupported settings field.")
     _settings_text_value(form, "submission_id")
@@ -588,7 +588,7 @@ def build_admin_routers(
 
     @api_router.get(ADMIN_SUBROUTE_SETTINGS)
     async def admin_settings_page(request: Request) -> Response:
-        """Show safe database-backed settings and one fresh submission identifier."""
+        """Return only editable runtime settings plus one fresh scoped submission ID."""
         if not _is_authenticated(request):
             return _unauthorized_json()
         session: AdminSession = request.state.admin_session
@@ -609,7 +609,7 @@ def build_admin_routers(
 
     @api_router.post(ADMIN_SUBROUTE_SETTINGS)
     async def admin_settings_save(request: Request) -> Response:
-        """Validate and conditionally save one organizer settings batch."""
+        """Consume one form ID, then validate and CAS-save a settings batch."""
         form = await request.form()
         submission_id = form.get("submission_id", "")
         if not isinstance(submission_id, str):

@@ -1010,7 +1010,7 @@ def _display_runtime_value(value: object) -> str:
 
 
 async def _run_settings_command(args: argparse.Namespace, settings: AppSettings) -> int:
-    """Show or conditionally change database-backed runtime values."""
+    """Run CLI settings show/set/delete through the shared typed CAS service."""
     if settings.is_live and args.env != AppEnv.LIVE:
         announce("LIVE settings changes require --env live.")
         return 1

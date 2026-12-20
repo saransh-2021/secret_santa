@@ -16,7 +16,7 @@ EnvironmentSettingValue = bool | int | Decimal | str | date | None
 
 
 class EnvironmentSettingsInputError(ValueError):
-    """A runtime settings update contains no actionable or compatible values."""
+    """A runtime settings update has no values or combines a change with a reset."""
 
 
 class EnvironmentSettingsPermissionError(ValueError):
@@ -27,7 +27,7 @@ def runtime_setting_value(
     environment: EnvironmentSettings,
     name: EnvironmentSettingName,
 ) -> EnvironmentSettingValue:
-    """Return one setting value with the fixed runtime union type."""
+    """Return one typed setting value and reject an unexpected model field type."""
     value = getattr(environment, name.value)
     if value is None or isinstance(value, (bool, int, Decimal, str, date)):
         return value
@@ -83,7 +83,7 @@ async def save_runtime_environment_settings(
     expected_updated_at: datetime | None,
     confirmed_environment: AppEnv | None = None,
 ) -> EnvironmentSettings:
-    """Validate and conditionally save one batch while preserving unmanaged row fields."""
+    """Validate and CAS-save one LIVE-confirmed batch without replacing unrelated state."""
     if settings.is_live and confirmed_environment != AppEnv.LIVE:
         raise EnvironmentSettingsPermissionError(
             "LIVE settings changes require explicit confirmation."
@@ -122,7 +122,7 @@ def _apply_runtime_environment_settings(
     database: DatabasePlugin,
     environment: EnvironmentSettings,
 ) -> None:
-    """Apply one validated runtime row and its dependent queue cooldown together."""
+    """Apply one validated row to settings and the dependent queue cooldown in memory."""
     settings.apply_environment_settings(environment)
     database.recovery_queue.cooldown_seconds = environment.recovery_email_cooldown_seconds
 
