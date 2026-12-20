@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import { test, expect } from '@playwright/test'
 import { actions, routes } from '../../src/app/router.js'
 import { API_PREFIX } from '../../src/shared/api/client.js'
@@ -102,7 +103,7 @@ for (const visible of [false, true]) {
     await expect(page.getByLabel('Private PIN')).toHaveValue('')
   })
 }
-test('receipt panel stays hidden until a confirmed request and submits independently', async ({
+test('receipt panel submits optional text and two photos as one multipart finalization', async ({
   page,
 }) => {
   const submissions = []
@@ -120,9 +121,9 @@ test('receipt panel stays hidden until a confirmed request and submits independe
       },
     }),
   )
-  await page.route('**' + API_PREFIX + actions.receiptStatus, (route) => {
-    submissions.push(route.request().postData() ?? '')
-    return route.fulfill({ json: { received: true, received_at: 'now' } })
+  await page.route('**' + API_PREFIX + routes.checkInEmail, (route) => {
+    submissions.push(route.request().postDataBuffer()?.toString() ?? '')
+    return route.fulfill({ json: { message: 'Saved.', purposes: [] } })
   })
   await page.goto(routes.home)
   await page.getByRole('combobox').selectOption('giver')
@@ -130,14 +131,83 @@ test('receipt panel stays hidden until a confirmed request and submits independe
   await page.getByLabel('Private PIN').press('Enter')
   await expect(page.getByRole('heading', { name: 'Gift receipt check-in' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Gift dispatch check-in' })).toHaveCount(0)
-  await expect(page.getByText('Dec 24', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Received!' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Thank your Secret Santa' })
+  await expect(dialog.getByText(/cannot be edited/i)).toBeVisible()
+  await dialog.getByLabel('Thank-you note (optional)').fill('Loved it!')
+  await dialog.getByLabel('Add photos').setInputFiles([
+    { name: 'one.png', mimeType: 'image/png', buffer: Buffer.from('one') },
+    { name: 'two.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('two') },
+  ])
+  await dialog.getByRole('button', { name: 'Submit thank-you' }).click()
   await expect.poll(() => submissions.length).toBe(1)
-  expect(submissions[0]).toContain('received=yes')
+  expect(submissions[0]).toContain('name="check_in_purpose"')
+  expect(submissions[0]).toContain('receipt')
+  expect(submissions[0]).toContain('Loved it!')
+  expect(submissions[0]).toContain('one.png')
+  expect(submissions[0]).toContain('two.jpg')
   await expect(page.getByText('Received', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Received!' })).toHaveCount(0)
 })
 
-test('combined update link selects an unanswered stage before confirmation', async ({ page }) => {
+test('receipt and dispatch stay independent with receipt first and Not yet remains actionable', async ({
+  page,
+}) => {
+  const submissions = []
+  await page.route('**' + API_PREFIX + actions.reveal, (route) =>
+    route.fulfill({
+      json: {
+        event,
+        recipient: { name: 'Recipient', address: 'Address' },
+        dispatch_visible: true,
+        dispatch_request: { arrival_date_label: 'Dec 21' },
+        dispatched: null,
+        receipt_visible: true,
+        receipt_request: { arrival_date_label: 'Dec 24' },
+        received: null,
+        reveal_count: 1,
+      },
+    }),
+  )
+  await page.route('**' + API_PREFIX + routes.checkInEmail, (route) => {
+    submissions.push(route.request().postData() ?? '')
+    return route.fulfill({ json: { message: 'Saved.', purposes: [] } })
+  })
+  await page.goto(routes.home)
+  await page.getByRole('combobox').selectOption('giver')
+  await page.getByLabel('Private PIN').fill('test-only')
+  await page.getByLabel('Private PIN').press('Enter')
+  const receipt = page.getByRole('heading', { name: 'Gift receipt check-in' })
+  const dispatch = page.getByRole('heading', { name: 'Gift dispatch check-in' })
+  await expect(receipt).toBeVisible()
+  await expect(dispatch).toBeVisible()
+  expect(
+    await receipt.evaluate((node) =>
+      Boolean(
+        node.compareDocumentPosition(document.querySelector('.dispatch-section h3')) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ),
+  ).toBe(true)
+  const receiptSection = receipt.locator('..').locator('..')
+  await receiptSection.getByRole('button', { name: 'Not yet' }).click()
+  await expect.poll(() => submissions.length).toBe(1)
+  expect(submissions[0]).toContain('name="check_in_purpose"')
+  expect(submissions[0]).toContain('receipt')
+  await expect(receiptSection.locator('.status-pill').filter({ hasText: 'Not yet' })).toBeVisible()
+  await page.getByRole('button', { name: 'Dispatched!' }).click()
+  const confirm = page.getByRole('dialog', { name: 'Confirm dispatch' })
+  await confirm.getByRole('button', { name: 'Confirm dispatch' }).click()
+  await expect.poll(() => submissions.length).toBe(2)
+  await expect(
+    dispatch.locator('..').locator('..').getByText('Dispatched', { exact: true }),
+  ).toBeVisible()
+  await expect(receipt).toBeVisible()
+})
+
+test('combined update link renders both stages and confirms dispatch independently', async ({
+  page,
+}) => {
   const submissions = []
   await page.route('**' + API_PREFIX + routes.checkInEmail, (route) => {
     submissions.push(route.request().postData() ?? '')
@@ -150,15 +220,47 @@ test('combined update link selects an unanswered stage before confirmation', asy
     })
   })
   await page.goto(routes.checkInEmail + '#combined-token')
-  await expect(page.getByLabel('Gift update')).toHaveValue('receipt')
-  await page.getByLabel('Gift update').selectOption('dispatch')
+  await expect(page.getByRole('heading', { name: 'Gift receipt check-in' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Gift dispatch check-in' })).toBeVisible()
+  await expect(page.getByLabel('Gift update')).toHaveCount(0)
   await page.getByRole('button', { name: 'Dispatched!' }).click()
+  const confirm = page.getByRole('dialog', { name: 'Confirm dispatch' })
+  await confirm.getByRole('button', { name: 'Confirm dispatch' }).click()
   await expect.poll(() => submissions.length).toBe(2)
   expect(submissions[1]).toContain('name="check_in_purpose"')
   expect(submissions[1]).toContain('dispatch')
   expect(submissions[1]).toContain('name="answer"')
   expect(submissions[1]).toContain('yes')
   expect(submissions[1]).toContain('name="confirm"')
+})
+
+test('completed participant stages keep status visible and show the caught-up message', async ({
+  page,
+}) => {
+  await page.route('**' + API_PREFIX + actions.reveal, (route) =>
+    route.fulfill({
+      json: {
+        event,
+        recipient: { name: 'Recipient', address: 'Address' },
+        dispatch_visible: true,
+        dispatch_request: { arrival_date_label: 'Dec 21' },
+        dispatched: true,
+        receipt_visible: true,
+        receipt_request: { arrival_date_label: 'Dec 24' },
+        received: true,
+        reveal_count: 1,
+      },
+    }),
+  )
+  await page.goto(routes.home)
+  await page.getByRole('combobox').selectOption('giver')
+  await page.getByLabel('Private PIN').fill('test-only')
+  await page.getByLabel('Private PIN').press('Enter')
+  await expect(page.getByText(/all caught up/i)).toBeVisible()
+  await expect(page.getByText('Received', { exact: true })).toBeVisible()
+  await expect(page.getByText('Dispatched', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Received!' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Dispatched!' })).toHaveCount(0)
 })
 
 test('expired combined update link renews without requesting an email', async ({ page }) => {

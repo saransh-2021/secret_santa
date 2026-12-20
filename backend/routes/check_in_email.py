@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -13,6 +14,7 @@ from backend.api import failure
 from backend.api.participant import CheckInLink, Event
 from backend.constants import (
     CHECK_IN_SPECS,
+    MAX_CREDENTIAL_INPUT_LENGTH,
     MAX_THANK_YOU_MULTIPART_BYTES,
     ROUTE_CHECK_IN_EMAIL,
     CheckInPurpose,
@@ -21,6 +23,12 @@ from backend.constants import (
 )
 from backend.database import ManifestRepository, ManifestStorageError, QueueUnavailableError
 from backend.security.check_in_email import ExpiredCheckInUpdateLink, read_check_in_update_link
+from backend.security.crypto import (
+    CryptoDecryptionError,
+    build_entry_aad,
+    decrypt_recipient_payload,
+    verify_match_commitment_hash,
+)
 from backend.security.thank_you import encrypt_thank_you_content
 from backend.services.recovery import (
     RecoveryDeliveryError,
@@ -68,6 +76,8 @@ def build_check_in_update_router(
     async def check_in_response(
         request: Request,
         check_in_token: str = Form(default=""),
+        giver_id: str = Form(default=""),
+        pin: str = Form(default=""),
         check_in_purpose: str = Form(default=""),
         answer: str = Form(default=""),
         confirm: Literal["1"] | None = Form(default=None),
@@ -87,27 +97,65 @@ def build_check_in_update_router(
             if manifest is None:
                 return respond(request, HTTPStatus.NOT_FOUND, "There is no active draw.")
             request.state.event_settings = recovery.settings.for_draw(manifest)
+            source_purposes: tuple[CheckInPurpose, ...]
             link = read_check_in_update_link(
                 check_in_token,
                 settings=recovery.settings,
                 draw_id=manifest.draw_id,
             )
-            if link is None:
+            if link is not None:
+                entry = next(
+                    (item for item in manifest.entries if item.giver_id == link.giver_id),
+                    None,
+                )
+                source_purposes = link.purposes
+            else:
+                if check_in_token:
+                    return respond(
+                        request,
+                        HTTPStatus.FORBIDDEN,
+                        "This link is invalid. Request fresh check-in links from the portal.",
+                    )
+                cleaned_giver = giver_id.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
+                cleaned_pin = pin.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
+                entry = next(
+                    (item for item in manifest.entries if item.giver_id == cleaned_giver),
+                    None,
+                )
+                if entry is not None and cleaned_pin:
+                    try:
+                        recipient = await asyncio.to_thread(
+                            decrypt_recipient_payload,
+                            entry.user_encrypted_blob,
+                            cleaned_pin,
+                            iterations=pbkdf2_iterations,
+                            associated_data=build_entry_aad(manifest.draw_id, entry.giver_id),
+                        )
+                    except CryptoDecryptionError:
+                        entry = None
+                    else:
+                        if not verify_match_commitment_hash(
+                            expected_hash=entry.match_commitment_hash,
+                            draw_id=manifest.draw_id,
+                            giver_id=entry.giver_id,
+                            payload=recipient,
+                            salt_hex=entry.commitment_salt_hex,
+                        ):
+                            entry = None
+                source_purposes = (
+                    CheckInPurpose.DISPATCH,
+                    CheckInPurpose.RECEIPT,
+                )
+            if entry is None:
                 return respond(
                     request,
                     HTTPStatus.FORBIDDEN,
-                    "This link is invalid. Request fresh check-in links from the portal.",
+                    "Invalid participant credentials. Enter your private PIN again.",
                 )
-            entry = next(
-                (item for item in manifest.entries if item.giver_id == link.giver_id),
-                None,
-            )
-            if entry is None:
-                return respond(request, HTTPStatus.FORBIDDEN, "This link is invalid.")
             current = open_check_in_purposes(entry)
-            allowed = tuple(purpose for purpose in link.purposes if purpose in current)
+            allowed = tuple(purpose for purpose in source_purposes if purpose in current)
             if resend:
-                if confirm or not isinstance(link, ExpiredCheckInUpdateLink):
+                if link is None or confirm or not isinstance(link, ExpiredCheckInUpdateLink):
                     return respond(
                         request,
                         HTTPStatus.BAD_REQUEST,
@@ -168,7 +216,7 @@ def build_check_in_update_router(
                 return respond(request, HTTPStatus.BAD_REQUEST, "Choose Yes or Not yet.")
             positive_duplicate = (
                 purpose == CheckInPurpose.RECEIPT
-                and purpose in link.purposes
+                and purpose in source_purposes
                 and cleaned_answer == DispatchAnswer.YES
                 and entry.received is True
             )

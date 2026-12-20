@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ArrowRight, LockKeyhole } from 'lucide-react'
 import { useApi, useTask } from '../../app/providers'
-import { actions, activeCheckInPurpose, routes } from '../../app/router'
+import { actions, checkIns, routes, visibleCheckInPurposes } from '../../app/router'
 import { prefetchOn } from '../../shared/ui/prefetch'
 import { SecretInput } from '../../shared/ui/secret-input'
 import { CheckIn } from '../dispatch/check-in'
@@ -12,10 +12,32 @@ export function Participant({ page, navigate }) {
   const [result, setResult] = useState()
   if (result) {
     const { match } = result
-    const checkInPurpose = activeCheckInPurpose(match)
+    const purposes = visibleCheckInPurposes(match)
+    const caughtUp = purposes.every((purpose) => match[checkIns[purpose].statusField] === true)
+    function updateStatus(purpose, confirmed) {
+      const statusField = checkIns[purpose].statusField
+      setResult((current) =>
+        current ? { ...current, match: { ...current.match, [statusField]: confirmed } } : current,
+      )
+    }
     return (
       <>
-        {checkInPurpose && <CheckIn {...result} purpose={checkInPurpose} />}
+        <div className="check-in-stack">
+          {purposes.map((purpose) => (
+            <CheckIn
+              key={purpose}
+              match={match}
+              credentials={result.credentials}
+              purpose={purpose}
+              onUpdated={updateStatus}
+            />
+          ))}
+        </div>
+        {caughtUp && (
+          <p role="status" className="caught-up-message">
+            You're all caught up. There are no pending requests from the organizer.
+          </p>
+        )}
         <Gift recipient={match.recipient} />
         <small>
           Draw {match.draw_id} · Commitment {match.commitment_prefix} · Unwrapped{' '}
