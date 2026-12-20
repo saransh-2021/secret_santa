@@ -558,7 +558,7 @@ def test_scenario_action_overview_delivery_and_inbox_truth(
         assert set(scenario.highlighted_giver_ids).issubset(
             item["giver_id"] for item in helper["participant_passes"]
         )
-        controls = client.get("/__demo/")
+        controls = client.get("/__demo")
         assert "pairing_for_giver" not in controls.text
         assert "Delivery Address" not in controls.text
 

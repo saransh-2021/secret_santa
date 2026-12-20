@@ -59,7 +59,7 @@ def test_demo_server_serves_real_portal_and_controls(tmp_path: Path) -> None:
 
         controls = client.get("/__demo", follow_redirects=False)
         assert controls.status_code == HTTPStatus.OK
-        assert client.get("/__demo/", follow_redirects=False).status_code == HTTPStatus.OK
+        assert client.get("/__demo/", follow_redirects=False).status_code == HTTPStatus.NOT_FOUND
         assert "Participant passes" in controls.text
         assert "Organizer sign-in" in controls.text
         helper = client.get("/__demo/api/session")

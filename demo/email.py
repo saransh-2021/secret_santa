@@ -285,7 +285,8 @@ class DemoEmailPlugin(EmailPlugin):
             '<button type="button" data-view-button="html">HTML preview</button>'
             '<button type="button" data-view-button="plain">Plain text</button>'
             "</div>"
-            f'<iframe sandbox="" referrerpolicy="no-referrer" title="Email HTML preview" '
+            '<iframe sandbox="allow-top-navigation-by-user-activation" '
+            f'referrerpolicy="no-referrer" title="Email HTML preview" '
             f'srcdoc="{srcdoc}" data-email-view="html"></iframe>'
             f'<div class="message-body" data-email-view="plain" hidden>{plain}</div>'
             "</details>"
@@ -293,7 +294,20 @@ class DemoEmailPlugin(EmailPlugin):
 
     @staticmethod
     def _sandbox_html(value: str) -> str:
-        """Add a strict content policy so captured HTML cannot run or load network assets."""
+        """Isolate captured HTML and open every email link in a separate tab."""
+
+        def open_in_new_tab(match: re.Match[str]) -> str:
+            """Replace unsafe target and rel attributes on one anchor."""
+            tag = match.group(0)
+            tag = re.sub(
+                r"\s+(?:target|rel)\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)",
+                "",
+                tag,
+                flags=re.IGNORECASE,
+            )
+            return f'{tag[:-1]} target="_top" rel="noopener noreferrer">'
+
+        value = re.sub(r"<a\b[^>]*>", open_in_new_tab, value, flags=re.IGNORECASE)
         policy = (
             '<meta http-equiv="Content-Security-Policy" '
             "content=\"default-src 'none'; style-src 'unsafe-inline'; "

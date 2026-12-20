@@ -70,7 +70,7 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
     app = _demo_app(tmp_path, hooks)
 
     with TestClient(app, base_url="http://127.0.0.1:54321") as client:
-        page = client.get("/__demo/")
+        page = client.get("/__demo")
         assert page.status_code == HTTPStatus.OK
         assert "Ready to unwrap and dispatch" in page.text
         assert "1. Registration &amp; import" in page.text
@@ -79,6 +79,10 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         assert "johndoe1@example.com" in page.text
         assert 'id="scenario-action"' in page.text
         assert 'href="/"' in page.text
+        assert 'id="participant-portal-action"' not in page.text
+        assert 'id="tour-replay"' in page.text
+        assert 'id="tour-overlay"' in page.text
+        assert "secret-santa-demo-tour-complete" in page.text
         assert 'id="reset-progress"' in page.text
         assert 'role="progressbar"' in page.text
         assert "window.confirm(" not in page.text
@@ -96,7 +100,7 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         assert ">Copy PIN<" not in page.text
         assert ">Copy<" not in page.text
         assert 'href="/__demo/inbox"' in page.text
-        assert page.text.count('target="_blank" rel="noopener noreferrer"') == 4
+        assert page.text.count('target="_blank" rel="noopener noreferrer"') == 3
         assert 'aria-label="Switch to dark mode"' in page.text
         assert "☀" in page.text
         assert "☾" in page.text
@@ -156,10 +160,14 @@ def test_scenario_primary_action_resolves_public_organizer_and_demo_paths(tmp_pa
     for index, (scenario_id, expected) in enumerate(cases):
         app = _demo_app(tmp_path / str(index), scenario_id=scenario_id)
         with TestClient(app, base_url="http://127.0.0.1:54321") as client:
-            page = client.get("/__demo/")
+            page = client.get("/__demo")
             organizer_path = app.state.demo_session.settings.admin_secret_path
             resolved = expected.format(organizer=organizer_path)
             assert f'id="scenario-action" href="{resolved}"' in page.text
+            if resolved == "/":
+                assert 'id="participant-portal-action"' not in page.text
+            else:
+                assert 'id="participant-portal-action"' in page.text
             payload = client.get("/__demo/api/session").json()
             assert payload["scenario_action_path"] == resolved
 
@@ -177,7 +185,7 @@ def test_highlighted_participant_passes_render_without_spoilers(tmp_path: Path) 
     try:
         app = _demo_app(tmp_path, scenario_id=highlighted.scenario_id)
         with TestClient(app, base_url="http://127.0.0.1:54321") as client:
-            page = client.get("/__demo/")
+            page = client.get("/__demo")
             payload = client.get("/__demo/api/session").json()
         badge = '<span class="pass-highlight">Ready to try</span>'
         assert badge in page.text
@@ -364,7 +372,7 @@ def test_hook_card_text_is_escaped_on_control_page(tmp_path: Path) -> None:
     app = _demo_app(tmp_path, hooks)
 
     with TestClient(app, base_url="http://127.0.0.1:54321") as client:
-        page = client.get("/__demo/")
+        page = client.get("/__demo")
 
     assert "<script>alert(1)</script>" not in page.text
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page.text
@@ -375,7 +383,7 @@ def test_spreadsheet_scenario_downloads_real_sample_workbook(tmp_path: Path) -> 
     """The relevant starting point links to the production Excel template bytes."""
     app = _demo_app(tmp_path, scenario_id="spreadsheet-import")
     with TestClient(app, base_url="http://127.0.0.1:54321") as client:
-        page = client.get("/__demo/")
+        page = client.get("/__demo")
         assert "/__demo/sample.xlsx" in page.text
         assert "Open organizer setup: Download the sample workbook" in page.text
         workbook = client.get("/__demo/sample.xlsx")

@@ -165,7 +165,11 @@ async def test_inbox_preserves_html_and_renders_safe_spoiler_aware_views() -> No
             to="johndoe1@example.com",
             subject="Your Private Reveal PIN",
             plain_body=f"Use {context.settings.portal_base_url}/recover-pin#token=one",
-            html_body="<html><HEAD></HEAD><body><b>Invitation</b></body></html>",
+            html_body=(
+                "<html><HEAD></HEAD><body><b>Invitation</b>"
+                '<a href="http://127.0.0.1:54321/receipt-confirm#yes">Yes</a>'
+                "</body></html>"
+            ),
         ),
         PreparedEmail(
             to="johndoe2@example.com",
@@ -188,8 +192,11 @@ async def test_inbox_preserves_html_and_renders_safe_spoiler_aware_views() -> No
     rendered = controller.render_inbox()
     assert rendered.index("Invitation") < rendered.index("Unwrap reminder")
     assert rendered.index("Unwrap reminder") < rendered.index("Direct reveal")
-    assert '<iframe sandbox="" referrerpolicy="no-referrer"' in rendered
+    assert (
+        '<iframe sandbox="allow-top-navigation-by-user-activation" referrerpolicy="no-referrer"'
+    ) in rendered
     assert "Content-Security-Policy" in rendered
+    assert "target=&quot;_top&quot; rel=&quot;noopener noreferrer&quot;" in rendered
     assert "&lt;HEAD&gt;&lt;meta http-equiv=&quot;Content-Security-Policy&quot;" in rendered
     assert "[hidden]" in rendered
     assert "Spoiler: contains secret match &amp; delivery address" in rendered

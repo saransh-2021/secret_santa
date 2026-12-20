@@ -151,7 +151,6 @@ def create_demo_app(
         return response
 
     @app.get(_DEMO_PATH_PREFIX, response_class=HTMLResponse, include_in_schema=False)
-    @app.get(_DEMO_PATH_PREFIX + "/", response_class=HTMLResponse, include_in_schema=False)
     async def demo_controls() -> HTMLResponse:
         """Render the active scenario, passes, organizer helper and reset controls."""
         return HTMLResponse(await _control_page(controller.current))
@@ -238,6 +237,7 @@ def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict
         "__SCENARIO_ACTION_LABEL__": html.escape(session.scenario.action.label),
         "__SCENARIO_ACTION_PATH__": html.escape(payload["scenario_action_path"], quote=True),
         "__SCENARIO_OPTIONS__": _render_scenario_options(session),
+        "__PARTICIPANT_PORTAL_ACTION__": _render_participant_portal_action(payload),
         "__SAMPLE_DOWNLOAD__": _render_sample_download(session),
         "__ORGANIZER_PATH__": html.escape(session.settings.admin_secret_path, quote=True),
         "__CSRF_TOKEN__": html.escape(session.csrf_token, quote=True),
@@ -292,6 +292,16 @@ def _render_scenario_options(session: DemoSession) -> str:
     return "".join(
         f'<optgroup label="{html.escape(group)}">{"".join(options)}</optgroup>'
         for group, options in groups.items()
+    )
+
+
+def _render_participant_portal_action(payload: SessionPayload) -> str:
+    """Render the participant shortcut only when the primary action targets another route."""
+    if payload["scenario_action_path"] == "/":
+        return ""
+    return (
+        '<a id="participant-portal-action" class="action" href="/" '
+        'target="_blank" rel="noopener noreferrer">Participant portal</a>'
     )
 
 
