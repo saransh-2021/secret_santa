@@ -593,6 +593,15 @@ def build_admin_routers(
                     },
                 )
                 while True:
+                    if authenticator.sessions.active_session(cookie_token, touch=False) is None:
+                        yield frame(
+                            "session-expired",
+                            {
+                                "server_time": datetime.now(UTC).isoformat(),
+                                "session_seconds": 0,
+                            },
+                        )
+                        return
                     current_deadline = min(session.idle_until, session.expires)
                     if current_deadline != session_deadline:
                         session_deadline = current_deadline
@@ -603,6 +612,15 @@ def build_admin_routers(
                     try:
                         item = await asyncio.wait_for(subscription.queue.get(), timeout=timeout)
                     except TimeoutError:
+                        if authenticator.sessions.active_session(cookie_token, touch=False) is None:
+                            yield frame(
+                                "session-expired",
+                                {
+                                    "server_time": datetime.now(UTC).isoformat(),
+                                    "session_seconds": 0,
+                                },
+                            )
+                            return
                         current_deadline = min(session.idle_until, session.expires)
                         if current_deadline != session_deadline:
                             continue
@@ -625,6 +643,15 @@ def build_admin_routers(
                             },
                         )
                         continue
+                    if authenticator.sessions.active_session(cookie_token, touch=False) is None:
+                        yield frame(
+                            "session-expired",
+                            {
+                                "server_time": datetime.now(UTC).isoformat(),
+                                "session_seconds": 0,
+                            },
+                        )
+                        return
                     current_deadline = min(session.idle_until, session.expires)
                     if current_deadline == session_deadline and loop.time() >= expiry_at:
                         yield frame(

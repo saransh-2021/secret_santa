@@ -139,10 +139,12 @@ function changed(value) {
 
 function deferred() {
   let resolve
-  const promise = new Promise((complete) => {
+  let reject
+  const promise = new Promise((complete, fail) => {
     resolve = complete
+    reject = fail
   })
-  return { promise, resolve }
+  return { promise, resolve, reject }
 }
 
 function OrganizerHarness({ api, signIn = vi.fn(), initialPath = pages.overview }) {
@@ -430,6 +432,29 @@ describe('organizer live synchronization', () => {
         '2 / 2',
       ),
     )
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Overview' })).toBeTruthy())
+  })
+
+  test('a stale Refresh failure does not paint an error over a newly active tab', async () => {
+    const refreshRead = deferred()
+    const api = {
+      read: vi.fn((path, options) =>
+        options?.fresh ? refreshRead.promise : Promise.resolve(changed(makeOverview())),
+      ),
+      prime: vi.fn(),
+      submit: vi.fn(),
+      download: vi.fn(),
+    }
+    render(<OrganizerHarness api={api} />)
+    await screen.findByRole('heading', { name: 'Draw overview' })
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh organizer data' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Activity' }))
+    await screen.findByRole('heading', { name: 'Participant activity' })
+    refreshRead.reject(new Error('stale refresh failed'))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Refresh organizer data' }).disabled).toBe(false),
+    )
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   test('updates on a new tab do not wait behind another tab background read', async () => {

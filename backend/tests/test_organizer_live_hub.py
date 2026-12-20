@@ -48,6 +48,7 @@ from backend.services.organizer_live import (
     OrganizerLiveUpdate,
     OrganizerStreamLimitError,
     SessionEndedSignal,
+    next_organizer_state_transition_seconds,
 )
 from backend.services.pairing_swaps import confirm_swap, plan_reroll
 from backend.settings import AppSettings
@@ -61,6 +62,12 @@ from backend.tests.fakes import (
 from backend.tests.test_matcher_and_proof import _make_participants
 
 FAST_ITERATIONS = 1_000
+TEST_REGISTRATION = {
+    "name": "johndoe",
+    "email": "johndoe@example.invalid",
+    "address": "opaque address fixture",
+    "phone": "+10000000000",
+}
 
 
 def _live_settings() -> AppSettings:
@@ -144,12 +151,7 @@ async def test_read_organizer_digest_uses_zero_decryption_across_plugins(
 
     try:
         for db in (InMemoryDatabasePlugin(), pg_db, mongo_db):
-            await db.manifests.add_registration(
-                name="John Doe",
-                email="johndoe@example.org",
-                address="42 Pine Street, Bengaluru 560001",
-                phone="+919876543210",
-            )
+            await db.manifests.add_registration(**TEST_REGISTRATION)
             await db.manifests.initialize_manifest(sample_manifest("draw-zero-decrypt", count=4))
 
         def _forbidden(*_args: object, **_kwargs: object) -> None:
@@ -190,12 +192,7 @@ async def test_tab_digests_isolate_registrations_reveals_receipt_gate_worker_and
 
     # 1. Registration changes overview and setup only.
     d0 = await hub.read_organizer_digest()
-    await database.manifests.add_registration(
-        name="John Doe",
-        email="johndoe@example.org",
-        address="10 Oak Lane, Pune 411001",
-        phone="+919876543210",
-    )
+    await database.manifests.add_registration(**TEST_REGISTRATION)
     d1 = await hub.read_organizer_digest()
     assert _changed(d0, d1) == {OrganizerTabKey.OVERVIEW, OrganizerTabKey.SETUP}
 
@@ -644,12 +641,7 @@ async def test_first_subscriber_resnapshots_after_listener_registration(
         reads += 1
         snapshot = await original_read()
         if reads == 1:
-            await database.manifests.add_registration(
-                name="John Doe",
-                email="johndoe@example.org",
-                address="42 Pine Street, Bengaluru 560001",
-                phone="+919876543210",
-            )
+            await database.manifests.add_registration(**TEST_REGISTRATION)
         return snapshot
 
     monkeypatch.setattr(hub, "read_organizer_digest", _mutate_between_snapshot_and_listener)
@@ -697,12 +689,7 @@ async def test_listener_readiness_catches_up_every_waiting_subscriber(
     first_task = asyncio.create_task(first_context.__aenter__())
     second_task = asyncio.create_task(second_context.__aenter__())
     await asyncio.wait_for(initial_reads_complete.wait(), timeout=2.0)
-    await database.manifests.add_registration(
-        name="John Doe",
-        email="johndoe@example.org",
-        address="42 Pine Street, Bengaluru 560001",
-        phone="+919876543210",
-    )
+    await database.manifests.add_registration(**TEST_REGISTRATION)
     listener_ready.set()
     try:
         first, second = await asyncio.gather(first_task, second_task)
@@ -720,6 +707,135 @@ async def test_listener_readiness_catches_up_every_waiting_subscriber(
         await second_context.__aexit__(None, None, None)
 
 
+async def test_one_shot_deadline_recomputes_time_derived_state_without_polling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A known worker deadline causes one exact digest read without recurring polling."""
+    settings = _live_settings()
+    database = InMemoryDatabasePlugin()
+    manifest = sample_manifest("draw-deadline", count=2)
+    await database.manifests.initialize_manifest(manifest)
+    await database.recovery_queue.enqueue_campaign(
+        manifest, giver_ids=["p_001"], kind=EmailCampaignKind.INVITES
+    )
+    await database.recovery_queue.check_in(manifest)
+    fingerprint = await database.read_organizer_state_fingerprint()
+    assert fingerprint.queue_summary is not None
+    assert fingerprint.queue_summary.checked_at is not None
+    checked_at = datetime.fromisoformat(fingerprint.queue_summary.checked_at)
+    delay = next_organizer_state_transition_seconds(
+        fingerprint,
+        settings=settings,
+        now=checked_at + timedelta(seconds=10),
+    )
+    assert delay == pytest.approx(170.0)
+
+    hub = OrganizerLiveHub(database=database, settings=settings)
+    original_read = hub.read_organizer_digest
+    reads = 0
+    deadline_read = asyncio.Event()
+
+    async def _short_deadline_read() -> dict[OrganizerTabKey, str]:
+        nonlocal reads
+        reads += 1
+        result = await original_read()
+        if reads <= 2:
+            hub._next_wakeup_at = asyncio.get_running_loop().time() + 0.02
+        else:
+            hub._next_wakeup_at = None
+        if reads >= 3:
+            deadline_read.set()
+        return result
+
+    monkeypatch.setattr(hub, "read_organizer_digest", _short_deadline_read)
+    async with hub.subscribe("deadline-subscriber"):
+        await asyncio.wait_for(deadline_read.wait(), timeout=1.0)
+
+    assert reads >= 3
+
+
+async def test_live_hub_reserves_session_stream_slots_before_digest_io(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At most MAX_ADMIN_SSE_CONNECTIONS_PER_SESSION reads start for one session."""
+    database = InMemoryDatabasePlugin()
+    hub = OrganizerLiveHub(database=database, settings=_live_settings())
+    original_read = hub.read_organizer_digest
+    blocked_reads = 0
+    reads_started = asyncio.Event()
+    release_reads = asyncio.Event()
+
+    async def _blocked_initial_read() -> dict[OrganizerTabKey, str]:
+        nonlocal blocked_reads
+        blocked_reads += 1
+        if blocked_reads <= MAX_ADMIN_SSE_CONNECTIONS_PER_SESSION:
+            if blocked_reads == MAX_ADMIN_SSE_CONNECTIONS_PER_SESSION:
+                reads_started.set()
+            await release_reads.wait()
+        return await original_read()
+
+    monkeypatch.setattr(hub, "read_organizer_digest", _blocked_initial_read)
+    contexts = [hub.subscribe("same-session") for _ in range(MAX_ADMIN_SSE_CONNECTIONS_PER_SESSION)]
+    enter_tasks = [asyncio.create_task(context.__aenter__()) for context in contexts]
+    await asyncio.wait_for(reads_started.wait(), timeout=2.0)
+
+    with pytest.raises(OrganizerStreamLimitError):
+        async with hub.subscribe("same-session"):
+            pass
+    assert blocked_reads == MAX_ADMIN_SSE_CONNECTIONS_PER_SESSION
+
+    release_reads.set()
+    await asyncio.gather(*enter_tasks)
+    for context in reversed(contexts):
+        await context.__aexit__(None, None, None)
+
+
+async def test_live_hub_signals_database_listener_termination(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A terminal driver listener failure closes subscribers with an unavailable signal."""
+    database = InMemoryDatabasePlugin()
+
+    @asynccontextmanager
+    async def _failing_listener(_callback: Any) -> AsyncIterator[None]:
+        raise OSError("listener unavailable")
+        yield
+
+    monkeypatch.setattr(database, "subscribe_changes", _failing_listener)
+    hub = OrganizerLiveHub(database=database, settings=_live_settings())
+
+    async with hub.subscribe("listener-failure") as subscription:
+        item = await asyncio.wait_for(subscription.queue.get(), timeout=2.0)
+        assert isinstance(item, OrganizerLiveUnavailableSignal)
+
+
+async def test_expired_deadline_failure_waits_for_a_new_database_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A digest failure at a stale deadline does not turn into database retry polling."""
+    database = InMemoryDatabasePlugin()
+    hub = OrganizerLiveHub(database=database, settings=_live_settings())
+    original_read = hub.read_organizer_digest
+    reads = 0
+
+    async def _fail_after_expired_deadline() -> dict[OrganizerTabKey, str]:
+        nonlocal reads
+        reads += 1
+        if reads <= 2:
+            result = await original_read()
+            hub._next_wakeup_at = asyncio.get_running_loop().time() - 1.0
+            return result
+        raise ManifestStorageError("storage unavailable")
+
+    monkeypatch.setattr(hub, "read_organizer_digest", _fail_after_expired_deadline)
+    async with hub.subscribe("expired-deadline") as subscription:
+        item = await asyncio.wait_for(subscription.queue.get(), timeout=1.0)
+        assert isinstance(item, OrganizerLiveUnavailableSignal)
+        await asyncio.sleep(0.05)
+        assert reads == 3
+        assert hub._next_wakeup_at is None
+
+
 async def test_live_hub_closes_streams_visibly_on_post_connect_storage_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -733,12 +849,7 @@ async def test_live_hub_closes_streams_visibly_on_post_connect_storage_failure(
             raise ManifestStorageError("storage unavailable")
 
         monkeypatch.setattr(hub, "read_organizer_digest", _fail_digest)
-        await database.manifests.add_registration(
-            name="John Doe",
-            email="johndoe@example.org",
-            address="42 Pine Street, Bengaluru 560001",
-            phone="+919876543210",
-        )
+        await database.manifests.add_registration(**TEST_REGISTRATION)
         item = await asyncio.wait_for(subscription.queue.get(), timeout=2.0)
         assert isinstance(item, OrganizerLiveUnavailableSignal)
         assert item.server_time
@@ -758,11 +869,6 @@ async def test_logout_signal_wins_over_later_digest_failure(
 
         monkeypatch.setattr(hub, "read_organizer_digest", _fail_digest)
         hub.end_session_streams("signed-out-session")
-        await database.manifests.add_registration(
-            name="John Doe",
-            email="johndoe@example.org",
-            address="42 Pine Street, Bengaluru 560001",
-            phone="+919876543210",
-        )
+        await database.manifests.add_registration(**TEST_REGISTRATION)
         item = await asyncio.wait_for(subscription.queue.get(), timeout=2.0)
         assert isinstance(item, SessionEndedSignal)

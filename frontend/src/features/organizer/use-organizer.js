@@ -35,6 +35,16 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
   const submissionsRef = useRef({})
   const pendingRead = useRef(null)
   const readSequenceRef = useRef(0)
+  const latestReadByViewRef = useRef(new Map())
+  const beginRead = useCallback((readPath) => {
+    const requestId = ++readSequenceRef.current
+    latestReadByViewRef.current.set(viewFor(readPath), requestId)
+    return requestId
+  }, [])
+  const ownsRead = useCallback(
+    (readPath, requestId) => latestReadByViewRef.current.get(viewFor(readPath)) === requestId,
+    [],
+  )
   useEffect(() => setDraftStale(false), [path])
   const setView = useCallback((key, value) => {
     if (viewsRef.current[key] === value) return
@@ -42,8 +52,8 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
     setViews(viewsRef.current)
   }, [])
   const applyResult = useCallback(
-    (result, sourcePath) => {
-      setNotice(result.message)
+    (result, sourcePath, { showNotice = true } = {}) => {
+      if (showNotice) setNotice(result.message)
       if ('pairs' in result) return setView('board', reconcileBoard(viewsRef.current.board, result))
       if ('rows' in result)
         return setView('editor', reconcileEditor(viewsRef.current.editor, result))
@@ -74,7 +84,7 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
     if (!needsFetch) return
     dirtyRef.current = false
     let current = true
-    const requestId = ++readSequenceRef.current
+    const requestId = beginRead(path)
     const request = api
       .read(
         savedSwap ? path + location.search : path,
@@ -82,7 +92,7 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
       )
       .then(
         (result) => {
-          if (current && requestId === readSequenceRef.current) {
+          if (current && ownsRead(path, requestId)) {
             applyResult(result, path)
             if (foregroundRefresh) {
               liveStore?.markUpdated(activeTab)
@@ -104,7 +114,19 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
       current = false
       if (pendingRead.current === request) pendingRead.current = null
     }
-  }, [api, applyResult, clearError, liveStore, login, path, revision, setView, signIn])
+  }, [
+    api,
+    applyResult,
+    beginRead,
+    clearError,
+    liveStore,
+    login,
+    ownsRead,
+    path,
+    revision,
+    setView,
+    signIn,
+  ])
   const invalidate = useCallback(() => {
     dirtyRef.current = true
     viewsRef.current = { overview: viewsRef.current.overview }
@@ -120,9 +142,9 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
             if (reason.status === UNAUTHORIZED) return signIn()
             if (viewsRef.current.overview) {
               try {
-                const requestId = ++readSequenceRef.current
+                const requestId = beginRead(path)
                 const refreshed = await api.read(path)
-                if (requestId === readSequenceRef.current && currentPathRef.current === path)
+                if (ownsRead(path, requestId) && currentPathRef.current === path)
                   applyResult(refreshed, path)
               } catch (refresh) {
                 if (refresh instanceof ApiError && refresh.status === UNAUTHORIZED) return signIn()
@@ -134,7 +156,7 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
           throw reason
         }
       }),
-    [api, applyResult, login, path, run, setView, signIn],
+    [api, applyResult, beginRead, login, ownsRead, path, run, setView, signIn],
   )
   const download = useCallback(
     (url, form) => perform(() => api.download(url, form)),
@@ -145,7 +167,12 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
       perform(async () => {
         if (url !== pages.overview && url !== actions.logout) {
           if (!submissionsRef.current[url] && pendingRead.current) await pendingRead.current
-          if (!submissionsRef.current[url]) applyResult(await api.read(path), path)
+          if (!submissionsRef.current[url]) {
+            const requestId = beginRead(path)
+            const result = await api.read(path)
+            submissionsRef.current = { ...submissionsRef.current, ...result.submissions }
+            if (ownsRead(path, requestId)) applyResult(result, path)
+          }
           const id = submissionsRef.current[url]
           if (id) {
             delete submissionsRef.current[url]
@@ -157,7 +184,7 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
         invalidate()
         navigate(result.destination, true)
       }),
-    [api, applyResult, invalidate, navigate, path, perform, signIn],
+    [api, applyResult, beginRead, invalidate, navigate, ownsRead, path, perform, signIn],
   )
   const controls = useMemo(() => ({ busy, download, submit }), [busy, download, submit])
   const setEditorDraft = useCallback((draft) => {
@@ -177,18 +204,20 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
         try {
           do {
             backgroundPendingRef.current.delete(requestedPath)
-            const requestId = ++readSequenceRef.current
+            const requestId = beginRead(requestedPath)
             const revisionEpoch = liveStore?.getRevisionEpoch(activeTab) ?? 0
             try {
               const result = await api.read(requestedPath, { background: true })
               if (
-                requestId === readSequenceRef.current &&
+                ownsRead(requestedPath, requestId) &&
                 revisionEpoch === liveStore?.getRevisionEpoch(activeTab)
               ) {
-                applyResult(result, requestedPath)
+                applyResult(result, requestedPath, {
+                  showNotice: currentPathRef.current === requestedPath,
+                })
                 liveStore?.markUpdated(activeTab)
                 setLoadError(undefined)
-              } else {
+              } else if (revisionEpoch !== liveStore?.getRevisionEpoch(activeTab)) {
                 liveStore?.markUnread(activeTab)
               }
             } catch (refreshError) {
@@ -196,8 +225,14 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
                 signIn()
                 return
               }
-              liveStore?.markUnread(activeTab)
-              setLoadError(refreshError.message ?? 'Could not refresh organizer data.')
+              if (
+                ownsRead(requestedPath, requestId) &&
+                revisionEpoch === liveStore?.getRevisionEpoch(activeTab)
+              ) {
+                liveStore?.markUnread(activeTab)
+                if (currentPathRef.current === requestedPath)
+                  setLoadError(refreshError.message ?? 'Could not refresh organizer data.')
+              }
             }
           } while (
             backgroundPendingRef.current.has(requestedPath) &&
@@ -208,7 +243,7 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
         }
       })()
     },
-    [api, applyResult, liveStore, signIn],
+    [api, applyResult, beginRead, liveStore, ownsRead, signIn],
   )
   useEffect(() => {
     if (!liveStore || login) return undefined
@@ -228,24 +263,23 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
   const refresh = useCallback(async () => {
     liveStore?.setRefreshing(true)
     const requestedPath = path
-    const requestId = ++readSequenceRef.current
+    const requestId = beginRead(requestedPath)
     try {
       const result = await api.read(requestedPath, { fresh: true })
-      if (requestId === readSequenceRef.current && currentPathRef.current === requestedPath) {
+      if (ownsRead(requestedPath, requestId) && currentPathRef.current === requestedPath) {
         applyResult(result, requestedPath)
         liveStore?.markUpdated(tabFor(requestedPath))
         setDraftStale(false)
         setLoadError(undefined)
-      } else {
-        liveStore?.markUnread(tabFor(requestedPath))
       }
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === UNAUTHORIZED) return signIn()
-      setLoadError(reason.message ?? 'Could not refresh organizer data.')
+      if (ownsRead(requestedPath, requestId) && currentPathRef.current === requestedPath)
+        setLoadError(reason.message ?? 'Could not refresh organizer data.')
     } finally {
       liveStore?.setRefreshing(false)
     }
-  }, [api, applyResult, liveStore, path, signIn])
+  }, [api, applyResult, beginRead, liveStore, ownsRead, path, signIn])
   const prefetchTab = useCallback(
     (url) => {
       const load = loaders[url]

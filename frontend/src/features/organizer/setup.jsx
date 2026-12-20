@@ -22,7 +22,10 @@ export function Setup({ data, download, submit, busy }) {
   const link = new URL(routes.register, location.origin).href
   const hasSignups = data.registrations.length > 0
   const rosterSource = hasSignups
-    ? data.registrations.map((name) => ({ key: name, name }))
+    ? data.registrations.map((name, index) => ({
+        key: data.registration_ids?.[index] ?? `${index}:${name}`,
+        name,
+      }))
     : data.entries.map((entry) => ({ key: entry.giver_id, name: entry.giver_name }))
   const filtered = rosterSource
     .map((item, index) => ({ ...item, number: index + 1 }))

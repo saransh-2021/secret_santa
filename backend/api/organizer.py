@@ -78,6 +78,7 @@ class Dashboard(Page):
     arrival_label: str
     entries: list[StatusRow]
     registrations: list[str]
+    registration_ids: list[str]
     registration_open: bool
     integrity_ok: bool | None
     draw_id: str | None
@@ -162,6 +163,7 @@ def dashboard(
         message=notice,
         entries=entries,
         registrations=[row.name for row in registrations],
+        registration_ids=[row.giver_id for row in registrations],
         registration_open=registration_open,
         integrity_ok=manifest.verify_integrity() if manifest else None,
         draw_id=manifest.draw_id if manifest else None,

@@ -25,6 +25,7 @@ from backend.constants import (
     HEADER_CACHE_CONTROL,
     HEADER_ORGANIZER_SYNC,
     HEADER_X_ACCEL_BUFFERING,
+    MAX_ACTIVE_ADMIN_SESSIONS,
     MAX_ADMIN_SSE_CONNECTIONS_PER_SESSION,
     MAX_PENDING_ADMIN_FORMS,
     ORGANIZER_SYNC_BACKGROUND_VALUE,
@@ -217,11 +218,8 @@ async def test_sse_requires_auth_and_returns_503_on_storage_outage() -> None:
         unauth = await client.get(EVENTS_PATH)
         assert unauth.status_code == HTTPStatus.UNAUTHORIZED
 
-        cookie = await _login_cookie(client, timestamp=int(fixed_ts))
-        outage = await client.get(
-            EVENTS_PATH,
-            cookies={ADMIN_SESSION_COOKIE_NAME: cookie},
-        )
+        await _login_cookie(client, timestamp=int(fixed_ts))
+        outage = await client.get(EVENTS_PATH)
         assert outage.status_code == HTTPStatus.SERVICE_UNAVAILABLE
         assert "revisions" not in outage.json()
         assert "Leak99" not in outage.text
@@ -352,12 +350,12 @@ async def test_sse_streams_snapshot_heartbeats_and_autonomous_updates_with_zero_
             reg_resp = await client.post(
                 "/api/register",
                 data={
-                    "name": "John Doe",
-                    "email": "johndoe@example.org",
-                    "address": "12 Cedar Road, Chennai 600001",
-                    "phone": "+91 98765 43210",
-                    "interests": "Board games",
-                    "please_avoid": "Peanuts",
+                    "name": "johndoe",
+                    "email": "johndoe@example.invalid",
+                    "address": "opaque address fixture",
+                    "phone": "+10000000000",
+                    "interests": "",
+                    "please_avoid": "",
                 },
             )
             assert reg_resp.status_code == HTTPStatus.OK
@@ -366,6 +364,40 @@ async def test_sse_streams_snapshot_heartbeats_and_autonomous_updates_with_zero_
                 OrganizerTabKey.OVERVIEW.value,
                 OrganizerTabKey.SETUP.value,
             }
+
+    await repo.close()
+
+
+async def test_sse_closes_when_session_is_evicted_from_bounded_store(
+    tmp_path: Path,
+) -> None:
+    """An evicted organizer session cannot keep consuming SSE updates or heartbeats."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=_database(repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+        sse_heartbeat_seconds=0.05,
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url=ORIGIN,
+        headers=API_HEADERS,
+    ) as client:
+        cookie = await _login_cookie(client)
+        async with open_sse_stream(app, EVENTS_PATH, cookie_token=cookie) as stream:
+            snapshot = await stream.next_frame()
+            assert snapshot is not None
+            assert snapshot.event == "snapshot"
+            for _ in range(MAX_ACTIVE_ADMIN_SESSIONS):
+                auth.sessions.create_session_token()
+            expired = await stream.next_frame(wait_seconds=1.5)
+            assert expired is not None
+            assert expired.event == "session-expired"
+            assert await stream.next_frame(wait_seconds=1.5) is None
 
     await repo.close()
 
@@ -521,10 +553,7 @@ async def test_sse_enforces_connection_cap_and_emits_session_expired_on_logout_o
             assert session.idle_until == initial_idle
 
             # 5th concurrent SSE stream for same session returns 429 Too Many Requests.
-            fifth = await client.get(
-                EVENTS_PATH,
-                cookies={ADMIN_SESSION_COOKIE_NAME: cookie},
-            )
+            fifth = await client.get(EVENTS_PATH)
             assert fifth.status_code == HTTPStatus.TOO_MANY_REQUESTS
             assert session.idle_until == initial_idle
 

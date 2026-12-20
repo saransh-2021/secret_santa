@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import pytest
 
-from backend.constants import AppEnv, ParticipantStatus, RecoveryKind, RecoveryState
+from backend.constants import (
+    AppEnv,
+    DatabaseChangeDomain,
+    ParticipantStatus,
+    RecoveryKind,
+    RecoveryState,
+)
 from backend.database import ManifestOverwriteError
 from backend.database.repository import RelationalManifestRepository
 from backend.models.domain import (
     DrawManifest,
     EncryptedBlob,
     EncryptedEntry,
+    ParticipantInput,
     ProofReport,
     compute_manifest_hash,
 )
@@ -24,7 +31,7 @@ def _manifest(draw_id: str) -> DrawManifest:
         EncryptedEntry(
             giver_id=f"p_{index:03d}",
             giver_name=f"Demo {index}",
-            giver_email=f"johndoe{index}@example.com",
+            giver_email=f"demo{index}@example.invalid",
             user_encrypted_blob=EncryptedBlob(
                 salt_hex=f"{index:032x}",
                 nonce_hex=f"{index:024x}",
@@ -105,6 +112,43 @@ async def test_committed_data_is_direct_and_stale_writes_are_refused() -> None:
         await database.manifests.record_current_reveal(
             original.entries[0], "2026-12-01T11:00:00+00:00"
         )
+
+
+async def test_demo_store_supports_live_fingerprint_and_commit_notifications() -> None:
+    """Demo reads expose plaintext metadata and writes notify the shared live hub."""
+    settings = build_demo_settings(port=54321)
+    driver = DemoDatabaseDriver(settings, pbkdf2_iterations=1_000)
+    database = DemoDatabase(driver, RelationalManifestRepository(driver.committed_store))
+    participant = ParticipantInput(
+        giver_id="registration-demo",
+        name="johndoe",
+        email="johndoe@example.invalid",
+        address="opaque address fixture",
+        phone="+10000000000",
+    )
+    manifest = _manifest("draw-demo-live")
+    changes: list[DatabaseChangeDomain] = []
+
+    await database.connect()
+    try:
+        async with database.subscribe_changes(changes.append):
+            await driver.committed_store.write_registrations([participant], registration_open=True)
+            await database.manifests.initialize_manifest(manifest)
+            assert await database.recovery_queue.enqueue(
+                manifest, "registration-demo", RecoveryKind.PIN
+            )
+        metadata, is_open = await driver.committed_store.read_registration_metadata()
+        assert metadata == (("registration-demo", metadata[0][1]),)
+        assert is_open is False
+        assert metadata[0][1]
+        assert changes.count(DatabaseChangeDomain.REGISTRATIONS) == 2
+        assert changes.count(DatabaseChangeDomain.MANIFEST) == 1
+        assert changes.count(DatabaseChangeDomain.QUEUE) == 1
+        fingerprint = await database.read_organizer_state_fingerprint()
+        assert fingerprint.registration_rows == metadata
+        assert fingerprint.registration_open is False
+    finally:
+        await database.disconnect()
 
 
 async def test_disconnect_and_recovery_queue_are_single_use() -> None:

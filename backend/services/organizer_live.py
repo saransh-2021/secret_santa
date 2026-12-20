@@ -10,7 +10,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import cast
 
 from backend.constants import (
@@ -18,6 +18,9 @@ from backend.constants import (
     MAX_ORGANIZER_LIVE_QUEUE_SIZE,
     ORGANIZER_DIGEST_HEX_LENGTH,
     RECEIPT_KINDS,
+    RECOVERY_CLAIM_SECONDS,
+    WORKER_MIN_ACTIVE_WINDOW_SECONDS,
+    WORKER_STALE_MULTIPLIER,
     DatabaseChangeDomain,
     EmailCampaignKind,
     OrganizerTabKey,
@@ -102,20 +105,79 @@ def _session_digest(token: str) -> bytes:
     return hashlib.sha256(token.encode("utf-8")).digest()
 
 
+def _effective_settings(
+    fingerprint: OrganizerStateFingerprint,
+    settings: AppSettings,
+) -> AppSettings:
+    """Apply persisted environment overrides to the active organizer settings."""
+    if (
+        fingerprint.environment_settings is not None
+        and fingerprint.environment_settings.environment == settings.app_env
+    ):
+        return settings.model_copy(deep=True).apply_environment_settings(
+            fingerprint.environment_settings
+        )
+    return settings
+
+
+def next_organizer_state_transition_seconds(
+    fingerprint: OrganizerStateFingerprint,
+    *,
+    settings: AppSettings,
+    now: datetime | None = None,
+) -> float | None:
+    """Return the exact delay to the next worker-stale or claim-review transition."""
+    observed = now or datetime.now(UTC)
+    effective_settings = _effective_settings(fingerprint, settings)
+    deadlines: list[datetime] = []
+    has_pending_email = any(
+        bool(item.get("queued_count", 0)) or bool(item.get("sending_count", 0))
+        for item in fingerprint.campaign_progress.values()
+    )
+    if has_pending_email:
+        active_window = max(
+            WORKER_MIN_ACTIVE_WINDOW_SECONDS,
+            WORKER_STALE_MULTIPLIER * effective_settings.email_worker_poll_seconds,
+        )
+        active_deadlines = []
+        if fingerprint.queue_summary and fingerprint.queue_summary.checked_at:
+            active_deadlines.append(
+                datetime.fromisoformat(fingerprint.queue_summary.checked_at)
+                + timedelta(seconds=active_window)
+            )
+        if (
+            effective_settings.email_worker_plugin is not None
+            and effective_settings.email_worker_checked_at is not None
+        ):
+            active_deadlines.append(
+                effective_settings.email_worker_checked_at + timedelta(seconds=active_window)
+            )
+        future_active_deadlines = [deadline for deadline in active_deadlines if deadline > observed]
+        if future_active_deadlines:
+            deadlines.append(max(future_active_deadlines))
+    for progress in fingerprint.campaign_progress.values():
+        if not progress.get("sending_count", 0):
+            continue
+        recorded_at = progress.get("recorded_at")
+        if not isinstance(recorded_at, str):
+            continue
+        claim_deadline = datetime.fromisoformat(recorded_at) + timedelta(
+            seconds=RECOVERY_CLAIM_SECONDS
+        )
+        if claim_deadline > observed:
+            deadlines.append(claim_deadline)
+    if not deadlines:
+        return None
+    return max(0.0, (min(deadlines) - observed).total_seconds())
+
+
 def compute_organizer_tab_digests(
     fingerprint: OrganizerStateFingerprint,
     *,
     settings: AppSettings,
 ) -> dict[OrganizerTabKey, str]:
     """Compute all six organizer tab digests from plaintext metadata only."""
-    effective_settings = settings
-    if (
-        fingerprint.environment_settings is not None
-        and fingerprint.environment_settings.environment == settings.app_env
-    ):
-        effective_settings = settings.model_copy(deep=True).apply_environment_settings(
-            fingerprint.environment_settings
-        )
+    effective_settings = _effective_settings(fingerprint, settings)
 
     manifest = fingerprint.manifest
     draw_id = manifest.draw_id if manifest is not None else None
@@ -317,16 +379,22 @@ class OrganizerLiveHub:
         self._lock = asyncio.Lock()
         self._subscribers: set[_Subscriber] = set()
         self._by_session: dict[bytes, set[_Subscriber]] = {}
+        self._reserved_by_session: dict[bytes, int] = {}
         self._last_revisions: dict[OrganizerTabKey, str] | None = None
         self._change_event = asyncio.Event()
         self._driver_stop = asyncio.Event()
         self._driver_ready = asyncio.Event()
         self._driver_task: asyncio.Task[None] | None = None
         self._pump_task: asyncio.Task[None] | None = None
+        self._next_wakeup_at: float | None = None
 
     async def read_organizer_digest(self) -> dict[OrganizerTabKey, str]:
-        """Read plaintext storage metadata and compute deterministic per-tab digests."""
+        """Read plaintext metadata and schedule the next known semantic deadline."""
         fingerprint = await self._database.read_organizer_state_fingerprint()
+        delay = next_organizer_state_transition_seconds(fingerprint, settings=self._settings)
+        self._next_wakeup_at = (
+            asyncio.get_running_loop().time() + delay if delay is not None else None
+        )
         return compute_organizer_tab_digests(fingerprint, settings=self._settings)
 
     def _on_database_change(self, _domain: DatabaseChangeDomain) -> None:
@@ -363,6 +431,17 @@ class OrganizerLiveHub:
                 subscriber.queue.get_nowait()
         subscriber.queue.put_nowait(SessionEndedSignal())
 
+    def _broadcast_unavailable(self) -> None:
+        """Terminate every subscriber visibly while preserving earlier logout signals."""
+        unavailable = OrganizerLiveUnavailableSignal(server_time=datetime.now(UTC).isoformat())
+        for subscriber in tuple(self._subscribers):
+            terminal: OrganizerLiveUnavailableSignal | SessionEndedSignal = unavailable
+            while not subscriber.queue.empty():
+                queued = subscriber.queue.get_nowait()
+                if isinstance(queued, SessionEndedSignal):
+                    terminal = queued
+            subscriber.queue.put_nowait(terminal)
+
     async def _run_driver_listener(self) -> None:
         """Hold the single shared database subscription while >=1 organizer is connected."""
         try:
@@ -381,13 +460,26 @@ class OrganizerLiveHub:
                 "Database change listener terminated unexpectedly.",
                 exc_info=True,
             )
+            self._broadcast_unavailable()
         finally:
             self._driver_ready.set()
 
     async def _run_pump_loop(self) -> None:
-        """Coalesce change bursts into one digest read and broadcast changed tab hashes."""
+        """Wake on durable changes or one exact semantic deadline, then coalesce digests."""
         while not self._driver_stop.is_set():
-            await self._change_event.wait()
+            deadline = self._next_wakeup_at
+            if deadline is None:
+                await self._change_event.wait()
+            else:
+                delay = max(0.0, deadline - asyncio.get_running_loop().time())
+                if delay == 0:
+                    await asyncio.sleep(0)
+                else:
+                    try:
+                        async with asyncio.timeout(delay):
+                            await self._change_event.wait()
+                    except TimeoutError:
+                        pass
             if self._driver_stop.is_set():
                 break
             await asyncio.sleep(0)
@@ -404,16 +496,8 @@ class OrganizerLiveHub:
                     "Transient storage error while computing organizer live digest.",
                     exc_info=True,
                 )
-                unavailable = OrganizerLiveUnavailableSignal(
-                    server_time=datetime.now(UTC).isoformat()
-                )
-                for subscriber in tuple(self._subscribers):
-                    terminal: OrganizerLiveUnavailableSignal | SessionEndedSignal = unavailable
-                    while not subscriber.queue.empty():
-                        queued = subscriber.queue.get_nowait()
-                        if isinstance(queued, SessionEndedSignal):
-                            terminal = queued
-                    subscriber.queue.put_nowait(terminal)
+                self._next_wakeup_at = None
+                self._broadcast_unavailable()
                 continue
             previous = self._last_revisions
             self._last_revisions = dict(current)
@@ -439,6 +523,7 @@ class OrganizerLiveHub:
         self._pump_task = None
         self._driver_task = None
         self._last_revisions = None
+        self._next_wakeup_at = None
         for task in tasks:
             task.cancel()
         for task in tasks:
@@ -449,72 +534,92 @@ class OrganizerLiveHub:
     async def subscribe(self, session_token: str) -> AsyncIterator[OrganizerSubscription]:
         """Register one authenticated SSE subscriber and tear down resources in finally."""
         session_key = _session_digest(session_token)
+        reservation_owned = False
+        registered = False
         async with self._lock:
-            if len(self._by_session.get(session_key, ())) >= self._max_per_session:
+            active = len(self._by_session.get(session_key, ()))
+            reserved = self._reserved_by_session.get(session_key, 0)
+            if active + reserved >= self._max_per_session:
                 raise OrganizerStreamLimitError("Too many concurrent organizer live streams.")
-
-        initial_digests = await self.read_organizer_digest()
-        subscriber = _Subscriber(
-            session_key=session_key,
-            queue=asyncio.Queue(maxsize=MAX_ORGANIZER_LIVE_QUEUE_SIZE),
-        )
-        async with self._lock:
-            session_set = self._by_session.setdefault(session_key, set())
-            if len(session_set) >= self._max_per_session:
-                raise OrganizerStreamLimitError("Too many concurrent organizer live streams.")
-            was_empty = not self._subscribers
-            self._subscribers.add(subscriber)
-            session_set.add(subscriber)
-            if was_empty:
-                self._last_revisions = dict(initial_digests)
-                self._change_event = asyncio.Event()
-                self._driver_stop = asyncio.Event()
-                self._driver_ready = asyncio.Event()
-                self._driver_task = asyncio.create_task(self._run_driver_listener())
-                self._pump_task = asyncio.create_task(self._run_pump_loop())
-            elif self._last_revisions is None:
-                self._last_revisions = dict(initial_digests)
+            self._reserved_by_session[session_key] = reserved + 1
+            reservation_owned = True
 
         try:
-            await self._driver_ready.wait()
-            latest_digests = await self.read_organizer_digest()
-            async with self._lock:
-                current_revisions = self._last_revisions or dict(latest_digests)
-                if current_revisions == dict(initial_digests):
-                    current_revisions = dict(latest_digests)
-                    self._last_revisions = current_revisions
-                changed = {
-                    tab.value: digest
-                    for tab, digest in current_revisions.items()
-                    if initial_digests.get(tab) != digest
-                }
-                if changed:
-                    self._enqueue_update(
-                        subscriber,
-                        OrganizerLiveUpdate(
-                            revisions=changed,
-                            server_time=datetime.now(UTC).isoformat(),
-                        ),
-                    )
-            yield OrganizerSubscription(
-                initial=OrganizerLiveSnapshot(
-                    revisions={tab.value: digest for tab, digest in initial_digests.items()},
-                    server_time=datetime.now(UTC).isoformat(),
-                ),
-                queue=subscriber.queue,
+            initial_digests = await self.read_organizer_digest()
+            subscriber = _Subscriber(
+                session_key=session_key,
+                queue=asyncio.Queue(maxsize=MAX_ORGANIZER_LIVE_QUEUE_SIZE),
             )
-        finally:
-            should_stop = False
             async with self._lock:
-                self._subscribers.discard(subscriber)
-                owned = self._by_session.get(session_key)
-                if owned is not None:
-                    owned.discard(subscriber)
-                    if not owned:
-                        del self._by_session[session_key]
-                should_stop = not self._subscribers
-            if should_stop:
-                await self._stop_background_tasks()
+                self._reserved_by_session[session_key] -= 1
+                if self._reserved_by_session[session_key] == 0:
+                    del self._reserved_by_session[session_key]
+                reservation_owned = False
+                session_set = self._by_session.setdefault(session_key, set())
+                was_empty = not self._subscribers
+                self._subscribers.add(subscriber)
+                session_set.add(subscriber)
+                registered = True
+                if was_empty:
+                    self._last_revisions = dict(initial_digests)
+                    self._change_event = asyncio.Event()
+                    self._driver_stop = asyncio.Event()
+                    self._driver_ready = asyncio.Event()
+                    self._driver_task = asyncio.create_task(self._run_driver_listener())
+                    self._pump_task = asyncio.create_task(self._run_pump_loop())
+                elif self._last_revisions is None:
+                    self._last_revisions = dict(initial_digests)
+
+            try:
+                await self._driver_ready.wait()
+                latest_digests = await self.read_organizer_digest()
+                async with self._lock:
+                    current_revisions = self._last_revisions or dict(latest_digests)
+                    if current_revisions == dict(initial_digests):
+                        current_revisions = dict(latest_digests)
+                        self._last_revisions = current_revisions
+                    changed = {
+                        tab.value: digest
+                        for tab, digest in current_revisions.items()
+                        if initial_digests.get(tab) != digest
+                    }
+                    if changed:
+                        self._enqueue_update(
+                            subscriber,
+                            OrganizerLiveUpdate(
+                                revisions=changed,
+                                server_time=datetime.now(UTC).isoformat(),
+                            ),
+                        )
+                yield OrganizerSubscription(
+                    initial=OrganizerLiveSnapshot(
+                        revisions={tab.value: digest for tab, digest in initial_digests.items()},
+                        server_time=datetime.now(UTC).isoformat(),
+                    ),
+                    queue=subscriber.queue,
+                )
+            finally:
+                should_stop = False
+                async with self._lock:
+                    if registered:
+                        self._subscribers.discard(subscriber)
+                        owned = self._by_session.get(session_key)
+                        if owned is not None:
+                            owned.discard(subscriber)
+                            if not owned:
+                                del self._by_session[session_key]
+                        registered = False
+                    should_stop = not self._subscribers
+                if should_stop:
+                    await self._stop_background_tasks()
+        finally:
+            if reservation_owned:
+                async with self._lock:
+                    remaining = self._reserved_by_session.get(session_key, 0) - 1
+                    if remaining > 0:
+                        self._reserved_by_session[session_key] = remaining
+                    else:
+                        self._reserved_by_session.pop(session_key, None)
 
     def end_session_streams(self, session_token: str | None) -> None:
         """Signal every open SSE stream belonging to a signed-out admin session."""
@@ -531,4 +636,5 @@ class OrganizerLiveHub:
         async with self._lock:
             self._subscribers.clear()
             self._by_session.clear()
+            self._reserved_by_session.clear()
         await self._stop_background_tasks()

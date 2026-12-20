@@ -62,6 +62,7 @@ function makeDashboard(count = 10) {
     message: null,
     entries: makeEntries(count),
     registrations: Array.from({ length: count }, (_, index) => `Participant ${index + 1}`),
+    registration_ids: Array.from({ length: count }, (_, index) => `registration-${index + 1}`),
     registration_open: true,
     counts: {
       total_count: count,
@@ -259,6 +260,34 @@ describe('memoized organizer leaves', () => {
     view.rerender(<Activity data={reconcileOverview(previous, incoming)} download={download} />)
 
     expect(renderCounts.ActivityParticipantRow).toBe(1)
+  })
+
+  test('keeps duplicate registration names on distinct stable keys', () => {
+    const previous = makeDashboard(2)
+    previous.registrations = ['Duplicate name', 'Duplicate name']
+    previous.registration_ids = ['registration-a', 'registration-b']
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const download = vi.fn()
+    const submit = vi.fn()
+    const view = render(<Setup data={previous} download={download} submit={submit} busy={false} />)
+    resetCounts()
+    const incoming = changed(previous)
+    incoming.registrations[1] = 'Updated duplicate'
+
+    view.rerender(
+      <Setup
+        data={reconcileOverview(previous, incoming)}
+        download={download}
+        submit={submit}
+        busy={false}
+      />,
+    )
+
+    expect(screen.getAllByText('Duplicate name')).toHaveLength(1)
+    expect(screen.getByText('Updated duplicate')).toBeTruthy()
+    expect(renderCounts.RegistrationRow).toBe(1)
+    expect(errors.mock.calls.flat().join(' ')).not.toContain('same key')
+    errors.mockRestore()
   })
 
   test('preserves setup controls while rendering only a new registration row', () => {
