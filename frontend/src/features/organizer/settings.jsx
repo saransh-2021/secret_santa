@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { RotateCcw, Save, SlidersHorizontal } from 'lucide-react'
+import { RotateCcw, Save } from 'lucide-react'
 import { actions } from './routes'
 
 const fields = {
@@ -204,11 +204,7 @@ export function Settings({ data, submit, busy }) {
 
   return (
     <div className="organizer-settings-page">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <h2>Configuration</h2>
-        <SlidersHorizontal className="size-5 text-(--organizer-muted)" aria-hidden="true" />
-      </div>
-      <form className="mt-5" onSubmit={save}>
+      <form aria-label="Settings configuration" onSubmit={save}>
         <div className="organizer-settings-grid">
           {groups.map((group) => (
             <section className="organizer-settings-section" key={group.title}>
