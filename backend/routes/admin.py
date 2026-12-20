@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
 
 from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
 from pydantic import ValidationError
+from starlette.datastructures import FormData
 
 from backend.api import action_path, completed, failure
 from backend.api.organizer import dashboard, organizer_settings
@@ -89,6 +91,7 @@ from backend.services.campaigns import (
 )
 from backend.services.email_worker import resolve_email_review
 from backend.services.environment_settings import (
+    EnvironmentSettingsInputError,
     EnvironmentSettingsPermissionError,
     load_runtime_environment_settings,
     save_runtime_environment_settings,
@@ -122,6 +125,24 @@ _NO_MANIFEST_MSG = "No active draw manifest"
 _PAIRINGS_DISABLED_MSG = "Reveal day pairings feature flag is disabled"
 _CAMPAIGN_CHANGED_MSG = "Campaign changed. Refresh before retrying."
 _NO_FAILED_RECIPIENTS_MSG = "No failed recipients remain."
+_SETTINGS_FIELDS = frozenset(name.value for name in EnvironmentSettingName)
+_SETTINGS_FORM_CONTROLS = frozenset(
+    {"submission_id", "expected_updated_at", "confirmed_environment", "reset_name"}
+)
+
+
+class _SettingsFormError(ValueError):
+    """One organizer settings form field is unsupported or malformed."""
+
+
+@dataclass(frozen=True)
+class _SettingsFormUpdate:
+    """Parsed organizer settings changes ready for the shared service."""
+
+    changes: dict[EnvironmentSettingName, str]
+    reset_names: tuple[EnvironmentSettingName, ...]
+    expected_updated_at: datetime | None
+    confirmed_environment: AppEnv | None
 
 
 class _CampaignQueueRequestError(RuntimeError):
@@ -165,6 +186,59 @@ def _attachment_response(
 def _form_flag(value: str) -> bool:
     """Read a checkbox-style form value as true or false."""
     return value.strip().lower() in TRUTHY_FORM_VALUES
+
+
+def _settings_text_value(form: FormData, name: str) -> str:
+    """Return one non-file settings form value or reject duplicate/malformed input."""
+    values = form.getlist(name)
+    if len(values) > 1:
+        raise _SettingsFormError("Duplicate settings field.")
+    if not values:
+        return ""
+    value = values[0]
+    if not isinstance(value, str):
+        raise _SettingsFormError("File values are not supported for settings.")
+    return value
+
+
+def _parse_settings_form(form: FormData) -> _SettingsFormUpdate:
+    """Allow-list and parse one organizer settings form before it reaches the service."""
+    if any(key not in _SETTINGS_FIELDS | _SETTINGS_FORM_CONTROLS for key in form):
+        raise _SettingsFormError("Unsupported settings field.")
+    _settings_text_value(form, "submission_id")
+    expected_raw = _settings_text_value(form, "expected_updated_at")
+    try:
+        expected_updated_at = (
+            datetime.fromisoformat(expected_raw.replace("Z", "+00:00")) if expected_raw else None
+        )
+        reset_names = tuple(
+            EnvironmentSettingName(_settings_reset_value(value))
+            for value in form.getlist("reset_name")
+        )
+        confirmed_raw = _settings_text_value(form, "confirmed_environment")
+        confirmed_environment = AppEnv(confirmed_raw) if confirmed_raw else None
+    except _SettingsFormError:
+        raise
+    except ValueError as exc:
+        raise _SettingsFormError("Check your settings fields.") from exc
+
+    return _SettingsFormUpdate(
+        changes={
+            EnvironmentSettingName(name): _settings_text_value(form, name)
+            for name in _SETTINGS_FIELDS
+            if name in form
+        },
+        reset_names=reset_names,
+        expected_updated_at=expected_updated_at,
+        confirmed_environment=confirmed_environment,
+    )
+
+
+def _settings_reset_value(value: object) -> str:
+    """Return one reset setting name without accepting multipart file values."""
+    if not isinstance(value, str):
+        raise _SettingsFormError("File values are not supported for settings.")
+    return value
 
 
 def _manifest_counts(manifest: DrawManifest | None) -> dict[str, int]:
@@ -537,53 +611,23 @@ def build_admin_routers(
     async def admin_settings_save(request: Request) -> Response:
         """Validate and conditionally save one organizer settings batch."""
         form = await request.form()
-        submission_id = str(form.get("submission_id", ""))
+        submission_id = form.get("submission_id", "")
+        if not isinstance(submission_id, str):
+            return failure(HTTPStatus.BAD_REQUEST, "Check your settings fields.")
         if rejected := await _check_submission(request, submission_id):
             return rejected
-
-        supported_names = {name.value for name in EnvironmentSettingName}
-        controls = {
-            "submission_id",
-            "expected_updated_at",
-            "confirmed_environment",
-            "reset_name",
-        }
-        if any(key not in supported_names | controls for key in form):
-            return failure(HTTPStatus.BAD_REQUEST, "Unsupported settings field.")
-        if any(
-            key in form and len(form.getlist(key)) != 1
-            for key in supported_names | controls - {"reset_name"}
-        ):
-            return failure(HTTPStatus.BAD_REQUEST, "Duplicate settings field.")
-
-        expected_raw = str(form.get("expected_updated_at", ""))
         try:
-            expected_updated_at = (
-                datetime.fromisoformat(expected_raw.replace("Z", "+00:00"))
-                if expected_raw
-                else None
-            )
-            reset_names = tuple(
-                EnvironmentSettingName(str(value)) for value in form.getlist("reset_name")
-            )
-            confirmed_raw = str(form.get("confirmed_environment", ""))
-            confirmed_environment = AppEnv(confirmed_raw) if confirmed_raw else None
-        except ValueError:
-            return failure(HTTPStatus.BAD_REQUEST, "Check your settings fields.")
-
-        changes = {
-            EnvironmentSettingName(name): str(value)
-            for name in supported_names
-            if (value := form.get(name)) is not None
-        }
+            update = _parse_settings_form(form)
+        except _SettingsFormError as exc:
+            return failure(HTTPStatus.BAD_REQUEST, str(exc))
         try:
             await save_runtime_environment_settings(
                 settings,
                 database,
-                changes=changes,
-                reset_names=reset_names,
-                expected_updated_at=expected_updated_at,
-                confirmed_environment=confirmed_environment,
+                changes=update.changes,
+                reset_names=update.reset_names,
+                expected_updated_at=update.expected_updated_at,
+                confirmed_environment=update.confirmed_environment,
             )
         except EnvironmentSettingsPermissionError as exc:
             return failure(HTTPStatus.BAD_REQUEST, str(exc))
@@ -600,7 +644,7 @@ def build_admin_routers(
                 HTTPStatus.SERVICE_UNAVAILABLE,
                 "Settings storage is temporarily unavailable.",
             )
-        except ValueError as exc:
+        except EnvironmentSettingsInputError as exc:
             return failure(HTTPStatus.BAD_REQUEST, str(exc))
         return _success(
             request,

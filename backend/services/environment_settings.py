@@ -4,16 +4,34 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal
 
 from backend.constants import AppEnv, EnvironmentSettingName
 from backend.database import DatabasePlugin, ManifestOverwriteError
 from backend.models.domain import EnvironmentSettings
 from backend.settings import AppSettings
 
+EnvironmentSettingValue = bool | int | Decimal | str | date | None
+
+
+class EnvironmentSettingsInputError(ValueError):
+    """A runtime settings update contains no actionable or compatible values."""
+
 
 class EnvironmentSettingsPermissionError(ValueError):
     """A runtime settings mutation lacks the required environment confirmation."""
+
+
+def runtime_setting_value(
+    environment: EnvironmentSettings,
+    name: EnvironmentSettingName,
+) -> EnvironmentSettingValue:
+    """Return one setting value with the fixed runtime union type."""
+    value = getattr(environment, name.value)
+    if value is None or isinstance(value, (bool, int, Decimal, str, date)):
+        return value
+    raise TypeError(f"Unsupported runtime setting type for {name.value}.")
 
 
 @dataclass(frozen=True)
@@ -29,9 +47,17 @@ class RuntimeEnvironmentSettingsSnapshot:
         """Return the persisted version a caller must send with its next write."""
         return self.stored.updated_at if self.stored is not None else None
 
+    def value(self, name: EnvironmentSettingName) -> EnvironmentSettingValue:
+        """Return one typed effective runtime value."""
+        return runtime_setting_value(self.current, name)
+
+    def default(self, name: EnvironmentSettingName) -> EnvironmentSettingValue:
+        """Return one typed built-in default value."""
+        return runtime_setting_value(self.defaults, name)
+
     def is_default(self, name: EnvironmentSettingName) -> bool:
         """Return whether one effective value currently matches its built-in default."""
-        return bool(getattr(self.current, name.value) == getattr(self.defaults, name.value))
+        return self.value(name) == self.default(name)
 
 
 async def load_runtime_environment_settings(
@@ -67,9 +93,11 @@ async def save_runtime_environment_settings(
     overlap = set(changes).intersection(reset_names)
     if overlap:
         names = ", ".join(sorted(name.value for name in overlap))
-        raise ValueError(f"Settings cannot be changed and reset together: {names}.")
+        raise EnvironmentSettingsInputError(
+            f"Settings cannot be changed and reset together: {names}."
+        )
     if not changes and not reset_names:
-        raise ValueError("Choose at least one setting to change or restore.")
+        raise EnvironmentSettingsInputError("Choose at least one setting to change or restore.")
 
     snapshot = await load_runtime_environment_settings(settings, database)
     if snapshot.version != expected_updated_at:
@@ -77,7 +105,7 @@ async def save_runtime_environment_settings(
 
     values = snapshot.current.model_dump()
     for name in reset_names:
-        values[name.value] = getattr(snapshot.defaults, name.value)
+        values[name.value] = snapshot.default(name)
     for name, value in changes.items():
         values[name.value] = value
     updated = EnvironmentSettings.model_validate({**values, "updated_at": datetime.now(UTC)})
@@ -85,9 +113,18 @@ async def save_runtime_environment_settings(
         updated,
         expected_updated_at=snapshot.version,
     )
-    settings.apply_environment_settings(updated)
-    database.recovery_queue.cooldown_seconds = updated.recovery_email_cooldown_seconds
+    _apply_runtime_environment_settings(settings, database, updated)
     return updated
+
+
+def _apply_runtime_environment_settings(
+    settings: AppSettings,
+    database: DatabasePlugin,
+    environment: EnvironmentSettings,
+) -> None:
+    """Apply one validated runtime row and its dependent queue cooldown together."""
+    settings.apply_environment_settings(environment)
+    database.recovery_queue.cooldown_seconds = environment.recovery_email_cooldown_seconds
 
 
 async def refresh_runtime_settings(settings: AppSettings, database: DatabasePlugin) -> AppSettings:
@@ -95,6 +132,5 @@ async def refresh_runtime_settings(settings: AppSettings, database: DatabasePlug
     stored = await database.environment_settings.read_environment_settings()
     if stored is None:
         return settings
-    settings.apply_environment_settings(stored)
-    database.recovery_queue.cooldown_seconds = stored.recovery_email_cooldown_seconds
+    _apply_runtime_environment_settings(settings, database, stored)
     return settings

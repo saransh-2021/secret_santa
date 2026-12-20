@@ -2,91 +2,65 @@ import { useState } from 'react'
 import { RotateCcw, Save, SlidersHorizontal } from 'lucide-react'
 import { actions } from './routes'
 
-const groups = [
-  {
-    title: 'Event',
-    fields: ['event_name', 'event_budget', 'event_currency', 'dispatch_date', 'reveal_date'],
-  },
-  {
-    title: 'Features',
-    fields: ['reveal_day_pairings_enabled', 'pairing_swaps_enabled'],
-  },
-  {
-    title: 'Email timing',
-    fields: [
-      'email_worker_poll_seconds',
-      'dispatch_email_max_age_seconds',
-      'receipt_email_max_age_seconds',
-      'receipt_min_dispatched_percent',
-    ],
-  },
-  {
-    title: 'Recovery limits',
-    fields: ['pin_recovery_minutes', 'recovery_email_cooldown_seconds', 'recovery_ip_max_requests'],
-  },
-]
-
 const fields = {
-  event_name: { label: 'Event name', type: 'text' },
-  event_budget: { label: 'Gift budget', type: 'number', min: 0.01, step: '0.01' },
-  event_currency: {
-    label: 'Currency code',
-    type: 'text',
-    minLength: 3,
-    maxLength: 3,
-    pattern: '[A-Za-z]{3}',
+  event_name: { group: 'Event', label: 'Event name', type: 'text' },
+  event_budget: { group: 'Event', label: 'Gift budget', type: 'number' },
+  event_currency: { group: 'Event', label: 'Currency code', type: 'text' },
+  dispatch_date: { group: 'Event', label: 'Dispatch date', type: 'date' },
+  reveal_date: { group: 'Event', label: 'Reveal date', type: 'date' },
+  reveal_day_pairings_enabled: {
+    group: 'Features',
+    label: 'Reveal day pairings',
+    type: 'checkbox',
   },
-  dispatch_date: { label: 'Dispatch date', type: 'date' },
-  reveal_date: { label: 'Reveal date', type: 'date' },
-  reveal_day_pairings_enabled: { label: 'Reveal day pairings', type: 'checkbox' },
-  pairing_swaps_enabled: { label: 'Pairing swaps', type: 'checkbox' },
+  pairing_swaps_enabled: { group: 'Features', label: 'Pairing swaps', type: 'checkbox' },
   email_worker_poll_seconds: {
+    group: 'Email timing',
     label: 'Worker poll interval',
     type: 'number',
-    min: 5,
-    max: 3600,
     unit: 'seconds',
   },
   dispatch_email_max_age_seconds: {
+    group: 'Email timing',
     label: 'Dispatch email link age',
     type: 'number',
-    min: 1,
     unit: 'seconds',
   },
   receipt_email_max_age_seconds: {
+    group: 'Email timing',
     label: 'Receipt email link age',
     type: 'number',
-    min: 1,
     unit: 'seconds',
   },
   receipt_min_dispatched_percent: {
+    group: 'Email timing',
     label: 'Minimum dispatched before receipt',
     type: 'number',
-    min: 0,
-    max: 100,
     unit: '%',
   },
   pin_recovery_minutes: {
+    group: 'Recovery limits',
     label: 'PIN recovery link lifetime',
     type: 'number',
-    min: 1,
-    max: 240,
     unit: 'minutes',
   },
   recovery_email_cooldown_seconds: {
+    group: 'Recovery limits',
     label: 'Recovery email cooldown',
     type: 'number',
-    min: 1,
-    max: 3600,
     unit: 'seconds',
   },
   recovery_ip_max_requests: {
+    group: 'Recovery limits',
     label: 'Recovery requests per IP',
     type: 'number',
-    min: 1,
-    max: 100,
   },
 }
+
+const groups = ['Event', 'Features', 'Email timing', 'Recovery limits'].map((title) => ({
+  title,
+  fields: Object.keys(fields).filter((name) => fields[name].group === title),
+}))
 
 function editableValue(setting, field) {
   if (field.type === 'checkbox') return Boolean(setting.value)
@@ -154,13 +128,8 @@ function SettingRow({ name, setting, value, onChange, onDefault, resetting }) {
           id={`setting-${name}`}
           type={field.type}
           value={value}
-          min={field.min}
-          max={field.max}
-          minLength={field.minLength}
-          maxLength={field.maxLength}
-          pattern={field.pattern}
           required={field.type !== 'date'}
-          step={field.step ?? (field.type === 'number' ? 1 : undefined)}
+          step={field.type === 'number' ? 'any' : undefined}
           onChange={(event) =>
             onChange(
               name === 'event_currency' ? event.target.value.toUpperCase() : event.target.value,

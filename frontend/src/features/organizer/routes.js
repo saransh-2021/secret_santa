@@ -17,7 +17,7 @@ export const actions = {
   review: '/email-review',
   manual: '/confirm-fallback',
   reset: '/reset-status',
-  settings: '/settings',
+  settings: pages.settings,
 }
 export const exportsByKind = {
   template: '/download-template.xlsx',

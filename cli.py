@@ -66,6 +66,7 @@ from backend.services.email_worker import EmailQueueWorker
 from backend.services.environment_settings import (
     load_runtime_environment_settings,
     refresh_runtime_settings,
+    runtime_setting_value,
     save_runtime_environment_settings,
 )
 from backend.services.excel_io import (
@@ -1021,13 +1022,13 @@ async def _run_settings_command(args: argparse.Namespace, settings: AppSettings)
         action = args.settings_action
         if action == "show":
             for setting_name in EnvironmentSettingName:
-                value = getattr(snapshot.current, setting_name.value)
+                value = snapshot.value(setting_name)
                 marker = "default" if snapshot.is_default(setting_name) else "stored"
                 print(f"{setting_name.value}=\t{_display_runtime_value(value)}\t{marker}")
             return 0
 
         setting_name = EnvironmentSettingName(args.name)
-        old_value = getattr(snapshot.current, setting_name.value)
+        old_value = snapshot.value(setting_name)
         updated = await save_runtime_environment_settings(
             settings,
             database,
@@ -1040,11 +1041,12 @@ async def _run_settings_command(args: argparse.Namespace, settings: AppSettings)
             "Runtime setting changed: name=%s old=%s new=%s at=%s",
             setting_name.value,
             _display_runtime_value(old_value),
-            _display_runtime_value(getattr(updated, setting_name.value)),
+            _display_runtime_value(runtime_setting_value(updated, setting_name)),
             updated.updated_at.isoformat(),
         )
         print(
-            f"{setting_name.value}=\t{_display_runtime_value(getattr(updated, setting_name.value))}"
+            f"{setting_name.value}=\t"
+            f"{_display_runtime_value(runtime_setting_value(updated, setting_name))}"
         )
         return 0
 

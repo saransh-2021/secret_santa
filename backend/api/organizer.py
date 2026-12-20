@@ -1,7 +1,6 @@
 """Authorized organizer views, separate from the encrypted storage representation."""
 
-from datetime import date, datetime
-from decimal import Decimal
+from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -26,7 +25,10 @@ from backend.database import QueueSummary
 from backend.models.domain import DrawManifest, ParticipantInput, ProofReport
 from backend.security.mfa import AdminSession
 from backend.services.campaigns import required_receipt_dispatched_count
-from backend.services.environment_settings import RuntimeEnvironmentSettingsSnapshot
+from backend.services.environment_settings import (
+    EnvironmentSettingValue,
+    RuntimeEnvironmentSettingsSnapshot,
+)
 from backend.settings import AppSettings
 
 
@@ -78,14 +80,11 @@ class DeliveryStatus(BaseModel):
     include_revealed: bool = False
 
 
-RuntimeSettingValue = bool | int | Decimal | str | date | None
-
-
 class RuntimeSetting(BaseModel):
     """One UI-safe runtime value, its built-in default, and default state."""
 
-    value: RuntimeSettingValue
-    default: RuntimeSettingValue
+    value: EnvironmentSettingValue
+    default: EnvironmentSettingValue
     is_default: bool
 
 
@@ -142,8 +141,8 @@ def organizer_settings(
         environment=settings.app_env,
         settings={
             name: RuntimeSetting(
-                value=getattr(snapshot.current, name.value),
-                default=getattr(snapshot.defaults, name.value),
+                value=snapshot.value(name),
+                default=snapshot.default(name),
                 is_default=snapshot.is_default(name),
             )
             for name in EnvironmentSettingName

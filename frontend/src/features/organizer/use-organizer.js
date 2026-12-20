@@ -53,13 +53,10 @@ export function useOrganizer({ path, revision, login, navigate, signIn }) {
       setNotice(result.message)
       if ('pairs' in result) return setView('board', result)
       if ('rows' in result) return setView('editor', result)
-      if (sourcePath === pages.settings) {
-        submissionsRef.current = { ...submissionsRef.current, ...result.submissions }
-        return setView('settings', result)
-      }
+      submissionsRef.current = { ...submissionsRef.current, ...result.submissions }
+      if (sourcePath === pages.settings) return setView('settings', result)
       if (sourcePath === pages.overview || sourcePath === pages.activity)
         emailsLoadedRef.current = true
-      submissionsRef.current = { ...submissionsRef.current, ...result.submissions }
       setView('overview', mergeOverview(viewsRef.current.overview, result))
     },
     [setView],
