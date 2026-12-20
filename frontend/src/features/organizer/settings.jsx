@@ -81,6 +81,12 @@ function initialValues(data) {
   )
 }
 
+function displaySettingValue(value, type) {
+  if (value === '' || value == null) return 'Not set'
+  if (type === 'checkbox') return value ? 'On' : 'Off'
+  return String(value)
+}
+
 function SettingRow({ name, setting, value, onChange, resetting }) {
   const field = fields[name]
   const defaultValue = editableDefault(setting, field)
@@ -136,7 +142,7 @@ export function Settings({ data, submit, busy }) {
   const [values, setValues] = useState(() => initialValues(data))
   const [resetNames, setResetNames] = useState(() => new Set())
   const [resetDialogOpen, setResetDialogOpen] = useState(false)
-  const [selectedGroups, setSelectedGroups] = useState(() => new Set())
+  const [selectedNames, setSelectedNames] = useState(() => new Set())
   const [liveConfirmation, setLiveConfirmation] = useState('')
   const baseline = initialValues(data)
   const changedNames = Object.keys(fields).filter((name) => values[name] !== baseline[name])
@@ -146,8 +152,9 @@ export function Settings({ data, submit, busy }) {
   const customNames = Object.keys(fields).filter((name) => {
     const field = fields[name]
     return (
-      !data.settings[name].is_default ||
-      values[name] !== editableDefault(data.settings[name], field)
+      !resetNames.has(name) &&
+      (!data.settings[name].is_default ||
+        values[name] !== editableDefault(data.settings[name], field))
     )
   })
   const customGroups = groups.filter((group) =>
@@ -181,21 +188,21 @@ export function Settings({ data, submit, busy }) {
     setResetNames((current) => new Set(current).add(name))
   }
 
-  function toggleGroup(group, checked) {
-    setSelectedGroups((current) => {
+  function toggleNames(names, checked) {
+    setSelectedNames((current) => {
       const next = new Set(current)
-      if (checked) next.add(group)
-      else next.delete(group)
+      for (const name of names) {
+        if (checked) next.add(name)
+        else next.delete(name)
+      }
       return next
     })
   }
 
   function restoreSelectedDefaults() {
-    const restoreAll = selectedGroups.has('All custom settings')
-    const names = customNames.filter((name) => restoreAll || selectedGroups.has(fields[name].group))
-    for (const name of names) restoreDefault(name)
+    for (const name of selectedNames) restoreDefault(name)
     setResetDialogOpen(false)
-    setSelectedGroups(new Set())
+    setSelectedNames(new Set())
   }
 
   function save(event) {
@@ -287,35 +294,66 @@ export function Settings({ data, submit, busy }) {
             <p className="mt-2 text-sm text-(--organizer-muted)">
               Choose which custom settings to return to their built-in defaults.
             </p>
-            <div className="mt-4 space-y-2">
-              <label className="organizer-reset-choice">
+            <div className="mt-4 organizer-reset-list">
+              <label className="organizer-reset-choice organizer-reset-choice-all">
                 <input
-                  checked={selectedGroups.has('All custom settings')}
+                  checked={customNames.length > 0 && selectedNames.size === customNames.length}
                   type="checkbox"
-                  onChange={(event) => toggleGroup('All custom settings', event.target.checked)}
+                  onChange={(event) => toggleNames(customNames, event.target.checked)}
                 />
                 <span>All custom settings</span>
               </label>
-              {customGroups.map((group) => (
-                <label className="organizer-reset-choice" key={group.title}>
-                  <input
-                    checked={
-                      selectedGroups.has('All custom settings') || selectedGroups.has(group.title)
-                    }
-                    disabled={selectedGroups.has('All custom settings')}
-                    type="checkbox"
-                    onChange={(event) => toggleGroup(group.title, event.target.checked)}
-                  />
-                  <span>{group.title}</span>
-                </label>
-              ))}
+              {customGroups.map((group) => {
+                const names = group.fields.filter((name) => customNames.includes(name))
+                return (
+                  <section className="organizer-reset-group" key={group.title}>
+                    <label className="organizer-reset-group-choice">
+                      <input
+                        aria-label={`Select ${group.title} settings`}
+                        checked={names.length > 0 && names.every((name) => selectedNames.has(name))}
+                        type="checkbox"
+                        onChange={(event) => toggleNames(names, event.target.checked)}
+                      />
+                      <span>{group.title}</span>
+                    </label>
+                    <div>
+                      {names.map((name) => {
+                        const field = fields[name]
+                        return (
+                          <label className="organizer-reset-choice" key={name}>
+                            <input
+                              aria-label={`Restore ${field.label}`}
+                              checked={selectedNames.has(name)}
+                              type="checkbox"
+                              onChange={(event) => toggleNames([name], event.target.checked)}
+                            />
+                            <span className="organizer-reset-name">{field.label}</span>
+                            <span className="organizer-reset-values">
+                              <span className="organizer-reset-current">
+                                {displaySettingValue(values[name], field.type)}
+                              </span>
+                              <span aria-hidden="true">→</span>
+                              <span className="organizer-reset-default">
+                                {displaySettingValue(
+                                  editableDefault(data.settings[name], field),
+                                  field.type,
+                                )}
+                              </span>
+                            </span>
+                          </label>
+                        )
+                      })}
+                    </div>
+                  </section>
+                )
+              })}
             </div>
             <div className="mt-5 flex justify-end gap-2">
               <button className="secondary" type="button" onClick={() => setResetDialogOpen(false)}>
                 Cancel
               </button>
               <button
-                disabled={selectedGroups.size === 0}
+                disabled={selectedNames.size === 0}
                 type="button"
                 onClick={restoreSelectedDefaults}
               >

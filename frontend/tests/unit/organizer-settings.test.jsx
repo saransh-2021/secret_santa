@@ -80,9 +80,12 @@ describe('organizer settings', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Restore defaults' }))
     expect(screen.getByRole('dialog', { name: 'Restore defaults' })).toBeTruthy()
-    expect(screen.getByRole('checkbox', { name: 'Event' })).toBeTruthy()
-    expect(screen.getByRole('checkbox', { name: 'Features' })).toBeTruthy()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Event' }))
+    expect(screen.getByRole('checkbox', { name: 'All custom settings' })).toBeTruthy()
+    expect(screen.getByRole('checkbox', { name: 'Select Event settings' })).toBeTruthy()
+    expect(screen.getByRole('checkbox', { name: 'Restore Event name' })).toBeTruthy()
+    expect(screen.getByText('Winter Exchange')).toBeTruthy()
+    expect(screen.getByText('Secret Santa', { selector: '.organizer-reset-default' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Restore Event name' }))
     fireEvent.click(screen.getByRole('button', { name: 'Restore selected' }))
 
     expect(screen.getByLabelText('Event name').value).toBe('Secret Santa')
@@ -113,6 +116,8 @@ describe('organizer settings', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Restore defaults' }))
     fireEvent.click(screen.getByRole('checkbox', { name: 'All custom settings' }))
+    expect(screen.getByRole('checkbox', { name: 'Restore Event name' }).checked).toBe(true)
+    expect(screen.getByRole('checkbox', { name: 'Restore Pairing swaps' }).checked).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Restore selected' }))
 
     expect(screen.getByLabelText('Event name').value).toBe('Secret Santa')

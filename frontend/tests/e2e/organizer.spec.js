@@ -152,7 +152,10 @@ test('settings tab saves changed values and restores selected defaults', async (
   await expect(page.getByRole('form', { name: 'Settings configuration' })).toBeVisible()
 
   await page.getByRole('button', { name: 'Restore defaults' }).click()
-  await page.getByRole('checkbox', { name: 'Features' }).check()
+  await expect(page.getByRole('checkbox', { name: 'Restore Reveal day pairings' })).toBeVisible()
+  await expect(page.locator('.organizer-reset-current').first()).toBeVisible()
+  await expect(page.locator('.organizer-reset-default').first()).toBeVisible()
+  await page.getByRole('checkbox', { name: 'Restore Reveal day pairings' }).check()
   await page.getByRole('button', { name: 'Restore selected' }).click()
   const reset = page.waitForRequest('**' + api + actions.settings)
   await page.getByRole('button', { name: 'Save settings' }).click()
