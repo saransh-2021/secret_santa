@@ -132,7 +132,7 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         assert "No demo email yet" in empty_inbox.text
         helper = client.get("/__demo/api/session").json()
         assert helper["csrf_token"]
-        assert len(helper["scenarios"]) == 24
+        assert len(helper["scenarios"]) == 36
         assert helper["scenario"]["id"] == "ready-to-unwrap"
         assert helper["email_count"] == 0
 

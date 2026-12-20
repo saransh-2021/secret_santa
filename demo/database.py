@@ -434,6 +434,30 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
         }
         self._worker_checks[self.scope(manifest)] = now
 
+    async def age_worker_check(self, manifest: DrawManifest, *, seconds: int) -> None:
+        """Seed one intentionally stale worker heartbeat for demo inspection."""
+        if seconds <= 0:
+            raise ValueError("Worker heartbeat age must be positive.")
+        await self.check_in(manifest)
+        self._worker_checks[self.scope(manifest)] = int(time.time()) - seconds
+
+    async def expire_claim(self, claim: str) -> None:
+        """Advance one owned lease into the organizer-review state."""
+        for row in self._rows.values():
+            if row.claim == claim:
+                row.ready_at = int(time.time()) - 1
+                row.updated_at = int(time.time()) - 1
+                return
+        raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
+
+    async def expire_pin_token(self, manifest: DrawManifest, giver_id: str) -> None:
+        """Expire one delivered PIN digest while preserving its cooldown row."""
+        row = self._rows.get((self.scope(manifest), giver_id, RecoveryKind.PIN))
+        if row is None or row.pin_until is None:
+            raise QueueUnavailableError("The delivered PIN recovery row is unavailable.")
+        row.pin_until = int(time.time()) - 1
+        row.updated_at = int(time.time())
+
     async def summary(self, manifest: DrawManifest) -> QueueSummary:
         """Group current recovery states and uncertain review jobs."""
         now = int(time.time())

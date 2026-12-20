@@ -12,6 +12,7 @@ from demo.scenarios.contract import (
     mark_fallback,
     reveal_participants,
     seed_campaign_history,
+    send_campaign,
     set_dispatch_answers,
     set_event_dates,
 )
@@ -53,6 +54,17 @@ async def _in_progress(context: SeedContext) -> None:
     await set_dispatch_answers(context, [True, True])
 
 
+async def _dispatch_delivered(context: SeedContext) -> None:
+    """Deliver six standalone dispatch check-in emails."""
+    set_event_dates(context, dispatch_after=4, reveal_after=11)
+    manifest = await initialize_draw(context)
+    await send_campaign(
+        context,
+        EmailCampaignKind.DISPATCH_REQUEST,
+        giver_ids=tuple(entry.giver_id for entry in manifest.entries),
+    )
+
+
 async def _sent(context: SeedContext) -> None:
     """Seed a draw where every participant has dispatched their gift."""
     set_event_dates(context, dispatch_after=0, reveal_after=7)
@@ -77,6 +89,18 @@ SCENARIOS = (
         _first_request,
         inbox_mode=DemoInboxMode.ORGANIZER,
         inbox_categories=(DemoEmailCategory.DISPATCH,),
+    ),
+    ScenarioSpec(
+        "dispatch-emails-delivered",
+        "Dispatch email links delivered",
+        _GROUP,
+        "Six standalone dispatch check-in emails are preloaded for participant magic links.",
+        "Open one link, preview the check-in, submit it, and test the renewal path after reuse.",
+        ScenarioAction("Open demo inbox", "/__demo/inbox"),
+        _dispatch_delivered,
+        inbox_mode=DemoInboxMode.PRELOADED,
+        inbox_categories=(DemoEmailCategory.DISPATCH,),
+        highlighted_giver_ids=("p_001",),
     ),
     ScenarioSpec(
         "dispatch-progress",

@@ -8,6 +8,8 @@ from demo.scenarios.contract import (
     ScenarioAction,
     ScenarioSpec,
     SeedContext,
+    deliver_pin_recovery,
+    demo_recovery_queue,
     initialize_draw,
     send_campaign,
     set_event_dates,
@@ -33,6 +35,22 @@ async def _recovery_ready(context: SeedContext) -> None:
     await initialize_draw(context)
 
 
+async def _recovery_delivered(context: SeedContext) -> None:
+    """Deliver one real PIN recovery email for Participant 1."""
+    set_event_dates(context, dispatch_after=7, reveal_after=14)
+    manifest = await initialize_draw(context)
+    await deliver_pin_recovery(context, manifest.entries[0].giver_id)
+
+
+async def _recovery_expired(context: SeedContext) -> None:
+    """Deliver an expired PIN link while leaving its recipient cooldown active."""
+    set_event_dates(context, dispatch_after=7, reveal_after=14)
+    manifest = await initialize_draw(context)
+    giver_id = manifest.entries[0].giver_id
+    await deliver_pin_recovery(context, giver_id)
+    await demo_recovery_queue(context).expire_pin_token(manifest, giver_id)
+
+
 SCENARIOS = (
     ScenarioSpec(
         "invitation-emails-delivered",
@@ -55,5 +73,30 @@ SCENARIOS = (
         _recovery_ready,
         inbox_mode=DemoInboxMode.PARTICIPANT,
         inbox_categories=(DemoEmailCategory.PIN_RECOVERY,),
+    ),
+    ScenarioSpec(
+        "pin-recovery-delivered",
+        "PIN recovery email delivered",
+        _GROUP,
+        "Participant 1 has a one-time PIN recovery email in the local inbox.",
+        "Open the recovery link, then reopen it to verify the same token cannot be used twice.",
+        ScenarioAction("Open demo inbox", "/__demo/inbox"),
+        _recovery_delivered,
+        inbox_mode=DemoInboxMode.PRELOADED,
+        inbox_categories=(DemoEmailCategory.PIN_RECOVERY,),
+        highlighted_giver_ids=("p_001",),
+    ),
+    ScenarioSpec(
+        "pin-recovery-expired-and-cooldown",
+        "Expired PIN link with active cooldown",
+        _GROUP,
+        "Participant 1 has an expired recovery link and a live request cooldown.",
+        "Open the expired link, inspect the refusal, then wait or reset before "
+        "requesting a new one.",
+        ScenarioAction("Open demo inbox", "/__demo/inbox"),
+        _recovery_expired,
+        inbox_mode=DemoInboxMode.PRELOADED,
+        inbox_categories=(DemoEmailCategory.PIN_RECOVERY,),
+        highlighted_giver_ids=("p_001",),
     ),
 )

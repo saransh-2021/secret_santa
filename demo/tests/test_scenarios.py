@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections import Counter
 from datetime import date
 from http import HTTPStatus
@@ -12,9 +13,15 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.constants import ParticipantStatus
+from backend.constants import (
+    EmailCampaignKind,
+    EmailReviewAction,
+    ParticipantStatus,
+    RecoveryKind,
+)
 from backend.database import DatabasePlugin
 from backend.models.domain import ParticipantInput
+from backend.services.email_worker import EmailQueueWorker
 from demo.email import DemoEmailPlugin
 from demo.scenarios import (
     DEFAULT_SCENARIO,
@@ -29,6 +36,7 @@ from demo.scenarios.contract import (
     ScenarioSpec,
     SeedContext,
     build_seed_context,
+    run_email_worker,
 )
 from demo.server import create_demo_app
 
@@ -233,6 +241,114 @@ _EXPECTED = {
         True,
         True,
     ),
+    "pin-recovery-delivered": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({None: 6}),
+        True,
+        True,
+    ),
+    "pin-recovery-expired-and-cooldown": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({None: 6}),
+        True,
+        True,
+    ),
+    "dispatch-emails-delivered": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({None: 6}),
+        True,
+        True,
+    ),
+    "receipt-forced-early": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({True: 1, None: 5}),
+        True,
+        True,
+    ),
+    "receipt-reminders-ready": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({True: 2, None: 4}),
+        True,
+        True,
+    ),
+    "expired-check-in-link": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({True: 2, None: 4}),
+        True,
+        True,
+    ),
+    "queue-pending-worker-pass": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({None: 6}),
+        True,
+        True,
+    ),
+    "queue-worker-offline": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({None: 6}),
+        True,
+        True,
+    ),
+    "queue-skipped-after-unwrap": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.REVEALED: 1, ParticipantStatus.PENDING: 5}),
+        Counter({None: 6}),
+        True,
+        True,
+    ),
+    "campaign-partial-failure-retry": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({None: 6}),
+        True,
+        True,
+    ),
+    "email-outcome-needs-review": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.PENDING: 6}),
+        Counter({None: 6}),
+        True,
+        True,
+    ),
+    "all-gifts-received": (
+        True,
+        6,
+        False,
+        Counter({ParticipantStatus.REVEALED: 6}),
+        Counter({True: 6}),
+        True,
+        True,
+    ),
 }
 
 
@@ -327,12 +443,20 @@ async def test_scenario_seed_contract_and_first_interaction(scenario_id: str) ->
     assert Counter(entry.dispatched for entry in manifest.entries) == dispatches
     expected_receipts = {
         "receipt-progress": Counter({True: 2, False: 1, None: 3}),
+        "receipt-reminders-ready": Counter({True: 2, False: 1, None: 3}),
+        "all-gifts-received": Counter({True: 6}),
+        "reveal-day": Counter({True: 6}),
     }.get(scenario_id, Counter({None: 6}))
     assert Counter(entry.received for entry in manifest.entries) == expected_receipts
     expected_receipt_requests = {
         "receipt-emails-delivered": 6,
         "receipt-progress": 6,
         "combined-check-in-ready": 6,
+        "receipt-forced-early": 6,
+        "receipt-reminders-ready": 6,
+        "expired-check-in-link": 6,
+        "all-gifts-received": 6,
+        "reveal-day": 6,
     }.get(scenario_id, 0)
     assert (
         sum(entry.receipt_request is not None for entry in manifest.entries)
@@ -345,6 +469,12 @@ async def test_scenario_seed_contract_and_first_interaction(scenario_id: str) ->
         "receipt-emails-delivered": 6,
         "receipt-progress": 6,
         "combined-check-in-ready": 1,
+        "pin-recovery-delivered": 1,
+        "pin-recovery-expired-and-cooldown": 1,
+        "dispatch-emails-delivered": 6,
+        "receipt-forced-early": 6,
+        "expired-check-in-link": 1,
+        "campaign-partial-failure-retry": 4,
     }.get(scenario_id, 0)
     assert email.message_count == expected_email_count
     assert email.scenario_inbox_mode == scenario.inbox_mode
@@ -393,22 +523,47 @@ def test_scenario_action_overview_delivery_and_inbox_truth(
         "receipt-progress",
         "combined-check-in-ready",
         "reveal-day",
+        "dispatch-emails-delivered",
+        "receipt-forced-early",
+        "receipt-reminders-ready",
+        "expired-check-in-link",
+        "all-gifts-received",
     }
-    invitation_delivery = {"invitation-emails-delivered"}
+    invitation_delivery = {
+        "invitation-emails-delivered",
+        "queue-pending-worker-pass",
+        "queue-worker-offline",
+        "campaign-partial-failure-retry",
+        "email-outcome-needs-review",
+    }
+    reminder_delivery = {"queue-skipped-after-unwrap"}
     receipt_history = {
         "receipt-emails-delivered",
         "receipt-progress",
         "combined-check-in-ready",
+        "receipt-forced-early",
+        "receipt-reminders-ready",
+        "expired-check-in-link",
+        "all-gifts-received",
+        "reveal-day",
     }
     preloaded_counts = {
         "invitation-emails-delivered": 6,
         "receipt-emails-delivered": 6,
         "receipt-progress": 6,
         "combined-check-in-ready": 1,
+        "pin-recovery-delivered": 1,
+        "pin-recovery-expired-and-cooldown": 1,
+        "dispatch-emails-delivered": 6,
+        "receipt-forced-early": 6,
+        "expired-check-in-link": 1,
+        "campaign-partial-failure-retry": 4,
     }
     expected_kinds = set()
     if scenario_id in invitation_delivery:
         expected_kinds.add("invites")
+    if scenario_id in reminder_delivery:
+        expected_kinds.add("reminders")
     if scenario_id in dispatch_history:
         expected_kinds.add("dispatch_request")
     if scenario_id in receipt_history:
@@ -441,10 +596,22 @@ def test_scenario_action_overview_delivery_and_inbox_truth(
         assert login.status_code == HTTPStatus.OK
         overview = client.get(f"{organizer_path}/api/").json()
         assert set(overview["deliveries"]) == expected_kinds
-        assert all(
-            delivery["sent"] and len(delivery["sent"]) == 6
-            for delivery in overview["deliveries"].values()
-        )
+        active_only = {
+            "queue-pending-worker-pass",
+            "queue-worker-offline",
+            "queue-skipped-after-unwrap",
+            "email-outcome-needs-review",
+        }
+        for kind, delivery in overview["deliveries"].items():
+            expected_sent = (
+                4
+                if scenario_id == "campaign-partial-failure-retry"
+                and kind == "invites"
+                else 0
+                if scenario_id in active_only
+                else 6
+            )
+            assert len(delivery["sent"]) == expected_sent
         expected_count = preloaded_counts.get(scenario_id, 0)
         assert helper["email_count"] == expected_count
         inbox = client.get("/__demo/inbox")
@@ -453,6 +620,151 @@ def test_scenario_action_overview_delivery_and_inbox_truth(
             for category in scenario.inbox_categories:
                 assert category.value in inbox.text
             assert ">Other <" not in inbox.text
+
+
+@pytest.mark.parametrize(
+    ("scenario_id", "consumable"),
+    [
+        ("pin-recovery-delivered", True),
+        ("pin-recovery-expired-and-cooldown", False),
+    ],
+)
+async def test_recovery_scenarios_preserve_one_time_and_expired_state(
+    scenario_id: str,
+    consumable: bool,
+) -> None:
+    """Delivered PIN links are one-time; expired links stay blocked by cooldown."""
+    scenario = get_scenario(scenario_id)
+    context = build_seed_context(
+        port=54321,
+        pbkdf2_iterations=1_000,
+        scenario=scenario,
+    )
+    await scenario.seed(context)
+    manifest = await context.database.manifests.fetch_manifest()
+    email = context.extra["email"]
+    assert manifest is not None
+    assert isinstance(email, DemoEmailPlugin)
+    match = re.search(r"#([A-Za-z0-9_-]+)", email.snapshot()[0].plain_body)
+    assert match is not None
+    token = match.group(1)
+    used = await context.database.recovery_queue.consume(manifest, token)
+    assert used == (manifest.entries[0].giver_id if consumable else None)
+    assert not await context.database.recovery_queue.enqueue(
+        manifest,
+        manifest.entries[0].giver_id,
+        RecoveryKind.PIN,
+    )
+
+
+@pytest.mark.parametrize(
+    ("scenario_id", "sent", "skipped"),
+    [
+        ("queue-pending-worker-pass", 6, 0),
+        ("queue-worker-offline", 6, 0),
+        ("queue-skipped-after-unwrap", 5, 1),
+    ],
+)
+async def test_paused_queue_scenarios_settle_through_one_worker_pass(
+    scenario_id: str,
+    sent: int,
+    skipped: int,
+) -> None:
+    """Paused queue presets settle pending and send-time eligibility through the worker."""
+    scenario = get_scenario(scenario_id)
+    context = build_seed_context(
+        port=54321,
+        pbkdf2_iterations=1_000,
+        scenario=scenario,
+    )
+    await scenario.seed(context)
+    result = await run_email_worker(context)
+    assert result.sent == sent
+    assert result.skipped == skipped
+
+
+async def test_partial_failure_and_review_scenarios_support_organizer_resolution() -> None:
+    """Failed campaigns retry and uncertain campaigns settle through organizer review."""
+    partial = get_scenario("campaign-partial-failure-retry")
+    context = build_seed_context(
+        port=54321,
+        pbkdf2_iterations=1_000,
+        scenario=partial,
+    )
+    await partial.seed(context)
+    manifest = await context.database.manifests.fetch_manifest()
+    assert manifest is not None
+    failed = await context.database.recovery_queue.failed_campaign_targets(
+        manifest, EmailCampaignKind.INVITES
+    )
+    assert len(failed) == 2
+    retry_at = await context.database.recovery_queue.campaign_retry_at(
+        manifest, EmailCampaignKind.INVITES
+    )
+    assert retry_at is not None
+    assert (
+        await context.database.recovery_queue.retry_campaign(
+            manifest,
+            kind=EmailCampaignKind.INVITES,
+            giver_ids=failed,
+            retry_at=retry_at,
+        )
+        == 2
+    )
+    assert (await run_email_worker(context)).sent == 2
+    final = await context.database.manifests.fetch_manifest()
+    assert final is not None
+    assert len(final.deliveries[EmailCampaignKind.INVITES].sent) == 6
+
+    review = get_scenario("email-outcome-needs-review")
+    review_context = build_seed_context(
+        port=54321,
+        pbkdf2_iterations=1_000,
+        scenario=review,
+    )
+    await review.seed(review_context)
+    review_manifest = await review_context.database.manifests.fetch_manifest()
+    assert review_manifest is not None
+    jobs = await review_context.database.recovery_queue.review_jobs(review_manifest)
+    assert len(jobs) == 1
+    worker = EmailQueueWorker(
+        review_context.settings,
+        database=review_context.database,
+        pbkdf2_iterations=1_000,
+    )
+    assert await worker.resolve_review(
+        review_manifest, jobs[0], EmailReviewAction.MARK_SENT
+    )
+    reviewed = await review_context.database.manifests.fetch_manifest()
+    assert reviewed is not None
+    assert reviewed.deliveries[EmailCampaignKind.INVITES].sent == ("p_001",)
+
+
+def test_expired_check_in_link_can_be_renewed_once(tmp_path: Path) -> None:
+    """The real check-in route accepts expired-link renewal and queues a fresh email."""
+    portal = tmp_path / "dist"
+    _write_portal(portal)
+    app = create_demo_app(
+        portal_root=portal,
+        port=54321,
+        scenario_id="expired-check-in-link",
+        pbkdf2_iterations=1_000,
+    )
+    base = "http://127.0.0.1:54321"
+    with TestClient(app, base_url=base) as client:
+        session = app.state.demo_session
+        mail = session.hooks.mail
+        assert mail is not None
+        message = mail.email.snapshot()[0].plain_body
+        match = re.search(r"#([A-Za-z0-9_.-]+)", message)
+        assert match is not None
+        renewed = client.post(
+            "/api/check-in-confirm",
+            headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
+            data={"check_in_token": match.group(1), "resend": "1"},
+        )
+        assert renewed.status_code == HTTPStatus.ACCEPTED
+        assert client.get("/__demo/api/session").json()["email_count"] == 2
 
 
 def test_existing_scenario_copy_matches_current_workflow() -> None:
@@ -499,9 +811,10 @@ async def test_scenario_registry_and_relative_dates_cross_year_boundary() -> Non
         "5. Unwrap follow-up & fallback",
         "6. Gift dispatch",
         "7. Gift receipt & check-ins",
+        "8. Email queue & delivery review",
         "9. Event close & Reveal Day",
     )
-    assert len(scenarios) == 24
+    assert len(scenarios) == 36
     assert expected_modules == SCENARIO_MODULES
     assert [scenario.group for scenario in scenarios] == sorted(
         (scenario.group for scenario in scenarios),
@@ -510,7 +823,12 @@ async def test_scenario_registry_and_relative_dates_cross_year_boundary() -> Non
     assert {scenario.group for scenario in scenarios} == set(expected_groups)
     assert not await asyncio.to_thread(_COMMUNICATIONS_MODULE.exists)
     assert get_scenario(DEFAULT_SCENARIO).scenario_id == "ready-to-unwrap"
-    assert len({scenario.scenario_id for scenario in scenarios}) == 24
+    assert len({scenario.scenario_id for scenario in scenarios}) == 36
+    queue_scenarios = [
+        scenario for scenario in scenarios if scenario.group == "8. Email queue & delivery review"
+    ]
+    assert len(queue_scenarios) == 5
+    assert all(not scenario.auto_process for scenario in queue_scenarios)
 
     deadline = get_scenario("deadline-fallback")
     context = build_seed_context(

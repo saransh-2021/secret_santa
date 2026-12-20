@@ -37,7 +37,7 @@ Use `python -m demo --no-browser` for a headless run.
 
 ## Participant walkthrough
 
-1. On `/__demo/`, choose one of the 24 starting points. The default is **Ready to unwrap and dispatch**.
+1. On `/__demo/`, choose one of the 36 starting points. The default is **Ready to unwrap and dispatch**.
 2. Copy a fictional participant PIN from **Participant passes**. These are decrypted only from `pin_encrypted_blob`; the control page never decrypts or displays pairings.
 3. Open **Participant portal**, select the matching name, paste the PIN, and pull the gift ribbon.
 4. Confirm whether the gift was dispatched, then answer the separate gift-receipt check-in when the selected scenario opens it.
@@ -60,7 +60,7 @@ Downloading a `.zip` draft archive does not change participant status. Dispatch,
 
 ## Starting points
 
-The 24-scenario picker covers registration, draw invitations, participant return visits, pairing adjustments, reminders, direct reveal fallback, dispatch progress, local email delivery, PIN recovery, gift receipts, combined check-ins, completed gifts and Reveal Day. Reset controls are grouped into the same workflow sections.
+The 36-scenario picker covers registration, draw invitations, participant return visits, pairing adjustments, reminders, direct reveal fallback, dispatch and receipt progress, delivered and expired recovery links, forced early receipt mail, queue backlog and failures, organizer review, completed gifts and Reveal Day. Reset controls are grouped into the same chronological workflow sections.
 
 Choose **Reset demo**, then **Restart current** or a different scenario. The progress bar stays visible while a fresh backend is prepared. If preparation fails, the active session remains available. Old tabs, cookies, submission IDs, PINs and recovery tokens cannot affect the new draw.
 

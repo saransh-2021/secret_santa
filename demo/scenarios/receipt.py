@@ -12,6 +12,7 @@ from demo.scenarios.contract import (
     seed_campaign_history,
     send_campaign,
     send_check_in_update,
+    send_expired_check_in_link,
     set_dispatch_answers,
     set_event_dates,
     set_receipt_answers,
@@ -76,6 +77,32 @@ async def _receipt_progress(context: SeedContext) -> None:
     await set_receipt_answers(context, [True, True, False])
 
 
+async def _forced_early(context: SeedContext) -> None:
+    """Force receipt mail early after only one dispatch confirmation."""
+    set_event_dates(context, dispatch_after=0, reveal_after=7)
+    manifest = await initialize_draw(context)
+    giver_ids = tuple(entry.giver_id for entry in manifest.entries)
+    await seed_campaign_history(context, EmailCampaignKind.DISPATCH_REQUEST, giver_ids)
+    await set_dispatch_answers(context, [True])
+    await send_campaign(
+        context,
+        EmailCampaignKind.RECEIPT_REQUEST,
+        giver_ids=giver_ids,
+        force_early=True,
+    )
+
+
+async def _reminders_ready(context: SeedContext) -> None:
+    """Seed historical receipt mail with four participants eligible for reminders."""
+    set_event_dates(context, dispatch_after=-3, reveal_after=4)
+    manifest = await initialize_draw(context)
+    giver_ids = [entry.giver_id for entry in manifest.entries]
+    await seed_campaign_history(context, EmailCampaignKind.DISPATCH_REQUEST, giver_ids)
+    await set_dispatch_answers(context, [True, True])
+    await seed_campaign_history(context, EmailCampaignKind.RECEIPT_REQUEST, giver_ids)
+    await set_receipt_answers(context, [True, True, False])
+
+
 async def _combined_check_ins(context: SeedContext) -> None:
     """Open dispatch and receipt together for the combined update-email flow."""
     set_event_dates(context, dispatch_after=-1, reveal_after=6)
@@ -85,6 +112,17 @@ async def _combined_check_ins(context: SeedContext) -> None:
     await set_dispatch_answers(context, [True, True], start_at=1)
     await seed_campaign_history(context, EmailCampaignKind.RECEIPT_REQUEST, giver_ids)
     await send_check_in_update(context, giver_ids[0])
+
+
+async def _expired_link(context: SeedContext) -> None:
+    """Preload one expired combined check-in link with open renewal choices."""
+    set_event_dates(context, dispatch_after=-1, reveal_after=6)
+    manifest = await initialize_draw(context)
+    giver_ids = [entry.giver_id for entry in manifest.entries]
+    await seed_campaign_history(context, EmailCampaignKind.DISPATCH_REQUEST, giver_ids)
+    await set_dispatch_answers(context, [True, True], start_at=1)
+    await seed_campaign_history(context, EmailCampaignKind.RECEIPT_REQUEST, giver_ids)
+    await send_expired_check_in_link(context, giver_ids[0])
 
 
 SCENARIOS = (
@@ -99,6 +137,17 @@ SCENARIOS = (
         ScenarioAction("Open organizer actions", "/actions"),
         _receipt_gate_locked,
         inbox_mode=DemoInboxMode.ORGANIZER,
+        inbox_categories=(DemoEmailCategory.RECEIPT,),
+    ),
+    ScenarioSpec(
+        "receipt-forced-early",
+        "Receipt request forced early",
+        _GROUP,
+        "One participant confirmed dispatch, and the organizer explicitly forced receipt mail.",
+        "Inspect Latest Results, then open one receipt link and verify the force override.",
+        ScenarioAction("Open demo inbox", "/__demo/inbox"),
+        _forced_early,
+        inbox_mode=DemoInboxMode.PRELOADED,
         inbox_categories=(DemoEmailCategory.RECEIPT,),
     ),
     ScenarioSpec(
@@ -136,6 +185,17 @@ SCENARIOS = (
         inbox_categories=(DemoEmailCategory.RECEIPT,),
     ),
     ScenarioSpec(
+        "receipt-reminders-ready",
+        "Receipt reminders ready to send",
+        _GROUP,
+        "Six receipt requests went out: 2 received, 1 not received, and 3 unanswered.",
+        "Send receipt reminders in Actions and verify only the 4 unresolved recipients are queued.",
+        ScenarioAction("Open organizer actions", "/actions"),
+        _reminders_ready,
+        inbox_mode=DemoInboxMode.ORGANIZER,
+        inbox_categories=(DemoEmailCategory.RECEIPT,),
+    ),
+    ScenarioSpec(
         "combined-check-in-ready",
         "Combined check-in email received",
         _GROUP,
@@ -147,5 +207,17 @@ SCENARIOS = (
         _combined_check_ins,
         inbox_mode=DemoInboxMode.PRELOADED,
         inbox_categories=(DemoEmailCategory.COMBINED,),
+    ),
+    ScenarioSpec(
+        "expired-check-in-link",
+        "Expired check-in link ready to renew",
+        _GROUP,
+        "Participant 1 has an expired combined check-in email while both updates remain open.",
+        "Open the expired email, request renewal, and follow the fresh combined check-in link.",
+        ScenarioAction("Open demo inbox", "/__demo/inbox"),
+        _expired_link,
+        inbox_mode=DemoInboxMode.PRELOADED,
+        inbox_categories=(DemoEmailCategory.COMBINED,),
+        highlighted_giver_ids=("p_001",),
     ),
 )

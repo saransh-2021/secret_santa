@@ -3,19 +3,31 @@
 from __future__ import annotations
 
 import asyncio
+import re
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import TypedDict
 
-from backend.constants import DISPATCH_KINDS, RECEIPT_KINDS, EmailCampaignKind, RecoveryKind
+from backend.constants import (
+    DISPATCH_KINDS,
+    RECEIPT_KINDS,
+    ROUTE_CHECK_IN_EMAIL,
+    CheckInPurpose,
+    EmailCampaignKind,
+    RecoveryKind,
+)
 from backend.event import event_date_label
 from backend.models.domain import DrawManifest, ParticipantInput
+from backend.security.check_in_email import CheckInUpdateClaim, _serializer
 from backend.security.crypto import decrypt_participant_pin
 from backend.services.campaigns import build_campaign_batch, enforce_receipt_campaign_gate
+from backend.services.email_worker import EmailQueueWorker, EmailWorkerCounts
+from backend.services.mailer import PreparedEmail
 from backend.services.matcher import generate_verified_draw
-from backend.services.recovery import RecoveryMailer
-from demo.database import DemoDatabase, build_demo_database
+from backend.services.recovery import RecoveryMailer, prepare_recovery_message
+from demo.database import DemoDatabase, DemoRecoveryQueue, build_demo_database
 from demo.email import DemoEmailCategory, DemoEmailPlugin, DemoInboxMode
 from demo.settings import DemoSettings, build_demo_settings
 
@@ -346,6 +358,7 @@ async def send_campaign(
     *,
     giver_ids: Sequence[str] | None = None,
     include_revealed: bool = False,
+    force_early: bool = False,
 ) -> None:
     """Send one production campaign through the current demo inbox plugin."""
     manifest = await _require_active_draw(context, "email campaign")
@@ -353,6 +366,7 @@ async def send_campaign(
         enforce_receipt_campaign_gate(
             manifest,
             percent=context.settings.receipt_min_dispatched_percent,
+            force=force_early,
         )
     email = context.extra.get("email")
     if not isinstance(email, DemoEmailPlugin):
@@ -367,6 +381,99 @@ async def send_campaign(
     )
     sent_count = await email.send_messages([prepared for _, prepared in batch.named_emails])
     await batch.record_delivery(context.database.manifests, manifest.draw_id, sent_count)
+
+
+async def queue_campaign(
+    context: SeedContext,
+    kind: EmailCampaignKind,
+    *,
+    giver_ids: Sequence[str] | None = None,
+    include_revealed: bool = False,
+) -> int:
+    """Queue a real campaign without running a worker pass."""
+    manifest = await _require_active_draw(context, "queued email campaign")
+    targets = giver_ids or tuple(entry.giver_id for entry in manifest.entries)
+    return await context.database.recovery_queue.enqueue_campaign(
+        manifest,
+        giver_ids=targets,
+        kind=kind,
+        arrival_date_label=context.settings.reveal_date_label,
+        include_revealed=include_revealed,
+    )
+
+
+async def run_email_worker(
+    context: SeedContext, *, retry_failed: bool = False
+) -> EmailWorkerCounts:
+    """Run one production worker pass into the scenario's bounded demo sink."""
+    email = context.extra.get("email")
+    if not isinstance(email, DemoEmailPlugin):
+        raise RuntimeError("The scenario requires the built-in demo email inbox.")
+    worker = EmailQueueWorker(
+        context.settings,
+        database=context.database,
+        email=email,
+        pbkdf2_iterations=context.pbkdf2_iterations,
+    )
+    return await worker.process(retry_failed=retry_failed)
+
+
+async def deliver_pin_recovery(context: SeedContext, giver_id: str) -> None:
+    """Queue and deliver one real one-time PIN recovery email."""
+    manifest = await _require_active_draw(context, "PIN recovery delivery")
+    if not await context.database.recovery_queue.enqueue(
+        manifest, giver_id, RecoveryKind.PIN
+    ):
+        raise RuntimeError("The PIN recovery intent could not be queued.")
+    result = await run_email_worker(context)
+    if result.sent != 1:
+        raise RuntimeError("The PIN recovery email was not delivered.")
+
+
+def demo_recovery_queue(context: SeedContext) -> DemoRecoveryQueue:
+    """Return the concrete in-memory queue used by deterministic scenario aging."""
+    queue = context.database.recovery_queue
+    if not isinstance(queue, DemoRecoveryQueue):
+        raise RuntimeError("The demo scenario requires the in-memory recovery queue.")
+    return queue
+
+
+async def send_expired_check_in_link(context: SeedContext, giver_id: str) -> None:
+    """Render a production combined email with one deliberately expired signed link."""
+    manifest = await _require_active_draw(context, "expired check-in email")
+    entry = next((item for item in manifest.entries if item.giver_id == giver_id), None)
+    if entry is None:
+        raise RuntimeError("The expired check-in participant is unavailable.")
+    original = prepare_recovery_message(
+        context.settings,
+        manifest,
+        entry,
+        RecoveryKind.CHECK_IN,
+    )
+    purposes = (CheckInPurpose.DISPATCH, CheckInPurpose.RECEIPT)
+    claim = CheckInUpdateClaim(
+        giver_id=giver_id,
+        purposes=purposes,
+        expires_at=int(time.time()) - 1,
+    )
+    token = _serializer(context.settings, manifest.draw_id).dumps(
+        claim.model_dump(mode="json")
+    )
+    expired_link = f"{context.settings.email_portal_url(ROUTE_CHECK_IN_EMAIL)}#{token}"
+    pattern = re.compile(r"https?://[^\s<>\"]+#[A-Za-z0-9_.-]+")
+    if not pattern.search(original.plain_body):
+        raise RuntimeError("The combined check-in template did not contain a signed link.")
+    email = context.extra.get("email")
+    if not isinstance(email, DemoEmailPlugin):
+        raise RuntimeError("The scenario requires the built-in demo email inbox.")
+    expired = PreparedEmail(
+        to=original.to,
+        subject=original.subject,
+        plain_body=pattern.sub(expired_link, original.plain_body),
+        html_body=pattern.sub(expired_link, original.html_body),
+    )
+    if await email.send_messages([expired]) != 1:
+        raise RuntimeError("The expired check-in email was not delivered.")
 
 
 async def mark_fallback(context: SeedContext, index: int) -> None:
