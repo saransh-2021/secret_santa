@@ -75,6 +75,7 @@ from backend.email import (
     email_worker_active,
     resolve_portal_email_state,
 )
+from backend.event import event_date_label, reveal_unlock_at_utc
 from backend.models.domain import CampaignDelivery, DrawManifest, ParticipantInput
 from backend.routes.pairing_editor import build_pairing_editor
 from backend.security.crypto import CryptoDecryptionError
@@ -94,6 +95,7 @@ from backend.services.environment_settings import (
     EnvironmentSettingsInputError,
     EnvironmentSettingsPermissionError,
     load_runtime_environment_settings,
+    refresh_runtime_settings,
     save_runtime_environment_settings,
 )
 from backend.services.excel_io import (
@@ -385,6 +387,16 @@ def build_admin_routers(
             return manifest
         return await repository.refresh_if_clean()
 
+    def _reveal_gate() -> tuple[bool, datetime | None, str, datetime]:
+        """Return current Reveal Day access state from the latest runtime settings."""
+        server_now = datetime.now(UTC)
+        reveal_at = reveal_unlock_at_utc(settings)
+        locked = reveal_at is not None and server_now < reveal_at
+        reveal_label = (
+            f"{event_date_label(settings.reveal_date)} at 00:00 {settings.event_timezone}"
+        )
+        return locked, reveal_at, reveal_label, server_now
+
     async def _queue_campaign_request(
         manifest: DrawManifest,
         *,
@@ -649,10 +661,24 @@ def build_admin_routers(
             return _unauthorized_json()
 
         try:
+            await refresh_runtime_settings(settings, database)
             manifest = await _sync_and_get_live_manifest()
         except ManifestStorageError:
             logger.exception("Storage read failed on admin pairings page.")
             return _storage_unavailable_json()
+
+        locked, reveal_at, reveal_label, server_now = _reveal_gate()
+        if locked:
+            return Board(
+                event=Event.model_validate(settings.for_draw(manifest)),
+                pairs=[],
+                locked=True,
+                reveal_at_utc=reveal_at,
+                reveal_at_label=reveal_label,
+                server_now_utc=server_now,
+                draw_ready=manifest is not None,
+                participant_count=len(manifest.entries) if manifest is not None else 0,
+            ).response()
 
         try:
             pairings_by_giver_id = await _resolve_pairings(manifest) if manifest is not None else {}
@@ -668,6 +694,12 @@ def build_admin_routers(
             ]
             if manifest
             else [],
+            locked=False,
+            reveal_at_utc=reveal_at,
+            reveal_at_label=reveal_label,
+            server_now_utc=server_now,
+            draw_ready=manifest is not None,
+            participant_count=len(manifest.entries) if manifest is not None else 0,
         ).response()
 
     @api_router.post("")
@@ -757,9 +789,17 @@ def build_admin_routers(
         """Download a workbook of all giver and recipient pairs."""
         if not _is_authenticated(request):
             return _unauthorized_json()
+        try:
+            await refresh_runtime_settings(settings, database)
+        except ManifestStorageError:
+            logger.exception("Storage read failed during pairings .xlsx export gate check.")
+            return _storage_unavailable_json()
         manifest = await _live_manifest_for_export("pairings")
         if isinstance(manifest, Response):
             return manifest
+        locked, _, reveal_label, _ = _reveal_gate()
+        if locked:
+            return failure(HTTPStatus.FORBIDDEN, f"Pairings unlock {reveal_label}.")
 
         try:
             pairings_by_giver_id = await _resolve_pairings(manifest)

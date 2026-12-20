@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import zipfile
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from email import policy
 from email.parser import BytesParser
 from http import HTTPStatus
@@ -1936,19 +1936,31 @@ async def test_lifespan_and_admin_routes_keep_targeted_reveals_committed(tmp_pat
     assert repository.is_dirty is False
 
 
-async def test_reveal_day_pairings_are_always_available_after_login(tmp_path: Path) -> None:
-    """Authenticated organizers can always view and export pairings."""
+async def test_reveal_day_pairings_are_gated_after_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pairings stay encrypted until Reveal Day and relock after a future schedule save."""
+    from backend.services.campaigns import decrypt_pairings_map as real_decrypt
+
     settings, repo, _ = await _build_admin_env(tmp_path)
+    settings.reveal_date = date(2099, 1, 2)
+    settings.event_timezone = "Asia/Kolkata"
+    database = _database(repo)
+    await database.environment_settings.write_environment_settings(
+        EnvironmentSettings.from_app_settings(settings)
+    )
     fixed_ts = 1_765_450_000.0
     auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
     app = create_app(
         settings=settings,
-        database=_database(repo),
+        database=database,
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )
     pairings_page_url = f"{ADMIN_API}{ADMIN_SUBROUTE_PAIRINGS_PAGE}"
     pairings_dl_url = f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS}"
+    decrypt = AsyncMock(side_effect=AssertionError("locked pairings must not decrypt"))
+    monkeypatch.setattr("backend.routes.admin.decrypt_pairings_map", decrypt)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -1970,9 +1982,36 @@ async def test_reveal_day_pairings_are_always_available_after_login(tmp_path: Pa
         assert "editor" not in dashboard.json()
         assert all("recipient" not in entry for entry in dashboard.json()["entries"])
 
+        locked_page = await client.get(pairings_page_url)
+        assert locked_page.status_code == HTTPStatus.OK
+        locked = locked_page.json()
+        assert locked["locked"] is True
+        assert locked["pairs"] == []
+        assert locked["draw_ready"] is True
+        assert locked["participant_count"] == 3
+        assert locked["reveal_at_utc"].endswith(("Z", "+00:00"))
+        assert locked["server_now_utc"].endswith(("Z", "+00:00"))
+        assert "Jan 2nd" in locked["reveal_at_label"]
+        assert (await client.get(pairings_dl_url)).status_code == HTTPStatus.FORBIDDEN
+        decrypt.assert_not_awaited()
+
+        current = await database.environment_settings.read_environment_settings()
+        assert current is not None
+        unlocked_settings = current.model_copy(
+            update={"reveal_date": date(2000, 1, 1), "updated_at": datetime.now(UTC)}
+        )
+        await database.environment_settings.write_environment_settings(
+            unlocked_settings, expected_updated_at=current.updated_at
+        )
+        monkeypatch.setattr(
+            "backend.routes.admin.decrypt_pairings_map", AsyncMock(wraps=real_decrypt)
+        )
+
         pairings_page = await client.get(pairings_page_url)
         assert pairings_page.status_code == HTTPStatus.OK
-        pairs = pairings_page.json()["pairs"]
+        unlocked = pairings_page.json()
+        assert unlocked["locked"] is False
+        pairs = unlocked["pairs"]
         assert len(pairs) == 3
         assert {pair["giver"] for pair in pairs} == {"johndoe", "janedoe", "alexroe"}
         assert {pair["recipient"] for pair in pairs} == {"johndoe", "janedoe", "alexroe"}
@@ -2001,6 +2040,18 @@ async def test_reveal_day_pairings_are_always_available_after_login(tmp_path: Pa
         assert no_mutual is True
         assert single_cycle is True
         assert cycle_len == 3
+
+        relocked_settings = unlocked_settings.model_copy(
+            update={"reveal_date": date(2099, 1, 3), "updated_at": datetime.now(UTC)}
+        )
+        await database.environment_settings.write_environment_settings(
+            relocked_settings, expected_updated_at=unlocked_settings.updated_at
+        )
+        relocked = await client.get(pairings_page_url)
+        assert relocked.status_code == HTTPStatus.OK
+        assert relocked.json()["locked"] is True
+        assert relocked.json()["pairs"] == []
+        assert (await client.get(pairings_dl_url)).status_code == HTTPStatus.FORBIDDEN
 
 
 async def test_online_admin_init_draw_email_center_and_status_reset() -> None:

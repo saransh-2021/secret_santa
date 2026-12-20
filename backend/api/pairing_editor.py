@@ -1,5 +1,7 @@
 """Private, verified pairing views."""
 
+from datetime import datetime
+
 from pydantic import BaseModel
 
 from backend.api.participant import Page
@@ -13,6 +15,12 @@ class Pair(BaseModel):
 
 class Board(Page):
     pairs: list[Pair]
+    locked: bool
+    reveal_at_utc: datetime | None
+    reveal_at_label: str
+    server_now_utc: datetime
+    draw_ready: bool
+    participant_count: int
 
 
 class Editor(Page):
