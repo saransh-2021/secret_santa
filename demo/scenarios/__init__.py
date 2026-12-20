@@ -9,9 +9,13 @@ from demo.scenarios.contract import ScenarioSpec
 
 SCENARIO_MODULES: Final[tuple[str, ...]] = (
     "demo.scenarios.registration",
+    "demo.scenarios.draw_setup",
     "demo.scenarios.invitations",
+    "demo.scenarios.unwrap",
     "demo.scenarios.follow_up",
     "demo.scenarios.dispatch",
+    "demo.scenarios.receipt",
+    "demo.scenarios.email_queue",
     "demo.scenarios.event_close",
 )
 DEFAULT_SCENARIO = "ready-to-unwrap"
@@ -54,7 +58,7 @@ def get_scenario(scenario_id: str) -> ScenarioSpec:
 
 
 def register_scenario(scenario: ScenarioSpec) -> None:
-    """Register one feature-branch spec without rewriting core demo modules."""
+    """Register one extension spec without editing core demo modules."""
     if any(existing.scenario_id == scenario.scenario_id for existing in list_scenarios()):
         raise ValueError(f"Demo scenario '{scenario.scenario_id}' is already registered.")
     _RUNTIME_SCENARIOS[scenario.scenario_id] = scenario

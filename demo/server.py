@@ -36,6 +36,14 @@ _DEMO_SAMPLE_ROUTE = "/__demo/sample.xlsx"
 _MAX_SCENARIO_ID_LENGTH = 100
 _CONTROL_TEMPLATE = Path(__file__).with_name("web") / "control.html"
 _CONTROL_TEMPLATE_TEXT = _CONTROL_TEMPLATE.read_text(encoding="utf-8")
+_COPY_ICON_HTML = (
+    '<svg class="copy-icon" viewBox="0 0 24 24" fill="none" '
+    'stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+    'stroke-linejoin="round" aria-hidden="true">'
+    '<rect width="14" height="14" x="8" y="8" rx="2"></rect>'
+    '<path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path>'
+    "</svg>"
+)
 
 HookFactory = Callable[[], SessionHooks]
 
@@ -142,14 +150,14 @@ def create_demo_app(
             response.headers[HEADER_CACHE_CONTROL] = _ASSET_CACHE_CONTROL
         return response
 
-    @app.get("/__demo/", response_class=HTMLResponse, include_in_schema=False)
+    @app.get(_DEMO_PATH_PREFIX, response_class=HTMLResponse, include_in_schema=False)
     async def demo_controls() -> HTMLResponse:
         """Render the active scenario, passes, organizer helper and reset controls."""
         return HTMLResponse(await _control_page(controller.current))
 
     @app.get("/__demo/api/session", include_in_schema=False)
     async def demo_helper_payload() -> Response:
-        """Return fresh helper values without pairings or recipient data."""
+        """Return participant passes and organizer sign-in material without pairings."""
         return JSONResponse(await controller.current.helper_payload())
 
     @app.get("/__demo/api/scenarios", include_in_schema=False)
@@ -200,7 +208,7 @@ def create_demo_app(
             )
         app.state.demo_session = replacement
         return JSONResponse(
-            {"destination": "/__demo/", "scenario": replacement.scenario.to_payload()}
+            {"destination": _DEMO_PATH_PREFIX, "scenario": replacement.scenario.to_payload()}
         )
 
     app.mount("/assets", StaticFiles(directory=initial.portal.root / "assets"), name="assets")
@@ -227,11 +235,27 @@ def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict
         "__SCENARIO_SUMMARY__": html.escape(session.scenario.summary),
         "__SCENARIO_TRY_TEXT__": html.escape(session.scenario.try_text),
         "__SCENARIO_ACTION_LABEL__": html.escape(session.scenario.action.label),
+        "__SCENARIO_ACTION_PATH__": html.escape(payload["scenario_action_path"], quote=True),
         "__SCENARIO_OPTIONS__": _render_scenario_options(session),
+        "__PARTICIPANT_PORTAL_ACTION__": _render_secondary_action(
+            payload,
+            destination="/",
+            label="Participant portal",
+            action_id="participant-portal-action",
+        ),
+        "__ORGANIZER_PORTAL_ACTION__": _render_secondary_action(
+            payload,
+            destination=session.settings.admin_secret_path,
+            label="Organizer portal",
+            action_id="organizer-portal-action",
+        ),
+        "__DEMO_INBOX_ACTION__": _render_demo_inbox_action(payload),
         "__SAMPLE_DOWNLOAD__": _render_sample_download(session),
         "__ORGANIZER_PATH__": html.escape(session.settings.admin_secret_path, quote=True),
         "__CSRF_TOKEN__": html.escape(session.csrf_token, quote=True),
         "__PASS_ROWS__": _render_participant_passes(payload),
+        "__COPY_ICON__": _COPY_ICON_HTML,
+        "__EMAIL_COUNT__": str(payload["email_count"]),
         "__EXTENSION_CARDS__": "".join(_render_card(card) for card in session.hooks.cards),
         "__ORGANIZER_PIN__": html.escape(organizer["pin"]),
         "__ORGANIZER_TOTP__": html.escape(organizer["totp"]),
@@ -241,12 +265,26 @@ def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict
 
 
 def _render_participant_passes(payload: SessionPayload) -> str:
-    """Render fictional identities and PIN-only passes as escaped list rows."""
+    """Render fictional identities and PIN-only passes as compact escaped rows."""
+    highlighted = set(payload["scenario"]["highlighted_giver_ids"])
     rows = "".join(
-        '<li><span>{name}</span><button class="copy" data-value="{pin}">Copy PIN</button>'
-        "<code>{pin}</code></li>".format(
+        '<li data-giver-id="{giver_id}"'
+        '{row_class}><span class="pass-identity"><strong>{name}</strong>'
+        "<small>{email}</small>{badge}</span>"
+        '<code>{pin}</code><button class="copy" type="button" data-value="{pin}" '
+        'aria-label="Copy PIN for {name}" title="Copy PIN">'
+        "{icon}</button></li>".format(
+            giver_id=html.escape(item["giver_id"], quote=True),
+            row_class=' class="pass-highlighted"' if item["giver_id"] in highlighted else "",
+            badge=(
+                '<span class="pass-highlight">Ready to try</span>'
+                if item["giver_id"] in highlighted
+                else ""
+            ),
             name=html.escape(item["name"]),
+            email=html.escape(item["email"]),
             pin=html.escape(item["pin"], quote=True),
+            icon=_COPY_ICON_HTML,
         )
         for item in payload["participant_passes"]
     )
@@ -266,6 +304,33 @@ def _render_scenario_options(session: DemoSession) -> str:
     return "".join(
         f'<optgroup label="{html.escape(group)}">{"".join(options)}</optgroup>'
         for group, options in groups.items()
+    )
+
+
+def _render_secondary_action(
+    payload: SessionPayload,
+    *,
+    destination: str,
+    label: str,
+    action_id: str,
+) -> str:
+    """Render one secondary shortcut only when it differs from the primary action."""
+    if payload["scenario_action_path"] == destination:
+        return ""
+    return (
+        f'<a id="{action_id}" class="action" href="{html.escape(destination, quote=True)}" '
+        f'target="_blank" rel="noopener noreferrer">{html.escape(label)}</a>'
+    )
+
+
+def _render_demo_inbox_action(payload: SessionPayload) -> str:
+    """Render the inbox shortcut with its live count when not already primary."""
+    if payload["scenario_action_path"] == "/__demo/inbox":
+        return ""
+    return (
+        '<a id="demo-inbox-action" class="action" href="/__demo/inbox" '
+        'target="_blank" rel="noopener noreferrer"><span class="action-label">Demo inbox '
+        f'<span id="email-count">({payload["email_count"]})</span></span></a>'
     )
 
 

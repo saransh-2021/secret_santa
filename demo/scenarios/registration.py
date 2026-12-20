@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from demo.scenarios.contract import ScenarioAction, ScenarioSpec, SeedContext, seed_registrations
 
-_GROUP = "Registration and setup"
+_GROUP = "1. Registration & import"
 
 
 async def _empty(_context: SeedContext) -> None:

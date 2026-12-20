@@ -1,0 +1,35 @@
+"""Shared helpers for tests that mount the built demo portal."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from pathlib import Path
+
+
+def write_portal(
+    root: Path,
+    *,
+    public_routes: Sequence[str],
+    organizer_routes: Sequence[str],
+) -> None:
+    """Write one minimal complete portal fixture with explicit route ownership."""
+    (root / ".vite").mkdir(parents=True)
+    (root / "assets").mkdir()
+    page = "<!doctype html><html><head><title>Portal</title></head><body>Portal</body></html>"
+    (root / "index.html").write_text(page, encoding="utf-8")
+    (root / ".vite" / "manifest.json").write_text(
+        json.dumps({"src/features/organizer/organizer.jsx": {"file": "assets/organizer.js"}}),
+        encoding="utf-8",
+    )
+    (root / "assets" / "app.js").write_text("export {};", encoding="utf-8")
+    (root / "assets" / "organizer.js").write_text("export {};", encoding="utf-8")
+    (root / "routes.json").write_text(
+        json.dumps(
+            {
+                "public": list(public_routes),
+                "organizer": list(organizer_routes),
+            }
+        ),
+        encoding="utf-8",
+    )

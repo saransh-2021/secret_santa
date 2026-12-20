@@ -1,83 +1,102 @@
-"""Invitation and participant starting points for the local demo."""
+"""Invitation and PIN-recovery starting points for the local demo."""
 
 from __future__ import annotations
 
+from backend.constants import EmailCampaignKind
+from demo.email import DemoEmailCategory, DemoInboxMode
 from demo.scenarios.contract import (
     ScenarioAction,
     ScenarioSpec,
     SeedContext,
+    deliver_pin_recovery,
+    demo_recovery_queue,
     initialize_draw,
-    request_dispatch,
-    reveal_participants,
+    send_campaign,
     set_event_dates,
 )
 
-_GROUP = "Invitations and participants"
+_GROUP = "3. Invitations & PIN recovery"
 
 
-async def _draw_ready(context: SeedContext) -> None:
-    """Seed a verified draw with every participant pending."""
+async def _invites_delivered(context: SeedContext) -> None:
+    """Send the full invitation campaign into the built-in demo inbox."""
+    set_event_dates(context, dispatch_after=7, reveal_after=14)
+    manifest = await initialize_draw(context)
+    await send_campaign(
+        context,
+        EmailCampaignKind.INVITES,
+        giver_ids=tuple(entry.giver_id for entry in manifest.entries),
+    )
+
+
+async def _recovery_ready(context: SeedContext) -> None:
+    """Prepare a draw whose participant can request a PIN email."""
     set_event_dates(context, dispatch_after=7, reveal_after=14)
     await initialize_draw(context)
 
 
-async def _ready_to_unwrap(context: SeedContext) -> None:
-    """Seed an open dispatch check-in with every participant pending."""
+async def _recovery_delivered(context: SeedContext) -> None:
+    """Deliver one real PIN recovery email for Participant 1."""
     set_event_dates(context, dispatch_after=7, reveal_after=14)
     manifest = await initialize_draw(context)
-    await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
+    await deliver_pin_recovery(context, manifest.entries[0].giver_id)
 
 
-async def _return_visit(context: SeedContext) -> None:
-    """Seed a draw after one participant has unwrapped their match."""
+async def _recovery_expired(context: SeedContext) -> None:
+    """Deliver an expired PIN link while leaving its recipient cooldown active."""
     set_event_dates(context, dispatch_after=7, reveal_after=14)
     manifest = await initialize_draw(context)
-    await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
-    await reveal_participants(context, 1)
-
-
-async def _adjust_pairings(context: SeedContext) -> None:
-    """Seed a verified draw whose pending pairings can be edited."""
-    set_event_dates(context, dispatch_after=7, reveal_after=14)
-    await initialize_draw(context)
+    giver_id = manifest.entries[0].giver_id
+    await deliver_pin_recovery(context, giver_id)
+    await demo_recovery_queue(context).expire_pin_token(manifest, giver_id)
 
 
 SCENARIOS = (
     ScenarioSpec(
-        "draw-ready",
-        "Verified draw ready",
+        "invitation-emails-delivered",
+        "Invitation emails delivered",
         _GROUP,
-        "A verified draw exists. All six participants are pending and no dispatch request is open.",
-        "Check the proof, then download and inspect the invitation drafts in Actions.",
-        ScenarioAction("Open organizer actions", "/actions"),
-        _draw_ready,
+        "Six real invite emails are waiting in the local demo inbox with participant PINs.",
+        "Open the demo inbox, inspect one invitation, then use its PIN in the participant portal.",
+        ScenarioAction("Open demo inbox", "/__demo/inbox"),
+        _invites_delivered,
+        inbox_mode=DemoInboxMode.PRELOADED,
+        inbox_categories=(DemoEmailCategory.INVITE,),
     ),
     ScenarioSpec(
-        "ready-to-unwrap",
-        "Ready to unwrap and dispatch",
+        "pin-recovery-email-ready",
+        "PIN recovery ready to request",
         _GROUP,
-        "A verified draw exists. All six participants are pending and dispatch check-in is open.",
-        "Copy a participant PIN, unwrap the match, and confirm gift dispatch.",
-        ScenarioAction("Open participant portal", "/"),
-        _ready_to_unwrap,
-        is_default=True,
+        "A verified draw exists and Participant 1 can request a one-time PIN recovery email.",
+        "Choose Forgot PIN, request Participant 1's address, then check the inbox.",
+        ScenarioAction("Open participant portal", "/forgot-pin"),
+        _recovery_ready,
+        inbox_mode=DemoInboxMode.PARTICIPANT,
+        inbox_categories=(DemoEmailCategory.PIN_RECOVERY,),
     ),
     ScenarioSpec(
-        "return-visit",
-        "Return after first unwrap",
+        "pin-recovery-delivered",
+        "PIN recovery email delivered",
         _GROUP,
-        "One participant has unwrapped once; dispatch check-in is open for all six.",
-        "Open Participant 1 with the same PIN and confirm the reveal count increases.",
-        ScenarioAction("Open participant portal", "/"),
-        _return_visit,
+        "Participant 1 has a one-time PIN recovery email in the local inbox.",
+        "Open the recovery link, then reopen it to verify the same token cannot be used twice.",
+        ScenarioAction("Open demo inbox", "/__demo/inbox"),
+        _recovery_delivered,
+        inbox_mode=DemoInboxMode.PRELOADED,
+        inbox_categories=(DemoEmailCategory.PIN_RECOVERY,),
+        highlighted_giver_ids=("p_001",),
     ),
     ScenarioSpec(
-        "adjust-pairings",
-        "Adjust pending pairings",
+        "pin-recovery-expired-and-cooldown",
+        "Expired PIN link with active cooldown",
         _GROUP,
-        "A verified draw exists and all six pending givers are eligible for a three-way rotation.",
-        "Preview a rotation, confirm it, and check the updated proof and unchanged PINs.",
-        ScenarioAction("Open pairing editor", "/pairing-editor"),
-        _adjust_pairings,
+        "Participant 1 has an expired recovery link and a live request cooldown.",
+        "Open the expired link, inspect the refusal, then wait or reset before "
+        "requesting a new one.",
+        ScenarioAction("Open demo inbox", "/__demo/inbox"),
+        _recovery_expired,
+        inbox_mode=DemoInboxMode.PRELOADED,
+        inbox_categories=(DemoEmailCategory.PIN_RECOVERY,),
+        highlighted_giver_ids=("p_001",),
     ),
 )

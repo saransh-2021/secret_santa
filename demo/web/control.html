@@ -86,14 +86,14 @@
     h1 { margin-bottom: 0; font-size: 1.8rem; line-height: 1.15; }
     .brand p { margin: 2px 0 0; color: var(--muted); font-size: .9rem; }
     h2 { margin-bottom: 12px; font-size: 1.08rem; }
-    .header-actions { display: flex; align-items: center; gap: 10px; }
+    .header-actions { display: flex; align-items: center; gap: 8px; }
     a { color: var(--accent-strong); }
     a, button, select { transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease; }
     a:focus-visible, button:focus-visible, select:focus-visible {
       outline: 3px solid var(--warm);
       outline-offset: 3px;
     }
-    .header-link, .theme-toggle, .action {
+    .action {
       min-height: 44px;
       border: 1px solid var(--line);
       border-radius: 8px;
@@ -102,15 +102,84 @@
       font-weight: 750;
       text-decoration: none;
     }
-    .header-link, .theme-toggle {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      padding: 9px 14px;
-      background: var(--surface);
-      color: var(--ink);
+    .theme-icon {
+      display: grid;
+      width: 18px;
+      height: 36px;
+      place-items: center;
+      color: var(--muted);
+      line-height: 1;
     }
-    .theme-toggle { cursor: pointer; }
+    .theme-icon svg { width: 16px; height: 16px; }
+    .theme-toggle {
+      position: relative;
+      width: 48px;
+      height: 28px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 2px;
+      background: var(--surface);
+      cursor: pointer;
+      box-shadow: inset 0 0 0 1px var(--surface-muted);
+    }
+    .theme-thumb {
+      display: block;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: var(--accent);
+      transition: transform 150ms ease;
+    }
+    :root:not([data-theme="dark"]) .theme-thumb { transform: translateX(0); }
+    :root[data-theme="dark"] .theme-thumb { transform: translateX(22px); }
+    .theme-toggle:hover { border-color: var(--accent); }
+    .tour-replay {
+      display: inline-grid;
+      width: 36px;
+      height: 36px;
+      place-items: center;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 0;
+      background: var(--surface);
+      color: var(--muted);
+      cursor: pointer;
+      font: inherit;
+    }
+    .tour-replay svg { width: 18px; height: 18px; }
+    .tour-replay:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); }
+    .tour-overlay[hidden] { display: none; }
+    .tour-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 1000;
+    }
+    .tour-spotlight {
+      position: fixed;
+      z-index: 1;
+      border: 2px solid var(--warm);
+      border-radius: 8px;
+      box-shadow: 0 0 0 9999px rgba(10, 20, 15, .6), 0 0 0 6px rgba(255, 173, 133, .2);
+      pointer-events: none;
+      transition: inset 160ms ease, width 160ms ease, height 160ms ease;
+    }
+    .tour-card {
+      position: fixed;
+      z-index: 2;
+      width: min(390px, calc(100vw - 28px));
+      padding: 18px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--surface);
+      box-shadow: 0 18px 45px rgba(0, 0, 0, .28);
+    }
+    .tour-card h2 { margin-bottom: 8px; }
+    .tour-card p { margin-bottom: 16px; color: var(--muted); }
+    .tour-progress { margin-bottom: 8px; color: var(--warm); font-size: .78rem; font-weight: 800; }
+    .tour-actions { display: flex; justify-content: space-between; gap: 8px; }
+    .tour-actions-group { display: flex; gap: 8px; }
+    .tour-actions button { min-height: 38px; }
+    .tour-actions .tour-skip { background: var(--surface); color: var(--muted); }
     .warning {
       margin: 0 0 18px;
       padding: 11px 14px;
@@ -195,6 +264,8 @@
       background: var(--surface-muted);
       color: var(--ink);
     }
+    .action-label { display: inline-flex; align-items: baseline; gap: 5px; }
+    #email-count { color: var(--muted); font-size: .82rem; font-weight: 700; }
     .action::after { content: "\2197"; margin-left: 12px; color: var(--accent-strong); }
     .action.primary { border-color: var(--accent); background: var(--accent); color: var(--surface); }
     .action.primary::after { color: inherit; }
@@ -213,50 +284,75 @@
       background: var(--surface);
     }
     .panel-header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+    .organizer-panel { border-color: color-mix(in srgb, var(--accent) 42%, var(--line)); background: var(--accent-soft); }
+    .organizer-panel .panel-note { color: var(--accent-strong); }
     .panel-note { margin: 0; color: var(--muted); font-size: .78rem; }
     ul { list-style: none; margin: 0; padding: 0; }
     li {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-columns: minmax(112px, 1fr) minmax(92px, auto) 36px;
       align-items: center;
       gap: 10px;
-      padding: 11px 0;
+      min-height: 48px;
+      padding: 6px 0;
       border-bottom: 1px solid var(--line);
     }
     li:last-child { border-bottom: 0; }
+    .pass-identity { display: grid; min-width: 0; gap: 1px; }
+    .pass-identity strong, .pass-identity small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pass-identity strong { font-size: .95rem; }
+    .pass-identity small { color: var(--muted); font-size: .76rem; }
+    .pass-highlight { color: var(--accent-strong); font-size: .72rem; font-weight: 800; }
+    li.pass-highlighted { background: var(--accent-soft); }
     .copy {
-      min-height: 36px;
+      display: inline-grid;
+      width: 36px;
+      height: 36px;
+      place-items: center;
       border: 1px solid var(--line);
       border-radius: 6px;
-      padding: 6px 10px;
+      padding: 0;
       background: var(--surface-muted);
       color: var(--ink);
       cursor: pointer;
       font: inherit;
-      font-size: .8rem;
-      font-weight: 750;
+      font-size: 1rem;
     }
+    .copy.is-copied { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); }
+    .copy-icon { width: 18px; height: 18px; }
     code {
-      grid-column: 1 / -1;
       padding: 7px 9px;
       border-radius: 6px;
       background: var(--surface-muted);
       color: var(--ink);
       font-family: "Cascadia Code", Consolas, monospace;
       font-size: .86rem;
-      overflow-wrap: anywhere;
+      white-space: nowrap;
     }
     .credential {
-      margin-bottom: 16px;
-      padding: 12px 14px;
-      border-left: 4px solid var(--accent);
-      background: var(--accent-soft);
+      display: grid;
+      grid-template-columns: minmax(112px, 1fr) minmax(92px, auto) 36px;
+      align-items: center;
+      gap: 10px;
+      min-height: 48px;
+      padding: 6px 0;
+      border-bottom: 1px solid var(--line);
     }
-    .credential-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-    .credential p { margin: 0 0 3px; color: var(--muted); font-size: .78rem; font-weight: 750; text-transform: uppercase; }
-    .secret { display: block; color: var(--ink); font-family: "Cascadia Code", Consolas, monospace; font-size: 1.15rem; word-break: break-all; }
-    .countdown { margin-bottom: 0; color: var(--muted); font-size: .85rem; }
-    button:not(.copy):not(.theme-toggle), select {
+    .credential:last-of-type { border-bottom: 0; }
+    .credential-label { min-width: 0; color: var(--ink); font-size: .95rem; font-weight: 650; }
+    .secret {
+      min-width: 0;
+      padding: 7px 9px;
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--ink);
+      font-family: "Cascadia Code", Consolas, monospace;
+      font-size: 1rem;
+      overflow-wrap: anywhere;
+    }
+    .organizer-panel .credential { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+    .countdown { margin: 12px 0 0; color: var(--muted); font-size: .85rem; }
+    button:not(.copy):not(.theme-toggle):not(.tour-replay), select {
       min-height: 44px;
       border: 1px solid var(--line);
       border-radius: 8px;
@@ -264,7 +360,7 @@
       font: inherit;
       font-size: .9rem;
     }
-    button:not(.copy):not(.theme-toggle) { background: var(--ink); color: var(--surface); cursor: pointer; font-weight: 750; }
+    button:not(.copy):not(.theme-toggle):not(.tour-replay) { background: var(--ink); color: var(--surface); cursor: pointer; font-weight: 750; }
     select { width: 100%; background: var(--surface); color: var(--ink); }
     label { display: grid; gap: 6px; color: var(--muted); font-size: .8rem; font-weight: 750; }
     .danger { background: var(--danger) !important; color: var(--surface) !important; }
@@ -274,8 +370,8 @@
     }
     @media (max-width: 760px) {
       main { width: min(100% - 24px, 1120px); padding-top: 18px; }
-      header { align-items: flex-start; }
-      .header-actions { align-items: stretch; flex-direction: column-reverse; }
+      header { align-items: center; }
+      .header-actions { align-items: center; }
       .reset-bar, .scenario-band, .grid { grid-template-columns: 1fr; }
       .reset-actions { grid-template-columns: 1fr 1fr; }
       .reset-actions label { grid-column: 1 / -1; grid-row: 1; }
@@ -283,8 +379,8 @@
       #active-scenario { font-size: 1.45rem; }
     }
     @media (max-width: 480px) {
-      header { display: grid; }
-      .header-actions { display: grid; grid-template-columns: 1fr 1fr; }
+      header { display: flex; }
+      .header-actions { display: flex; }
       .reset-actions { grid-template-columns: 1fr; }
       .reset-actions label { grid-column: auto; }
     }
@@ -298,10 +394,24 @@
       <div><h1>Secret Santa</h1><p>Local demo control room</p></div>
     </div>
     <div class="header-actions">
-      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to dark mode" aria-pressed="false">
-        Dark mode
+      <span class="theme-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path>
+        </svg>
+      </span>
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to dark mode" aria-pressed="false" title="Switch theme">
+        <span class="theme-thumb" aria-hidden="true"></span>
       </button>
-      <a class="header-link" href="/" target="_blank" rel="noopener noreferrer">Open participant</a>
+      <span class="theme-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20.5 15.5A8.5 8.5 0 0 1 8.5 3.5a8.5 8.5 0 1 0 12 12Z"></path>
+        </svg>
+      </span>
+      <button class="tour-replay" id="tour-replay" type="button" aria-label="Replay demo tour" title="Replay demo tour">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"></circle><path d="M9.6 9a2.6 2.6 0 0 1 5 .9c0 1.8-2.6 2.1-2.6 4M12 17h.01"></path>
+        </svg>
+      </button>
     </div>
   </header>
   <p class="warning">
@@ -334,46 +444,146 @@
       <p class="try-text"><strong>Try this:</strong> __SCENARIO_ACTION_LABEL__: __SCENARIO_TRY_TEXT__</p>
     </div>
     <div class="actions">
-      <a class="action primary" href="/" target="_blank" rel="noopener noreferrer">Participant portal</a>
-      <a class="action" href="__ORGANIZER_PATH__" target="_blank" rel="noopener noreferrer">Organizer portal</a>
+      <a id="scenario-action" href="__SCENARIO_ACTION_PATH__" class="action primary" target="_blank" rel="noopener noreferrer">__SCENARIO_ACTION_LABEL__</a>
+      __PARTICIPANT_PORTAL_ACTION__
+      __ORGANIZER_PORTAL_ACTION__
+      __DEMO_INBOX_ACTION__
       __SAMPLE_DOWNLOAD__
     </div>
   </section>
   <section class="grid">
     <div class="panel">
       <div class="panel-header"><h2>Participant passes</h2><p class="panel-note">Fictional PINs</p></div>
-      <ul>__PASS_ROWS__</ul>
+      <ul id="pass-list">__PASS_ROWS__</ul>
     </div>
-    <div class="panel">
+    <div class="panel organizer-panel">
       <div class="panel-header"><h2>Organizer sign-in</h2><p class="panel-note">Live code</p></div>
       <div class="credential">
-        <div class="credential-heading">
-          <p>PIN</p>
-          <button class="copy" type="button" data-copy-target="organizer-pin">Copy</button>
-        </div>
+        <span class="credential-label">PIN</span>
         <strong class="secret" id="organizer-pin">__ORGANIZER_PIN__</strong>
+        <button class="copy" type="button" data-copy-target="organizer-pin" aria-label="Copy organizer PIN" title="Copy organizer PIN">__COPY_ICON__</button>
       </div>
       <div class="credential">
-        <div class="credential-heading">
-          <p>Authenticator</p>
-          <button class="copy" type="button" data-copy-target="organizer-totp">Copy</button>
-        </div>
+        <span class="credential-label">Authenticator</span>
         <strong class="secret" id="organizer-totp">__ORGANIZER_TOTP__</strong>
+        <button class="copy" type="button" data-copy-target="organizer-totp" aria-label="Copy authenticator code" title="Copy authenticator code">__COPY_ICON__</button>
       </div>
       <p class="countdown"><span id="countdown">__TOTP_SECONDS__</span>s remaining</p>
     </div>
     __EXTENSION_CARDS__
   </section>
 </main>
+<div class="tour-overlay" id="tour-overlay" hidden>
+  <div class="tour-spotlight" id="tour-spotlight"></div>
+  <section class="tour-card" id="tour-card" role="dialog" aria-modal="true" aria-labelledby="tour-title" tabindex="-1">
+    <div class="tour-progress" id="tour-progress"></div>
+    <h2 id="tour-title"></h2>
+    <p id="tour-description"></p>
+    <div class="tour-actions">
+      <button class="tour-skip" id="tour-skip" type="button">Skip</button>
+      <div class="tour-actions-group">
+        <button id="tour-back" type="button">Back</button>
+        <button id="tour-next" type="button">Next</button>
+      </div>
+    </div>
+  </section>
+</div>
+<template id="copy-icon-template">__COPY_ICON__</template>
 <script id="demo-data" type="application/json">__LIVE_PAYLOAD__</script>
 <script>
   const initial = JSON.parse(document.querySelector('#demo-data').textContent);
   const themeToggle = document.querySelector('#theme-toggle');
+  const passList = document.querySelector('#pass-list');
+  const scenarioAction = document.querySelector('#scenario-action');
+  const copyIconTemplate = document.querySelector('#copy-icon-template');
+  const tourOverlay = document.querySelector('#tour-overlay');
+  const tourSpotlight = document.querySelector('#tour-spotlight');
+  const tourCard = document.querySelector('#tour-card');
+  const tourTitle = document.querySelector('#tour-title');
+  const tourDescription = document.querySelector('#tour-description');
+  const tourProgress = document.querySelector('#tour-progress');
+  const tourBack = document.querySelector('#tour-back');
+  const tourNext = document.querySelector('#tour-next');
+  const TOUR_COMPLETE_KEY = 'secret-santa-demo-tour-complete';
+  const tourSteps = [
+    {
+      selector: '.reset-actions',
+      title: 'Choose a starting point',
+      description: 'The picker selects a complete demo state. Restart current reloads the same state with fresh temporary data.'
+    },
+    {
+      selector: '.scenario-band',
+      title: 'Start with the primary action',
+      description: 'The highlighted action is the first recommended move. It always opens the destination that matches the selected demo state.'
+    },
+    {
+      selector: '.actions',
+      title: 'Keep the demo tools close',
+      description: 'Use the remaining links for the participant portal, organizer portal, and local inbox. Duplicate destinations are omitted.'
+    },
+    {
+      selector: '#pass-list',
+      title: 'Use fictional participant passes',
+      description: 'Copy a temporary participant PIN here, then use it in the participant portal. These identities are safe demo data.'
+    },
+    {
+      selector: '.organizer-panel',
+      title: 'Sign in as the organizer',
+      description: 'The organizer PIN and authenticator code are live for this session. Copy both values to enter the organizer portal.'
+    },
+    {
+      selector: '.reset-bar',
+      title: 'Reset whenever you need',
+      description: 'Switching or restarting replaces the session, including PINs, links, cookies, inbox messages, and organizer credentials.'
+    }
+  ];
+  let tourStepIndex = 0;
+  let tourPreviousFocus = null;
+
+  function renderParticipantPasses(participants, highlightedIds) {
+    const highlighted = new Set(highlightedIds);
+    if (!participants.length) {
+      const empty = document.createElement('li');
+      empty.textContent = 'No participant passes until a draw exists.';
+      passList.replaceChildren(empty);
+      return;
+    }
+    const rows = participants.map((participant) => {
+      const row = document.createElement('li');
+      row.dataset.giverId = participant.giver_id;
+      if (highlighted.has(participant.giver_id)) row.classList.add('pass-highlighted');
+      const identity = document.createElement('span');
+      identity.className = 'pass-identity';
+      const name = document.createElement('strong');
+      name.textContent = participant.name;
+      const email = document.createElement('small');
+      email.textContent = participant.email;
+      identity.append(name, email);
+      if (highlighted.has(participant.giver_id)) {
+        const badge = document.createElement('span');
+        badge.className = 'pass-highlight';
+        badge.textContent = 'Ready to try';
+        identity.append(badge);
+      }
+      const pin = document.createElement('code');
+      pin.textContent = participant.pin;
+      const copy = document.createElement('button');
+      copy.className = 'copy';
+      copy.type = 'button';
+      copy.dataset.value = participant.pin;
+      copy.setAttribute('aria-label', `Copy PIN for ${participant.name}`);
+      copy.title = 'Copy PIN';
+      copy.append(copyIconTemplate.content.firstElementChild.cloneNode(true));
+      row.append(identity, pin, copy);
+      return row;
+    });
+    passList.replaceChildren(...rows);
+  }
 
   function renderThemeToggle() {
     const dark = document.documentElement.dataset.theme === 'dark';
-    themeToggle.textContent = dark ? 'Light mode' : 'Dark mode';
     themeToggle.setAttribute('aria-label', dark ? 'Switch to light mode' : 'Switch to dark mode');
+    themeToggle.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
     themeToggle.setAttribute('aria-pressed', String(dark));
   }
 
@@ -388,6 +598,90 @@
     renderThemeToggle();
   });
   renderThemeToggle();
+
+  function positionTourStep() {
+    if (tourOverlay.hidden) return;
+    const target = document.querySelector(tourSteps[tourStepIndex].selector);
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    tourSpotlight.style.top = `${Math.max(8, rect.top - 6)}px`;
+    tourSpotlight.style.left = `${Math.max(8, rect.left - 6)}px`;
+    tourSpotlight.style.width = `${Math.min(window.innerWidth - 16, rect.width + 12)}px`;
+    tourSpotlight.style.height = `${Math.min(window.innerHeight - 16, rect.height + 12)}px`;
+    const cardRect = tourCard.getBoundingClientRect();
+    const roomBelow = window.innerHeight - rect.bottom;
+    const top = roomBelow > cardRect.height + 24
+      ? rect.bottom + 16
+      : Math.max(14, rect.top - cardRect.height - 16);
+    const left = Math.min(
+      window.innerWidth - cardRect.width - 14,
+      Math.max(14, rect.left)
+    );
+    tourCard.style.top = `${top}px`;
+    tourCard.style.left = `${left}px`;
+  }
+
+  function renderTourStep() {
+    const step = tourSteps[tourStepIndex];
+    const target = document.querySelector(step.selector);
+    if (!target) return;
+    tourTitle.textContent = step.title;
+    tourDescription.textContent = step.description;
+    tourProgress.textContent = `${tourStepIndex + 1} of ${tourSteps.length}`;
+    tourBack.disabled = tourStepIndex === 0;
+    tourNext.textContent = tourStepIndex === tourSteps.length - 1 ? 'Done' : 'Next';
+    target.scrollIntoView({behavior: 'smooth', block: 'center'});
+    window.setTimeout(positionTourStep, 180);
+  }
+
+  function startTour() {
+    tourPreviousFocus = document.activeElement;
+    tourStepIndex = 0;
+    tourOverlay.hidden = false;
+    renderTourStep();
+    tourCard.focus();
+  }
+
+  function closeTour() {
+    tourOverlay.hidden = true;
+    try {
+      localStorage.setItem(TOUR_COMPLETE_KEY, '1');
+    } catch {
+      // Keep the tour usable when browser storage is unavailable.
+    }
+    if (tourPreviousFocus instanceof HTMLElement) tourPreviousFocus.focus();
+  }
+
+  document.querySelector('#tour-replay').addEventListener('click', startTour);
+  document.querySelector('#tour-skip').addEventListener('click', closeTour);
+  tourBack.addEventListener('click', () => {
+    if (tourStepIndex === 0) return;
+    tourStepIndex -= 1;
+    renderTourStep();
+  });
+  tourNext.addEventListener('click', () => {
+    if (tourStepIndex === tourSteps.length - 1) {
+      closeTour();
+      return;
+    }
+    tourStepIndex += 1;
+    renderTourStep();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (tourOverlay.hidden) return;
+    if (event.key === 'Escape') closeTour();
+  });
+  window.addEventListener('resize', positionTourStep);
+  window.addEventListener('scroll', positionTourStep, {passive: true});
+  window.requestAnimationFrame(() => {
+    let completed = false;
+    try {
+      completed = localStorage.getItem(TOUR_COMPLETE_KEY) === '1';
+    } catch {
+      completed = false;
+    }
+    if (!completed) startTour();
+  });
 
   async function copyValue(value) {
     try {
@@ -414,15 +708,22 @@
       : null;
     const value = target ? target.textContent.trim() : button.dataset.value;
     if (!value) return;
-    const label = button.textContent;
-    button.textContent = 'Copying';
+    const iconOnly = button.classList.contains('copy');
+    const originalMarkup = button.innerHTML;
+    const originalText = button.textContent;
+    button.textContent = iconOnly ? '…' : 'Copying';
     try {
       await copyValue(value);
-      button.textContent = 'Copied';
+      button.textContent = iconOnly ? '✓' : 'Copied';
+      button.classList.add('is-copied');
     } catch {
-      button.textContent = 'Copy failed';
+      button.textContent = iconOnly ? '×' : 'Copy failed';
     }
-    window.setTimeout(() => { button.textContent = label; }, 1200);
+    window.setTimeout(() => {
+      button.classList.remove('is-copied');
+      if (iconOnly) button.innerHTML = originalMarkup;
+      else button.textContent = originalText;
+    }, 1200);
   });
 
   const resetBar = document.querySelector('.reset-bar');
@@ -488,6 +789,13 @@
     document.querySelector('#organizer-pin').textContent = data.organizer.pin;
     document.querySelector('#organizer-totp').textContent = data.organizer.totp;
     document.querySelector('#countdown').textContent = data.organizer.seconds_remaining;
+    document.querySelector('#email-count').textContent = `(${data.email_count})`;
+    scenarioAction.href = data.scenario_action_path;
+    scenarioAction.textContent = data.scenario.action.label;
+    renderParticipantPasses(
+      data.participant_passes,
+      data.scenario.highlighted_giver_ids
+    );
   }, 1000);
 </script>
 </body>

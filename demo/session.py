@@ -21,6 +21,7 @@ from backend.models.domain import DrawManifest
 from backend.security.mfa import AdminAuthenticator
 from backend.services.keep_alive import SelfPingKeepAliveService
 from demo.database import DemoDatabase, build_demo_database
+from demo.email import DemoEmailPlugin, DemoMailController
 from demo.portal import PortalAssets, discover_portal_root, load_portal_assets
 from demo.scenarios import DEFAULT_SCENARIO, get_scenario, list_scenarios
 from demo.scenarios.contract import (
@@ -49,6 +50,8 @@ class SessionPayload(TypedDict):
     scenario: ScenarioPayload
     scenarios: list[ScenarioPayload]
     participant_passes: list[ParticipantPass]
+    email_count: int
+    scenario_action_path: str
     organizer: OrganizerPass
 
 
@@ -62,11 +65,12 @@ class DemoHelperCard:
 
 @dataclass(frozen=True, slots=True)
 class SessionHooks:
-    """Additive extension points for feature branches; core plumbing stays unchanged."""
+    """Provide optional routes, helper cards and mail hooks for one demo session."""
 
     create_app_kwargs: Mapping[str, object] = field(default_factory=dict)
     routers: tuple[APIRouter, ...] = ()
     cards: tuple[DemoHelperCard, ...] = ()
+    mail: DemoMailController | None = None
 
 
 class DemoSessionPreparationError(RuntimeError):
@@ -74,7 +78,7 @@ class DemoSessionPreparationError(RuntimeError):
 
 
 class DemoSession:
-    """Own the settings, encrypted database and real backend for one process."""
+    """Own the settings, in-memory database and backend app for one demo session."""
 
     def __init__(
         self,
@@ -85,21 +89,25 @@ class DemoSession:
         hooks: SessionHooks,
         scenario: ScenarioSpec,
         pbkdf2_iterations: int,
+        csrf_token: str,
     ) -> None:
         """Compose one session without starting background work."""
         self.settings = settings
         self.portal = portal
         self.database = database
         self.hooks = hooks
+        if hooks.mail is None:
+            raise ValueError("The demo mail controller hook is required.")
         self.scenario = scenario
         self.pbkdf2_iterations = pbkdf2_iterations
-        self.csrf_token = secrets.token_urlsafe(32)
+        self.csrf_token = csrf_token
         self.seed_context = SeedContext(
             settings=settings,
             database=database,
             participants=shared_roster(),
             today=datetime.now(UTC).date(),
             pbkdf2_iterations=pbkdf2_iterations,
+            extra={"email": hooks.mail.email, "mail": hooks.mail},
         )
         self._seeded = False
         self._participant_pass_key: str | None = None
@@ -108,13 +116,15 @@ class DemoSession:
         self.authenticator = AdminAuthenticator(settings=settings)
         keep_alive = SelfPingKeepAliveService(ping_url=None)
         app_factory = cast(Callable[..., FastAPI], create_app)
+        app_kwargs = dict(hooks.create_app_kwargs)
+        app_kwargs["email"] = None
         self.backend_app = app_factory(
             settings=settings,
             database=database,
             admin_authenticator=self.authenticator,
             keep_alive_service=keep_alive,
             pbkdf2_iterations=pbkdf2_iterations,
-            **hooks.create_app_kwargs,
+            **app_kwargs,
         )
         self.hook_app = FastAPI(
             docs_url=None,
@@ -126,7 +136,7 @@ class DemoSession:
 
     @asynccontextmanager
     async def run(self) -> AsyncIterator[None]:
-        """Start the production backend, seed the selected scenario once, then drain it."""
+        """Start backend and queue worker, seed once, and stop both on exit."""
         async with self.backend_app.router.lifespan_context(self.backend_app):
             if not self._seeded:
                 try:
@@ -136,7 +146,23 @@ class DemoSession:
                         "The selected demo starting point could not be prepared."
                     ) from exc
                 self._seeded = True
-            yield
+            mail = self.hooks.mail
+            assert mail is not None
+            await mail.start()
+            try:
+                yield
+            finally:
+                await mail.stop()
+
+    def scenario_action_path(self) -> str:
+        """Resolve one scenario action against public, demo or organizer routes."""
+        path = self.scenario.action.path
+        if path.startswith("/__demo/") or path in self.portal.public_routes:
+            return path
+        organizer_path = self.settings.admin_secret_path + path
+        if organizer_path in self.portal.organizer_routes:
+            return organizer_path
+        raise ValueError(f"Scenario action path is unavailable: {path}")
 
     async def participant_passes(self) -> list[ParticipantPass]:
         """Decrypt PIN vaults once per immutable manifest and copy the cached passes."""
@@ -170,16 +196,21 @@ class DemoSession:
             return [participant.copy() for participant in self._participant_pass_cache]
 
     async def helper_payload(self) -> SessionPayload:
-        """Return current zero-spoiler participant passes and organizer sign-in material."""
+        """Return zero-spoiler session data after one automatic worker pass when enabled."""
         now = int(time.time())
         totp = pyotp.TOTP(self.settings.admin_mfa_secret.get_secret_value())
         manifest = await self.database.manifests.fetch_manifest()
+        mail = self.hooks.mail
+        if mail is not None and mail.auto_process:
+            await mail.process_automatic_once()
         return {
             "csrf_token": self.csrf_token,
             "draw_id": manifest.draw_id if manifest else None,
             "scenario": self.scenario.to_payload(),
             "scenarios": [scenario.to_payload() for scenario in list_scenarios()],
             "participant_passes": await self._participant_passes_for(manifest),
+            "email_count": mail.message_count if mail is not None else 0,
+            "scenario_action_path": self.scenario_action_path(),
             "organizer": {
                 "pin": self.settings.admin_pin.get_secret_value(),
                 "totp": totp.at(now),
@@ -201,11 +232,35 @@ def build_demo_session(
     root = discover_portal_root() if portal_root is None else portal_root
     portal = load_portal_assets(root, admin_root=settings.admin_secret_path)
     database = build_demo_database(settings, pbkdf2_iterations=pbkdf2_iterations)
+    scenario = get_scenario(scenario_id)
+    email = DemoEmailPlugin(
+        settings.portal_base_url,
+        scenario_title=scenario.title,
+        inbox_mode=scenario.inbox_mode,
+        inbox_categories=scenario.inbox_categories,
+    )
+    csrf_token = secrets.token_urlsafe(32)
+    mail = DemoMailController(
+        settings,
+        database=database,
+        email=email,
+        csrf_token=csrf_token,
+        auto_process=scenario.auto_process,
+        pbkdf2_iterations=pbkdf2_iterations,
+    )
+    base_hooks = hooks or SessionHooks()
+    composed_hooks = SessionHooks(
+        create_app_kwargs=base_hooks.create_app_kwargs,
+        routers=(mail.build_router(), *base_hooks.routers),
+        cards=base_hooks.cards,
+        mail=mail,
+    )
     return DemoSession(
         settings=settings,
         portal=portal,
         database=database,
-        hooks=hooks or SessionHooks(),
-        scenario=get_scenario(scenario_id),
+        hooks=composed_hooks,
+        scenario=scenario,
         pbkdf2_iterations=pbkdf2_iterations,
+        csrf_token=csrf_token,
     )

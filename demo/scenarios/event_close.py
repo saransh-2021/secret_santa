@@ -2,54 +2,60 @@
 
 from __future__ import annotations
 
+from backend.constants import EmailCampaignKind
 from demo.scenarios.contract import (
     ScenarioAction,
     ScenarioSpec,
     SeedContext,
     initialize_draw,
-    request_dispatch,
     reveal_participants,
+    seed_campaign_history,
     set_dispatch_answers,
     set_event_dates,
+    set_receipt_answers,
 )
 
-_GROUP = "Event close"
+_GROUP = "9. Event close & Reveal Day"
 
 
-async def _sent(context: SeedContext) -> None:
-    """Seed a draw where every participant has dispatched their gift."""
-    set_event_dates(context, dispatch_after=0, reveal_after=7)
+async def _completed_event(context: SeedContext) -> None:
+    """Seed zero outstanding unwrap, dispatch and receipt totals."""
     manifest = await initialize_draw(context)
-    await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
+    giver_ids = [entry.giver_id for entry in manifest.entries]
+    await seed_campaign_history(context, EmailCampaignKind.DISPATCH_REQUEST, giver_ids)
     await reveal_participants(context, 6)
-    await set_dispatch_answers(context, [True, True, True, True, True, True])
+    await set_dispatch_answers(context, [True] * 6)
+    await seed_campaign_history(context, EmailCampaignKind.RECEIPT_REQUEST, giver_ids)
+    await set_receipt_answers(context, [True] * 6)
+
+
+async def _all_received(context: SeedContext) -> None:
+    """Prepare a completed event before Reveal Day."""
+    set_event_dates(context, dispatch_after=-7, reveal_after=1)
+    await _completed_event(context)
 
 
 async def _reveal_day(context: SeedContext) -> None:
-    """Seed the completed Reveal Day board for today."""
+    """Seed a fully completed Reveal Day board for today."""
     set_event_dates(context, dispatch_after=-7, reveal_after=0)
-    manifest = await initialize_draw(context)
-    await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
-    await reveal_participants(context, 6)
-    await set_dispatch_answers(context, [True, True, True, True, True, True])
+    await _completed_event(context)
 
 
 SCENARIOS = (
     ScenarioSpec(
-        "all-gifts-sent",
-        "All gifts confirmed sent",
+        "all-gifts-received",
+        "All gifts received",
         _GROUP,
-        "All six participants revealed and confirmed dispatch. Pairings remain hidden "
-        "until opened.",
-        "Check zero outstanding totals and confirm Actions has no eligible reminders.",
+        "Every participant revealed, dispatched, and confirmed receipt; all phase totals are zero.",
+        "Verify every .xlsx export is available and no participant remains outstanding.",
         ScenarioAction("Open organizer overview", ""),
-        _sent,
+        _all_received,
     ),
     ScenarioSpec(
         "reveal-day",
         "Reveal Day is today",
         _GROUP,
-        "The reveal date is today. Every participant revealed and confirmed gift dispatch.",
+        "The reveal date is today. Every participant revealed, dispatched, and confirmed receipt.",
         "Open the board, reveal one row, reveal all, and export names without delivery addresses.",
         ScenarioAction("Open Reveal Day board", "/pairings"),
         _reveal_day,

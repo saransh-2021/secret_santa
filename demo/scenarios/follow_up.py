@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
+from demo.email import DemoEmailCategory, DemoInboxMode
 from demo.scenarios.contract import (
     ScenarioAction,
     ScenarioSpec,
     SeedContext,
     initialize_draw,
     mark_fallback,
-    request_dispatch,
     reveal_participants,
-    set_dispatch_answers,
     set_event_dates,
 )
 
-_GROUP = "Organizer follow-up"
+_GROUP = "5. Unwrap follow-up & fallback"
 
 
 async def _reminders(context: SeedContext) -> None:
@@ -38,16 +37,6 @@ async def _manual(context: SeedContext) -> None:
     await reveal_participants(context, 4)
 
 
-async def _progress(context: SeedContext) -> None:
-    """Seed mixed reveal, fallback and dispatch progress."""
-    set_event_dates(context, dispatch_after=3, reveal_after=8)
-    manifest = await initialize_draw(context)
-    await reveal_participants(context, 3)
-    await mark_fallback(context, 3)
-    await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
-    await set_dispatch_answers(context, [True, True])
-
-
 async def _correct(context: SeedContext) -> None:
     """Seed reveal and fallback states that can be corrected."""
     set_event_dates(context, dispatch_after=3, reveal_after=8)
@@ -62,36 +51,33 @@ SCENARIOS = (
         "Two unwraps still pending",
         _GROUP,
         "Four participants have revealed their match and two remain pending.",
-        "Download reminder drafts in Actions and verify only the two pending people are included.",
+        "Queue reminders or download .zip .eml drafts in Actions; the .zip download sends nothing.",
         ScenarioAction("Open organizer actions", "/actions"),
         _reminders,
-    ),
-    ScenarioSpec(
-        "deadline-fallback",
-        "Dispatch deadline today",
-        _GROUP,
-        "Dispatch is due today. Five participants revealed and one remains pending.",
-        "Download the pending participant's direct-reveal draft or record a manual handoff.",
-        ScenarioAction("Open organizer actions", "/actions"),
-        _deadline,
+        inbox_mode=DemoInboxMode.ORGANIZER,
+        inbox_categories=(DemoEmailCategory.UNWRAP_REMINDER,),
     ),
     ScenarioSpec(
         "manual-direct-reveal",
         "Manual fallback handoff",
         _GROUP,
         "Four participants revealed and two remain pending with no fallback sent yet.",
-        "Download the direct-reveal drafts, then record one manual fallback handoff in Actions.",
+        "Queue a direct reveal or download .zip .eml drafts, then record one handoff explicitly.",
         ScenarioAction("Open organizer actions", "/actions"),
         _manual,
+        inbox_mode=DemoInboxMode.ORGANIZER,
+        inbox_categories=(DemoEmailCategory.DIRECT_REVEAL,),
     ),
     ScenarioSpec(
-        "in-progress",
-        "Mixed event progress",
+        "deadline-fallback",
+        "Dispatch deadline today",
         _GROUP,
-        "Three revealed, two pending, one fallback sent, and two participants confirmed dispatch.",
-        "Compare the overview totals with the unrevealed and undispatched exports.",
-        ScenarioAction("Open organizer overview", ""),
-        _progress,
+        "Dispatch is due today. Five participants revealed and one remains pending.",
+        "Queue a direct reveal or download .zip .eml drafts; a .zip alone changes no status.",
+        ScenarioAction("Open organizer actions", "/actions"),
+        _deadline,
+        inbox_mode=DemoInboxMode.ORGANIZER,
+        inbox_categories=(DemoEmailCategory.DIRECT_REVEAL,),
     ),
     ScenarioSpec(
         "correct-a-status",
