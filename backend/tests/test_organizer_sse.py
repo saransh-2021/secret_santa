@@ -137,6 +137,7 @@ async def open_sse_stream(
     stream_holder: list[LiveAsgiSseStream] = []
 
     async def receive() -> dict[str, Any]:
+        """Send the initial ASGI request and then wait for test disconnect."""
         nonlocal request_sent
         if not request_sent:
             request_sent = True
@@ -145,6 +146,7 @@ async def open_sse_stream(
         return {"type": "http.disconnect"}
 
     async def send(message: MutableMapping[str, Any]) -> None:
+        """Collect response headers and parse streaming SSE body frames."""
         if message["type"] == "http.response.start":
             decoded_headers = {
                 k.decode("latin-1").lower(): v.decode("latin-1")

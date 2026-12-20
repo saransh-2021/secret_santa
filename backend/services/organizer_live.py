@@ -70,7 +70,7 @@ class SessionEndedSignal:
 
 @dataclass(frozen=True)
 class OrganizerLiveUnavailableSignal:
-    """Signal that live digest reads failed and the client should reconnect."""
+    """Signal a database listener or digest failure and require client reconnection."""
 
     server_time: str
 

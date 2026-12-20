@@ -113,6 +113,7 @@ async def write_environment_settings(
         async with client.start_session() as session:
 
             async def commit(transaction_session: AsyncClientSession) -> None:
+                """Apply all environment rows inside the MongoDB transaction."""
                 await _apply_environment_settings(
                     documents,
                     expected_updated_at=expected_updated_at,
@@ -296,6 +297,7 @@ async def swap_pairings_transactional(
     async with client.start_session() as session:
 
         async def commit(transaction_session: AsyncClientSession) -> None:
+            """Apply the four pairing-swap writes inside one MongoDB transaction."""
             await _apply_pairing_swap(
                 draw_id=draw_id,
                 expected_manifest_hash=expected_manifest_hash,

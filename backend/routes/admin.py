@@ -557,6 +557,7 @@ def build_admin_routers(
             return _storage_unavailable_json()
 
         async def event_stream() -> AsyncIterator[str]:
+            """Yield SSE frames until the client disconnects or the session ends."""
             try:
                 loop = asyncio.get_running_loop()
                 heartbeat_at = loop.time() + sse_heartbeat_seconds
@@ -564,9 +565,11 @@ def build_admin_routers(
                 session_deadline = min(session.idle_until, session.expires)
 
                 def frame(event: str, data: dict[str, object]) -> str:
+                    """Encode one named SSE event with a JSON payload."""
                     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
                 def session_seconds() -> int:
+                    """Return rounded-up seconds without extending the session deadline."""
                     return max(
                         0,
                         math.ceil(authenticator.sessions.remaining_deadline_seconds(session)),
