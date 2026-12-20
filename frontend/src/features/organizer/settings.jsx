@@ -81,6 +81,20 @@ function initialValues(data) {
   )
 }
 
+function ResetSettingButton({ label, onClick }) {
+  return (
+    <button
+      aria-label={`Use default for ${label}`}
+      className="secondary organizer-setting-reset"
+      title="Use default"
+      type="button"
+      onClick={onClick}
+    >
+      <RotateCcw aria-hidden="true" />
+    </button>
+  )
+}
+
 function SettingRow({ name, setting, value, onChange, onDefault, resetting }) {
   const field = fields[name]
   const defaultValue = editableDefault(setting, field)
@@ -102,16 +116,7 @@ function SettingRow({ name, setting, value, onChange, onDefault, resetting }) {
             type="checkbox"
             onChange={(event) => onChange(event.target.checked)}
           />
-          <button
-            aria-label={`Use default for ${field.label}`}
-            className="secondary organizer-setting-reset"
-            disabled={!isCustom}
-            title="Use default"
-            type="button"
-            onClick={onDefault}
-          >
-            <RotateCcw aria-hidden="true" />
-          </button>
+          {isCustom && <ResetSettingButton label={field.label} onClick={onDefault} />}
         </div>
       </div>
     )
@@ -137,16 +142,7 @@ function SettingRow({ name, setting, value, onChange, onDefault, resetting }) {
           }
         />
         {field.unit && <span className="organizer-setting-unit">{field.unit}</span>}
-        <button
-          aria-label={`Use default for ${field.label}`}
-          className="secondary organizer-setting-reset"
-          disabled={!isCustom}
-          title="Use default"
-          type="button"
-          onClick={onDefault}
-        >
-          <RotateCcw aria-hidden="true" />
-        </button>
+        {isCustom && <ResetSettingButton label={field.label} onClick={onDefault} />}
       </div>
     </div>
   )

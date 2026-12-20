@@ -43,10 +43,12 @@ describe('organizer settings', () => {
     render(<Settings data={data()} submit={submit} />)
 
     expect(screen.getByRole('checkbox', { name: 'Reveal day pairings' }).checked).toBe(true)
+    expect(screen.queryByRole('button', { name: /Use default for/ })).toBeNull()
     expect(screen.getByRole('button', { name: 'Save settings' }).disabled).toBe(true)
     fireEvent.change(screen.getByLabelText('Event name'), {
       target: { value: 'Winter Exchange' },
     })
+    expect(screen.getByRole('button', { name: 'Use default for Event name' })).toBeTruthy()
     const save = screen.getByRole('button', { name: 'Save settings' })
     expect(save.disabled).toBe(false)
     fireEvent.click(save)
