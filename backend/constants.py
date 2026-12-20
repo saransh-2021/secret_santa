@@ -124,8 +124,6 @@ class EmailPluginActionLabel(StrEnum):
 class EnvironmentSettingName(StrEnum):
     """The fixed settings that may be stored in the environments table."""
 
-    REVEAL_DAY_PAIRINGS_ENABLED = "reveal_day_pairings_enabled"
-    PAIRING_SWAPS_ENABLED = "pairing_swaps_enabled"
     EMAIL_WORKER_POLL_SECONDS = "email_worker_poll_seconds"
     EVENT_NAME = "event_name"
     EVENT_BUDGET = "event_budget"

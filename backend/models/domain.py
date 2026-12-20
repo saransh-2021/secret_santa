@@ -271,8 +271,6 @@ class EnvironmentSettings(BaseModel):
     environment: AppEnv
     active_draw_id: str | None = None
     registration_open: bool = True
-    reveal_day_pairings_enabled: bool = False
-    pairing_swaps_enabled: bool = False
     email_worker_poll_seconds: int = Field(
         default=DEFAULT_EMAIL_WORKER_POLL_SECONDS,
         ge=MIN_EMAIL_WORKER_POLL_SECONDS,
@@ -341,8 +339,6 @@ class EnvironmentSettings(BaseModel):
         """Build one database row from the current settings defaults and event values."""
         return cls(
             environment=settings.app_env,
-            reveal_day_pairings_enabled=settings.reveal_day_pairings_enabled,
-            pairing_swaps_enabled=settings.pairing_swaps_enabled,
             email_worker_poll_seconds=settings.email_worker_poll_seconds,
             email_worker_plugin=settings.email_worker_plugin,
             email_worker_checked_at=settings.email_worker_checked_at,

@@ -31,8 +31,8 @@ ITERATIONS = 1_000
 
 @pytest.fixture
 def draw() -> tuple[AppSettings, DrawGenerationBundle]:
-    """Build settings and a verified nine person draw with swaps turned on."""
-    settings = AppSettings(deterministic_seed=55, pairing_swaps_enabled=True)
+    """Build settings and a verified nine person draw."""
+    settings = AppSettings(deterministic_seed=55)
     return settings, generate_verified_draw(
         _make_participants(9), settings, pbkdf2_iterations=ITERATIONS
     )
@@ -251,7 +251,7 @@ async def test_editor_requires_admin_and_applies_preview_once(
         )
 
     cookie = auth.sessions.create_session_token()
-    async with client_for(settings.model_copy(update={"pairing_swaps_enabled": False})) as client:
+    async with client_for(settings) as client:
         data = {"giver_id": giver, "preference": "shortlist", "recipients": [order[4]]}
         assert (await client.get(route)).status_code == HTTPStatus.UNAUTHORIZED
         assert (await client.post(route, data=data)).status_code == HTTPStatus.UNAUTHORIZED
@@ -375,7 +375,6 @@ async def test_cli_lists_previews_and_confirms_recipient_rerolls(
         cli, "build_database", lambda config: InMemoryDatabasePlugin(manifests=repo)
     )
     monkeypatch.setattr(cli, "PBKDF2_ITERATIONS", ITERATIONS)
-    settings.pairing_swaps_enabled = False
     assert await asyncio.to_thread(cli.main, ["pairings"]) == 0
     assert original.entries[0].giver_name in capsys.readouterr().out
     order = _cycle(bundle, original)

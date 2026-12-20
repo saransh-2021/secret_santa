@@ -310,7 +310,7 @@ async def test_pairing_swap_updates_three_rows_and_draw_seal_atomically(
     driver: DatabaseDriver,
 ) -> None:
     """A valid reviewed swap changes only the selected assignments and draw seal."""
-    settings = AppSettings(deterministic_seed=55, pairing_swaps_enabled=True)
+    settings = AppSettings(deterministic_seed=55)
     bundle = generate_verified_draw(_make_participants(9), settings, pbkdf2_iterations=ITERATIONS)
     store = driver.committed_store
     original = bundle.manifest
@@ -344,7 +344,7 @@ async def test_pairing_swap_rolls_back_all_rows_on_mid_transaction_failure(
         if not hello.get("setName"):
             pytest.skip("Real Mongo rollback requires a replica set.")
 
-    settings = AppSettings(deterministic_seed=55, pairing_swaps_enabled=True)
+    settings = AppSettings(deterministic_seed=55)
     bundle = generate_verified_draw(_make_participants(9), settings, pbkdf2_iterations=ITERATIONS)
     store = driver.committed_store
     original = bundle.manifest
@@ -413,7 +413,7 @@ async def test_tampered_pairing_row_fails_manifest_integrity(
 
 async def test_pairing_swap_lost_race_changes_nothing(driver: DatabaseDriver) -> None:
     """A reveal after preview prevents all pairing and draw-seal changes."""
-    settings = AppSettings(deterministic_seed=55, pairing_swaps_enabled=True)
+    settings = AppSettings(deterministic_seed=55)
     bundle = generate_verified_draw(_make_participants(9), settings, pbkdf2_iterations=ITERATIONS)
     store = driver.committed_store
     original = bundle.manifest

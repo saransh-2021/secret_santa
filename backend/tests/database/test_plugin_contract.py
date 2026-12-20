@@ -238,7 +238,7 @@ async def test_environment_settings_persist_and_reject_stale_write(
 
     newer = initial.model_copy(
         update={
-            "pairing_swaps_enabled": True,
+            "event_name": "Secret Santa Updated",
             "updated_at": initial.updated_at + timedelta(milliseconds=1),
         }
     )
@@ -251,7 +251,7 @@ async def test_environment_settings_persist_and_reject_stale_write(
         )
     stored = await plugin.environment_settings.read_environment_settings()
     assert stored is not None
-    assert stored.pairing_swaps_enabled is True
+    assert stored.event_name == "Secret Santa Updated"
 
 
 async def test_email_worker_heartbeat_uses_versioned_environment_settings(
@@ -289,7 +289,7 @@ async def test_environment_settings_canonicalize_high_precision_versions(
     assert stored.updated_at.microsecond % 1000 == 0
     updated = stored.model_copy(
         update={
-            "pairing_swaps_enabled": True,
+            "event_name": "Secret Santa Updated",
             "updated_at": stored.updated_at,
         }
     )
@@ -298,7 +298,7 @@ async def test_environment_settings_canonicalize_high_precision_versions(
     )
     saved = await driver.committed_store.read_environment_settings()
     assert saved is not None
-    assert saved.pairing_swaps_enabled is True
+    assert saved.event_name == "Secret Santa Updated"
     assert saved.updated_at > stored.updated_at
 
 
@@ -314,7 +314,7 @@ async def test_environment_settings_can_change_after_relational_draw_activation(
     assert current is not None
     updated = current.model_copy(
         update={
-            "pairing_swaps_enabled": True,
+            "event_name": "Secret Santa Updated",
             "updated_at": current.updated_at + timedelta(milliseconds=1),
         }
     )
@@ -357,7 +357,7 @@ async def test_registration_defaults_closed_when_draw_exists_without_state(
 
 async def test_pairing_rotation_is_conditional(driver: DatabaseDriver) -> None:
     """New pairings are written only if nothing changed since they were planned."""
-    settings = AppSettings(deterministic_seed=55, pairing_swaps_enabled=True)
+    settings = AppSettings(deterministic_seed=55)
     bundle = generate_verified_draw(_make_participants(9), settings, pbkdf2_iterations=ITERATIONS)
     plugin = _make_plugin(driver)
     repo = plugin.manifests

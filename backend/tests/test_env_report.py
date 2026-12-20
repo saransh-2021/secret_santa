@@ -121,7 +121,7 @@ def test_report_prints_safe_values_and_hides_secrets(
     """Modes and flags print their values; secrets and URLs print only present or absent."""
     (env_dir / ".env").write_text(
         "".join(f"{key}={value}\n" for key, value in SECRET_VALUES.items())
-        + "DATABASE_PLUGIN=postgres\nPAIRING_SWAPS_ENABLED=true\n"
+        + "DATABASE_PLUGIN=postgres\n"
         + "OLD_SMTP_PASSWORD=hidden-smtp-value\nLEGACY_FLAG=\n",
         encoding="utf-8",
     )
@@ -145,8 +145,6 @@ def test_report_prints_safe_values_and_hides_secrets(
     assert report["DATABASE_PLUGIN"] == "postgres (.env)"
     assert report["DATABASE_URL"] == "present (.env)"
     assert report["ADMIN_SECRET_PATH"] == "present (.env)"
-    assert report["PAIRING_SWAPS_ENABLED"] == "on (database)"
-    assert report["REVEAL_DAY_PAIRINGS_ENABLED"] == "off (database)"
     assert report["ADMIN_SESSION_IDLE_SECONDS"] == "900 (default)"
     assert report["SMTP_HOST"] == "present (.env)"
     assert report["SMTP_PORT"] == "587 (default)"

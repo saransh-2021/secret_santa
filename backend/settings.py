@@ -185,22 +185,6 @@ class AppSettings(BaseSettings):
         self._runtime_environment = EnvironmentSettings.model_validate(values)
 
     @property
-    def reveal_day_pairings_enabled(self) -> bool:
-        return self._runtime_environment.reveal_day_pairings_enabled
-
-    @reveal_day_pairings_enabled.setter
-    def reveal_day_pairings_enabled(self, value: bool) -> None:
-        self._set_runtime_value(EnvironmentSettingName.REVEAL_DAY_PAIRINGS_ENABLED, value)
-
-    @property
-    def pairing_swaps_enabled(self) -> bool:
-        return self._runtime_environment.pairing_swaps_enabled
-
-    @pairing_swaps_enabled.setter
-    def pairing_swaps_enabled(self, value: bool) -> None:
-        self._set_runtime_value(EnvironmentSettingName.PAIRING_SWAPS_ENABLED, value)
-
-    @property
     def email_worker_poll_seconds(self) -> int:
         """Return the active worker poll interval in seconds."""
         return self._runtime_environment.email_worker_poll_seconds

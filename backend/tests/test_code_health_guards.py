@@ -206,7 +206,6 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
         admin_mfa_secret=SecretStr(GUARD_MFA_SECRET),
         admin_session_secret=SecretStr("s" * 48),
         master_encryption_key=SecretStr("m" * 48),
-        reveal_day_pairings_enabled=True,
     )
     fixed_ts = 1_765_500_000.0
     auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
@@ -419,7 +418,6 @@ async def test_zero_pii_written_to_logs_across_end_to_end_flows(
         admin_mfa_secret=SecretStr(GUARD_MFA_SECRET),
         admin_session_secret=SecretStr("s" * 48),
         master_encryption_key=SecretStr(master_key),
-        reveal_day_pairings_enabled=True,
         deterministic_seed=404,
     )
 

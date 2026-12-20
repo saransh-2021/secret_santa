@@ -130,8 +130,6 @@ async def test_link_preview(tmp_path: Path) -> None:
 async def test_private_views(tmp_path: Path) -> None:
     """Admin pairing views hide emails, and an editor preview changes nothing until confirmed."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
-    settings.pairing_swaps_enabled = True
-    settings.reveal_day_pairings_enabled = True
     app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=HEADERS
@@ -157,8 +155,6 @@ async def test_private_views(tmp_path: Path) -> None:
 async def test_browser_route_tables_have_handlers(tmp_path: Path) -> None:
     """Every page, action and download the browser calls has a backend handler."""
     settings, repo, _ = await _build_admin_env(tmp_path)
-    settings.pairing_swaps_enabled = True
-    settings.reveal_day_pairings_enabled = True
     app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
     await repo.close()
     handlers = {

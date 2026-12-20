@@ -80,7 +80,6 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
         assert secret_key in env_vars
         assert env_vars[secret_key].get("sync") is False
     assert not [key for key in env_vars if key.startswith("GITHUB_")]
-    assert "REVEAL_DAY_PAIRINGS_ENABLED" not in env_vars
     # ADMIN_SECRET_PATH and APP_URL stay optional so initial Blueprint deploy never blocks on them
     assert "APP_URL" not in env_vars
     assert "ADMIN_SECRET_PATH" not in env_vars

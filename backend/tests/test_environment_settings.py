@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-from http import HTTPStatus
+from datetime import UTC, datetime
 
-import httpx
 import pytest
 from pydantic import ValidationError
 
 from backend.constants import AppEnv, EnvironmentSettingName
-from backend.main import create_app
 from backend.models.domain import EnvironmentSettings
 from backend.services.environment_settings import refresh_runtime_settings
 from backend.settings import AppSettings
@@ -24,10 +21,8 @@ def _environment_defaults() -> EnvironmentSettings:
 
 
 def test_environment_setting_names_are_fixed_and_complete() -> None:
-    """Only the approved dispatch and receipt movable settings are accepted."""
+    """Only the approved runtime settings are accepted."""
     assert {name.value for name in EnvironmentSettingName} == {
-        "reveal_day_pairings_enabled",
-        "pairing_swaps_enabled",
         "email_worker_poll_seconds",
         "event_name",
         "event_budget",
@@ -75,10 +70,10 @@ def test_environment_settings_reuse_runtime_range_validation(field: str, value: 
 async def test_refresh_runtime_settings_updates_the_existing_object_without_restart() -> None:
     """A database update takes effect in place on the next settings refresh."""
     database = InMemoryDatabasePlugin()
-    settings = AppSettings(app_env=AppEnv.TEST, pairing_swaps_enabled=False)
+    settings = AppSettings(app_env=AppEnv.TEST, email_worker_poll_seconds=60)
     row = _environment_defaults().model_copy(
         update={
-            "pairing_swaps_enabled": True,
+            "email_worker_poll_seconds": 120,
             "updated_at": datetime.now(UTC),
         }
     )
@@ -87,7 +82,7 @@ async def test_refresh_runtime_settings_updates_the_existing_object_without_rest
     effective = await refresh_runtime_settings(settings, database)
 
     assert effective is settings
-    assert settings.pairing_swaps_enabled is True
+    assert settings.email_worker_poll_seconds == 120
 
 
 def test_settings_cli_set_show_and_delete_without_restart(
@@ -101,14 +96,14 @@ def test_settings_cli_set_show_and_delete_without_restart(
     monkeypatch.setattr("cli.get_settings", lambda: AppSettings(app_env=AppEnv.TEST))
     caplog.set_level("INFO")
 
-    assert main(["settings", "set", "pairing_swaps_enabled", "true"]) == 0
-    assert "pairing_swaps_enabled=\ttrue" in capsys.readouterr().out
+    assert main(["settings", "set", "email_worker_poll_seconds", "120"]) == 0
+    assert "email_worker_poll_seconds=\t120" in capsys.readouterr().out
     assert main(["settings", "show"]) == 0
-    assert "pairing_swaps_enabled=\ttrue\tstored" in capsys.readouterr().out
-    assert main(["settings", "del", "pairing_swaps_enabled"]) == 0
-    assert "pairing_swaps_enabled=\tfalse" in capsys.readouterr().out
+    assert "email_worker_poll_seconds=\t120\tstored" in capsys.readouterr().out
+    assert main(["settings", "del", "email_worker_poll_seconds"]) == 0
+    assert "email_worker_poll_seconds=\t60" in capsys.readouterr().out
     assert any(
-        "Runtime setting changed: name=pairing_swaps_enabled" in record.getMessage()
+        "Runtime setting changed: name=email_worker_poll_seconds" in record.getMessage()
         for record in caplog.records
     )
 
@@ -127,30 +122,4 @@ def test_settings_cli_refuses_live_without_explicit_environment(
         master_encryption_key="m" * 40,
     )
     monkeypatch.setattr("cli.get_settings", lambda: settings)
-    assert main(["settings", "set", "pairing_swaps_enabled", "true"]) == 1
-
-
-async def test_pairing_route_reflects_database_flag_without_recreating_app() -> None:
-    """A flag write changes route availability on the next request without app restart."""
-    settings = AppSettings(app_env=AppEnv.TEST, pairing_swaps_enabled=False)
-    database = InMemoryDatabasePlugin()
-    row = EnvironmentSettings.from_app_settings(settings)
-    await database.environment_settings.write_environment_settings(row)
-    app = create_app(settings=settings, database=database)
-    headers = {"X-Requested-With": "XMLHttpRequest"}
-    path = f"{settings.admin_secret_path}/api/pairing-editor"
-
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver", headers=headers
-    ) as client:
-        assert (await client.get(path)).status_code == HTTPStatus.NOT_FOUND
-        await database.environment_settings.write_environment_settings(
-            row.model_copy(
-                update={
-                    "pairing_swaps_enabled": True,
-                    "updated_at": row.updated_at + timedelta(microseconds=1),
-                }
-            ),
-            expected_updated_at=row.updated_at,
-        )
-        assert (await client.get(path)).status_code == HTTPStatus.UNAUTHORIZED
+    assert main(["settings", "set", "email_worker_poll_seconds", "120"]) == 1

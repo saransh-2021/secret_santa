@@ -55,7 +55,6 @@ def _target_documents() -> dict[str, Document]:
                 environment=AppEnv.TEST,
                 active_draw_id=DRAW_ID,
                 registration_open=False,
-                reveal_day_pairings_enabled=True,
                 event_name="Secret Santa",
                 event_budget=Decimal("500.00"),
                 event_currency="INR",

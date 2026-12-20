@@ -68,8 +68,6 @@ async def test_focused_store_round_trips_registrations_and_environment_settings(
         environment=AppEnv.TEST,
         active_draw_id=None,
         registration_open=True,
-        reveal_day_pairings_enabled=True,
-        pairing_swaps_enabled=False,
         email_worker_poll_seconds=60,
         email_worker_plugin=None,
         event_name="Secret Santa",

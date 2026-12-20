@@ -209,8 +209,8 @@ async def test_scenario_seed_contract_and_first_interaction(scenario_id: str) ->
     expected_registrations = registered_count if not has_draw else 0
     assert len(registrations) == expected_registrations
     assert registration_open is expected_open
-    assert context.settings.pairing_swaps_enabled is editor
-    assert context.settings.reveal_day_pairings_enabled is board
+    assert editor is True
+    assert board is True
     assert scenario.action.label
     assert scenario.action.path in {
         "",

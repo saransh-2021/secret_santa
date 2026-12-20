@@ -1332,7 +1332,6 @@ async def test_expired_admin_browser_actions_return_to_login_without_repeating(
 ) -> None:
     """With an expired session every admin action gets 401 and nothing is run or changed."""
     settings, repo, _ = await _build_admin_env(tmp_path)
-    settings.pairing_swaps_enabled = True
     now = 1_765_460_000.0
     auth = AdminAuthenticator(settings=settings, clock=lambda: now)
     app = create_app(settings=settings, database=_database(repo), admin_authenticator=auth)
@@ -2203,7 +2202,6 @@ async def test_admin_reads_fail_closed_without_leaking_storage_details(
 ) -> None:
     """Admin reads report a missing draw or a storage failure without exposing internals."""
     settings, _, _ = await _build_admin_env(tmp_path)
-    settings.reveal_day_pairings_enabled = True
     repo = InMemoryDriver().fresh_repository()
     auth = AdminAuthenticator(settings=settings)
     app = create_app(

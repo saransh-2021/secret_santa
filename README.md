@@ -107,7 +107,7 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
   1. **Initial Invites**: Queue each participant's Base62 PIN and portal URL.
   2. **Individualistic Reminders**: Queue only `PENDING` participants, re-including their Private PIN and arrival deadline.
   3. **Direct Reveal Fallback**: Queue only `PENDING` participants. Drafts and ZIPs do not change status. Acknowledged consumer sends or manual confirmation mark participants `FALLBACK_SENT`. See [campaign progress and selective retries](DEPLOY.md#retrying-a-partial-campaign).
-- **Interactive Reveal Day Pairings Board**: Feature-flag gated (`REVEAL_DAY_PAIRINGS_ENABLED=true`). A fixed-layout table with **Participant (Recipient)** and **Secret Santa** columns. Each Santa stays hidden until the organizer clicks **Reveal** on that row, or **Reveal all**.
+- **Interactive Reveal Day Pairings Board**: Available to authenticated organizers. A fixed-layout table shows **Participant (Recipient)** and **Secret Santa** columns. Each Santa stays hidden until the organizer clicks **Reveal** on that row, or **Reveal all**.
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -521,8 +521,8 @@ React pages: `<ADMIN_SECRET_PATH>`, `/activity`, `/setup`, `/actions`, `/pairing
 | `POST` | `/email-action` | Builds `.zip` drafts or queues invite, reveal reminder, dispatch, receipt, and unrevealed-fallback campaigns for an Apps Script, SMTP, or Outlook consumer. Receipt campaigns require the configured dispatched percentage unless forced. |
 | `POST` | `/confirm-fallback` | Records an externally sent direct reveal for one pending participant without sending another email |
 | `POST` | `/reset-status` | Resets one participant, everyone, or only `FALLBACK_SENT` participants back to `PENDING` (`reveal_count = 0`) |
-| `GET` | `/pairings` | Reveal Day board data (requires `REVEAL_DAY_PAIRINGS_ENABLED=true`) |
-| `GET`, `POST` | `/pairing-editor` | Reroll one giver automatically or from a recipient shortlist. Preview all three changes before confirming. Returns `404` unless `PAIRING_SWAPS_ENABLED=true`. See [Pairing editor](DEPLOY.md#pairing-editor). |
+| `GET` | `/pairings` | Reveal Day board data for authenticated organizers |
+| `GET`, `POST` | `/pairing-editor` | Reroll one giver automatically or from a recipient shortlist. Preview all three changes before confirming. See [Pairing editor](DEPLOY.md#pairing-editor). |
 
 ### Organizer Downloads (prefix `<ADMIN_SECRET_PATH>`, session required)
 | Method | Endpoint | Description |
@@ -531,7 +531,7 @@ React pages: `<ADMIN_SECRET_PATH>`, `/activity`, `/setup`, `/actions`, `/pairing
 | `GET` | `/download-unrevealed.xlsx` | Currently `PENDING` participants |
 | `GET` | `/download-undispatched.xlsx` | Participants who have not confirmed gift dispatch (`NO` / `UNANSWERED`) |
 | `GET` | `/download-unreceived.xlsx` | Participants who have not confirmed gift receipt (`NO` / `UNANSWERED`) |
-| `GET` | `/download-pairings.xlsx` | Full Secret Santa and recipient list (requires `REVEAL_DAY_PAIRINGS_ENABLED=true`) |
+| `GET` | `/download-pairings.xlsx` | Full Secret Santa and recipient list for authenticated organizers |
 | `GET` | `/download-template.xlsx` | Sample workbook with the required headers |
 
 ---

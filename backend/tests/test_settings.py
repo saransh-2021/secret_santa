@@ -209,7 +209,6 @@ def test_default_settings_use_safe_test_environment(
     assert settings.smtp_port == 587
     assert settings.smtp_sender_email == ""
     assert settings.smtp_app_password.get_secret_value() == ""
-    assert settings.reveal_day_pairings_enabled is False
     assert settings.admin_secret_path == "/reveal_yourself/admin/superuser"
 
 

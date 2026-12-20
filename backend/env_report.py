@@ -80,10 +80,6 @@ SETTING_SECTIONS: dict[str, tuple[Setting, ...]] = {
         Setting("admin_session_secret", Need.LIVE, UsedBy.PORTAL),
         Setting("admin_session_idle_seconds", Need.OPTIONAL, UsedBy.PORTAL),
     ),
-    "Feature flags": (
-        Setting("reveal_day_pairings_enabled", Need.OPTIONAL, UsedBy.PORTAL),
-        Setting("pairing_swaps_enabled", Need.OPTIONAL, UsedBy.ALL),
-    ),
     "Portal address and network": (
         Setting("portal_base_url", Need.OPTIONAL, UsedBy.ALL),
         Setting("app_url", Need.OPTIONAL, UsedBy.PORTAL),

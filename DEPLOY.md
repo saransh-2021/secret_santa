@@ -286,7 +286,7 @@ Admin forms that change data or send email are single-use. Successful submission
 
 ### Pairing editor
 
-`PAIRING_SWAPS_ENABLED` defaults to `false`. Turn it on only for the organizer interface you intend to use, then restart that process. This does not enable the separate Reveal Day board or spreadsheet. The editor and CLI show all giver and recipient names. Keep them off shared screens and out of redirected logs.
+The pairing editor and Reveal Day board are available to every authenticated organizer. The editor and CLI show all giver and recipient names. Keep them off shared screens and out of redirected logs.
 
 **Portal:** Sign in as an organizer and open the **Pairing editor** tab. Search for one eligible Secret Santa. Choose **Anyone eligible** or **Shortlist**, select the allowed recipients, then **Generate preview**. The first row shows the chosen giver. Review all three changes before choosing **Reroll again**, **Cancel** or **Confirm swap**. Only confirmation writes the rotation. The server preserves one complete loop without self or mutual matches.
 
@@ -380,8 +380,6 @@ In Render -> **Service -> Environment**, set these variables. The checked-in `re
 | `ADMIN_SESSION_SECRET` | Any random `>= 32`-char secret string |
 | `ADMIN_SESSION_IDLE_SECONDS` | Seconds of admin inactivity before login is required again (1-3600, default 900). |
 | `APP_URL` | `https://<your-service>.onrender.com` *(self-ping to `/ping` every 10 min to reduce free-tier spin-down; falls back to `RENDER_EXTERNAL_URL` when unset)* |
-| `REVEAL_DAY_PAIRINGS_ENABLED` | `false` *(flip to `true` on Reveal Day to show the **Reveal day** tab and allow the pairings `.xlsx` download)* |
-| `PAIRING_SWAPS_ENABLED` | `false` by default. Enables the separate [private pairing editor](#pairing-editor) and local `pairings` command. |
 | `EVENT_NAME` | Event name without the year, e.g. `Secret Santa`. The reveal year is appended. |
 | `EVENT_BUDGET` | Positive amount, e.g. `500`. |
 | `EVENT_CURRENCY` | Currency code, e.g. `INR`. |
