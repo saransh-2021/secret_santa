@@ -15,6 +15,7 @@ from demo.packaging import (
     slim_project_text,
     stage_release_tree,
 )
+from demo.scenarios import CLIENT_SCENARIO_IDS
 
 
 def test_slim_project_text_removes_only_cloud_and_os_drivers() -> None:
@@ -101,6 +102,23 @@ def test_readiness_does_not_retry_definite_http_failures(monkeypatch: pytest.Mon
 
     with pytest.raises(HTTPError):
         packaging._wait_for_json("http://127.0.0.1:54321", "/health", RunningProcess())
+
+
+def test_release_smoke_requires_the_compact_client_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wheel and executable smoke checks reject any leaked developer scenarios."""
+    compact = [{"id": scenario_id} for scenario_id in CLIENT_SCENARIO_IDS]
+    monkeypatch.setattr(packaging, "_get_json_array", lambda *_args: compact)
+    packaging._smoke_compact_catalog("http://127.0.0.1:54321")
+
+    monkeypatch.setattr(
+        packaging,
+        "_get_json_array",
+        lambda *_args: [*compact, {"id": "queue-pending-worker-pass"}],
+    )
+    with pytest.raises(packaging.ReleaseBuildError, match="compact client catalog"):
+        packaging._smoke_compact_catalog("http://127.0.0.1:54321")
 
 
 def test_release_workflow_builds_both_visitor_paths_without_pyinstaller_dependency() -> None:

@@ -24,7 +24,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from typing import IO, Protocol, cast
 
-from demo.scenarios import SCENARIO_MODULES
+from demo.scenarios import CLIENT_SCENARIO_IDS, SCENARIO_MODULES
 
 _PROJECT_NAME = "secret_santa_platform"
 _PROJECT_SCRIPT = "secret-santa-demo"
@@ -388,6 +388,15 @@ def _get_json(base_url: str, path: str) -> dict[str, object]:
     return value
 
 
+def _get_json_array(base_url: str, path: str) -> list[object]:
+    """Read one JSON-array response from the running loopback demo."""
+    with _open_loopback(base_url + path) as response:
+        value = json.loads(response.read().decode("utf-8"))
+    if not isinstance(value, list):
+        raise ReleaseBuildError(f"Demo route {path} did not return a JSON array.")
+    return value
+
+
 def _wait_for_json(
     base_url: str,
     path: str,
@@ -445,6 +454,14 @@ def _smoke_pages(base_url: str) -> None:
                 raise ReleaseBuildError(f"Artifact smoke route {path} did not return 200.")
 
 
+def _smoke_compact_catalog(base_url: str) -> None:
+    """Require packaged demos to expose only the curated client scenario catalog."""
+    payload = _get_json_array(base_url, "/__demo/api/scenarios")
+    ids = [item.get("id") for item in payload if isinstance(item, dict)]
+    if ids != list(CLIENT_SCENARIO_IDS):
+        raise ReleaseBuildError("Release artifact did not use the compact client catalog.")
+
+
 def _smoke_participant_unwrap(base_url: str) -> dict[str, object]:
     """Use the first zero-spoiler participant pass against the real reveal route."""
     helper = _get_json(base_url, "/__demo/api/session")
@@ -491,6 +508,7 @@ def _smoke_requests(base_url: str, process: subprocess.Popen[str]) -> None:
     if health.get("status") != "ok":
         raise ReleaseBuildError("Release artifact failed the health check.")
     _smoke_pages(base_url)
+    _smoke_compact_catalog(base_url)
     organizer = _smoke_participant_unwrap(base_url)
     _smoke_organizer_login(base_url, organizer)
 

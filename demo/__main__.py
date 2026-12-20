@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import argparse
 import socket
+import sys
 import threading
 import webbrowser
 from collections.abc import Sequence
+from pathlib import Path
 
 import uvicorn
 
+from demo.scenarios import ScenarioCatalog
 from demo.server import create_demo_app
 
 _BROWSER_DELAY_SECONDS = 0.75
@@ -25,6 +28,20 @@ def _reserve_port() -> int:
         return int(port)
 
 
+def _running_from_source_checkout() -> bool:
+    """Return whether this launcher is executing from an unpacked source checkout."""
+    if getattr(sys, "frozen", False):
+        return False
+    return (Path(__file__).resolve().parents[1] / "pyproject.toml").is_file()
+
+
+def _runtime_scenario_catalog() -> ScenarioCatalog:
+    """Keep packaged demos compact while source checkouts expose the developer catalog."""
+    if _running_from_source_checkout():
+        return ScenarioCatalog.DEVELOPER
+    return ScenarioCatalog.CLIENT
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """Run one Uvicorn worker and optionally open the local control page."""
     parser = argparse.ArgumentParser(description="Run the offline Secret Santa demo.")
@@ -35,7 +52,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     arguments = parser.parse_args(argv)
     port = _reserve_port()
-    app = create_demo_app(port=port)
+    app = create_demo_app(port=port, scenario_catalog=_runtime_scenario_catalog())
     url = f"http://127.0.0.1:{port}/__demo"
     if not arguments.no_browser:
         timer = threading.Timer(_BROWSER_DELAY_SECONDS, webbrowser.open, args=(url,))

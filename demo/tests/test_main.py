@@ -8,6 +8,7 @@ import pytest
 from fastapi import FastAPI
 
 import demo.__main__ as launcher
+from demo.scenarios import ScenarioCatalog
 
 
 class _Timer:
@@ -37,9 +38,10 @@ def test_no_browser_launcher_uses_one_loopback_worker(monkeypatch: pytest.Monkey
     run: dict[str, object] = {}
     scheduled: list[_Timer] = []
 
-    def fake_create_demo_app(*, port: int) -> FastAPI:
-        """Record the allocated port and return a minimal FastAPI app."""
+    def fake_create_demo_app(*, port: int, scenario_catalog: ScenarioCatalog) -> FastAPI:
+        """Record the allocated port and catalog and return a minimal FastAPI app."""
         created["port"] = port
+        created["scenario_catalog"] = scenario_catalog
         return FastAPI()
 
     def fake_run(app: FastAPI, **kwargs: object) -> None:
@@ -65,6 +67,7 @@ def test_no_browser_launcher_uses_one_loopback_worker(monkeypatch: pytest.Monkey
     launcher.main(["--no-browser"])
 
     assert created["port"] == 54321
+    assert created["scenario_catalog"] is ScenarioCatalog.DEVELOPER
     assert run["host"] == "127.0.0.1"
     assert run["port"] == 54321
     assert run["workers"] == 1
@@ -106,6 +109,25 @@ def test_default_launcher_opens_demo_controls(monkeypatch: pytest.MonkeyPatch) -
     assert scheduled[0].args == ("http://127.0.0.1:54322/__demo",)
     scheduled[0].callback(*scheduled[0].args)
     assert opened == ["http://127.0.0.1:54322/__demo"]
+
+
+def test_installed_launcher_uses_compact_client_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A packaged one-command or executable demo cannot expose developer scenarios."""
+    created: dict[str, object] = {}
+    monkeypatch.setattr(launcher, "_reserve_port", lambda: 54323)
+    monkeypatch.setattr(launcher, "_running_from_source_checkout", lambda: False)
+    monkeypatch.setattr(
+        launcher,
+        "create_demo_app",
+        lambda *, port, scenario_catalog: (
+            created.update(port=port, scenario_catalog=scenario_catalog) or FastAPI()
+        ),
+    )
+    monkeypatch.setattr("demo.__main__.uvicorn.run", lambda *_args, **_kwargs: None)
+
+    launcher.main(["--no-browser"])
+
+    assert created["scenario_catalog"] is ScenarioCatalog.CLIENT
 
 
 def test_reserve_port_is_loopback_only() -> None:

@@ -13,7 +13,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 from backend.constants import ADMIN_SESSION_COOKIE_NAME, EmailCampaignKind, EmailDeliveryMode
-from demo.scenarios import get_scenario, register_scenario, unregister_scenario
+from demo.scenarios import ScenarioCatalog, get_scenario, register_scenario, unregister_scenario
 from demo.scenarios.contract import ScenarioAction, ScenarioSpec, SeedContext
 from demo.server import create_demo_app
 from demo.session import DemoHelperCard, SessionHooks
@@ -41,6 +41,7 @@ def _demo_app(
     hooks: SessionHooks | None = None,
     *,
     scenario_id: str = "ready-to-unwrap",
+    scenario_catalog: ScenarioCatalog = ScenarioCatalog.DEVELOPER,
 ) -> FastAPI:
     """Build a control-test app with optional hooks and a selected scenario."""
     portal = tmp_path / "dist"
@@ -49,9 +50,71 @@ def _demo_app(
         portal_root=portal,
         port=54321,
         scenario_id=scenario_id,
+        scenario_catalog=scenario_catalog,
         pbkdf2_iterations=1_000,
         hooks=hooks,
     )
+
+
+def test_scenario_catalogs_are_visible_only_to_the_selected_runtime(tmp_path: Path) -> None:
+    """Client mode exposes 15 scenarios; developer mode exposes all 36."""
+    for catalog, expected in (
+        (ScenarioCatalog.CLIENT, 15),
+        (ScenarioCatalog.DEVELOPER, 36),
+    ):
+        portal = tmp_path / catalog.value / "dist"
+        _write_portal(portal)
+        app = create_demo_app(
+            portal_root=portal,
+            port=54321,
+            scenario_catalog=catalog,
+            pbkdf2_iterations=1_000,
+        )
+        with TestClient(app, base_url="http://127.0.0.1:54321") as client:
+            assert len(client.get("/__demo/api/scenarios").json()) == expected
+            assert len(client.get("/__demo/api/session").json()["scenarios"]) == expected
+
+
+def test_client_catalog_rejects_hidden_scenario_reset(tmp_path: Path) -> None:
+    """A compact demo cannot select an implementation-only scenario by posting its ID."""
+    app = _demo_app(tmp_path, scenario_catalog=ScenarioCatalog.CLIENT)
+    with TestClient(app, base_url="http://127.0.0.1:54321") as client:
+        before = client.get("/__demo/api/session").json()
+        reset = client.post(
+            "/__demo/reset",
+            headers={
+                "Origin": "http://127.0.0.1:54321",
+                "X-Requested-With": "XMLHttpRequest",
+            },
+            data={
+                "scenario_id": "queue-pending-worker-pass",
+                "csrf_token": before["csrf_token"],
+            },
+        )
+        assert reset.status_code == HTTPStatus.BAD_REQUEST
+        assert client.get("/__demo/api/session").json()["scenario"] == before["scenario"]
+
+
+def test_developer_catalog_allows_hidden_scenario_reset(tmp_path: Path) -> None:
+    """A source-checkout developer demo can select any registered implementation state."""
+    app = _demo_app(tmp_path, scenario_catalog=ScenarioCatalog.DEVELOPER)
+    with TestClient(app, base_url="http://127.0.0.1:54321") as client:
+        before = client.get("/__demo/api/session").json()
+        reset = client.post(
+            "/__demo/reset",
+            headers={
+                "Origin": "http://127.0.0.1:54321",
+                "X-Requested-With": "XMLHttpRequest",
+            },
+            data={
+                "scenario_id": "queue-pending-worker-pass",
+                "csrf_token": before["csrf_token"],
+            },
+        )
+        assert reset.status_code == HTTPStatus.OK
+        assert client.get("/__demo/api/session").json()["scenario"]["id"] == (
+            "queue-pending-worker-pass"
+        )
 
 
 def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None:
@@ -67,7 +130,7 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         routers=(router,),
         cards=(DemoHelperCard(title="Demo inbox", body="0 messages"),),
     )
-    app = _demo_app(tmp_path, hooks)
+    app = _demo_app(tmp_path, hooks, scenario_catalog=ScenarioCatalog.CLIENT)
 
     with TestClient(app, base_url="http://127.0.0.1:54321") as client:
         page = client.get("/__demo")
@@ -118,7 +181,7 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         assert "No demo email yet" in empty_inbox.text
         helper = client.get("/__demo/api/session").json()
         assert helper["csrf_token"]
-        assert len(helper["scenarios"]) == 36
+        assert len(helper["scenarios"]) == 15
         assert helper["scenario"]["id"] == "ready-to-unwrap"
         assert helper["email_count"] == 0
 

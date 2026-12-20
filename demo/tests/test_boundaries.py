@@ -11,7 +11,7 @@ import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEMO_ROOT = PROJECT_ROOT / "demo"
-BASE_COMMIT = "c3b2b15"
+BASE_COMMIT = "7b0a53c"
 DEMO_SOURCE_BRANCH = "version3-local-demo-v2"
 PROTECTED_PRODUCTION_PATHS = (
     "backend",

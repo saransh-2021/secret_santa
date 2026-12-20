@@ -18,7 +18,7 @@ from starlette.types import Receive, Scope, Send
 
 from backend.constants import HEADER_CACHE_CONTROL, PBKDF2_ITERATIONS, SECURITY_RESPONSE_HEADERS
 from backend.services.excel_io import generate_sample_template_bytes
-from demo.scenarios import DEFAULT_SCENARIO, list_scenarios
+from demo.scenarios import DEFAULT_SCENARIO, ScenarioCatalog, list_scenarios
 from demo.session import (
     DemoHelperCard,
     DemoSession,
@@ -67,6 +67,7 @@ def create_demo_app(
     portal_root: Path | None = None,
     port: int = 0,
     scenario_id: str = DEFAULT_SCENARIO,
+    scenario_catalog: ScenarioCatalog = ScenarioCatalog.CLIENT,
     pbkdf2_iterations: int | None = None,
     hooks: SessionHooks | None = None,
     hooks_factory: HookFactory | None = None,
@@ -84,6 +85,7 @@ def create_demo_app(
             port=port,
             portal_root=portal_root,
             scenario_id=selected_id,
+            scenario_catalog=scenario_catalog,
             pbkdf2_iterations=iterations,
             hooks=make_hooks(),
         )
@@ -162,8 +164,10 @@ def create_demo_app(
 
     @app.get("/__demo/api/scenarios", include_in_schema=False)
     async def demo_scenario_catalog() -> Response:
-        """Return all built-in and feature-registered starting points."""
-        return JSONResponse([scenario.to_payload() for scenario in list_scenarios()])
+        """Return starting points available in this process catalog."""
+        return JSONResponse(
+            [scenario.to_payload() for scenario in list_scenarios(scenario_catalog)]
+        )
 
     @app.get(_DEMO_SAMPLE_ROUTE, include_in_schema=False)
     async def sample_workbook() -> Response:
@@ -294,7 +298,7 @@ def _render_participant_passes(payload: SessionPayload) -> str:
 def _render_scenario_options(session: DemoSession) -> str:
     """Render the registered scenarios in their workflow groups."""
     groups: dict[str, list[str]] = {}
-    for scenario in list_scenarios():
+    for scenario in list_scenarios(session.scenario_catalog):
         selected = " selected" if scenario.scenario_id == session.scenario.scenario_id else ""
         option = (
             f'<option value="{html.escape(scenario.scenario_id, quote=True)}"{selected}>'
