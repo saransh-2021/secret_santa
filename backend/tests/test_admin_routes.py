@@ -39,6 +39,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_PAIRING_EDITOR,
     ADMIN_SUBROUTE_PAIRINGS_PAGE,
     ADMIN_SUBROUTE_RESET_STATUS,
+    ADMIN_SUBROUTE_SETTINGS,
     ADMIN_SUBROUTE_SETUP_PAGE,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
     API_PREFIX,
@@ -61,6 +62,7 @@ from backend.constants import (
     EmailDeliveryMode,
     EmailReviewAction,
     EmailWorkerPlugin,
+    EnvironmentSettingName,
     ParticipantStatus,
     RecoveryKind,
     RecoveryState,
@@ -169,20 +171,263 @@ def _admin_client(app: Any) -> httpx.AsyncClient:
 async def _submission_id(client: httpx.AsyncClient, action: str) -> str:
     """Fetch the one-time submission id the admin page issues for an action."""
     subroute = action if action.startswith("/") else f"/{action}"
-    page = (
-        ADMIN_SUBROUTE_SETUP_PAGE
-        if subroute
-        in {
-            ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
-            ADMIN_SUBROUTE_INIT_DRAW,
-            ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
-        }
-        else ADMIN_SUBROUTE_ACTIONS_PAGE
-    )
+    if subroute == ADMIN_SUBROUTE_SETTINGS:
+        page = ADMIN_SUBROUTE_SETTINGS
+    else:
+        page = (
+            ADMIN_SUBROUTE_SETUP_PAGE
+            if subroute
+            in {
+                ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+                ADMIN_SUBROUTE_INIT_DRAW,
+                ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
+            }
+            else ADMIN_SUBROUTE_ACTIONS_PAGE
+        )
     response = await client.get(f"{ADMIN_API}{page}")
     assert response.status_code == HTTPStatus.OK
     submissions: dict[str, str] = response.json()["submissions"]
     return submissions[subroute]
+
+
+async def test_admin_settings_page_requires_session_and_exposes_only_runtime_settings(
+    tmp_path: Path,
+) -> None:
+    """The organizer settings page is private and returns no bootstrap secrets."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    database = _database(repo)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(settings=settings, database=database, admin_authenticator=auth)
+    async with _admin_client(app) as client:
+        denied = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}")
+        assert denied.status_code == HTTPStatus.UNAUTHORIZED
+
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        response = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}")
+
+    assert response.status_code == HTTPStatus.OK
+    payload = response.json()
+    assert set(payload["settings"]) == {name.value for name in EnvironmentSettingName}
+    assert payload["environment"] == AppEnv.TEST
+    assert payload["expected_updated_at"] is None
+    assert ADMIN_SUBROUTE_SETTINGS in payload["submissions"]
+    assert "database_url" not in response.text
+    assert "admin_mfa_secret" not in response.text
+    assert TEST_ADMIN_PIN not in response.text
+
+
+async def test_admin_settings_save_restores_default_and_preserves_runtime_state(
+    tmp_path: Path,
+) -> None:
+    """A versioned organizer save changes only selected fields and can restore one default."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    database = _database(repo)
+    heartbeat = datetime.now(UTC)
+    row = EnvironmentSettings.from_app_settings(settings).model_copy(
+        update={
+            "active_draw_id": "draw-1",
+            "registration_open": False,
+            "event_name": "Winter Exchange",
+            "email_worker_plugin": EmailWorkerPlugin.SMTP,
+            "email_worker_checked_at": heartbeat,
+        }
+    )
+    await database.environment_settings.write_environment_settings(row)
+    stored = await database.environment_settings.read_environment_settings()
+    assert stored is not None
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(settings=settings, database=database, admin_authenticator=auth)
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        page = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}")
+        submission_id = page.json()["submissions"][ADMIN_SUBROUTE_SETTINGS]
+        response = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}",
+            data={
+                "submission_id": submission_id,
+                "expected_updated_at": page.json()["expected_updated_at"],
+                "event_budget": "750.00",
+                "reset_name": EnvironmentSettingName.EVENT_NAME,
+            },
+        )
+
+    assert response.status_code == HTTPStatus.OK
+    updated = await database.environment_settings.read_environment_settings()
+    assert updated is not None
+    assert updated.event_name == EnvironmentSettings.defaults(AppEnv.TEST).event_name
+    assert updated.event_budget == 750
+    assert updated.active_draw_id == stored.active_draw_id
+    assert updated.registration_open is stored.registration_open
+    assert updated.email_worker_plugin is stored.email_worker_plugin
+    assert updated.email_worker_checked_at == stored.email_worker_checked_at
+    assert settings.event_budget == updated.event_budget
+
+
+async def test_admin_settings_rejects_replay_and_stale_worker_version(tmp_path: Path) -> None:
+    """Replay and a worker heartbeat written after GET both return conflicts."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    database = _database(repo)
+    original = EnvironmentSettings.from_app_settings(settings)
+    await database.environment_settings.write_environment_settings(original)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(settings=settings, database=database, admin_authenticator=auth)
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        page = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}")
+        data = {
+            "submission_id": page.json()["submissions"][ADMIN_SUBROUTE_SETTINGS],
+            "expected_updated_at": page.json()["expected_updated_at"],
+            "event_name": "Winter Exchange",
+        }
+        saved = await client.post(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}", data=data)
+        replay = await client.post(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}", data=data)
+        assert saved.status_code == HTTPStatus.OK
+        assert replay.status_code == HTTPStatus.CONFLICT
+
+        fresh_page = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}")
+        stale_data = {
+            "submission_id": fresh_page.json()["submissions"][ADMIN_SUBROUTE_SETTINGS],
+            "expected_updated_at": fresh_page.json()["expected_updated_at"],
+            "event_budget": "800",
+        }
+        current = await database.environment_settings.read_environment_settings()
+        assert current is not None
+        await database.environment_settings.write_environment_settings(
+            current.model_copy(
+                update={
+                    "email_worker_checked_at": datetime.now(UTC),
+                    "updated_at": current.updated_at + timedelta(microseconds=1),
+                }
+            ),
+            expected_updated_at=current.updated_at,
+        )
+        stale = await client.post(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}", data=stale_data)
+
+    assert stale.status_code == HTTPStatus.CONFLICT
+
+
+async def test_admin_settings_rejects_foreign_origin_and_unsupported_fields(
+    tmp_path: Path,
+) -> None:
+    """Settings writes require the browser origin and reject unknown form fields."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    database = _database(repo)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(settings=settings, database=database, admin_authenticator=auth)
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        page = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}")
+        base_data = {
+            "submission_id": page.json()["submissions"][ADMIN_SUBROUTE_SETTINGS],
+            "expected_updated_at": "",
+            "unknown_setting": "value",
+        }
+        foreign = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}",
+            data=base_data,
+            headers={"Origin": "https://foreign.example"},
+        )
+        fresh_page = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}")
+        base_data["submission_id"] = fresh_page.json()["submissions"][ADMIN_SUBROUTE_SETTINGS]
+        unsupported = await client.post(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}", data=base_data)
+
+    assert foreign.status_code == HTTPStatus.FORBIDDEN
+    assert unsupported.status_code == HTTPStatus.BAD_REQUEST
+
+
+async def test_admin_settings_returns_explicit_storage_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A settings read outage is visible as a service failure instead of an empty form."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    database = _database(repo)
+    monkeypatch.setattr(
+        database.environment_settings,
+        "read_environment_settings",
+        AsyncMock(side_effect=ManifestStorageError("read failed")),
+    )
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(settings=settings, database=database, admin_authenticator=auth)
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        response = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}")
+
+    assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+
+
+async def test_admin_settings_live_write_requires_explicit_confirmation() -> None:
+    """LIVE organizer writes refuse to proceed without the environment confirmation."""
+    settings = AppSettings(
+        app_env=AppEnv.LIVE,
+        admin_secret_path=TEST_SECRET_PATH,
+        database_plugin="postgres",
+        database_url="postgresql://johndoe@example.com/santa",
+        admin_pin=SecretStr(TEST_ADMIN_PIN),
+        admin_mfa_secret=SecretStr(TEST_MFA_SECRET),
+        admin_session_secret=SecretStr("s" * 48),
+        master_encryption_key=SecretStr("m" * 48),
+    )
+    database = InMemoryDatabasePlugin()
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(settings=settings, database=database, admin_authenticator=auth)
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        page = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}")
+        data = {
+            "submission_id": page.json()["submissions"][ADMIN_SUBROUTE_SETTINGS],
+            "expected_updated_at": "",
+            "event_name": "Winter Exchange",
+        }
+        rejected = await client.post(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}", data=data)
+
+        fresh_page = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}")
+        data["submission_id"] = fresh_page.json()["submissions"][ADMIN_SUBROUTE_SETTINGS]
+        data["confirmed_environment"] = AppEnv.LIVE
+        saved = await client.post(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}", data=data)
+
+    assert rejected.status_code == HTTPStatus.BAD_REQUEST
+    assert saved.status_code == HTTPStatus.OK
+
+
+async def test_admin_settings_reports_validation_and_write_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Invalid typed values and storage write errors stay explicit failures."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    database = _database(repo)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(settings=settings, database=database, admin_authenticator=auth)
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        page = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}")
+        invalid = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}",
+            data={
+                "submission_id": page.json()["submissions"][ADMIN_SUBROUTE_SETTINGS],
+                "expected_updated_at": "",
+                "event_budget": "0",
+            },
+        )
+        assert invalid.status_code == HTTPStatus.BAD_REQUEST
+
+        fresh_page = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}")
+        monkeypatch.setattr(
+            database.environment_settings,
+            "write_environment_settings",
+            AsyncMock(side_effect=ManifestStorageError("write failed")),
+        )
+        unavailable = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}",
+            data={
+                "submission_id": fresh_page.json()["submissions"][ADMIN_SUBROUTE_SETTINGS],
+                "expected_updated_at": "",
+                "event_name": "Winter Exchange",
+            },
+        )
+
+    assert unavailable.status_code == HTTPStatus.SERVICE_UNAVAILABLE
 
 
 async def test_active_draw_keeps_its_event_details_after_settings_change(tmp_path: Path) -> None:

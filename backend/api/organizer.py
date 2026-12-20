@@ -1,5 +1,8 @@
 """Authorized organizer views, separate from the encrypted storage representation."""
 
+from datetime import date, datetime
+from decimal import Decimal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.participant import Event, Page
@@ -10,8 +13,11 @@ from backend.constants import (
     ADMIN_SUBROUTE_INIT_DRAW,
     ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
     ADMIN_SUBROUTE_RESET_STATUS,
+    ADMIN_SUBROUTE_SETTINGS,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+    AppEnv,
     EmailCampaignKind,
+    EnvironmentSettingName,
     ParticipantStatus,
     RecoveryKind,
     RecoveryState,
@@ -20,6 +26,7 @@ from backend.database import QueueSummary
 from backend.models.domain import DrawManifest, ParticipantInput, ProofReport
 from backend.security.mfa import AdminSession
 from backend.services.campaigns import required_receipt_dispatched_count
+from backend.services.environment_settings import RuntimeEnvironmentSettingsSnapshot
 from backend.settings import AppSettings
 
 
@@ -71,6 +78,26 @@ class DeliveryStatus(BaseModel):
     include_revealed: bool = False
 
 
+RuntimeSettingValue = bool | int | Decimal | str | date | None
+
+
+class RuntimeSetting(BaseModel):
+    """One UI-safe runtime value, its built-in default, and default state."""
+
+    value: RuntimeSettingValue
+    default: RuntimeSettingValue
+    is_default: bool
+
+
+class OrganizerSettings(Page):
+    """Editable database-backed settings without bootstrap or secret configuration."""
+
+    environment: AppEnv
+    settings: dict[EnvironmentSettingName, RuntimeSetting]
+    expected_updated_at: datetime | None
+    submissions: dict[str, str]
+
+
 class Dashboard(Page):
     """Everything the organizer dashboard shows."""
 
@@ -99,6 +126,35 @@ class Dashboard(Page):
     board: bool
     editor: bool
     relay: bool
+
+
+def organizer_settings(
+    settings: AppSettings,
+    session: AdminSession,
+    snapshot: RuntimeEnvironmentSettingsSnapshot,
+    manifest: DrawManifest | None,
+    notice: str | None,
+) -> OrganizerSettings:
+    """Build the safe settings projection and one-time write submission token."""
+    return OrganizerSettings(
+        event=Event.model_validate(settings.for_draw(manifest)),
+        message=notice,
+        environment=settings.app_env,
+        settings={
+            name: RuntimeSetting(
+                value=getattr(snapshot.current, name.value),
+                default=getattr(snapshot.defaults, name.value),
+                is_default=snapshot.is_default(name),
+            )
+            for name in EnvironmentSettingName
+        },
+        expected_updated_at=snapshot.version,
+        submissions={
+            ADMIN_SUBROUTE_SETTINGS: session.issue(
+                settings.admin_secret_path + ADMIN_SUBROUTE_SETTINGS
+            )
+        },
+    )
 
 
 def dashboard(

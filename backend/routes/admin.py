@@ -9,9 +9,10 @@ from datetime import UTC, datetime
 from http import HTTPStatus
 
 from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
+from pydantic import ValidationError
 
 from backend.api import action_path, completed, failure
-from backend.api.organizer import dashboard
+from backend.api.organizer import dashboard, organizer_settings
 from backend.api.pairing_editor import Board, Pair
 from backend.api.participant import Event
 from backend.constants import (
@@ -34,6 +35,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_PAIRING_EDITOR,
     ADMIN_SUBROUTE_PAIRINGS_PAGE,
     ADMIN_SUBROUTE_RESET_STATUS,
+    ADMIN_SUBROUTE_SETTINGS,
     ADMIN_SUBROUTE_SETUP_PAGE,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
     MAX_CREDENTIAL_INPUT_LENGTH,
@@ -42,9 +44,11 @@ from backend.constants import (
     PBKDF2_ITERATIONS,
     RECEIPT_KINDS,
     TRUTHY_FORM_VALUES,
+    AppEnv,
     EmailCampaignKind,
     EmailDeliveryMode,
     EmailReviewAction,
+    EnvironmentSettingName,
     ParticipantStatus,
     RecoveryKind,
     RegistrationAction,
@@ -52,6 +56,7 @@ from backend.constants import (
 )
 from backend.database import (
     CampaignConflictError,
+    DatabasePlugin,
     ManifestOverwriteError,
     ManifestRepository,
     ManifestStorageError,
@@ -83,6 +88,11 @@ from backend.services.campaigns import (
     select_campaign_targets,
 )
 from backend.services.email_worker import resolve_email_review
+from backend.services.environment_settings import (
+    EnvironmentSettingsPermissionError,
+    load_runtime_environment_settings,
+    save_runtime_environment_settings,
+)
 from backend.services.excel_io import (
     ExcelValidationError,
     export_pairings_excel_bytes,
@@ -183,6 +193,7 @@ def _build_admin_urls(base_path: str) -> dict[str, str]:
         "setup_page_url": f"{base_path}{ADMIN_SUBROUTE_SETUP_PAGE}",
         "actions_page_url": f"{base_path}{ADMIN_SUBROUTE_ACTIONS_PAGE}",
         "activity_page_url": f"{base_path}{ADMIN_SUBROUTE_ACTIVITY_PAGE}",
+        "settings_page_url": f"{base_path}{ADMIN_SUBROUTE_SETTINGS}",
         "pairing_editor_url": f"{base_path}{ADMIN_SUBROUTE_PAIRING_EDITOR}",
         "init_draw_url": f"{base_path}{ADMIN_SUBROUTE_INIT_DRAW}",
         "init_from_reg_url": f"{base_path}{ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS}",
@@ -197,6 +208,7 @@ def _build_admin_urls(base_path: str) -> dict[str, str]:
 def build_admin_routers(
     *,
     settings: AppSettings,
+    database: DatabasePlugin,
     repository: ManifestRepository,
     recovery_queue: RecoveryQueueRepository,
     authenticator: AdminAuthenticator,
@@ -499,6 +511,102 @@ def build_admin_routers(
         if not _is_authenticated(request):
             return _unauthorized_json()
         return await _dashboard_json(request)
+
+    @api_router.get(ADMIN_SUBROUTE_SETTINGS)
+    async def admin_settings_page(request: Request) -> Response:
+        """Show safe database-backed settings and one fresh submission identifier."""
+        if not _is_authenticated(request):
+            return _unauthorized_json()
+        session: AdminSession = request.state.admin_session
+        try:
+            snapshot = await load_runtime_environment_settings(settings, database)
+            manifest = await _sync_and_get_live_manifest()
+        except ManifestStorageError:
+            logger.exception("Admin storage read failed during settings load.")
+            return _storage_unavailable_json()
+        notice = session.notices.pop(nav_urls["settings_page_url"], None)
+        return organizer_settings(
+            settings,
+            session,
+            snapshot,
+            manifest,
+            notice,
+        ).response()
+
+    @api_router.post(ADMIN_SUBROUTE_SETTINGS)
+    async def admin_settings_save(request: Request) -> Response:
+        """Validate and conditionally save one organizer settings batch."""
+        form = await request.form()
+        submission_id = str(form.get("submission_id", ""))
+        if rejected := await _check_submission(request, submission_id):
+            return rejected
+
+        supported_names = {name.value for name in EnvironmentSettingName}
+        controls = {
+            "submission_id",
+            "expected_updated_at",
+            "confirmed_environment",
+            "reset_name",
+        }
+        if any(key not in supported_names | controls for key in form):
+            return failure(HTTPStatus.BAD_REQUEST, "Unsupported settings field.")
+        if any(
+            key in form and len(form.getlist(key)) != 1
+            for key in supported_names | controls - {"reset_name"}
+        ):
+            return failure(HTTPStatus.BAD_REQUEST, "Duplicate settings field.")
+
+        expected_raw = str(form.get("expected_updated_at", ""))
+        try:
+            expected_updated_at = (
+                datetime.fromisoformat(expected_raw.replace("Z", "+00:00"))
+                if expected_raw
+                else None
+            )
+            reset_names = tuple(
+                EnvironmentSettingName(str(value)) for value in form.getlist("reset_name")
+            )
+            confirmed_raw = str(form.get("confirmed_environment", ""))
+            confirmed_environment = AppEnv(confirmed_raw) if confirmed_raw else None
+        except ValueError:
+            return failure(HTTPStatus.BAD_REQUEST, "Check your settings fields.")
+
+        changes = {
+            EnvironmentSettingName(name): str(value)
+            for name in supported_names
+            if (value := form.get(name)) is not None
+        }
+        try:
+            await save_runtime_environment_settings(
+                settings,
+                database,
+                changes=changes,
+                reset_names=reset_names,
+                expected_updated_at=expected_updated_at,
+                confirmed_environment=confirmed_environment,
+            )
+        except EnvironmentSettingsPermissionError as exc:
+            return failure(HTTPStatus.BAD_REQUEST, str(exc))
+        except ValidationError:
+            return failure(HTTPStatus.BAD_REQUEST, "Check your settings values.")
+        except ManifestOverwriteError:
+            return failure(
+                HTTPStatus.CONFLICT,
+                "Settings changed. Refresh before trying again.",
+            )
+        except ManifestStorageError:
+            logger.exception("Failed to save organizer settings.")
+            return failure(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "Settings storage is temporarily unavailable.",
+            )
+        except ValueError as exc:
+            return failure(HTTPStatus.BAD_REQUEST, str(exc))
+        return _success(
+            request,
+            nav_urls["settings_page_url"],
+            "Runtime settings saved.",
+        )
 
     @api_router.get(ADMIN_SUBROUTE_PAIRINGS_PAGE)
     async def admin_pairings_page(request: Request) -> Response:
