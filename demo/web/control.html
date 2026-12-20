@@ -102,11 +102,19 @@
       font-weight: 750;
       text-decoration: none;
     }
-    .theme-icon { display: grid; width: 24px; height: 24px; place-items: center; color: var(--muted); font-size: 1rem; }
+    .theme-icon {
+      display: grid;
+      width: 18px;
+      height: 36px;
+      place-items: center;
+      color: var(--muted);
+      line-height: 1;
+    }
+    .theme-icon svg { width: 16px; height: 16px; }
     .theme-toggle {
       position: relative;
       width: 48px;
-      height: 26px;
+      height: 28px;
       border: 1px solid var(--line);
       border-radius: 999px;
       padding: 2px;
@@ -116,8 +124,8 @@
     }
     .theme-thumb {
       display: block;
-      width: 20px;
-      height: 20px;
+      width: 22px;
+      height: 22px;
       border-radius: 50%;
       background: var(--accent);
       transition: transform 150ms ease;
@@ -134,13 +142,12 @@
       border-radius: 6px;
       padding: 0;
       background: var(--surface);
-      color: var(--ink);
+      color: var(--muted);
       cursor: pointer;
       font: inherit;
-      font-size: 1rem;
-      font-weight: 800;
     }
-    .tour-replay:hover { border-color: var(--accent); background: var(--accent-soft); }
+    .tour-replay svg { width: 18px; height: 18px; }
+    .tour-replay:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); }
     .tour-overlay[hidden] { display: none; }
     .tour-overlay {
       position: fixed;
@@ -345,7 +352,7 @@
     }
     .organizer-panel .credential { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
     .countdown { margin: 12px 0 0; color: var(--muted); font-size: .85rem; }
-    button:not(.copy):not(.theme-toggle), select {
+    button:not(.copy):not(.theme-toggle):not(.tour-replay), select {
       min-height: 44px;
       border: 1px solid var(--line);
       border-radius: 8px;
@@ -353,7 +360,7 @@
       font: inherit;
       font-size: .9rem;
     }
-    button:not(.copy):not(.theme-toggle) { background: var(--ink); color: var(--surface); cursor: pointer; font-weight: 750; }
+    button:not(.copy):not(.theme-toggle):not(.tour-replay) { background: var(--ink); color: var(--surface); cursor: pointer; font-weight: 750; }
     select { width: 100%; background: var(--surface); color: var(--ink); }
     label { display: grid; gap: 6px; color: var(--muted); font-size: .8rem; font-weight: 750; }
     .danger { background: var(--danger) !important; color: var(--surface) !important; }
@@ -387,12 +394,24 @@
       <div><h1>Secret Santa</h1><p>Local demo control room</p></div>
     </div>
     <div class="header-actions">
-      <span class="theme-icon" aria-hidden="true">☀</span>
+      <span class="theme-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path>
+        </svg>
+      </span>
       <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to dark mode" aria-pressed="false" title="Switch theme">
         <span class="theme-thumb" aria-hidden="true"></span>
       </button>
-      <span class="theme-icon" aria-hidden="true">☾</span>
-      <button class="tour-replay" id="tour-replay" type="button" aria-label="Replay demo tour" title="Replay demo tour">?</button>
+      <span class="theme-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20.5 15.5A8.5 8.5 0 0 1 8.5 3.5a8.5 8.5 0 1 0 12 12Z"></path>
+        </svg>
+      </span>
+      <button class="tour-replay" id="tour-replay" type="button" aria-label="Replay demo tour" title="Replay demo tour">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"></circle><path d="M9.6 9a2.6 2.6 0 0 1 5 .9c0 1.8-2.6 2.1-2.6 4M12 17h.01"></path>
+        </svg>
+      </button>
     </div>
   </header>
   <p class="warning">

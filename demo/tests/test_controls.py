@@ -102,8 +102,9 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         assert 'href="/__demo/inbox"' in page.text
         assert page.text.count('target="_blank" rel="noopener noreferrer"') == 3
         assert 'aria-label="Switch to dark mode"' in page.text
-        assert "☀" in page.text
-        assert "☾" in page.text
+        assert page.text.count('class="theme-icon"') == 2
+        assert 'aria-label="Replay demo tour"' in page.text
+        assert '<button class="tour-replay"' in page.text
         assert 'class="header-link"' not in page.text
         assert 'class="credential"' in page.text
         assert page.text.index('<section class="reset-bar"') < page.text.index(
