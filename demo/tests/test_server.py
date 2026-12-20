@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from http import HTTPStatus
 from pathlib import Path
 
@@ -10,37 +9,22 @@ from fastapi.testclient import TestClient
 
 from backend.constants import SECURITY_RESPONSE_HEADERS
 from demo.server import create_demo_app
+from demo.tests.helpers import write_portal
 
 
 def _write_portal(root: Path) -> None:
     """Write the minimal complete portal fixture for server tests."""
-    (root / ".vite").mkdir(parents=True)
-    (root / "assets").mkdir()
-    (root / "index.html").write_text(
-        "<!doctype html><html><head><title>Portal</title></head><body>Portal</body></html>",
-        encoding="utf-8",
-    )
-    (root / "assets" / "app.js").write_text("export {};", encoding="utf-8")
-    (root / ".vite" / "manifest.json").write_text(
-        json.dumps({"src/features/organizer/organizer.jsx": {"file": "assets/organizer.js"}}),
-        encoding="utf-8",
-    )
-    (root / "assets" / "organizer.js").write_text("export {};", encoding="utf-8")
-    (root / "routes.json").write_text(
-        json.dumps(
-            {
-                "public": [
-                    "/",
-                    "/register",
-                    "/forgot-pin",
-                    "/resend-dispatch",
-                    "/dispatch-confirm",
-                    "/recover-pin",
-                ],
-                "organizer": ["", "/setup", "/actions"],
-            }
+    write_portal(
+        root,
+        public_routes=(
+            "/",
+            "/register",
+            "/forgot-pin",
+            "/resend-dispatch",
+            "/dispatch-confirm",
+            "/recover-pin",
         ),
-        encoding="utf-8",
+        organizer_routes=("", "/setup", "/actions"),
     )
 
 

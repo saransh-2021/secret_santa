@@ -239,7 +239,8 @@ async def seed_registrations(context: SeedContext, *, registration_open: bool) -
 
 async def initialize_draw(context: SeedContext) -> DrawManifest:
     """Generate, verify and initialize a real encrypted draw."""
-    bundle = generate_verified_draw(
+    bundle = await asyncio.to_thread(
+        generate_verified_draw,
         context.participants,
         context.settings,
         pbkdf2_iterations=context.pbkdf2_iterations,
@@ -421,9 +422,7 @@ async def run_email_worker(
 async def deliver_pin_recovery(context: SeedContext, giver_id: str) -> None:
     """Queue and deliver one real one-time PIN recovery email."""
     manifest = await _require_active_draw(context, "PIN recovery delivery")
-    if not await context.database.recovery_queue.enqueue(
-        manifest, giver_id, RecoveryKind.PIN
-    ):
+    if not await context.database.recovery_queue.enqueue(manifest, giver_id, RecoveryKind.PIN):
         raise RuntimeError("The PIN recovery intent could not be queued.")
     result = await run_email_worker(context)
     if result.sent != 1:
@@ -456,9 +455,7 @@ async def send_expired_check_in_link(context: SeedContext, giver_id: str) -> Non
         purposes=purposes,
         expires_at=int(time.time()) - 1,
     )
-    token = _serializer(context.settings, manifest.draw_id).dumps(
-        claim.model_dump(mode="json")
-    )
+    token = _serializer(context.settings, manifest.draw_id).dumps(claim.model_dump(mode="json"))
     expired_link = f"{context.settings.email_portal_url(ROUTE_CHECK_IN_EMAIL)}#{token}"
     pattern = re.compile(r"https?://[^\s<>\"]+#[A-Za-z0-9_.-]+")
     if not pattern.search(original.plain_body):

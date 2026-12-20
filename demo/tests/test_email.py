@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
+from unittest.mock import AsyncMock
 
 import pytest
 
 from backend.constants import RecoveryKind, RecoveryState
+from backend.database import ManifestStorageError
 from backend.services.email_worker import EmailWorkerCounts
 from backend.services.mailer import PreparedEmail
 from demo.email import (
@@ -111,6 +114,35 @@ async def test_second_pin_email_supersedes_the_first_queue_token(
     )
 
 
+async def test_worker_stop_does_not_reraise_a_failed_background_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reset cleanup remains safe after one automatic worker pass fails."""
+    context = build_seed_context(port=54321, pbkdf2_iterations=1_000)
+    sink = DemoEmailPlugin(
+        context.settings.portal_base_url,
+        scenario_title="Worker cleanup",
+    )
+    controller = DemoMailController(
+        context.settings,
+        database=context.database,
+        email=sink,
+        csrf_token="demo-csrf",
+        auto_process=True,
+        pbkdf2_iterations=1_000,
+    )
+    monkeypatch.setattr(
+        controller._worker,
+        "process",
+        AsyncMock(side_effect=ManifestStorageError("queue unavailable")),
+    )
+
+    await controller.start()
+    await asyncio.sleep(0)
+    await controller.stop()
+    assert (await controller._worker_payload())["last_worker_error"] is not None
+
+
 async def test_inbox_preserves_html_and_renders_safe_spoiler_aware_views() -> None:
     """The inbox stores full mail while exposing sandboxed HTML and escaped text."""
     context = build_seed_context(port=54321, pbkdf2_iterations=1_000)
@@ -133,7 +165,7 @@ async def test_inbox_preserves_html_and_renders_safe_spoiler_aware_views() -> No
             to="johndoe1@example.com",
             subject="Your Private Reveal PIN",
             plain_body=f"Use {context.settings.portal_base_url}/recover-pin#token=one",
-            html_body="<html><head></head><body><b>Invitation</b></body></html>",
+            html_body="<html><HEAD></HEAD><body><b>Invitation</b></body></html>",
         ),
         PreparedEmail(
             to="johndoe2@example.com",
@@ -158,10 +190,12 @@ async def test_inbox_preserves_html_and_renders_safe_spoiler_aware_views() -> No
     assert rendered.index("Unwrap reminder") < rendered.index("Direct reveal")
     assert '<iframe sandbox="" referrerpolicy="no-referrer"' in rendered
     assert "Content-Security-Policy" in rendered
+    assert "&lt;HEAD&gt;&lt;meta http-equiv=&quot;Content-Security-Policy&quot;" in rendered
+    assert "[hidden]" in rendered
     assert "Spoiler: contains secret match &amp; delivery address" in rendered
     assert '<details class="message spoiler"' in rendered
-    assert "src=\"http" not in rendered
-    assert "https://external.invalid" not in rendered.replace("&quot;", "\"")
+    assert 'src="http' not in rendered
+    assert "https://external.invalid" not in rendered.replace("&quot;", '"')
     filtered = controller.render_inbox(recipient="johndoe2@example.com")
     assert "<span>To: johndoe2@example.com</span>" in filtered
     assert "<span>To: johndoe1@example.com</span>" not in filtered

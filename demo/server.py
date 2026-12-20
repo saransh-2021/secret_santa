@@ -227,9 +227,7 @@ def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict
         "__SCENARIO_SUMMARY__": html.escape(session.scenario.summary),
         "__SCENARIO_TRY_TEXT__": html.escape(session.scenario.try_text),
         "__SCENARIO_ACTION_LABEL__": html.escape(session.scenario.action.label),
-        "__SCENARIO_ACTION_PATH__": html.escape(
-            payload["scenario_action_path"], quote=True
-        ),
+        "__SCENARIO_ACTION_PATH__": html.escape(payload["scenario_action_path"], quote=True),
         "__SCENARIO_OPTIONS__": _render_scenario_options(session),
         "__SAMPLE_DOWNLOAD__": _render_sample_download(session),
         "__ORGANIZER_PATH__": html.escape(session.settings.admin_secret_path, quote=True),
@@ -250,7 +248,7 @@ def _render_participant_passes(payload: SessionPayload) -> str:
     rows = "".join(
         '<li data-giver-id="{giver_id}"'
         '{row_class}><span class="pass-identity"><strong>{name}</strong>'
-        '<small>{email}</small>{badge}</span>'
+        "<small>{email}</small>{badge}</span>"
         '<code>{pin}</code><button class="copy" type="button" data-value="{pin}" '
         'aria-label="Copy PIN for {name}" title="Copy PIN">'
         '<span aria-hidden="true">{icon}</span></button></li>'.format(

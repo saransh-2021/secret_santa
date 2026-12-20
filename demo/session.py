@@ -202,7 +202,7 @@ class DemoSession:
         manifest = await self.database.manifests.fetch_manifest()
         mail = self.hooks.mail
         if mail is not None and mail.auto_process:
-            await mail.process_once()
+            await mail.process_automatic_once()
         return {
             "csrf_token": self.csrf_token,
             "draw_id": manifest.draw_id if manifest else None,

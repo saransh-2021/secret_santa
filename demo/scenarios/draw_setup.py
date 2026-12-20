@@ -14,14 +14,8 @@ from demo.scenarios.contract import (
 _GROUP = "2. Draw & pairing setup"
 
 
-async def _draw_ready(context: SeedContext) -> None:
+async def _pending_draw(context: SeedContext) -> None:
     """Seed a verified draw with every participant pending."""
-    set_event_dates(context, dispatch_after=7, reveal_after=14)
-    await initialize_draw(context)
-
-
-async def _adjust_pairings(context: SeedContext) -> None:
-    """Seed a verified draw whose pending pairings can be edited."""
     set_event_dates(context, dispatch_after=7, reveal_after=14)
     await initialize_draw(context)
 
@@ -34,7 +28,7 @@ SCENARIOS = (
         "A verified draw exists. All six participants are pending and no dispatch request is open.",
         "Inspect the proof in Activity, then open Actions to queue invitations or download drafts.",
         ScenarioAction("Open organizer activity", "/activity"),
-        _draw_ready,
+        _pending_draw,
         inbox_mode=DemoInboxMode.ORGANIZER,
         inbox_categories=(DemoEmailCategory.INVITE,),
     ),
@@ -45,6 +39,6 @@ SCENARIOS = (
         "A verified draw exists and all six pending givers are eligible for a three-way rotation.",
         "Preview a rotation, confirm it, and check the updated proof and unchanged PINs.",
         ScenarioAction("Open pairing editor", "/pairing-editor"),
-        _adjust_pairings,
+        _pending_draw,
     ),
 )

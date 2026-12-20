@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import re
+import time
 from collections import Counter
+from collections.abc import Sequence
 from datetime import date
 from http import HTTPStatus
 from pathlib import Path
@@ -22,6 +23,7 @@ from backend.constants import (
 from backend.database import DatabasePlugin
 from backend.models.domain import ParticipantInput
 from backend.services.email_worker import EmailQueueWorker
+from backend.services.matcher import DrawGenerationBundle, generate_verified_draw
 from demo.email import DemoEmailPlugin
 from demo.scenarios import (
     DEFAULT_SCENARIO,
@@ -36,13 +38,14 @@ from demo.scenarios.contract import (
     ScenarioSpec,
     SeedContext,
     build_seed_context,
+    initialize_draw,
     run_email_worker,
 )
 from demo.server import create_demo_app
+from demo.settings import DemoSettings
+from demo.tests.helpers import write_portal
 
-_COMMUNICATIONS_MODULE = (
-    Path(__file__).resolve().parents[1] / "scenarios" / "communications.py"
-)
+_COMMUNICATIONS_MODULE = Path(__file__).resolve().parents[1] / "scenarios" / "communications.py"
 
 _EXPECTED = {
     "start-empty": (False, 0, True, Counter(), Counter(), True, True),
@@ -354,32 +357,10 @@ _EXPECTED = {
 
 def _write_portal(root: Path) -> None:
     """Write the minimal portal fixture for scenario API tests."""
-    (root / ".vite").mkdir(parents=True)
-    (root / "assets").mkdir()
-    (root / "index.html").write_text(
-        "<!doctype html><html><head><title>Portal</title></head><body></body></html>",
-        encoding="utf-8",
-    )
-    (root / ".vite" / "manifest.json").write_text(
-        json.dumps({"src/features/organizer/organizer.jsx": {"file": "assets/organizer.js"}}),
-        encoding="utf-8",
-    )
-    (root / "assets" / "organizer.js").write_text("export {};", encoding="utf-8")
-    (root / "routes.json").write_text(
-        json.dumps(
-            {
-                "public": ["/", "/register", "/forgot-pin"],
-                "organizer": [
-                    "",
-                    "/activity",
-                    "/setup",
-                    "/actions",
-                    "/pairings",
-                    "/pairing-editor",
-                ],
-            }
-        ),
-        encoding="utf-8",
+    write_portal(
+        root,
+        public_routes=("/", "/register", "/forgot-pin"),
+        organizer_routes=("", "/activity", "/setup", "/actions", "/pairings", "/pairing-editor"),
     )
 
 
@@ -605,8 +586,7 @@ def test_scenario_action_overview_delivery_and_inbox_truth(
         for kind, delivery in overview["deliveries"].items():
             expected_sent = (
                 4
-                if scenario_id == "campaign-partial-failure-retry"
-                and kind == "invites"
+                if scenario_id == "campaign-partial-failure-retry" and kind == "invites"
                 else 0
                 if scenario_id in active_only
                 else 6
@@ -732,9 +712,7 @@ async def test_partial_failure_and_review_scenarios_support_organizer_resolution
         database=review_context.database,
         pbkdf2_iterations=1_000,
     )
-    assert await worker.resolve_review(
-        review_manifest, jobs[0], EmailReviewAction.MARK_SENT
-    )
+    assert await worker.resolve_review(review_manifest, jobs[0], EmailReviewAction.MARK_SENT)
     reviewed = await review_context.database.manifests.fetch_manifest()
     assert reviewed is not None
     assert reviewed.deliveries[EmailCampaignKind.INVITES].sent == ("p_001",)
@@ -883,6 +861,41 @@ async def test_runtime_scenario_registration_appears_in_demo_api(tmp_path: Path)
             assert helper["participant_passes"]
     finally:
         unregister_scenario(extension.scenario_id)
+
+
+async def test_draw_generation_yields_to_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Synchronous cryptographic draw generation cannot stall demo request handling."""
+    original = generate_verified_draw
+    events: list[str] = []
+
+    def slow_generation(
+        participants: Sequence[ParticipantInput],
+        settings: DemoSettings,
+        *,
+        pbkdf2_iterations: int,
+    ) -> DrawGenerationBundle:
+        """Record a short blocking generation window in the worker thread."""
+        events.append("start")
+        time.sleep(0.05)
+        result = original(
+            participants,
+            settings,
+            pbkdf2_iterations=pbkdf2_iterations,
+        )
+        events.append("end")
+        return result
+
+    monkeypatch.setattr("demo.scenarios.contract.generate_verified_draw", slow_generation)
+    context = build_seed_context(port=54321, pbkdf2_iterations=1_000)
+    loop = asyncio.get_running_loop()
+    loop.call_later(0.01, events.append, "tick")
+
+    await initialize_draw(context)
+    await asyncio.sleep(0.02)
+
+    assert events.index("tick") < events.index("end")
 
 
 def test_scenario_context_uses_shared_roster_without_test_helpers() -> None:

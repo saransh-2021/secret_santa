@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Secret Santa Demo Inbox</title>
+  <script>
+    try {
+      document.documentElement.dataset.theme =
+        localStorage.getItem('secret-santa-demo-theme') || 'light';
+    } catch { document.documentElement.dataset.theme = 'light'; }
+  </script>
+  <style>
+    :root {
+      color-scheme: light; --bg:#f3f6f4; --surface:#fff;
+      --muted-surface:#eaf0ed; --ink:#17231d; --muted:#5d6c64;
+      --line:#ced8d2; --accent:#176b4d; --soft:#ddf1e8;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark; --bg:#111915; --surface:#19241e;
+      --muted-surface:#223029; --ink:#f2f7f4; --muted:#b4c2ba;
+      --line:#3a4b42; --accent:#6bd3ac; --soft:#183e30;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin:0; background:var(--bg); color:var(--ink);
+      font:16px/1.55 "Avenir Next",Avenir,"Trebuchet MS",sans-serif;
+    }
+    main { width:min(920px,calc(100% - 32px)); margin:0 auto; padding:32px 0 56px; }
+    header {
+      display:flex; align-items:center; justify-content:space-between;
+      gap:18px; margin-bottom:18px;
+    }
+    h1,h2,p { margin-top:0; }
+    h1 { margin-bottom:2px; font-size:1.75rem; }
+    header p { margin-bottom:0; color:var(--muted); }
+    a { color:var(--accent); }
+    .back {
+      min-height:42px; padding:9px 13px; border:1px solid var(--line);
+      border-radius:8px; background:var(--surface); color:var(--ink);
+      font-weight:750; text-decoration:none;
+    }
+    .empty,.message {
+      margin-bottom:14px; border:1px solid var(--line);
+      border-radius:8px; background:var(--surface);
+    }
+    .empty { padding:28px; }
+    .category { margin-bottom:24px; }
+    .category > h2 { margin-bottom:10px; font-size:1rem; }
+    .category > h2 span { color:var(--muted); font-size:.82rem; font-weight:600; }
+    .controls,.filters {
+      display:flex; flex-wrap:wrap; align-items:center; gap:10px;
+      margin-bottom:18px; padding:12px; border:1px solid var(--line);
+      border-radius:8px; background:var(--surface);
+    }
+    .controls button,.filters button,.filters select {
+      min-height:38px; border:1px solid var(--line); border-radius:6px;
+      padding:7px 10px; background:var(--surface); color:var(--ink);
+    }
+    .controls form,.filters form { display:flex; flex-wrap:wrap; gap:8px; margin:0; }
+    .worker-error { width:100%; margin:0; color:#8a2e16; font-weight:800; }
+    .message summary { cursor:pointer; padding:18px 20px; font-weight:800; }
+    .message-meta { padding:0 20px 18px; color:var(--muted); font-size:.84rem; }
+    .message-meta span { display:block; }
+    .message-body {
+      margin:0; padding:18px 20px; border-top:1px solid var(--line);
+      background:var(--muted-surface); white-space:pre-wrap;
+      overflow-wrap:anywhere;
+      font:.9rem/1.65 "Cascadia Code",Consolas,monospace;
+    }
+    .message iframe {
+      display:block; width:100%; min-height:340px; border:0;
+      border-top:1px solid var(--line); background:#fff;
+    }
+    .message iframe[hidden], .message .message-body[hidden] { display:none; }
+    .view-controls { display:flex; gap:8px; padding:12px 20px; }
+    .view-controls button {
+      border:1px solid var(--line); padding:6px 9px; background:var(--surface);
+    }
+    .spoiler-badge { color:#8a2e16; font-size:.8rem; font-weight:800; }
+    @media(max-width:560px) { header { align-items:flex-start; flex-direction:column; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Demo inbox</h1>
+        <p>__MESSAGE_COUNT__ message(s) for __SCENARIO_TITLE__.</p>
+        <p>__SCOPE__. __SCENARIO_NOTE__</p>
+      </div>
+      <a class="back" href="/__demo/">Back to demo controls</a>
+    </header>
+    <section class="filters" aria-label="Inbox filters">
+      <form method="get">
+        <label for="recipient">Recipient</label>
+        <select id="recipient" name="recipient">
+          <option value="">All participants</option>
+          __RECIPIENT_OPTIONS__
+        </select>
+        <button type="submit">Filter</button>
+      </form>
+    </section>
+    <p id="worker-error" class="worker-error" role="alert" hidden></p>
+    __WORKER_CONTROLS__
+    __SECTIONS__
+  </main>
+  <script>
+    document.querySelectorAll('[data-view-button]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const message = button.closest('.message');
+        const view = button.dataset.viewButton;
+        message.querySelectorAll('[data-email-view]').forEach((panel) => {
+          panel.hidden = panel.dataset.emailView !== view;
+        });
+      });
+    });
+    document.querySelectorAll('[data-worker-form]').forEach((form) => {
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const response = await fetch(form.action, {
+          method: 'POST',
+          headers: {'X-Requested-With': 'XMLHttpRequest'},
+          body: new URLSearchParams(new FormData(form)),
+        });
+        if (response.ok) {
+          location.reload();
+          return;
+        }
+        const data = await response.json();
+        const error = document.querySelector('#worker-error');
+        error.textContent = data.detail || 'The worker operation failed.';
+        error.hidden = false;
+      });
+    });
+  </script>
+</body>
+</html>

@@ -6,6 +6,7 @@ import asyncio
 import hmac
 import html
 import json
+import logging
 import re
 from collections.abc import Sequence
 from contextlib import suppress
@@ -14,13 +15,14 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from http import HTTPStatus
 from itertools import count
+from pathlib import Path
 from typing import TypedDict
 
 from fastapi import APIRouter, Form
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from backend.constants import EmailDeliveryMode
-from backend.database import DatabasePlugin
+from backend.database import DatabasePlugin, ManifestStorageError, QueueUnavailableError
 from backend.email import EmailTransportError
 from backend.email.interface import EmailPlugin
 from backend.services.email_worker import EmailQueueWorker, EmailWorkerCounts
@@ -31,6 +33,9 @@ _MAX_DEMO_MESSAGES = 120
 _AUTO_WORKER_POLL_SECONDS = 0.1
 _URL_PATTERN = re.compile(r"https?://[^\s<]+")
 _TRAILING_URL_PUNCTUATION = ".,;:)]}"
+_INBOX_TEMPLATE = Path(__file__).with_name("web") / "inbox.html"
+_INBOX_TEMPLATE_TEXT = _INBOX_TEMPLATE.read_text(encoding="utf-8")
+logger = logging.getLogger(__name__)
 
 
 class DemoInboxMode(StrEnum):
@@ -189,7 +194,7 @@ class DemoEmailPlugin(EmailPlugin):
         recipients = sorted({message.to for message in all_messages})
         recipient_options = "".join(
             f'<option value="{html.escape(item, quote=True)}"'
-            f'{" selected" if item == recipient else ""}>{html.escape(item)}</option>'
+            f"{' selected' if item == recipient else ''}>{html.escape(item)}</option>"
             for item in recipients
         )
         worker_controls = self._render_worker_controls(
@@ -198,134 +203,18 @@ class DemoEmailPlugin(EmailPlugin):
             auto_process=auto_process,
             worker_state=worker_state,
         )
-        return f"""<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Secret Santa Demo Inbox</title>
-  <script>
-    try {{
-      document.documentElement.dataset.theme =
-        localStorage.getItem('secret-santa-demo-theme') || 'light';
-    }} catch {{ document.documentElement.dataset.theme = 'light'; }}
-  </script>
-  <style>
-    :root {{
-      color-scheme: light; --bg:#f3f6f4; --surface:#fff;
-      --muted-surface:#eaf0ed; --ink:#17231d; --muted:#5d6c64;
-      --line:#ced8d2; --accent:#176b4d; --soft:#ddf1e8;
-    }}
-    :root[data-theme="dark"] {{
-      color-scheme: dark; --bg:#111915; --surface:#19241e;
-      --muted-surface:#223029; --ink:#f2f7f4; --muted:#b4c2ba;
-      --line:#3a4b42; --accent:#6bd3ac; --soft:#183e30;
-    }}
-    * {{ box-sizing: border-box; }}
-    body {{
-      margin:0; background:var(--bg); color:var(--ink);
-      font:16px/1.55 "Avenir Next",Avenir,"Trebuchet MS",sans-serif;
-    }}
-    main {{ width:min(920px,calc(100% - 32px)); margin:0 auto; padding:32px 0 56px; }}
-    header {{
-      display:flex; align-items:center; justify-content:space-between;
-      gap:18px; margin-bottom:18px;
-    }}
-    h1,h2,p {{ margin-top:0; }}
-    h1 {{ margin-bottom:2px; font-size:1.75rem; }}
-    header p {{ margin-bottom:0; color:var(--muted); }}
-    a {{ color:var(--accent); }}
-    .back {{
-      min-height:42px; padding:9px 13px; border:1px solid var(--line);
-      border-radius:8px; background:var(--surface); color:var(--ink);
-      font-weight:750; text-decoration:none;
-    }}
-    .empty,.message {{
-      margin-bottom:14px; border:1px solid var(--line);
-      border-radius:8px; background:var(--surface);
-    }}
-    .empty {{ padding:28px; }}
-    .category {{ margin-bottom:24px; }}
-    .category > h2 {{ margin-bottom:10px; font-size:1rem; }}
-    .category > h2 span {{ color:var(--muted); font-size:.82rem; font-weight:600; }}
-    .controls,.filters {{
-      display:flex; flex-wrap:wrap; align-items:center; gap:10px;
-      margin-bottom:18px; padding:12px; border:1px solid var(--line);
-      border-radius:8px; background:var(--surface);
-    }}
-    .controls button,.filters button,.filters select {{
-      min-height:38px; border:1px solid var(--line); border-radius:6px;
-      padding:7px 10px; background:var(--surface); color:var(--ink);
-    }}
-    .controls form,.filters form {{ display:flex; flex-wrap:wrap; gap:8px; margin:0; }}
-    .message summary {{ cursor:pointer; padding:18px 20px; font-weight:800; }}
-    .message-meta {{ padding:0 20px 18px; color:var(--muted); font-size:.84rem; }}
-    .message-meta span {{ display:block; }}
-    .message-body {{
-      margin:0; padding:18px 20px; border-top:1px solid var(--line);
-      background:var(--muted-surface); white-space:pre-wrap;
-      overflow-wrap:anywhere;
-      font:.9rem/1.65 "Cascadia Code",Consolas,monospace;
-    }}
-    .message iframe {{
-      display:block; width:100%; min-height:340px; border:0;
-      border-top:1px solid var(--line); background:#fff;
-    }}
-    .view-controls {{ display:flex; gap:8px; padding:12px 20px; }}
-    .view-controls button {{
-      border:1px solid var(--line); padding:6px 9px; background:var(--surface);
-    }}
-    .spoiler-badge {{ color:#8a2e16; font-size:.8rem; font-weight:800; }}
-    @media(max-width:560px) {{ header {{ align-items:flex-start; flex-direction:column; }} }}
-  </style>
-</head>
-<body>
-  <main>
-    <header>
-      <div>
-        <h1>Demo inbox</h1>
-        <p>{len(messages)} message(s) for {html.escape(self._scenario_title)}.</p>
-        <p>{scope}. {html.escape(self._scenario_note())}</p>
-      </div>
-      <a class="back" href="/__demo/">Back to demo controls</a>
-    </header>
-    <section class="filters" aria-label="Inbox filters">
-      <form method="get">
-        <label for="recipient">Recipient</label>
-        <select id="recipient" name="recipient">
-          <option value="">All participants</option>
-          {recipient_options}
-        </select>
-        <button type="submit">Filter</button>
-      </form>
-    </section>
-    {worker_controls}
-    {sections}
-  </main>
-  <script>
-    document.querySelectorAll('[data-view-button]').forEach((button) => {{
-      button.addEventListener('click', () => {{
-        const message = button.closest('.message');
-        const view = button.dataset.viewButton;
-        message.querySelectorAll('[data-email-view]').forEach((panel) => {{
-          panel.hidden = panel.dataset.emailView !== view;
-        }});
-      }});
-    }});
-    document.querySelectorAll('[data-worker-form]').forEach((form) => {{
-      form.addEventListener('submit', async (event) => {{
-        event.preventDefault();
-        const response = await fetch(form.action, {{
-          method: 'POST',
-          headers: {{'X-Requested-With': 'XMLHttpRequest'}},
-          body: new URLSearchParams(new FormData(form)),
-        }});
-        if (response.ok) location.reload();
-      }});
-    }});
-  </script>
-</body>
-</html>"""
+        page = _INBOX_TEMPLATE_TEXT
+        for marker, value in {
+            "__MESSAGE_COUNT__": str(len(messages)),
+            "__SCENARIO_TITLE__": html.escape(self._scenario_title),
+            "__SCOPE__": scope,
+            "__SCENARIO_NOTE__": html.escape(self._scenario_note()),
+            "__RECIPIENT_OPTIONS__": recipient_options,
+            "__WORKER_CONTROLS__": worker_controls,
+            "__SECTIONS__": sections,
+        }.items():
+            page = page.replace(marker, value)
+        return page
 
     def _scenario_note(self) -> str:
         """Explain where this scenario's mail is expected to come from."""
@@ -407,14 +296,12 @@ class DemoEmailPlugin(EmailPlugin):
         """Add a strict content policy so captured HTML cannot run or load network assets."""
         policy = (
             '<meta http-equiv="Content-Security-Policy" '
-            'content="default-src \'none\'; style-src \'unsafe-inline\'; '
-            'img-src data:; base-uri \'none\'; form-action \'none\'">'
+            "content=\"default-src 'none'; style-src 'unsafe-inline'; "
+            "img-src data:; base-uri 'none'; form-action 'none'\">"
         )
-        if "<head>" in value:
-            return value.replace("<head>", f"<head>{policy}", 1)
-        if "<head " in value:
-            end = value.find(">", value.index("<head "))
-            return f"{value[: end + 1]}{policy}{value[end + 1 :]}"
+        head = re.search(r"<head\b[^>]*>", value, flags=re.IGNORECASE)
+        if head is not None:
+            return f"{value[: head.end()]}{policy}{value[head.end() :]}"
         return f"{policy}{value}"
 
     def _render_worker_controls(
@@ -451,7 +338,7 @@ class DemoEmailPlugin(EmailPlugin):
             f'<input type="hidden" name="csrf_token" value="{token}">'
             '<input type="hidden" name="operation" value="failure">'
             f'<select name="recipient" aria-label="Failure recipient">{recipient_options}</select>'
-            "<button type=\"submit\">Toggle simulated failure</button>"
+            '<button type="submit">Toggle simulated failure</button>'
             "</form></section>"
         )
 
@@ -486,6 +373,7 @@ class DemoWorkerPayload(TypedDict):
     counts: dict[str, dict[str, int]]
     checked_at: str | None
     progress: dict[str, dict[str, object]]
+    last_worker_error: str | None
 
 
 class DemoMailController:
@@ -514,6 +402,7 @@ class DemoMailController:
         )
         self._process_lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
+        self._last_worker_error: str | None = None
 
     @property
     def email(self) -> DemoEmailPlugin:
@@ -555,6 +444,17 @@ class DemoMailController:
         async with self._process_lock:
             return await self._worker.process(retry_failed=retry_failed)
 
+    async def process_automatic_once(self) -> EmailWorkerCounts | None:
+        """Run and record one recoverable automatic pass without breaking the session."""
+        try:
+            result = await self.process_once()
+        except (ManifestStorageError, QueueUnavailableError):
+            logger.warning("Automatic demo email worker pass failed", exc_info=True)
+            self._last_worker_error = "Worker queue unavailable"
+            return None
+        self._last_worker_error = None
+        return result
+
     def render_inbox(
         self,
         *,
@@ -577,7 +477,7 @@ class DemoMailController:
         async def inbox(recipient: str = "") -> HTMLResponse:
             """Render fresh inbox state, draining ready jobs in automatic mode."""
             if self._auto_process:
-                await self.process_once()
+                await self.process_automatic_once()
             return HTMLResponse(
                 self.render_inbox(
                     recipient=recipient,
@@ -604,11 +504,17 @@ class DemoMailController:
                     {"detail": "The demo session changed. Reload the inbox."},
                     status_code=HTTPStatus.FORBIDDEN,
                 )
-            if operation == "run":
-                counts = await self.process_once()
-                return JSONResponse(self._counts_payload(counts))
-            if operation == "retry":
-                counts = await self.process_once(retry_failed=True)
+            if operation in {"run", "retry"}:
+                try:
+                    counts = await self.process_once(retry_failed=operation == "retry")
+                except (ManifestStorageError, QueueUnavailableError):
+                    logger.warning("Manual demo email worker pass failed", exc_info=True)
+                    self._last_worker_error = "Worker queue unavailable"
+                    return JSONResponse(
+                        {"detail": self._last_worker_error},
+                        status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+                    )
+                self._last_worker_error = None
                 return JSONResponse(self._counts_payload(counts))
             if operation == "toggle":
                 self.set_auto_process(not self._auto_process)
@@ -633,7 +539,7 @@ class DemoMailController:
         """Continuously check the queue while automatic processing is enabled."""
         while True:
             if self._auto_process:
-                await self.process_once()
+                await self.process_automatic_once()
             await asyncio.sleep(_AUTO_WORKER_POLL_SECONDS)
 
     async def _worker_payload(self) -> DemoWorkerPayload:
@@ -646,6 +552,7 @@ class DemoMailController:
                 "counts": {},
                 "checked_at": None,
                 "progress": {},
+                "last_worker_error": self._last_worker_error,
             }
         summary = await self._database.recovery_queue.summary(manifest)
         progress = await self._database.recovery_queue.campaign_progress(manifest)
@@ -659,6 +566,7 @@ class DemoMailController:
             "counts": counts,
             "checked_at": summary.checked_at,
             "progress": {kind.value: value for kind, value in progress.items()},
+            "last_worker_error": self._last_worker_error,
         }
 
     @staticmethod

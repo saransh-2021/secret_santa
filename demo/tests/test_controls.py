@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 from http import HTTPStatus
 from pathlib import Path
@@ -18,41 +17,22 @@ from demo.scenarios import get_scenario, register_scenario, unregister_scenario
 from demo.scenarios.contract import ScenarioAction, ScenarioSpec, SeedContext
 from demo.server import create_demo_app
 from demo.session import DemoHelperCard, SessionHooks
+from demo.tests.helpers import write_portal
 
 
 def _write_portal(root: Path) -> None:
     """Write the minimal complete portal used by control tests."""
-    (root / ".vite").mkdir(parents=True)
-    (root / "assets").mkdir()
-    page = "<!doctype html><html><head><title>Portal</title></head><body>Portal</body></html>"
-    (root / "index.html").write_text(page, encoding="utf-8")
-    (root / ".vite" / "manifest.json").write_text(
-        json.dumps({"src/features/organizer/organizer.jsx": {"file": "assets/organizer.js"}}),
-        encoding="utf-8",
-    )
-    (root / "assets" / "organizer.js").write_text("export {};", encoding="utf-8")
-    (root / "routes.json").write_text(
-        json.dumps(
-            {
-                "public": [
-                    "/",
-                    "/register",
-                    "/forgot-pin",
-                    "/resend-dispatch",
-                    "/dispatch-confirm",
-                    "/recover-pin",
-                ],
-                "organizer": [
-                    "",
-                    "/activity",
-                    "/setup",
-                    "/actions",
-                    "/pairings",
-                    "/pairing-editor",
-                ],
-            }
+    write_portal(
+        root,
+        public_routes=(
+            "/",
+            "/register",
+            "/forgot-pin",
+            "/resend-dispatch",
+            "/dispatch-confirm",
+            "/recover-pin",
         ),
-        encoding="utf-8",
+        organizer_routes=("", "/activity", "/setup", "/actions", "/pairings", "/pairing-editor"),
     )
 
 

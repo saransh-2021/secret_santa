@@ -27,7 +27,12 @@ from backend.models.domain import (
     compute_manifest_hash,
 )
 from backend.services.email_worker import EmailQueueWorker
-from demo.database import DemoDatabase, DemoDatabaseDriver, build_demo_database
+from demo.database import (
+    DemoDatabase,
+    DemoDatabaseDriver,
+    DemoRecoveryQueue,
+    build_demo_database,
+)
 from demo.settings import build_demo_settings
 
 
@@ -168,9 +173,7 @@ async def test_create_draw_initializes_environment_settings_for_worker_check_in(
     stored = await driver.committed_store.read_environment_settings()
     expected = EnvironmentSettings.from_app_settings(settings)
     assert stored is not None
-    assert stored.model_dump(exclude={"updated_at"}) == expected.model_dump(
-        exclude={"updated_at"}
-    )
+    assert stored.model_dump(exclude={"updated_at"}) == expected.model_dump(exclude={"updated_at"})
     await driver.committed_store.check_in(EmailWorkerPlugin.SMTP)
     checked = await driver.committed_store.read_environment_settings()
     assert checked is not None
@@ -202,9 +205,7 @@ async def test_manual_campaigns_and_retries_store_relational_delivery_rows() -> 
         failed=("p_004",),
         arrival_date_label="Dec 20th",
     )
-    await database.manifests.record_campaign(
-        manifest.draw_id, EmailCampaignKind.INVITES, first
-    )
+    await database.manifests.record_campaign(manifest.draw_id, EmailCampaignKind.INVITES, first)
     retry = CampaignDelivery(
         recorded_at="2026-12-10T11:00:00+00:00",
         sent=("p_004",),
@@ -267,9 +268,7 @@ async def test_worker_settlement_and_review_match_relational_delivery_assembly(
     assert current.deliveries[kind].failed == ()
     assert current.entries[0].dispatch_request is not None
     assert current.entries[1].dispatch_request is None
-    assert (await database.recovery_queue.failed_campaign_targets(manifest, kind)) == (
-        "p_002",
-    )
+    assert (await database.recovery_queue.failed_campaign_targets(manifest, kind)) == ("p_002",)
 
     retry_at = await database.recovery_queue.campaign_retry_at(manifest, kind)
     assert retry_at is not None
@@ -283,8 +282,7 @@ async def test_worker_settlement_and_review_match_relational_delivery_assembly(
     retry_claim = await database.recovery_queue.claim(retry_job, retry_failed=False)
     assert retry_claim is not None
     assert (
-        await worker.settle_prepared_claim(retry_claim, retry_job, sent=True)
-        is RecoveryState.SENT
+        await worker.settle_prepared_claim(retry_claim, retry_job, sent=True) is RecoveryState.SENT
     )
 
     review_kind = EmailCampaignKind.RECEIPT_REQUEST
@@ -309,9 +307,7 @@ async def test_worker_settlement_and_review_match_relational_delivery_assembly(
     now += RECOVERY_CLAIM_SECONDS + 1
     uncertain = await database.recovery_queue.review_jobs(manifest)
     assert len(uncertain) == 2
-    assert await worker.resolve_review(
-        manifest, uncertain[0], EmailReviewAction.MARK_SENT
-    )
+    assert await worker.resolve_review(manifest, uncertain[0], EmailReviewAction.MARK_SENT)
     assert await worker.resolve_review(manifest, uncertain[1], EmailReviewAction.RETRY)
 
     final = await database.manifests.fetch_manifest()
@@ -321,11 +317,57 @@ async def test_worker_settlement_and_review_match_relational_delivery_assembly(
     assert final.deliveries[review_kind].sent == ("p_003",)
     assert final.entries[2].receipt_request is not None
     assert final.entries[3].receipt_request is None
-    assert (
-        await database.recovery_queue.pending(manifest, retry_failed=False)
-        == []
-    )
+    assert await database.recovery_queue.pending(manifest, retry_failed=False) == []
     assert len(await database.recovery_queue.ready_jobs(manifest, retry_failed=False)) == 1
+
+
+async def test_stale_campaign_enqueue_leaves_no_orphan_queue_rows() -> None:
+    """A draw replacement refuses an old campaign without retaining its queued rows."""
+    settings = build_demo_settings(port=54321)
+    driver = DemoDatabaseDriver(settings, pbkdf2_iterations=1_000)
+    database = DemoDatabase(driver, RelationalManifestRepository(driver.committed_store))
+    old = _manifest("draw-demo-old-queue")
+    new = _manifest("draw-demo-new-queue")
+    await database.manifests.initialize_manifest(old)
+    await database.manifests.initialize_manifest(new, force_reinitialize=True)
+
+    with pytest.raises(ManifestOverwriteError):
+        await database.recovery_queue.enqueue_campaign(
+            old,
+            giver_ids=(old.entries[0].giver_id,),
+            kind=EmailCampaignKind.INVITES,
+        )
+
+    assert await database.recovery_queue.ready_jobs(old, retry_failed=False) == []
+
+
+async def test_campaign_only_enqueue_expires_bounded_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Campaign enqueue purges expired rows even when no recovery request arrives."""
+    now = 1_800_000_000
+    monkeypatch.setattr("demo.database.time.time", lambda: now)
+    settings = build_demo_settings(port=54321)
+    driver = DemoDatabaseDriver(settings, pbkdf2_iterations=1_000)
+    database = DemoDatabase(driver, RelationalManifestRepository(driver.committed_store))
+    manifest = _manifest("draw-demo-expired-campaigns")
+    await database.manifests.initialize_manifest(manifest)
+    queue = database.recovery_queue
+    assert isinstance(queue, DemoRecoveryQueue)
+
+    await queue.enqueue_campaign(
+        manifest,
+        giver_ids=(manifest.entries[0].giver_id,),
+        kind=EmailCampaignKind.INVITES,
+    )
+    now += queue.retention_seconds + 1
+    await queue.enqueue_campaign(
+        manifest,
+        giver_ids=(manifest.entries[0].giver_id,),
+        kind=EmailCampaignKind.REMINDERS,
+    )
+
+    assert len(queue._rows) == 1
 
 
 async def test_committed_store_returns_deep_copies_for_mutable_domain_models() -> None:
@@ -351,9 +393,7 @@ async def test_committed_store_returns_deep_copies_for_mutable_domain_models() -
     manifest_copy = await driver.committed_store.read_active_draw()
     registrations, _ = await driver.committed_store.read_registrations()
     environment_copy = await driver.committed_store.read_environment_settings()
-    revealed = await database.manifests.record_reveal(
-        "p_001", "2026-12-10T10:00:00+00:00"
-    )
+    revealed = await database.manifests.record_reveal("p_001", "2026-12-10T10:00:00+00:00")
     assert manifest_copy is not None
     assert environment_copy is not None
     object.__setattr__(manifest_copy.entries[0], "giver_name", "Changed participant")
