@@ -51,6 +51,7 @@ class ScenarioPayload(TypedDict):
     action: ScenarioActionPayload
     inbox_mode: str
     inbox_categories: list[str]
+    auto_process: bool
 
 
 SeedFunction = Callable[["SeedContext"], Awaitable[None]]
@@ -71,6 +72,7 @@ class ScenarioSpec:
     is_default: bool = False
     inbox_mode: DemoInboxMode = DemoInboxMode.EMPTY
     inbox_categories: tuple[DemoEmailCategory, ...] = ()
+    auto_process: bool = True
 
     def to_payload(self) -> ScenarioPayload:
         """Return zero-secret metadata for the demo scenario API."""
@@ -84,6 +86,7 @@ class ScenarioSpec:
             "action": self.action.to_payload(),
             "inbox_mode": self.inbox_mode.value,
             "inbox_categories": [category.value for category in self.inbox_categories],
+            "auto_process": self.auto_process,
         }
 
 

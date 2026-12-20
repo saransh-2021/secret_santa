@@ -151,6 +151,9 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         inbox_page = client.get("/__demo/inbox")
         assert "Have you dispatched your gift?" in inbox_page.text
         assert client.get("/__demo/api/session").json()["email_count"] == 1
+        session = app.state.demo_session
+        assert "email" not in session.__dict__
+        assert session.hooks.mail is not None
 
 
 def test_demo_admin_campaign_sends_to_local_inbox(tmp_path: Path) -> None:
@@ -170,20 +173,57 @@ def test_demo_admin_campaign_sends_to_local_inbox(tmp_path: Path) -> None:
         )
         assert login.status_code == HTTPStatus.OK
         actions = client.get(f"{organizer_path}/api/actions").json()
-        assert actions["email_provider"] == "demo"
-        assert actions["delivery_mode"] == EmailDeliveryMode.WEBHOOK
+        assert actions["email_provider"] == "email_queue"
+        assert actions["delivery_mode"] == EmailDeliveryMode.QUEUE
         sent = client.post(
             f"{organizer_path}/api/email-action",
             headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
             data={
                 "email_kind": EmailCampaignKind.INVITES,
-                "delivery_mode": EmailDeliveryMode.WEBHOOK,
+                "delivery_mode": EmailDeliveryMode.QUEUE,
                 "submission_id": actions["submissions"]["/email-action"],
             },
         )
         assert sent.status_code == HTTPStatus.OK
         assert client.get("/__demo/api/session").json()["email_count"] == 6
         assert "Your Private Reveal PIN" in client.get("/__demo/inbox").text
+
+
+def test_worker_controls_require_csrf_and_process_only_when_requested(tmp_path: Path) -> None:
+    """Paused sessions retain queued mail until a same-origin CSRF-bound worker pass."""
+    app = _demo_app(tmp_path, scenario_id="pin-recovery-email-ready")
+    base = "http://127.0.0.1:54321"
+    with TestClient(app, base_url=base) as client:
+        session = app.state.demo_session
+        mail = session.hooks.mail
+        assert mail is not None
+        mail.set_auto_process(False)
+        helper = client.get("/__demo/api/session").json()
+
+        queued = client.post(
+            "/api/forgot-pin",
+            headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
+            data={"email": "johndoe1@example.com"},
+        )
+        assert queued.status_code == HTTPStatus.ACCEPTED
+        assert client.get("/__demo/api/session").json()["email_count"] == 0
+        forbidden = client.post(
+            "/__demo/inbox/process",
+            headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
+            data={"operation": "run", "csrf_token": "wrong"},
+        )
+        assert forbidden.status_code == HTTPStatus.FORBIDDEN
+        processed = client.post(
+            "/__demo/inbox/process",
+            headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
+            data={"operation": "run", "csrf_token": helper["csrf_token"]},
+        )
+        assert processed.status_code == HTTPStatus.OK
+        assert processed.json()["sent"] == 1
+        assert client.get("/__demo/api/session").json()["email_count"] == 1
+        worker = client.get("/__demo/inbox/worker").json()
+        assert worker["auto_process"] is False
+        assert worker["counts"]["pin"]["sent"] == 1
 
 
 def test_demo_email_scenarios_use_production_recovery_routes(tmp_path: Path) -> None:

@@ -72,9 +72,9 @@ The demo state is shared by everyone using the loopback server on that computer.
 
 ## Demo email
 
-The core demo injects an in-memory `DemoEmailPlugin` into the real organizer and recovery routes. Organizer campaigns and participant resend/PIN-recovery requests render the production Jinja2 messages, acknowledge delivery in memory, and appear at `/__demo/inbox`. No SMTP, Outlook, Apps Script request or external network call occurs.
+The core demo uses the production durable email queue and `EmailQueueWorker` with an in-memory sink. Organizer campaigns and participant resend/PIN-recovery requests render production Jinja2 messages through a real worker pass before appearing at `/__demo/inbox`. No SMTP, Outlook, Apps Script request or external network call occurs.
 
-Each scenario declares whether its inbox starts empty, comes preloaded, expects an organizer send, or expects a participant request. The inbox groups messages by invitation, PIN recovery, unwrap reminder, dispatch, receipt, combined check-in, or direct reveal, so unrelated mail types never share one undifferentiated stream.
+Each scenario declares whether its inbox starts empty, comes preloaded, expects an organizer send, or expects a participant request. Interactive scenarios process queue jobs automatically; queue and failure scenarios can pause processing, run one pass, retry failures, and inspect lifecycle state from the inbox. The inbox groups messages in workflow order and shows sandboxed HTML plus plain text. Direct-reveal messages stay collapsed with an explicit spoiler warning.
 
 The inbox and its signed links belong to the current disposable session. Switching scenarios or restarting the executable clears the inbox, draw, cookies, PINs and recovery tokens together.
 
@@ -85,7 +85,7 @@ Add a workflow scenario without duplicating demo plumbing:
 1. Create one file under `demo/scenarios/` that exports `SCENARIOS: tuple[ScenarioSpec, ...]`.
 2. Seed state through the shared `SeedContext` (`settings`, `database`, `participants`, `extra`) and production services or `ManifestRepository` methods.
 3. Register the module in `SCENARIO_MODULES` under `demo/scenarios/__init__.py`.
-4. Use `SessionHooks` for additive `create_app` keyword arguments, `/__demo/<subpath>` routers, and helper cards. The core demo email plugin is created fresh for every reset; hook factories can add independent extension state.
+4. Use `SessionHooks` for additive `create_app` keyword arguments, `/__demo/<subpath>` routers, helper cards, and the session-owned mail controller. The core queue, worker and inbox are recreated together on every reset.
 5. Add focused scenario tests. The registry and `/__demo/api/scenarios` pick up the new spec automatically.
 
 The AST boundary test keeps `backend/` and `cli.py` independent from `demo/`, and blocks demo imports of `backend.tests`, concrete database plugins, database drivers and mail transport modules.

@@ -166,7 +166,7 @@ async def test_create_draw_initializes_environment_settings_for_worker_check_in(
     await database.manifests.initialize_manifest(_manifest("draw-demo-settings"))
 
     stored = await driver.committed_store.read_environment_settings()
-    expected = EnvironmentSettings.defaults(AppEnv.TEST)
+    expected = EnvironmentSettings.from_app_settings(settings)
     assert stored is not None
     assert stored.model_dump(exclude={"updated_at"}) == expected.model_dump(
         exclude={"updated_at"}
@@ -368,4 +368,4 @@ async def test_committed_store_returns_deep_copies_for_mutable_domain_models() -
     assert saved_environment is not None
     assert saved_manifest.entries[0].giver_name == "Demo 1"
     assert saved_registrations[0].name == "Demo Participant"
-    assert saved_environment.event_name == EnvironmentSettings.defaults(AppEnv.TEST).event_name
+    assert saved_environment.event_name == settings.event_name

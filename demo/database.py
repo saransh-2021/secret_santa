@@ -67,8 +67,9 @@ class DemoCommittedStore(CommittedManifestStore):
 
     def __init__(self, settings: AppSettings, *, pbkdf2_iterations: int) -> None:
         """Initialize one isolated, disposable committed store."""
-        del settings, pbkdf2_iterations
+        del pbkdf2_iterations
         self._lock = asyncio.Lock()
+        self._default_environment_settings = EnvironmentSettings.from_app_settings(settings)
         self._manifest: DrawManifest | None = None
         self._campaign_rows: dict[
             tuple[str, EmailCampaignKind, str], dict[str, object]
@@ -92,7 +93,9 @@ class DemoCommittedStore(CommittedManifestStore):
             self._manifest = manifest.model_copy(deep=True)
             self._campaign_rows = self._campaign_rows_from_manifest(manifest)
             if self._environment_settings is None:
-                self._environment_settings = EnvironmentSettings.defaults(manifest.environment)
+                self._environment_settings = self._default_environment_settings.model_copy(
+                    deep=True
+                )
 
     async def mark_fallback_sent(
         self, draw_id: str, giver_ids: Sequence[str], sent_at_iso: str
