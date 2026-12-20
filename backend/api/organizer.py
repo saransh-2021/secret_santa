@@ -178,10 +178,11 @@ def dashboard(
     worker_stale: bool,
     delivery_progress: dict[EmailCampaignKind, dict[str, object]] | None = None,
     setup: bool,
+    email: bool,
     actions: bool,
     issue_submissions: bool = True,
 ) -> Dashboard:
-    """Build the organizer dashboard, hiding emails on the setup and actions pages."""
+    """Build the organizer dashboard and redact participant email on write-oriented pages."""
     submissions = (
         {
             suffix: session.issue(settings.admin_secret_path + suffix)
@@ -200,7 +201,7 @@ def dashboard(
     )
     event_settings = settings.for_draw(manifest)
     entries = [StatusRow.model_validate(entry) for entry in manifest.entries] if manifest else []
-    if setup or actions:
+    if setup or email or actions:
         for row in entries:
             row.giver_email = None
     historical = manifest.deliveries if manifest is not None else {}

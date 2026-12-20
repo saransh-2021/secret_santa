@@ -249,7 +249,7 @@ async def test_tab_digests_isolate_registrations_reveals_receipt_gate_worker_and
 
     # 4. Receipt gate threshold = ceil(4 * 50 / 100) = 2.
     # Dispatch #1 (on already-revealed p_001 -> swap_eligible already False) advances gate 0->1:
-    # changes overview, activity, and actions.
+    # changes overview, activity, and email.
     await database.manifests.record_dispatch_status(
         first_giver,
         dispatched=True,
@@ -259,7 +259,7 @@ async def test_tab_digests_isolate_registrations_reveals_receipt_gate_worker_and
     assert _changed(after_reveal, after_dispatch_1) == {
         OrganizerTabKey.OVERVIEW,
         OrganizerTabKey.ACTIVITY,
-        OrganizerTabKey.ACTIONS,
+        OrganizerTabKey.EMAIL,
     }
 
     # Dispatch #2 unlocks receipt gate (1->2 >= 2) and flips p_002 swap_eligible True->False.
@@ -273,7 +273,7 @@ async def test_tab_digests_isolate_registrations_reveals_receipt_gate_worker_and
     assert _changed(after_dispatch_1, after_dispatch_2) == {
         OrganizerTabKey.OVERVIEW,
         OrganizerTabKey.ACTIVITY,
-        OrganizerTabKey.ACTIONS,
+        OrganizerTabKey.EMAIL,
         OrganizerTabKey.PAIRING_EDITOR,
     }
 
@@ -311,7 +311,7 @@ async def test_tab_digests_isolate_registrations_reveals_receipt_gate_worker_and
     after_heartbeat = await hub.read_organizer_digest()
     assert _changed(before_heartbeat, after_heartbeat) == set()
 
-    # A queued stale campaign changes the overview, activity, and actions tabs.
+    # A queued stale campaign changes only the overview and email tabs.
     await database.recovery_queue.enqueue_campaign(
         manifest_now,
         giver_ids=[second_giver],
@@ -320,8 +320,7 @@ async def test_tab_digests_isolate_registrations_reveals_receipt_gate_worker_and
     queued_digest = await hub.read_organizer_digest()
     assert _changed(after_heartbeat, queued_digest) == {
         OrganizerTabKey.OVERVIEW,
-        OrganizerTabKey.ACTIVITY,
-        OrganizerTabKey.ACTIONS,
+        OrganizerTabKey.EMAIL,
     }
 
     stored_env = await database.environment_settings.read_environment_settings()
@@ -340,8 +339,7 @@ async def test_tab_digests_isolate_registrations_reveals_receipt_gate_worker_and
     stale_digest = await hub.read_organizer_digest()
     assert _changed(queued_digest, stale_digest) == {
         OrganizerTabKey.OVERVIEW,
-        OrganizerTabKey.ACTIVITY,
-        OrganizerTabKey.ACTIONS,
+        OrganizerTabKey.EMAIL,
     }
 
 

@@ -315,7 +315,10 @@ async def test_sse_streams_snapshot_heartbeats_and_autonomous_updates_with_zero_
                 kind=EmailCampaignKind.INVITES,
             )
             queue_update = await _next_update()
-            assert OrganizerTabKey.ACTIONS.value in queue_update.data["revisions"]
+            assert set(queue_update.data["revisions"]) == {
+                OrganizerTabKey.OVERVIEW.value,
+                OrganizerTabKey.EMAIL.value,
+            }
 
             claim_resp = await client.post(
                 "/api/email-consumer/claim",
@@ -325,7 +328,10 @@ async def test_sse_streams_snapshot_heartbeats_and_autonomous_updates_with_zero_
             jobs = claim_resp.json()["jobs"]
             assert len(jobs) == 1
             claim_update = await _next_update()
-            assert OrganizerTabKey.ACTIONS.value in claim_update.data["revisions"]
+            assert set(claim_update.data["revisions"]) == {
+                OrganizerTabKey.OVERVIEW.value,
+                OrganizerTabKey.EMAIL.value,
+            }
             finish_resp = await client.post(
                 "/api/email-consumer/finish",
                 headers={EMAIL_CONSUMER_AUTH_HEADER: "test-webhook-secret"},
@@ -333,7 +339,10 @@ async def test_sse_streams_snapshot_heartbeats_and_autonomous_updates_with_zero_
             )
             assert finish_resp.status_code == HTTPStatus.OK
             finish_update = await _next_update()
-            assert OrganizerTabKey.ACTIONS.value in finish_update.data["revisions"]
+            assert set(finish_update.data["revisions"]) == {
+                OrganizerTabKey.OVERVIEW.value,
+                OrganizerTabKey.EMAIL.value,
+            }
 
             # 4. Opening registration + public POST /api/register pushes overview + setup update.
             setup_get = await client.get(ADMIN_API + "/setup")

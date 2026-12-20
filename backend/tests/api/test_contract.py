@@ -9,7 +9,7 @@ import pyotp
 import pytest
 from pydantic import ValidationError
 
-from backend.constants import API_PREFIX, DispatchAnswer
+from backend.constants import ADMIN_SUBROUTE_EMAIL_PAGE, API_PREFIX, DispatchAnswer
 from backend.main import create_app
 from backend.settings import AppSettings
 from backend.tests import (
@@ -85,6 +85,9 @@ async def test_origin_and_session(browser: tuple[httpx.AsyncClient, str]) -> Non
     client, _ = browser
     assert (await client.get("/api/admin")).status_code == HTTPStatus.NOT_FOUND
     assert (await client.get(ADMIN + "/actions")).status_code == HTTPStatus.UNAUTHORIZED
+    assert (
+        await client.get(ADMIN + ADMIN_SUBROUTE_EMAIL_PAGE)
+    ).status_code == HTTPStatus.UNAUTHORIZED
     rejected = await client.post(ADMIN, headers={"Origin": "https://other.invalid"})
     assert rejected.status_code == HTTPStatus.FORBIDDEN
     login = await client.post(
@@ -96,6 +99,9 @@ async def test_origin_and_session(browser: tuple[httpx.AsyncClient, str]) -> Non
     assert overview.json()["entries"][0]["giver_email"].endswith("@example.com")
     assert int(overview.headers["X-Session-Seconds"]) > 0
     assert "encrypted_blob" not in overview.text
+    email_page = await client.get(ADMIN + ADMIN_SUBROUTE_EMAIL_PAGE)
+    assert email_page.status_code == HTTPStatus.OK
+    assert "deliveries" in email_page.json()
     page = await client.get(ADMIN + "/actions")
     assert page.status_code == HTTPStatus.OK
     reset = "/reset-status"
@@ -104,6 +110,9 @@ async def test_origin_and_session(browser: tuple[httpx.AsyncClient, str]) -> Non
     assert (await client.post(ADMIN + reset, data=form)).status_code == HTTPStatus.CONFLICT
     assert (await client.post(ADMIN + "/logout")).status_code == HTTPStatus.OK
     assert (await client.get(ADMIN + "/actions")).status_code == HTTPStatus.UNAUTHORIZED
+    assert (
+        await client.get(ADMIN + ADMIN_SUBROUTE_EMAIL_PAGE)
+    ).status_code == HTTPStatus.UNAUTHORIZED
 
 
 async def test_link_preview(tmp_path: Path) -> None:

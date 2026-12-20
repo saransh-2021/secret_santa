@@ -321,10 +321,6 @@ def compute_organizer_tab_digests(
                 draw_id,
                 manifest_hash,
                 activity_rows,
-                overview_campaigns,
-                queue_counts,
-                len(review_jobs),
-                worker_stale,
             ]
         ),
         OrganizerTabKey.SETUP: _digest_payload(
@@ -333,6 +329,16 @@ def compute_organizer_tab_digests(
                 fingerprint.registration_open,
                 len(fingerprint.registration_rows),
                 fingerprint.registration_rows,
+            ]
+        ),
+        OrganizerTabKey.EMAIL: _digest_payload(
+            [
+                draw_id,
+                receipt_gate,
+                action_campaigns,
+                queue_counts,
+                review_jobs,
+                worker_stale,
             ]
         ),
         OrganizerTabKey.ACTIONS: _digest_payload(
@@ -345,11 +351,6 @@ def compute_organizer_tab_digests(
                     for entry in entries
                     if entry.status == ParticipantStatus.FALLBACK_SENT
                 ],
-                receipt_gate,
-                action_campaigns,
-                queue_counts,
-                review_jobs,
-                worker_stale,
             ]
         ),
         OrganizerTabKey.SETTINGS: _digest_payload(
