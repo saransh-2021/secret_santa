@@ -12,6 +12,8 @@ from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import DuplicateKeyError
 
 from backend.constants import (
+    DISPATCH_KINDS,
+    RECEIPT_KINDS,
     RECOVERY_BATCH_SIZE,
     SETTINGS_REVISION_KEY,
     EmailCampaignKind,
@@ -19,7 +21,11 @@ from backend.constants import (
     RecoveryKind,
     RecoveryState,
 )
-from backend.database.exceptions import ManifestOverwriteError, ManifestStorageError
+from backend.database.exceptions import (
+    ManifestOverwriteError,
+    ManifestStorageError,
+    TargetedWriteUnavailableError,
+)
 from backend.database.plugins.mongodb.models import (
     DrawDocument,
     EmailDocument,
@@ -337,12 +343,18 @@ def _participant_id(draw_id: str, giver_id: str) -> dict[str, str]:
     return {"draw_id": draw_id, "giver_id": giver_id}
 
 
-async def participant_ids_exist(draw_id: str, giver_ids: list[str]) -> bool:
+async def participant_ids_exist(
+    draw_id: str,
+    giver_ids: list[str],
+    *,
+    session: AsyncClientSession | None = None,
+) -> bool:
     """Return True only when every requested participant document exists."""
     for giver_id in set(giver_ids):
         if (
             await _collection(ParticipantDocument).find_one(
-                {_ID: _participant_id(draw_id, giver_id)}
+                {_ID: _participant_id(draw_id, giver_id)},
+                session=session,
             )
             is None
         ):
@@ -547,14 +559,20 @@ def bson_datetime(value: datetime) -> datetime:
 
 
 async def campaign_result_matches_previous(
-    draw_id: str, kind: EmailCampaignKind, previous: CampaignDelivery
+    draw_id: str,
+    kind: EmailCampaignKind,
+    previous: CampaignDelivery,
+    *,
+    session: AsyncClientSession | None = None,
 ) -> bool:
     """Check that all previously recorded participant outcomes still match."""
     expected = dict.fromkeys(previous.sent, RecoveryState.SENT)
     expected.update(dict.fromkeys(previous.failed, RecoveryState.FAILED))
     for giver_id, state in expected.items():
+        document_id = EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind.value)
         raw = await _collection(EmailDocument).find_one(
-            {_ID: EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind.value).model_dump()}
+            {_ID: document_id.model_dump()},
+            session=session,
         )
         if (
             raw is None
@@ -575,6 +593,7 @@ async def upsert_campaign_result(
     arrival_date_label: str,
     expected_state: RecoveryState | None = None,
     expected_sent_at: datetime | None = None,
+    session: AsyncClientSession | None = None,
 ) -> bool:
     """Insert or replace one participant campaign outcome document."""
     document_id = EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind.value)
@@ -605,6 +624,7 @@ async def upsert_campaign_result(
             },
         },
         upsert=expected_state is None,
+        session=session,
     )
     return result.matched_count == 1
 
@@ -615,6 +635,7 @@ async def mark_campaign_dispatch_requested(
     *,
     sent_at: datetime,
     arrival_date_label: str,
+    session: AsyncClientSession | None = None,
 ) -> None:
     """Set only dispatch request fields for acknowledged recipients."""
     for giver_id in giver_ids:
@@ -626,6 +647,7 @@ async def mark_campaign_dispatch_requested(
                     "dispatch_arrival_label": arrival_date_label,
                 }
             },
+            session=session,
         )
 
 
@@ -635,6 +657,7 @@ async def mark_campaign_receipt_requested(
     *,
     sent_at: datetime,
     arrival_date_label: str,
+    session: AsyncClientSession | None = None,
 ) -> None:
     """Set only receipt request fields for acknowledged recipients."""
     for giver_id in giver_ids:
@@ -646,11 +669,16 @@ async def mark_campaign_receipt_requested(
                     "receipt_arrival_label": arrival_date_label,
                 }
             },
+            session=session,
         )
 
 
 async def mark_campaign_fallback_sent(
-    draw_id: str, giver_ids: list[str], sent_at: datetime
+    draw_id: str,
+    giver_ids: list[str],
+    sent_at: datetime,
+    *,
+    session: AsyncClientSession | None = None,
 ) -> None:
     """Mark only still-pending fallback participants."""
     for giver_id in giver_ids:
@@ -665,7 +693,116 @@ async def mark_campaign_fallback_sent(
                     "last_revealed_at": sent_at,
                 }
             },
+            session=session,
         )
+
+
+async def record_campaign_result_transactional(
+    draw_id: str,
+    kind: EmailCampaignKind,
+    delivery: CampaignDelivery,
+    *,
+    previous: CampaignDelivery | None = None,
+) -> None:
+    """Commit every campaign outcome and participant update as one MongoDB transaction."""
+    giver_ids = list(dict.fromkeys((*delivery.sent, *delivery.failed)))
+    recorded_at = datetime.fromisoformat(delivery.recorded_at)
+
+    async def commit(session: AsyncClientSession | None) -> None:
+        if not await participant_ids_exist(draw_id, giver_ids, session=session):
+            raise TargetedWriteUnavailableError("Relational participant documents are unavailable.")
+        if previous is not None and not await campaign_result_matches_previous(
+            draw_id,
+            kind,
+            previous,
+            session=session,
+        ):
+            raise ManifestOverwriteError("The campaign changed before the result write.")
+        for giver_id in delivery.sent:
+            expected_state = (
+                RecoveryState.SENT
+                if previous is not None and giver_id in previous.sent
+                else (
+                    RecoveryState.FAILED
+                    if previous is not None and giver_id in previous.failed
+                    else None
+                )
+            )
+            written = await upsert_campaign_result(
+                draw_id=draw_id,
+                kind=kind,
+                giver_id=giver_id,
+                state=RecoveryState.SENT,
+                sent_at=recorded_at,
+                arrival_date_label=delivery.arrival_date_label,
+                expected_state=expected_state,
+                expected_sent_at=(
+                    datetime.fromisoformat(previous.recorded_at)
+                    if expected_state is not None and previous is not None
+                    else None
+                ),
+                session=session,
+            )
+            if expected_state is not None and not written:
+                raise ManifestOverwriteError("The campaign changed before the result write.")
+        for giver_id in delivery.failed:
+            expected_state = (
+                RecoveryState.FAILED
+                if previous is not None and giver_id in previous.failed
+                else (
+                    RecoveryState.SENT
+                    if previous is not None and giver_id in previous.sent
+                    else None
+                )
+            )
+            written = await upsert_campaign_result(
+                draw_id=draw_id,
+                kind=kind,
+                giver_id=giver_id,
+                state=RecoveryState.FAILED,
+                sent_at=recorded_at,
+                arrival_date_label=delivery.arrival_date_label,
+                expected_state=expected_state,
+                expected_sent_at=(
+                    datetime.fromisoformat(previous.recorded_at)
+                    if expected_state is not None and previous is not None
+                    else None
+                ),
+                session=session,
+            )
+            if expected_state is not None and not written:
+                raise ManifestOverwriteError("The campaign changed before the result write.")
+        if kind in DISPATCH_KINDS:
+            await mark_campaign_dispatch_requested(
+                draw_id,
+                list(delivery.sent),
+                sent_at=recorded_at,
+                arrival_date_label=delivery.arrival_date_label,
+                session=session,
+            )
+        if kind in RECEIPT_KINDS:
+            await mark_campaign_receipt_requested(
+                draw_id,
+                list(delivery.sent),
+                sent_at=recorded_at,
+                arrival_date_label=delivery.arrival_date_label,
+                session=session,
+            )
+        if kind == EmailCampaignKind.UNREVEALED_FALLBACK:
+            await mark_campaign_fallback_sent(
+                draw_id,
+                list(delivery.sent),
+                recorded_at,
+                session=session,
+            )
+
+    await _run_transaction(
+        _collection(EmailDocument),
+        callback=commit,
+        unsupported_message=(
+            "MongoDB campaign result updates require replica-set transaction support."
+        ),
+    )
 
 
 # Unified email queue and legacy recovery compatibility

@@ -16,8 +16,6 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import ConfigurationError, DuplicateKeyError, OperationFailure, PyMongoError
 
 from backend.constants import (
-    DISPATCH_KINDS,
-    RECEIPT_KINDS,
     RECOVERY_BATCH_SIZE,
     RECOVERY_CLAIM_SECONDS,
     RECOVERY_QUEUE_TTL_SECONDS,
@@ -373,89 +371,15 @@ class MongoCommittedStore(CommittedManifestStore):
         previous: CampaignDelivery | None = None,
         manual: bool = False,
     ) -> None:
-        """Upsert campaign documents and targeted participant fields."""
+        """Upsert campaign documents and targeted participant fields transactionally."""
         del manual
-        giver_ids = list(dict.fromkeys((*delivery.sent, *delivery.failed)))
-        recorded_at = datetime.fromisoformat(delivery.recorded_at)
         async with _storage_errors():
-            if not await operations.participant_ids_exist(draw_id, giver_ids):
-                raise TargetedWriteUnavailableError(
-                    "Relational participant documents are unavailable."
-                )
-            if previous is not None and not await operations.campaign_result_matches_previous(
-                draw_id, kind, previous
-            ):
-                raise ManifestOverwriteError("The campaign changed before the result write.")
-            for giver_id in delivery.sent:
-                expected_state = (
-                    RecoveryState.SENT
-                    if previous is not None and giver_id in previous.sent
-                    else (
-                        RecoveryState.FAILED
-                        if previous is not None and giver_id in previous.failed
-                        else None
-                    )
-                )
-                written = await operations.upsert_campaign_result(
-                    draw_id=draw_id,
-                    kind=kind,
-                    giver_id=giver_id,
-                    state=RecoveryState.SENT,
-                    sent_at=recorded_at,
-                    arrival_date_label=delivery.arrival_date_label,
-                    expected_state=expected_state,
-                    expected_sent_at=(
-                        datetime.fromisoformat(previous.recorded_at)
-                        if expected_state is not None and previous is not None
-                        else None
-                    ),
-                )
-                if expected_state is not None and not written:
-                    raise ManifestOverwriteError("The campaign changed before the result write.")
-            for giver_id in delivery.failed:
-                expected_state = (
-                    RecoveryState.FAILED
-                    if previous is not None and giver_id in previous.failed
-                    else (
-                        RecoveryState.SENT
-                        if previous is not None and giver_id in previous.sent
-                        else None
-                    )
-                )
-                written = await operations.upsert_campaign_result(
-                    draw_id=draw_id,
-                    kind=kind,
-                    giver_id=giver_id,
-                    state=RecoveryState.FAILED,
-                    sent_at=recorded_at,
-                    arrival_date_label=delivery.arrival_date_label,
-                    expected_state=expected_state,
-                    expected_sent_at=(
-                        datetime.fromisoformat(previous.recorded_at)
-                        if expected_state is not None and previous is not None
-                        else None
-                    ),
-                )
-                if expected_state is not None and not written:
-                    raise ManifestOverwriteError("The campaign changed before the result write.")
-            if kind in DISPATCH_KINDS:
-                await operations.mark_campaign_dispatch_requested(
-                    draw_id,
-                    list(delivery.sent),
-                    sent_at=recorded_at,
-                    arrival_date_label=delivery.arrival_date_label,
-                )
-            if kind in RECEIPT_KINDS:
-                await operations.mark_campaign_receipt_requested(
-                    draw_id,
-                    list(delivery.sent),
-                    sent_at=recorded_at,
-                    arrival_date_label=delivery.arrival_date_label,
-                )
-            if kind == EmailCampaignKind.UNREVEALED_FALLBACK:
-                await operations.mark_campaign_fallback_sent(
-                    draw_id, list(delivery.sent), recorded_at
-                )
+            await operations.record_campaign_result_transactional(
+                draw_id,
+                kind,
+                delivery,
+                previous=previous,
+            )
 
     async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
         """Read and decrypt relational signup documents plus the persisted open flag."""

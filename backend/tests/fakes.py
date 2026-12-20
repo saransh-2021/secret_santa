@@ -201,7 +201,9 @@ class FakeAsyncMongoCollection:
         """Return the stored documents (not copies) that match the query."""
         return [doc for doc in self.documents.values() if _mongo_matches(doc, query)]
 
-    async def find_one(self, query: dict[str, Any]) -> dict[str, Any] | None:
+    async def find_one(
+        self, query: dict[str, Any], *, session: object | None = None
+    ) -> dict[str, Any] | None:
         """Imitate find_one: return a copy of the first match, or None."""
         found = self._matching(query)
         return copy.deepcopy(found[0]) if found else None
