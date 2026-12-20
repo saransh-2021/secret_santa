@@ -11,7 +11,7 @@ export function useTask() {
   const [error, setError] = useState()
   const active = useRef(false)
   const clearError = useCallback(() => setError(undefined), [])
-  async function run(operation) {
+  const run = useCallback(async (operation) => {
     if (active.current) return
     active.current = true
     setBusy(true)
@@ -25,6 +25,6 @@ export function useTask() {
       active.current = false
       setBusy(false)
     }
-  }
+  }, [])
   return { busy, error, clearError, run }
 }

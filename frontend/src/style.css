@@ -622,6 +622,17 @@
   .organizer-overview-page {
     font-family: var(--sans);
   }
+  .organizer-cell-updated {
+    animation: organizer-cell-refresh 500ms ease-out;
+  }
+  @keyframes organizer-cell-refresh {
+    from {
+      background-color: #fff0bd;
+    }
+    to {
+      background-color: transparent;
+    }
+  }
   .organizer-flat-section {
     margin-top: 1.5rem;
     padding-top: 1.5rem;

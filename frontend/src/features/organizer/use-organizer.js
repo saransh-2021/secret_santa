@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useApi, useTask } from '../../app/providers'
 import { ApiError, UNAUTHORIZED } from '../../shared/api/client'
+import { reconcileBoard, reconcileEditor, reconcileOverview } from './live-reconcile'
 import { actions, pages, SAVED_SWAP_QUERY } from './routes'
 
 export const loadBoard = () => import('./reveal-day/board')
@@ -13,18 +14,8 @@ export function viewFor(path) {
   return 'overview'
 }
 
-// Setup and Actions omit emails, so keep the ones the overview loaded for the same draw.
 export function mergeOverview(previous, incoming) {
-  if (!previous || previous.draw_id !== incoming.draw_id) return incoming
-  const emails = new Map(previous.entries.map((row) => [row.giver_id, row.giver_email]))
-  return {
-    ...incoming,
-    entries: incoming.entries.map((row) => ({
-      ...row,
-      giver_email: row.giver_email ?? emails.get(row.giver_id) ?? null,
-    })),
-    submissions: { ...previous.submissions, ...incoming.submissions },
-  }
+  return reconcileOverview(previous, incoming)
 }
 
 export function useOrganizer({ path, revision, login, navigate, signIn }) {
@@ -39,18 +30,20 @@ export function useOrganizer({ path, revision, login, navigate, signIn }) {
   const submissionsRef = useRef({})
   const pendingRead = useRef(null)
   const setView = useCallback((key, value) => {
+    if (viewsRef.current[key] === value) return
     viewsRef.current = { ...viewsRef.current, [key]: value }
     setViews(viewsRef.current)
   }, [])
   const applyResult = useCallback(
     (result, sourcePath) => {
       setNotice(result.message)
-      if ('pairs' in result) return setView('board', result)
-      if ('rows' in result) return setView('editor', result)
+      if ('pairs' in result) return setView('board', reconcileBoard(viewsRef.current.board, result))
+      if ('rows' in result)
+        return setView('editor', reconcileEditor(viewsRef.current.editor, result))
       if (sourcePath === pages.overview || sourcePath === pages.activity)
         emailsLoadedRef.current = true
       submissionsRef.current = { ...submissionsRef.current, ...result.submissions }
-      setView('overview', mergeOverview(viewsRef.current.overview, result))
+      setView('overview', reconcileOverview(viewsRef.current.overview, result))
     },
     [setView],
   )
@@ -87,35 +80,40 @@ export function useOrganizer({ path, revision, login, navigate, signIn }) {
       if (pendingRead.current === request) pendingRead.current = null
     }
   }, [api, applyResult, clearError, login, path, revision, setView, signIn])
-  function invalidate() {
+  const invalidate = useCallback(() => {
     dirtyRef.current = true
     viewsRef.current = { overview: viewsRef.current.overview }
     setViews(viewsRef.current)
-  }
-  const perform = (operation) =>
-    void run(async () => {
-      try {
-        await operation()
-      } catch (reason) {
-        if (reason instanceof ApiError && !login) {
-          if (reason.status === UNAUTHORIZED) return signIn()
-          if (viewsRef.current.overview) {
-            try {
-              applyResult(await api.read(path), path)
-            } catch (refresh) {
-              if (refresh instanceof ApiError && refresh.status === UNAUTHORIZED) return signIn()
-              setView('overview', undefined)
-              setLoadError('Could not refresh. Check the result before retrying.')
+  }, [])
+  const perform = useCallback(
+    (operation) =>
+      void run(async () => {
+        try {
+          await operation()
+        } catch (reason) {
+          if (reason instanceof ApiError && !login) {
+            if (reason.status === UNAUTHORIZED) return signIn()
+            if (viewsRef.current.overview) {
+              try {
+                applyResult(await api.read(path), path)
+              } catch (refresh) {
+                if (refresh instanceof ApiError && refresh.status === UNAUTHORIZED) return signIn()
+                setView('overview', undefined)
+                setLoadError('Could not refresh. Check the result before retrying.')
+              }
             }
           }
+          throw reason
         }
-        throw reason
-      }
-    })
-  const controls = {
-    busy,
-    download: (url, form) => perform(() => api.download(url, form)),
-    submit: (url, form) =>
+      }),
+    [api, applyResult, login, path, run, setView, signIn],
+  )
+  const download = useCallback(
+    (url, form) => perform(() => api.download(url, form)),
+    [api, perform],
+  )
+  const submit = useCallback(
+    (url, form) =>
       perform(async () => {
         if (url !== pages.overview && url !== actions.logout) {
           if (!submissionsRef.current[url] && pendingRead.current) await pendingRead.current
@@ -131,12 +129,17 @@ export function useOrganizer({ path, revision, login, navigate, signIn }) {
         invalidate()
         navigate(result.destination, true)
       }),
-  }
-  function prefetchTab(url) {
-    const load = loaders[url]
-    if (!load) return
-    load()
-    if (!viewsRef.current[viewFor(url)]) api.prime?.(url)
-  }
+    [api, applyResult, invalidate, navigate, path, perform, signIn],
+  )
+  const controls = useMemo(() => ({ busy, download, submit }), [busy, download, submit])
+  const prefetchTab = useCallback(
+    (url) => {
+      const load = loaders[url]
+      if (!load) return
+      load()
+      if (!viewsRef.current[viewFor(url)]) api.prime?.(url)
+    },
+    [api],
+  )
   return { views, notice, loadError, busy, error, controls, invalidate, prefetchTab }
 }

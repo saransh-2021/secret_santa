@@ -1,30 +1,97 @@
+import { memo } from 'react'
 import { ArrowRight, Mail, ShieldCheck } from 'lucide-react'
 import { StatusPill } from '../../shared/ui/status-pill'
+import { useUpdateHighlight } from './update-highlight'
 
 function queueAttention(queue) {
-  if (!queue) return { tone: 'rose', message: 'Email request data unavailable' }
+  if (!queue) return 'Email request data unavailable'
   const rows = Object.values(queue.counts)
   const pending = rows.reduce((total, row) => total + row.pending, 0)
   const failed = rows.reduce((total, row) => total + row.failed, 0)
-  if (failed)
-    return { tone: 'rose', message: `${failed} email request${failed === 1 ? '' : 's'} need retry` }
-  if (pending)
-    return {
-      tone: 'warm',
-      message: `${pending} email request${pending === 1 ? '' : 's'} pending`,
-    }
+  if (failed) return `${failed} email request${failed === 1 ? '' : 's'} need retry`
+  if (pending) return `${pending} email request${pending === 1 ? '' : 's'} pending`
   return null
 }
 
+export const OverviewMetric = memo(function OverviewMetric({ label, value, detail, tone }) {
+  const highlightRef = useUpdateHighlight(`${label}:${value}:${detail}:${tone}`)
+  return (
+    <div ref={highlightRef}>
+      <dt>{label}</dt>
+      <dd className={`font-display ${tone}`}>{value}</dd>
+      <p>{detail}</p>
+    </div>
+  )
+})
+
+export const IntegrityBand = memo(function IntegrityBand({ drawId, integrityOk }) {
+  const failedIntegrity = Boolean(drawId && !integrityOk)
+  return (
+    <section
+      className={`organizer-overview-band ${failedIntegrity ? 'organizer-overview-band-error' : ''}`}
+    >
+      <div className="flex min-w-0 items-start gap-3">
+        <ShieldCheck className="mt-0.5 size-5 shrink-0 text-pine" aria-hidden="true" />
+        <div className="min-w-0">
+          <h3>Draw integrity</h3>
+          <p className="mt-1 text-sm text-(--organizer-muted)">
+            {drawId
+              ? integrityOk
+                ? 'Pairing, commitment, and cryptographic checks passed.'
+                : 'Verification failed. Review storage and draw integrity before continuing.'
+              : 'No active draw.'}
+          </p>
+        </div>
+      </div>
+      <StatusPill tone={!drawId ? 'warm' : integrityOk ? 'good' : 'rose'}>
+        {drawId ? (integrityOk ? 'Verified' : 'Verification failed') : 'No active draw'}
+      </StatusPill>
+    </section>
+  )
+})
+
+export const EmailAttentionBand = memo(function EmailAttentionBand({
+  providerLabel,
+  workerStale,
+  message,
+  onOpenActivity,
+}) {
+  return (
+    <section
+      className="organizer-overview-band organizer-attention-band"
+      role={workerStale ? 'alert' : undefined}
+    >
+      <div className="flex min-w-0 items-start gap-3">
+        <Mail className="mt-0.5 size-5 shrink-0 text-[#76551a]" aria-hidden="true" />
+        <div className="min-w-0">
+          <h3>Email requests · {providerLabel}</h3>
+          <p className="mt-1 text-sm text-(--organizer-muted)">
+            {workerStale ? 'Queued mail is waiting for an active consumer.' : message}
+          </p>
+        </div>
+      </div>
+      <button className="secondary min-h-10 shrink-0 px-3.5 py-2 text-sm" onClick={onOpenActivity}>
+        View activity
+        <ArrowRight className="size-4" />
+      </button>
+    </section>
+  )
+})
+
 export function Dashboard({ data, onOpenActivity }) {
-  const failedIntegrity = Boolean(data.draw_id && !data.integrity_ok)
   const total = data.counts.total_count
   const attention = data.queue_enabled ? queueAttention(data.queue) : null
   const stats = [
     {
-      label: 'Revealed',
+      label: 'Participants',
+      value: total,
+      detail: data.draw_id ? 'Active draw' : 'No active draw',
+      tone: 'text-[#432c25]',
+    },
+    {
+      label: 'Unwrapped',
       value: `${data.counts.revealed_count} / ${total}`,
-      detail: `${data.counts.pending_count} pending`,
+      detail: `${data.counts.pending_count} pending · ${data.counts.fallback_count} fallback`,
       tone: 'text-pine',
     },
     {
@@ -38,12 +105,6 @@ export function Dashboard({ data, onOpenActivity }) {
       value: `${data.counts.received_yes_count} / ${total}`,
       detail: `${data.counts.not_received_count} not confirmed`,
       tone: 'text-pine',
-    },
-    {
-      label: 'Pending reveal',
-      value: data.counts.pending_count,
-      detail: `${data.counts.fallback_count} fallback sent`,
-      tone: 'text-[#9a5b13]',
     },
   ]
 
@@ -65,63 +126,18 @@ export function Dashboard({ data, onOpenActivity }) {
 
       <dl className="organizer-overview-summary mt-5">
         {stats.map((stat) => (
-          <div key={stat.label}>
-            <dt>{stat.label}</dt>
-            <dd className={`font-display ${stat.tone}`}>{stat.value}</dd>
-            <p>{stat.detail}</p>
-          </div>
+          <OverviewMetric key={stat.label} {...stat} />
         ))}
       </dl>
 
-      <section
-        className={`organizer-overview-band ${failedIntegrity ? 'organizer-overview-band-error' : ''}`}
-      >
-        <div className="flex min-w-0 items-start gap-3">
-          <ShieldCheck className="mt-0.5 size-5 shrink-0 text-pine" aria-hidden="true" />
-          <div className="min-w-0">
-            <h3>Draw integrity</h3>
-            <p className="mt-1 text-sm text-(--organizer-muted)">
-              {data.draw_id
-                ? data.integrity_ok
-                  ? 'Pairing, commitment, and cryptographic checks passed.'
-                  : 'Verification failed. Review storage and draw integrity before continuing.'
-                : 'No active draw.'}
-            </p>
-          </div>
-        </div>
-        <StatusPill tone={!data.draw_id ? 'warm' : data.integrity_ok ? 'good' : 'rose'}>
-          {data.draw_id
-            ? data.integrity_ok
-              ? 'Verified'
-              : 'Verification failed'
-            : 'No active draw'}
-        </StatusPill>
-      </section>
-
+      <IntegrityBand drawId={data.draw_id} integrityOk={data.integrity_ok} />
       {attention && (
-        <section
-          className="organizer-overview-band organizer-attention-band"
-          role={data.worker_stale ? 'alert' : undefined}
-        >
-          <div className="flex min-w-0 items-start gap-3">
-            <Mail className="mt-0.5 size-5 shrink-0 text-[#76551a]" aria-hidden="true" />
-            <div className="min-w-0">
-              <h3>Email requests · {data.provider_label}</h3>
-              <p className="mt-1 text-sm text-(--organizer-muted)">
-                {data.worker_stale
-                  ? 'Queued mail is waiting for an active consumer.'
-                  : attention.message}
-              </p>
-            </div>
-          </div>
-          <button
-            className="secondary min-h-10 shrink-0 px-3.5 py-2 text-sm"
-            onClick={onOpenActivity}
-          >
-            View activity
-            <ArrowRight className="size-4" />
-          </button>
-        </section>
+        <EmailAttentionBand
+          providerLabel={data.provider_label}
+          workerStale={data.worker_stale}
+          message={attention}
+          onOpenActivity={onOpenActivity}
+        />
       )}
     </div>
   )

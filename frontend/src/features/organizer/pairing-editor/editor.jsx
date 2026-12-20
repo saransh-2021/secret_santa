@@ -1,8 +1,54 @@
-import { useDeferredValue, useState } from 'react'
+import { memo, useCallback, useDeferredValue, useState } from 'react'
 import { useApi, useTask } from '../../../app/providers'
 import { ApiError, UNAUTHORIZED } from '../../../shared/api/client'
 import { StatusPill } from '../../../shared/ui/status-pill'
 import { pages } from '../routes'
+import { useUpdateHighlight } from '../update-highlight'
+
+export const PreviewChangeRow = memo(function PreviewChangeRow({ row, next }) {
+  const highlightRef = useUpdateHighlight(`${row.giver_id}:${row.recipient}:${next}`)
+  return (
+    <tr ref={highlightRef}>
+      <td className="font-semibold">{row.giver}</td>
+      <td>{row.recipient}</td>
+      <td className="font-semibold text-pine">{next}</td>
+    </tr>
+  )
+})
+
+export const ShortlistRecipient = memo(function ShortlistRecipient({ row, checked, onToggle }) {
+  const highlightRef = useUpdateHighlight(row)
+  return (
+    <label
+      ref={highlightRef}
+      className="flex items-center gap-2 rounded-md border border-rule bg-white px-2.5 py-2 text-sm font-normal"
+    >
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => onToggle(row.giver_id, event.target.checked)}
+      />
+      <span className="truncate font-medium">{row.giver}</span>
+      <code className="ml-auto text-xs text-(--organizer-muted)">{row.giver_id}</code>
+    </label>
+  )
+})
+
+export const PairingEditorRow = memo(function PairingEditorRow({ row }) {
+  const highlightRef = useUpdateHighlight(row)
+  return (
+    <tr ref={highlightRef}>
+      <td className="font-semibold">{row.giver}</td>
+      <td>{row.recipient}</td>
+      <td>
+        <StatusPill tone={row.eligible ? 'good' : 'warm'}>
+          {row.eligible ? 'Eligible' : 'Locked'}
+        </StatusPill>
+      </td>
+    </tr>
+  )
+})
+
 export function Editor({ data, signIn, complete }) {
   const api = useApi()
   const { run, busy, error } = useTask()
@@ -14,6 +60,11 @@ export function Editor({ data, signIn, complete }) {
   const [restricted, setRestricted] = useState(false)
   const [shortlist, setShortlist] = useState([])
   const [preview, setPreview] = useState()
+  const toggleShortlist = useCallback((giverId, checked) => {
+    setShortlist((current) =>
+      checked ? [...current, giverId] : current.filter((id) => id !== giverId),
+    )
+  }, [])
   const eligible = data.rows.filter((row) => row.eligible)
   const selected = eligible.filter((row) => [row.giver_id, row.giver].includes(giver))
   const chosen = selected.length === 1 ? selected[0] : undefined
@@ -58,11 +109,7 @@ export function Editor({ data, signIn, complete }) {
               </thead>
               <tbody>
                 {preview.changes.map(([row, next]) => (
-                  <tr key={row.giver_id}>
-                    <td className="font-semibold">{row.giver}</td>
-                    <td>{row.recipient}</td>
-                    <td className="font-semibold text-pine">{next}</td>
-                  </tr>
+                  <PreviewChangeRow key={row.giver_id} row={row} next={next} />
                 ))}
               </tbody>
             </table>
@@ -174,26 +221,12 @@ export function Editor({ data, signIn, complete }) {
                             .includes(deferredSearch.toLowerCase()),
                       )
                       .map((row) => (
-                        <label
+                        <ShortlistRecipient
                           key={row.giver_id}
-                          className="flex items-center gap-2 rounded-md border border-rule bg-white px-2.5 py-2 text-sm font-normal"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={shortlist.includes(row.giver_id)}
-                            onChange={(event) =>
-                              setShortlist(
-                                event.target.checked
-                                  ? [...shortlist, row.giver_id]
-                                  : shortlist.filter((id) => id !== row.giver_id),
-                              )
-                            }
-                          />
-                          <span className="truncate font-medium">{row.giver}</span>
-                          <code className="ml-auto text-xs text-(--organizer-muted)">
-                            {row.giver_id}
-                          </code>
-                        </label>
+                          row={row}
+                          checked={shortlist.includes(row.giver_id)}
+                          onToggle={toggleShortlist}
+                        />
                       ))}
                   </div>
                 </div>
@@ -229,15 +262,7 @@ export function Editor({ data, signIn, complete }) {
                         .includes(deferredFilter.toLowerCase()),
                     )
                     .map((row) => (
-                      <tr key={row.giver_id}>
-                        <td className="font-semibold">{row.giver}</td>
-                        <td>{row.recipient}</td>
-                        <td>
-                          <StatusPill tone={row.eligible ? 'good' : 'warm'}>
-                            {row.eligible ? 'Eligible' : 'Locked'}
-                          </StatusPill>
-                        </td>
-                      </tr>
+                      <PairingEditorRow key={row.giver_id} row={row} />
                     ))}
                 </tbody>
               </table>

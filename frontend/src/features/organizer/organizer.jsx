@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useCallback } from 'react'
 import { Gift, LogOut, ShieldCheck } from 'lucide-react'
 import { Snowfall } from '../../app/snowfall'
 import { prefetchOn } from '../../shared/ui/prefetch'
@@ -24,6 +24,14 @@ const loadingState = (
 export function Organizer({ root, path, revision, login, navigate, signIn }) {
   const { views, notice, loadError, busy, error, controls, invalidate, prefetchTab } = useOrganizer(
     { path, revision, login, navigate, signIn },
+  )
+  const openActivity = useCallback(() => navigate(root + pages.activity), [navigate, root])
+  const completeEditor = useCallback(
+    (destination) => {
+      invalidate()
+      navigate(destination, true)
+    },
+    [invalidate, navigate],
   )
   if (login)
     return (
@@ -128,10 +136,7 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
                     key={revision}
                     data={activeView}
                     signIn={signIn}
-                    complete={(destination) => {
-                      invalidate()
-                      navigate(destination, true)
-                    }}
+                    complete={completeEditor}
                   />
                 ) : path === pages.setup ? (
                   <Setup {...controls} data={activeView} />
@@ -140,11 +145,7 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
                 ) : path === pages.activity ? (
                   <Activity {...controls} data={activeView} />
                 ) : (
-                  <Dashboard
-                    {...controls}
-                    data={activeView}
-                    onOpenActivity={() => navigate(root + pages.activity)}
-                  />
+                  <Dashboard {...controls} data={activeView} onOpenActivity={openActivity} />
                 )}
               </Suspense>
             </fieldset>

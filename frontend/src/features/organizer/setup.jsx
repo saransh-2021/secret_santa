@@ -1,8 +1,20 @@
-import { useDeferredValue, useState } from 'react'
+import { memo, useDeferredValue, useState } from 'react'
 import { Copy, Download, ExternalLink, Upload } from 'lucide-react'
 import { routes } from '../../app/router'
 import { StatusPill } from '../../shared/ui/status-pill'
 import { actions, exportsByKind } from './routes'
+import { useUpdateHighlight } from './update-highlight'
+
+export const RegistrationRow = memo(function RegistrationRow({ number, name }) {
+  const highlightRef = useUpdateHighlight(`${number}:${name}`)
+  return (
+    <li ref={highlightRef} className="flex items-center gap-2.5 py-2">
+      <span className="w-6 shrink-0 text-xs text-(--organizer-muted)">{number}.</span>
+      <span className="font-medium">{name}</span>
+    </li>
+  )
+})
+
 export function Setup({ data, download, submit, busy }) {
   const [copied, setCopied] = useState('')
   const [query, setQuery] = useState('')
@@ -10,10 +22,10 @@ export function Setup({ data, download, submit, busy }) {
   const link = new URL(routes.register, location.origin).href
   const hasSignups = data.registrations.length > 0
   const rosterSource = hasSignups
-    ? data.registrations
-    : data.entries.map((entry) => entry.giver_name)
+    ? data.registrations.map((name) => ({ key: name, name }))
+    : data.entries.map((entry) => ({ key: entry.giver_id, name: entry.giver_name }))
   const filtered = rosterSource
-    .map((name, index) => ({ name, number: index + 1 }))
+    .map((item, index) => ({ ...item, number: index + 1 }))
     .filter((item) => item.name.toLowerCase().includes(deferredQuery.trim().toLowerCase()))
   const force = data.draw_id && (
     <label className="flex items-center gap-2 text-sm">
@@ -105,12 +117,7 @@ export function Setup({ data, download, submit, busy }) {
           {rosterSource.length > 0 && (
             <ol className="max-h-56 divide-y divide-rule overflow-y-auto rounded-md border border-rule bg-white px-3 text-sm">
               {filtered.map((item) => (
-                <li className="flex items-center gap-2.5 py-2" key={item.number}>
-                  <span className="w-6 shrink-0 text-xs text-(--organizer-muted)">
-                    {item.number}.
-                  </span>
-                  <span className="font-medium">{item.name}</span>
-                </li>
+                <RegistrationRow key={item.key} number={item.number} name={item.name} />
               ))}
             </ol>
           )}

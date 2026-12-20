@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { CheckCircle2, Download, Send, RefreshCw } from 'lucide-react'
 import { formatUtcActivity } from '../../../shared/time'
 import { StatusPill } from '../../../shared/ui/status-pill'
 import { actions } from '../routes'
 import { participantStatus } from '../status'
+import { useUpdateHighlight } from '../update-highlight'
 const campaigns = {
   invites: 'Invitations',
   reminders: 'Pending reminders',
@@ -32,6 +33,105 @@ function ParticipantSelect({ entries }) {
     </label>
   )
 }
+
+export const CampaignResultRow = memo(function CampaignResultRow({
+  campaignKind,
+  title,
+  record,
+  providerReady,
+  deliveryMode,
+  draw,
+  submit,
+}) {
+  const highlightRef = useUpdateHighlight(record)
+  const queued = record?.queued_count ?? 0
+  const sending = record?.sending_count ?? 0
+  const inProgress = queued + sending > 0
+  return (
+    <li ref={highlightRef} className="py-2.5 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-semibold text-[#3b261f]">{title}</span>
+        {!record ? (
+          <span className="text-xs text-(--organizer-muted)">Not sent yet</span>
+        ) : (
+          <StatusPill tone={inProgress ? 'warm' : record.failed.length ? 'rose' : 'good'}>
+            {inProgress
+              ? sending > 0
+                ? `Sending · ${sending} sending · ${queued} pending`
+                : `Queued · ${queued} pending`
+              : `${record.sent.length} sent`}
+            {!inProgress && record.failed.length > 0 ? ` · ${record.failed.length} failed` : ''}
+            {record.skipped_count > 0 ? ` · ${record.skipped_count} skipped` : ''}
+          </StatusPill>
+        )}
+      </div>
+      {record && (
+        <div className="mt-1 space-y-1.5 text-xs text-(--organizer-muted)">
+          <p>
+            {formatUtcActivity(record.recorded_at)}
+            {record.arrival_date_label ? ` · Arrival ${record.arrival_date_label}` : ''}
+          </p>
+          {record.failed.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <span className="font-medium text-wine">Failed: {record.failed.join(', ')}</span>
+              <button
+                className="secondary min-h-8 px-2.5 py-1 text-xs"
+                disabled={!providerReady || inProgress}
+                onClick={() => {
+                  const form = new FormData()
+                  form.set('email_kind', campaignKind)
+                  form.set('delivery_mode', deliveryMode)
+                  form.set('draw_id', draw)
+                  form.set('retry_at', record.recorded_at)
+                  submit(actions.email, form)
+                }}
+              >
+                <RefreshCw />
+                Retry failed · {title}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </li>
+  )
+})
+
+export const ReviewRow = memo(function ReviewRow({ review, draw, submit }) {
+  const highlightRef = useUpdateHighlight(review)
+  return (
+    <li ref={highlightRef} className="flex flex-wrap items-center justify-between gap-3 py-3">
+      <div className="text-sm">
+        <strong>{review.giver_id}</strong>
+        <span className="text-(--organizer-muted)"> · {review.kind}</span>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {[
+          ['mark_sent', 'Mark sent', <CheckCircle2 key="mark" />],
+          ['retry', 'Retry', <RefreshCw key="retry" />],
+        ].map(([reviewAction, label, icon]) => (
+          <button
+            key={reviewAction}
+            type="button"
+            className="secondary min-h-8 px-2.5 py-1 text-xs"
+            onClick={() => {
+              const form = new FormData()
+              form.set('giver_id', review.giver_id)
+              form.set('email_kind', review.kind)
+              form.set('draw_id', draw)
+              form.set('review_action', reviewAction)
+              submit(actions.review, form)
+            }}
+          >
+            {icon}
+            {label}
+          </button>
+        ))}
+      </div>
+    </li>
+  )
+})
+
 export function Actions({ data, submit, download }) {
   const [kind, setKind] = useState('invites')
   const [mode, setMode] = useState(delivery.zip)
@@ -141,66 +241,18 @@ export function Actions({ data, submit, download }) {
         <div className="space-y-3 border-t border-rule pt-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6">
           <h3>Latest results</h3>
           <ul className="divide-y divide-rule rounded-lg border border-rule bg-cream/45 px-3.5">
-            {Object.entries(campaigns).map(([key, title]) => {
-              const record = data.deliveries[key]
-              const queued = record?.queued_count ?? 0
-              const sending = record?.sending_count ?? 0
-              const inProgress = queued + sending > 0
-              return (
-                <li key={key} className="py-2.5 text-sm">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-[#3b261f]">{title}</span>
-                    {!record ? (
-                      <span className="text-xs text-(--organizer-muted)">Not sent yet</span>
-                    ) : (
-                      <StatusPill
-                        tone={inProgress ? 'warm' : record.failed.length ? 'rose' : 'good'}
-                      >
-                        {inProgress
-                          ? sending > 0
-                            ? `Sending · ${sending} sending · ${queued} pending`
-                            : `Queued · ${queued} pending`
-                          : `${record.sent.length} sent`}
-                        {!inProgress && record.failed.length > 0
-                          ? ` · ${record.failed.length} failed`
-                          : ''}
-                        {record.skipped_count > 0 ? ` · ${record.skipped_count} skipped` : ''}
-                      </StatusPill>
-                    )}
-                  </div>
-                  {record && (
-                    <div className="mt-1 space-y-1.5 text-xs text-(--organizer-muted)">
-                      <p>
-                        {formatUtcActivity(record.recorded_at)}
-                        {record.arrival_date_label ? ` · Arrival ${record.arrival_date_label}` : ''}
-                      </p>
-                      {record.failed.length > 0 && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                          <span className="font-medium text-wine">
-                            Failed: {record.failed.join(', ')}
-                          </span>
-                          <button
-                            className="secondary min-h-8 px-2.5 py-1 text-xs"
-                            disabled={!data.provider_ready || inProgress}
-                            onClick={() => {
-                              const form = new FormData()
-                              form.set('email_kind', key)
-                              form.set('delivery_mode', data.delivery_mode)
-                              form.set('draw_id', draw)
-                              form.set('retry_at', record.recorded_at)
-                              submit(actions.email, form)
-                            }}
-                          >
-                            <RefreshCw />
-                            Retry failed · {title}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </li>
-              )
-            })}
+            {Object.entries(campaigns).map(([key, title]) => (
+              <CampaignResultRow
+                key={key}
+                campaignKind={key}
+                title={title}
+                record={data.deliveries[key]}
+                providerReady={data.provider_ready}
+                deliveryMode={data.delivery_mode}
+                draw={draw}
+                submit={submit}
+              />
+            ))}
           </ul>
         </div>
       </section>
@@ -218,38 +270,12 @@ export function Actions({ data, submit, download }) {
           </div>
           <ul className="divide-y divide-rule border-y border-rule">
             {data.queue.reviews.map((review) => (
-              <li
+              <ReviewRow
                 key={`${review.kind}:${review.giver_id}`}
-                className="flex flex-wrap items-center justify-between gap-3 py-3"
-              >
-                <div className="text-sm">
-                  <strong>{review.giver_id}</strong>
-                  <span className="text-(--organizer-muted)"> · {review.kind}</span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {[
-                    ['mark_sent', 'Mark sent', <CheckCircle2 key="mark" />],
-                    ['retry', 'Retry', <RefreshCw key="retry" />],
-                  ].map(([reviewAction, label, icon]) => (
-                    <button
-                      key={reviewAction}
-                      type="button"
-                      className="secondary min-h-8 px-2.5 py-1 text-xs"
-                      onClick={() => {
-                        const form = new FormData()
-                        form.set('giver_id', review.giver_id)
-                        form.set('email_kind', review.kind)
-                        form.set('draw_id', draw)
-                        form.set('review_action', reviewAction)
-                        submit(actions.review, form)
-                      }}
-                    >
-                      {icon}
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </li>
+                review={review}
+                draw={draw}
+                submit={submit}
+              />
             ))}
           </ul>
         </section>

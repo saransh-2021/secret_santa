@@ -1,14 +1,30 @@
+import { memo } from 'react'
 import { Mail } from 'lucide-react'
 import { formatUtcActivity, formatUtcVerifiedAt, latestIsoTimestamp } from '../../shared/time'
 import { StatusPill } from '../../shared/ui/status-pill'
 import { ExportMenu } from './export-menu'
 import { participantStatus } from './status'
+import { useUpdateHighlight } from './update-highlight'
 
 function statusTone(status) {
   if (status === participantStatus.revealed) return 'good'
   if (status === participantStatus.fallbackSent) return 'info'
   return 'warm'
 }
+
+export const QueueKindRow = memo(function QueueKindRow({ kind, row }) {
+  const highlightRef = useUpdateHighlight(row)
+  return (
+    <div ref={highlightRef}>
+      <strong className="capitalize">{kind}</strong>
+      <span>{row.pending} pending</span>
+      <span>{row.sending} sending</span>
+      <span>{row.sent} sent</span>
+      <span>{row.failed} failed</span>
+      <span>{row.needs_review ?? 0} need review</span>
+    </div>
+  )
+})
 
 function QueueDetails({ queue }) {
   if (!queue) return <p className="text-sm text-(--organizer-muted)">Request data unavailable</p>
@@ -21,19 +37,50 @@ function QueueDetails({ queue }) {
       </p>
       <div className="organizer-queue-grid">
         {Object.entries(queue.counts).map(([kind, row]) => (
-          <div key={kind}>
-            <strong className="capitalize">{kind}</strong>
-            <span>{row.pending} pending</span>
-            <span>{row.sending} sending</span>
-            <span>{row.sent} sent</span>
-            <span>{row.failed} failed</span>
-            <span>{row.needs_review ?? 0} need review</span>
-          </div>
+          <QueueKindRow key={kind} kind={kind} row={row} />
         ))}
       </div>
     </>
   )
 }
+
+export const ActivityParticipantRow = memo(function ActivityParticipantRow({ entry }) {
+  const highlightRef = useUpdateHighlight(entry)
+  return (
+    <tr ref={highlightRef}>
+      <td>
+        <code className="rounded bg-[#f6efe2] px-2 py-0.5 text-xs text-[#5c463b]">
+          {entry.giver_id}
+        </code>
+      </td>
+      <td>
+        <span className="font-semibold text-[#2b1d19]">{entry.giver_name}</span>
+        {entry.giver_email && (
+          <span className="block text-xs text-(--organizer-muted)">{entry.giver_email}</span>
+        )}
+      </td>
+      <td>
+        <StatusPill tone={statusTone(entry.status)}>{entry.status}</StatusPill>
+      </td>
+      <td>
+        <StatusPill tone={entry.dispatched === null ? 'warm' : entry.dispatched ? 'good' : 'rose'}>
+          {entry.dispatched === null ? 'Unanswered' : entry.dispatched ? 'Yes' : 'No'}
+        </StatusPill>
+      </td>
+      <td>
+        <StatusPill tone={entry.received === null ? 'warm' : entry.received ? 'good' : 'rose'}>
+          {entry.received === null ? 'Unanswered' : entry.received ? 'Yes' : 'No'}
+        </StatusPill>
+      </td>
+      <td className="font-medium">{entry.reveal_count}</td>
+      <td className="text-xs text-(--organizer-muted)">
+        {formatUtcActivity(
+          latestIsoTimestamp(entry.last_revealed_at, entry.dispatched_at, entry.received_at),
+        )}
+      </td>
+    </tr>
+  )
+})
 
 export function Activity({ data, download }) {
   return (
@@ -81,48 +128,7 @@ export function Activity({ data, download }) {
             </thead>
             <tbody>
               {data.entries.map((entry) => (
-                <tr key={entry.giver_id}>
-                  <td>
-                    <code className="rounded bg-[#f6efe2] px-2 py-0.5 text-xs text-[#5c463b]">
-                      {entry.giver_id}
-                    </code>
-                  </td>
-                  <td>
-                    <span className="font-semibold text-[#2b1d19]">{entry.giver_name}</span>
-                    {entry.giver_email && (
-                      <span className="block text-xs text-(--organizer-muted)">
-                        {entry.giver_email}
-                      </span>
-                    )}
-                  </td>
-                  <td>
-                    <StatusPill tone={statusTone(entry.status)}>{entry.status}</StatusPill>
-                  </td>
-                  <td>
-                    <StatusPill
-                      tone={entry.dispatched === null ? 'warm' : entry.dispatched ? 'good' : 'rose'}
-                    >
-                      {entry.dispatched === null ? 'Unanswered' : entry.dispatched ? 'Yes' : 'No'}
-                    </StatusPill>
-                  </td>
-                  <td>
-                    <StatusPill
-                      tone={entry.received === null ? 'warm' : entry.received ? 'good' : 'rose'}
-                    >
-                      {entry.received === null ? 'Unanswered' : entry.received ? 'Yes' : 'No'}
-                    </StatusPill>
-                  </td>
-                  <td className="font-medium">{entry.reveal_count}</td>
-                  <td className="text-xs text-(--organizer-muted)">
-                    {formatUtcActivity(
-                      latestIsoTimestamp(
-                        entry.last_revealed_at,
-                        entry.dispatched_at,
-                        entry.received_at,
-                      ),
-                    )}
-                  </td>
-                </tr>
+                <ActivityParticipantRow key={entry.giver_id} entry={entry} />
               ))}
             </tbody>
           </table>
