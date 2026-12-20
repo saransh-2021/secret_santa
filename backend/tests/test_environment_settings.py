@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from http import HTTPStatus
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from pydantic import ValidationError
 
-from backend.constants import AppEnv, EnvironmentSettingName
+from backend.constants import AppEnv, EmailWorkerPlugin, EnvironmentSettingName
+from backend.database import ManifestOverwriteError, ManifestStorageError
 from backend.main import create_app
 from backend.models.domain import EnvironmentSettings
-from backend.services.environment_settings import refresh_runtime_settings
+from backend.services.environment_settings import (
+    EnvironmentSettingsPermissionError,
+    load_runtime_environment_settings,
+    refresh_runtime_settings,
+    save_runtime_environment_settings,
+)
 from backend.settings import AppSettings
 from backend.tests.fakes import InMemoryDatabasePlugin
 from cli import main
@@ -88,6 +96,205 @@ async def test_refresh_runtime_settings_updates_the_existing_object_without_rest
 
     assert effective is settings
     assert settings.pairing_swaps_enabled is True
+
+
+async def test_load_runtime_environment_settings_marks_defaults_and_stored_values() -> None:
+    """A snapshot exposes the effective row, defaults, and one version for writes."""
+    settings = AppSettings(app_env=AppEnv.TEST)
+    database = InMemoryDatabasePlugin()
+
+    empty = await load_runtime_environment_settings(settings, database)
+
+    assert empty.current == EnvironmentSettings.defaults(AppEnv.TEST)
+    assert empty.stored is None
+    assert empty.version is None
+    assert empty.is_default(EnvironmentSettingName.EVENT_NAME)
+
+    stored = _environment_defaults().model_copy(update={"event_name": "Winter Exchange"})
+    await database.environment_settings.write_environment_settings(stored)
+    loaded = await load_runtime_environment_settings(settings, database)
+
+    assert loaded.current == stored
+    assert loaded.stored == stored
+    assert loaded.version == stored.updated_at
+    assert not loaded.is_default(EnvironmentSettingName.EVENT_NAME)
+
+
+async def test_save_runtime_environment_settings_preserves_unmanaged_state() -> None:
+    """A typed update preserves draw, registration, and worker state in the same row."""
+    settings = AppSettings(app_env=AppEnv.TEST)
+    database = InMemoryDatabasePlugin()
+    original = _environment_defaults().model_copy(
+        update={
+            "active_draw_id": "draw-1",
+            "registration_open": False,
+            "email_worker_plugin": EmailWorkerPlugin.SMTP,
+            "email_worker_checked_at": datetime.now(UTC),
+        }
+    )
+    await database.environment_settings.write_environment_settings(original)
+    snapshot = await load_runtime_environment_settings(settings, database)
+    assert snapshot.stored is not None
+
+    updated = await save_runtime_environment_settings(
+        settings,
+        database,
+        changes={EnvironmentSettingName.EVENT_BUDGET: "750.00"},
+        reset_names=(),
+        expected_updated_at=snapshot.version,
+    )
+
+    assert updated.event_budget == snapshot.stored.event_budget + 250
+    assert updated.active_draw_id == snapshot.stored.active_draw_id
+    assert updated.registration_open is snapshot.stored.registration_open
+    assert updated.email_worker_plugin is snapshot.stored.email_worker_plugin
+    assert updated.email_worker_checked_at == snapshot.stored.email_worker_checked_at
+    assert settings.event_budget == updated.event_budget
+    assert database.recovery_queue.cooldown_seconds == updated.recovery_email_cooldown_seconds
+
+
+async def test_save_runtime_environment_settings_restores_one_default() -> None:
+    """Restoring one setting does not reset any other stored value."""
+    settings = AppSettings(app_env=AppEnv.TEST)
+    database = InMemoryDatabasePlugin()
+    original = _environment_defaults().model_copy(
+        update={"event_name": "Winter Exchange", "event_budget": Decimal("900")}
+    )
+    await database.environment_settings.write_environment_settings(original)
+    snapshot = await load_runtime_environment_settings(settings, database)
+
+    updated = await save_runtime_environment_settings(
+        settings,
+        database,
+        changes={},
+        reset_names=(EnvironmentSettingName.EVENT_NAME,),
+        expected_updated_at=snapshot.version,
+    )
+
+    assert updated.event_name == snapshot.defaults.event_name
+    assert updated.event_budget == original.event_budget
+
+
+async def test_save_runtime_environment_settings_rejects_stale_version() -> None:
+    """A worker heartbeat written after the read blocks the organizer's old version."""
+    settings = AppSettings(app_env=AppEnv.TEST)
+    database = InMemoryDatabasePlugin()
+    original = _environment_defaults()
+    await database.environment_settings.write_environment_settings(original)
+    snapshot = await load_runtime_environment_settings(settings, database)
+    assert snapshot.stored is not None
+    newer = snapshot.stored.model_copy(
+        update={
+            "email_worker_checked_at": datetime.now(UTC),
+            "updated_at": snapshot.stored.updated_at + timedelta(microseconds=1),
+        }
+    )
+    await database.environment_settings.write_environment_settings(
+        newer,
+        expected_updated_at=snapshot.stored.updated_at,
+    )
+    persisted_newer = await database.environment_settings.read_environment_settings()
+
+    with pytest.raises(ManifestOverwriteError):
+        await save_runtime_environment_settings(
+            settings,
+            database,
+            changes={EnvironmentSettingName.EVENT_NAME: "Winter Exchange"},
+            reset_names=(),
+            expected_updated_at=snapshot.version,
+        )
+
+    assert await database.environment_settings.read_environment_settings() == persisted_newer
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        (EnvironmentSettingName.PAIRING_SWAPS_ENABLED, "sometimes"),
+        (EnvironmentSettingName.EVENT_NAME, "   "),
+        (EnvironmentSettingName.EVENT_BUDGET, "0"),
+        (EnvironmentSettingName.EVENT_CURRENCY, "BADCODE"),
+        (EnvironmentSettingName.DISPATCH_DATE, "2026-12-23"),
+        (EnvironmentSettingName.RECEIPT_MIN_DISPATCHED_PERCENT, "101"),
+    ],
+)
+async def test_save_runtime_environment_settings_reuses_model_validation(
+    name: EnvironmentSettingName,
+    value: str,
+) -> None:
+    """Service writes reject invalid values through EnvironmentSettings."""
+    settings = AppSettings(app_env=AppEnv.TEST)
+    database = InMemoryDatabasePlugin()
+    current = _environment_defaults().model_copy(update={"reveal_date": date(2026, 12, 22)})
+    await database.environment_settings.write_environment_settings(current)
+
+    with pytest.raises(ValidationError):
+        await save_runtime_environment_settings(
+            settings,
+            database,
+            changes={name: value},
+            reset_names=(),
+            expected_updated_at=current.updated_at,
+        )
+
+
+async def test_save_runtime_environment_settings_requires_explicit_live_environment() -> None:
+    """LIVE changes refuse to proceed unless the caller repeats LIVE explicitly."""
+    settings = AppSettings(
+        app_env=AppEnv.LIVE,
+        database_plugin="postgres",
+        database_url="postgresql://johndoe@example.com/santa",
+        admin_pin="StrongAdminPin#99",
+        admin_mfa_secret="JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+        admin_session_secret="s" * 40,
+        master_encryption_key="m" * 40,
+    )
+    database = InMemoryDatabasePlugin()
+    snapshot = await load_runtime_environment_settings(settings, database)
+
+    with pytest.raises(EnvironmentSettingsPermissionError):
+        await save_runtime_environment_settings(
+            settings,
+            database,
+            changes={EnvironmentSettingName.PAIRING_SWAPS_ENABLED: "true"},
+            reset_names=(),
+            expected_updated_at=snapshot.version,
+        )
+
+
+async def test_runtime_environment_settings_storage_failures_are_not_empty() -> None:
+    """Read and write failures remain explicit storage failures for callers to handle."""
+    settings = AppSettings(app_env=AppEnv.TEST)
+    database = InMemoryDatabasePlugin()
+    read_error = ManifestStorageError("read failed")
+    write_error = ManifestStorageError("write failed")
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr(
+            database.environment_settings,
+            "read_environment_settings",
+            AsyncMock(side_effect=read_error),
+        )
+        with pytest.raises(ManifestStorageError, match="read failed"):
+            await load_runtime_environment_settings(settings, database)
+        monkeypatch.undo()
+
+        snapshot = await load_runtime_environment_settings(settings, database)
+        monkeypatch.setattr(
+            database.environment_settings,
+            "write_environment_settings",
+            AsyncMock(side_effect=write_error),
+        )
+        with pytest.raises(ManifestStorageError, match="write failed"):
+            await save_runtime_environment_settings(
+                settings,
+                database,
+                changes={EnvironmentSettingName.EVENT_NAME: "Winter Exchange"},
+                reset_names=(),
+                expected_updated_at=snapshot.version,
+            )
+    finally:
+        monkeypatch.undo()
 
 
 def test_settings_cli_set_show_and_delete_without_restart(
