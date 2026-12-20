@@ -263,6 +263,8 @@ async def test_inbox_preserves_html_and_renders_safe_spoiler_aware_views() -> No
     assert "image/jpeg" in rendered
     assert "10 bytes" in rendered
     assert "Notes and uploaded images stay in this local demo process" in rendered
+    assert "state.email_count > initialMessageCount" in rendered
+    assert "const initialMessageCount = Number('3')" in rendered
     assert "Worker paused" in rendered
     assert "Manual controls available" in rendered
     assert '"auto_process"' not in rendered

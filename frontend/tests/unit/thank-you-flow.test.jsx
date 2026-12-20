@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { ApiProvider } from '../../src/app/providers'
 import { CheckIn } from '../../src/features/dispatch/check-in'
 import { Participant } from '../../src/features/participant/portal'
+import { Recovery } from '../../src/features/recovery/recovery'
 
 const request = { arrival_date_label: 'Dec 24' }
 const credentials = new URLSearchParams({ giver_id: 'p_001', pin: 'secret-pin' })
@@ -57,6 +58,67 @@ test('receipt positive opens an irreversible thank-you dialog and submits multip
   expect(form.get('thank_you_message')).toBe('Loved it!')
   expect(form.getAll('thank_you_images')).toHaveLength(1)
   expect(onUpdated).toHaveBeenCalledWith('receipt', true)
+})
+
+test('completed combined-link updates stay visible without the caught-up state', async () => {
+  const submit = vi
+    .fn()
+    .mockResolvedValueOnce({ message: 'Receipt saved.', purposes: ['dispatch'] })
+    .mockResolvedValueOnce({ message: 'Dispatch saved.', purposes: [] })
+  render(
+    provider(
+      { submit },
+      <Recovery
+        path="/check-in-confirm"
+        token="combined-token"
+        page={{ purposes: ['receipt', 'dispatch'], message: 'Choose the gift update to submit.' }}
+      />,
+    ),
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: 'Received!' }))
+  fireEvent.click(
+    within(screen.getByRole('dialog', { name: 'Thank your Secret Santa' })).getByRole('button', {
+      name: 'Submit thank-you',
+    }),
+  )
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1))
+  expect(screen.getByRole('heading', { name: 'Gift receipt check-in' })).toBeTruthy()
+  await screen.findByText('Received', { exact: true })
+  expect(screen.getByRole('heading', { name: 'Gift dispatch check-in' })).toBeTruthy()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Dispatched!' }))
+  fireEvent.click(
+    within(screen.getByRole('dialog', { name: 'Confirm dispatch' })).getByRole('button', {
+      name: 'Confirm dispatch',
+    }),
+  )
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(2))
+  expect(screen.getByRole('heading', { name: 'Gift receipt check-in' })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'Gift dispatch check-in' })).toBeTruthy()
+  await screen.findByText('Received', { exact: true })
+  await screen.findByText('Dispatched', { exact: true })
+  expect(screen.queryByText(/all caught up/i)).toBeNull()
+})
+
+test('reopened completed link shows only the caught-up state', () => {
+  render(
+    provider(
+      { submit: vi.fn() },
+      <Recovery
+        path="/check-in-confirm"
+        token="completed-token"
+        page={{
+          purposes: [],
+          message: "You're all caught up. There are no pending requests from the organizer.",
+        }}
+      />,
+    ),
+  )
+
+  expect(screen.getByText(/all caught up/i)).toBeTruthy()
+  expect(screen.queryByText('Gift receipt check-in')).toBeNull()
+  expect(screen.queryByText('Gift dispatch check-in')).toBeNull()
 })
 
 test('thank-you form enforces two photos and ten MiB with removable previews', () => {
@@ -123,7 +185,7 @@ test('dispatch positive waits for a small confirmation dialog', async () => {
   expect(submit.mock.calls[0][1].get('check_in_purpose')).toBe('dispatch')
 })
 
-test('participant portal renders receipt before independent dispatch and caught-up state', async () => {
+test('participant portal renders completed receipt and dispatch without caught-up messaging', async () => {
   const match = {
     event: {},
     recipient: { name: 'Recipient', address: 'Address' },
@@ -154,7 +216,7 @@ test('participant portal renders receipt before independent dispatch and caught-
   const receipt = await screen.findByRole('heading', { name: 'Gift receipt check-in' })
   const dispatch = screen.getByRole('heading', { name: 'Gift dispatch check-in' })
   expect(receipt.compareDocumentPosition(dispatch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(screen.getByText(/all caught up/i)).toBeTruthy()
+  expect(screen.queryByText(/all caught up/i)).toBeNull()
   expect(screen.queryByRole('button', { name: 'Received!' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Dispatched!' })).toBeNull()
 })

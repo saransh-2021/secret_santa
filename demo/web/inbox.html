@@ -122,6 +122,16 @@
     __SECTIONS__
   </main>
   <script>
+    const initialMessageCount = Number('__TOTAL_MESSAGE_COUNT__');
+    setInterval(async () => {
+      if (document.hidden) return;
+      try {
+        const response = await fetch('/__demo/api/session', {cache: 'no-store'});
+        if (!response.ok) return;
+        const state = await response.json();
+        if (state.email_count > initialMessageCount) location.reload();
+      } catch { /* The inbox keeps its last rendered state during transient resets. */ }
+    }, 1000);
     document.querySelectorAll('[data-view-button]').forEach((button) => {
       button.addEventListener('click', () => {
         const message = button.closest('.message');

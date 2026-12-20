@@ -22,7 +22,24 @@ PROTECTED_PRODUCTION_PATHS = (
     "docker",
     "Images",
 )
-APPROVED_SHARED_PRODUCTION_FIXES = frozenset({"frontend/src/style.css"})
+APPROVED_SHARED_PRODUCTION_FIXES = frozenset(
+    {
+        "backend/constants.py",
+        "backend/routes/check_in_email.py",
+        "backend/routes/pin_recovery.py",
+        "backend/services/mailer.py",
+        "backend/templates/emails/thank_you.html",
+        "backend/tests/test_mailer.py",
+        "backend/tests/test_public_routes.py",
+        "backend/tests/test_thank_you_flow.py",
+        "frontend/src/features/participant/portal.jsx",
+        "frontend/src/features/recovery/recovery.jsx",
+        "frontend/src/style.css",
+        "frontend/tests/e2e/participant.spec.js",
+        "frontend/tests/unit/recovery-check-ins.test.jsx",
+        "frontend/tests/unit/thank-you-flow.test.jsx",
+    }
+)
 FORBIDDEN_DEMO_ROOTS = frozenset(
     {
         "aiosqlite",

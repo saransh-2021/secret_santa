@@ -16,6 +16,7 @@ from pydantic import SecretStr
 
 from backend.constants import (
     API_PREFIX,
+    BRAND_CRIMSON,
     EMAIL_CONSUMER_AUTH_HEADER,
     ROUTE_CHECK_IN_EMAIL,
     ROUTE_EMAIL_CONSUMER_CLAIM,
@@ -123,9 +124,19 @@ async def test_positive_receipt_accepts_no_file_generic_submission_and_is_idempo
                 "thank_you_message": "Replacement that must not persist",
             },
         )
+        reopened = await client.post(
+            API_PREFIX + ROUTE_CHECK_IN_EMAIL,
+            data={"check_in_token": token},
+        )
 
     assert submitted.status_code == HTTPStatus.OK
     assert duplicate.status_code == HTTPStatus.OK
+    assert reopened.status_code == HTTPStatus.OK
+    assert reopened.json()["purposes"] == []
+    assert reopened.json()["message"] == (
+        "You're all caught up. There are no pending requests from the organizer, "
+        "so no new check-in email will be sent."
+    )
     assert "Loved the gift" not in submitted.text
     stored = await database.driver.committed_store.read_thank_you(bundle.manifest.draw_id, "p_001")
     assert stored is not None
@@ -302,9 +313,15 @@ async def test_worker_delivers_note_and_jpeg_directly_to_verified_santa(tmp_path
     santa, recipient = _santa_for_recipient(settings, bundle.manifest, "p_001")
     assert prepared.to == santa.giver_email
     assert "Thank you for the thoughtful gift!" in prepared.plain_body
-    anonymity = f"{recipient.name} still does not know who their Secret Santa is."
+    anonymity = (
+        f"Your identity remains private. {recipient.name} has not been told who their "
+        "Secret Santa is."
+    )
     assert anonymity in prepared.plain_body
     assert anonymity in prepared.html_body
+    assert "background-color:#2b1114" in prepared.html_body
+    assert f"background-color:{BRAND_CRIMSON}" in prepared.html_body
+    assert "Zero-Knowledge Secret Santa" in prepared.html_body
     assert len(prepared.attachments) == 1
     assert prepared.attachments[0].content_type == "image/jpeg"
     mime = prepared.to_smtp_message(sender_email="host@example.com", sender_name="Host")

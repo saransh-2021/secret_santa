@@ -381,7 +381,10 @@ def prepare_thank_you_email(
     settings: AppSettings,
 ) -> PreparedEmail:
     """Prepare one private thank-you email with optional note and JPEG attachments."""
-    anonymity_notice = f"{recipient_name} still does not know who their Secret Santa is."
+    anonymity_notice = (
+        f"Your identity remains private. {recipient_name} has not been told who their "
+        "Secret Santa is."
+    )
     if message or image_payloads:
         intro_copy = f"{recipient_name} sent a thank-you for your Secret Santa gift."
     else:
@@ -410,7 +413,7 @@ def prepare_thank_you_email(
         plain_body="\n".join(lines),
         template_name="emails/thank_you.html",
         context={
-            "santa_name": santa.giver_name,
+            "giver_name": santa.giver_name,
             "intro_copy": intro_copy,
             "thank_you_message": message,
             "attachment_count": len(attachments),

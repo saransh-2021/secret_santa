@@ -234,7 +234,7 @@ test('combined update link renders both stages and confirms dispatch independent
   expect(submissions[1]).toContain('name="confirm"')
 })
 
-test('completed participant stages keep status visible and show the caught-up message', async ({
+test('completed participant stages keep status visible without caught-up messaging', async ({
   page,
 }) => {
   await page.route('**' + API_PREFIX + actions.reveal, (route) =>
@@ -256,7 +256,7 @@ test('completed participant stages keep status visible and show the caught-up me
   await page.getByRole('combobox').selectOption('giver')
   await page.getByLabel('Private PIN').fill('test-only')
   await page.getByLabel('Private PIN').press('Enter')
-  await expect(page.getByText(/all caught up/i)).toBeVisible()
+  await expect(page.getByText(/all caught up/i)).toHaveCount(0)
   await expect(page.getByText('Received', { exact: true })).toBeVisible()
   await expect(page.getByText('Dispatched', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Received!' })).toHaveCount(0)

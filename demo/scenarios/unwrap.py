@@ -49,7 +49,6 @@ SCENARIOS = (
         "Copy a participant PIN, unwrap the match, and confirm gift dispatch.",
         ScenarioAction("Open participant portal", "/"),
         _ready_to_unwrap,
-        is_default=True,
         inbox_mode=DemoInboxMode.PARTICIPANT,
         inbox_categories=(DemoEmailCategory.DISPATCH,),
     ),

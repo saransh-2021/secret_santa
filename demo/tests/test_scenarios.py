@@ -739,7 +739,10 @@ async def test_scenario_registry_and_relative_dates_cross_year_boundary() -> Non
         "8. Email queue & delivery review"
     }
     assert not await asyncio.to_thread(_COMMUNICATIONS_MODULE.exists)
-    assert get_scenario(DEFAULT_SCENARIO).scenario_id == "ready-to-unwrap"
+    assert get_scenario(DEFAULT_SCENARIO).scenario_id == "combined-check-in-ready"
+    assert [scenario.scenario_id for scenario in SCENARIOS if scenario.is_default] == [
+        "combined-check-in-ready"
+    ]
     assert len({scenario.scenario_id for scenario in scenarios}) == 15
     assert all(scenario.group != "8. Email queue & delivery review" for scenario in scenarios)
     queue_scenarios = [

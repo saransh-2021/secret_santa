@@ -32,13 +32,10 @@ test('combined link renders receipt first and keeps sections independent', async
   const dialog = screen.getByRole('dialog', { name: 'Thank your Secret Santa' })
   fireEvent.click(within(dialog).getByRole('button', { name: 'Submit thank-you' }))
   await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1))
-  const receiptSection = screen
-    .getByRole('heading', { name: 'Gift receipt check-in' })
-    .closest('section')
-  await vi.waitFor(() =>
-    expect(within(receiptSection).queryByRole('button', { name: 'Received!' })).toBeNull(),
-  )
+  expect(screen.getByRole('heading', { name: 'Gift receipt check-in' })).toBeTruthy()
+  await screen.findByText('Received', { exact: true })
   expect(screen.getByRole('heading', { name: 'Gift dispatch check-in' })).toBeTruthy()
+  expect(screen.queryByText(/all caught up/i)).toBeNull()
 })
 
 test('Not yet remains actionable while positive dispatch completes only its section', async () => {
@@ -59,11 +56,8 @@ test('Not yet remains actionable while positive dispatch completes only its sect
   const dialog = screen.getByRole('dialog', { name: 'Confirm dispatch' })
   fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm dispatch' }))
   await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(2))
-  const dispatchSection = screen
-    .getByRole('heading', { name: 'Gift dispatch check-in' })
-    .closest('section')
-  await vi.waitFor(() =>
-    expect(within(dispatchSection).queryByRole('button', { name: 'Dispatched!' })).toBeNull(),
-  )
+  expect(screen.getByRole('heading', { name: 'Gift dispatch check-in' })).toBeTruthy()
+  await screen.findByText('Dispatched', { exact: true })
   expect(screen.getByRole('heading', { name: 'Gift receipt check-in' })).toBeTruthy()
+  expect(screen.queryByText(/all caught up/i)).toBeNull()
 })

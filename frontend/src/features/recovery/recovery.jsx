@@ -49,14 +49,16 @@ export function Recovery({ path, token, page, renewable }) {
       dispatch_request: {},
       dispatched: combinedAnswers.dispatch,
     }
-    const caughtUp = purposes.every((purpose) => combinedAnswers[purpose] === true)
+    const caughtUp = purposes.length === 0
     return (
       <div className="combined-check-ins">
         <div className="space-y-1.5">
           <Truck className="mx-auto size-7 text-wine" aria-hidden="true" />
           <h2>Gift status update</h2>
         </div>
-        {page?.message && <p className="text-sm text-(--muted)">{page.message}</p>}
+        {page?.message && !caughtUp && (
+          <p className="text-sm text-(--muted)">{page.message}</p>
+        )}
         <div className="check-in-stack">
           {purposes.map((purpose) => (
             <CheckIn

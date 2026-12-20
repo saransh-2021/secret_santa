@@ -13,7 +13,6 @@ export function Participant({ page, navigate }) {
   if (result) {
     const { match } = result
     const purposes = visibleCheckInPurposes(match)
-    const caughtUp = purposes.every((purpose) => match[checkIns[purpose].statusField] === true)
     function updateStatus(purpose, confirmed) {
       const statusField = checkIns[purpose].statusField
       setResult((current) =>
@@ -33,11 +32,6 @@ export function Participant({ page, navigate }) {
             />
           ))}
         </div>
-        {caughtUp && (
-          <p role="status" className="caught-up-message">
-            You're all caught up. There are no pending requests from the organizer.
-          </p>
-        )}
         <Gift recipient={match.recipient} />
         <small>
           Draw {match.draw_id} · Commitment {match.commitment_prefix} · Unwrapped{' '}

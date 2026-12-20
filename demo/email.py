@@ -215,6 +215,7 @@ class DemoEmailPlugin(EmailPlugin):
         page = _INBOX_TEMPLATE_TEXT
         for marker, value in {
             "__MESSAGE_COUNT__": str(len(messages)),
+            "__TOTAL_MESSAGE_COUNT__": str(len(all_messages)),
             "__SCENARIO_TITLE__": html.escape(self._scenario_title),
             "__SCOPE__": scope,
             "__SCENARIO_NOTE__": html.escape(self._scenario_note()),

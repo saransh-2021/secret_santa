@@ -1,6 +1,6 @@
 # Local Secret Santa Demo
 
-Try the real React portal and FastAPI backend on one computer. The launcher uses a fresh direct in-memory database, binds only to `127.0.0.1`, opens a ready-to-unwrap draw, captures demo email in a local inbox, and makes no external requests. Packaged visitor demos show a curated 15-scenario journey; source checkouts show the full 36-scenario developer catalog. No client runtime switch exposes the developer catalog. No hosting account, `.env` file, database server, SQLite driver, mail account, authenticator app, or Docker setup is required.
+Try the real React portal and FastAPI backend on one computer. The launcher uses a fresh direct in-memory database, binds only to `127.0.0.1`, opens a combined dispatch and receipt check-in email, captures demo email in a local inbox, and makes no external requests. Packaged visitor demos show a curated 15-scenario journey; source checkouts show the full 36-scenario developer catalog. No client runtime switch exposes the developer catalog. No hosting account, `.env` file, database server, SQLite driver, mail account, authenticator app, or Docker setup is required.
 
 ## Visitor: 0 commands
 
@@ -37,7 +37,7 @@ Use `python -m demo --no-browser` for a headless run.
 
 ## Participant walkthrough
 
-1. On `/__demo`, choose one of the 15 client-friendly starting points. The default is **Ready to unwrap and dispatch**. More diagnostic presets remain available internally for testing without cluttering the client picker.
+1. On `/__demo`, choose one of the 15 client-friendly starting points. The default is **Combined check-in email received**. More diagnostic presets remain available internally for testing without cluttering the client picker.
 2. Copy a fictional participant PIN from **Participant passes**. These are decrypted only from `pin_encrypted_blob`; the control page never decrypts or displays pairings.
 3. Open **Participant portal**, select the matching name, paste the PIN, and pull the gift ribbon.
 4. Confirm whether the gift was dispatched, then answer the separate gift-receipt check-in when the selected scenario opens it.
