@@ -36,7 +36,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     arguments = parser.parse_args(argv)
     port = _reserve_port()
     app = create_demo_app(port=port)
-    url = f"http://127.0.0.1:{port}/__demo/"
+    url = f"http://127.0.0.1:{port}/__demo"
     if not arguments.no_browser:
         timer = threading.Timer(_BROWSER_DELAY_SECONDS, webbrowser.open, args=(url,))
         timer.daemon = True

@@ -264,6 +264,7 @@
       font-size: 1rem;
     }
     .copy.is-copied { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); }
+    .copy-icon { width: 18px; height: 18px; }
     code {
       padding: 7px 9px;
       border-radius: 6px;
@@ -392,24 +393,26 @@
       <div class="credential">
         <span class="credential-label">PIN</span>
         <strong class="secret" id="organizer-pin">__ORGANIZER_PIN__</strong>
-        <button class="copy" type="button" data-copy-target="organizer-pin" aria-label="Copy organizer PIN" title="Copy organizer PIN"><span aria-hidden="true">&#x2398;</span></button>
+        <button class="copy" type="button" data-copy-target="organizer-pin" aria-label="Copy organizer PIN" title="Copy organizer PIN">__COPY_ICON__</button>
       </div>
       <div class="credential">
         <span class="credential-label">Authenticator</span>
         <strong class="secret" id="organizer-totp">__ORGANIZER_TOTP__</strong>
-        <button class="copy" type="button" data-copy-target="organizer-totp" aria-label="Copy authenticator code" title="Copy authenticator code"><span aria-hidden="true">&#x2398;</span></button>
+        <button class="copy" type="button" data-copy-target="organizer-totp" aria-label="Copy authenticator code" title="Copy authenticator code">__COPY_ICON__</button>
       </div>
       <p class="countdown"><span id="countdown">__TOTP_SECONDS__</span>s remaining</p>
     </div>
     __EXTENSION_CARDS__
   </section>
 </main>
+<template id="copy-icon-template">__COPY_ICON__</template>
 <script id="demo-data" type="application/json">__LIVE_PAYLOAD__</script>
 <script>
   const initial = JSON.parse(document.querySelector('#demo-data').textContent);
   const themeToggle = document.querySelector('#theme-toggle');
   const passList = document.querySelector('#pass-list');
   const scenarioAction = document.querySelector('#scenario-action');
+  const copyIconTemplate = document.querySelector('#copy-icon-template');
 
   function renderParticipantPasses(participants, highlightedIds) {
     const highlighted = new Set(highlightedIds);
@@ -444,10 +447,7 @@
       copy.dataset.value = participant.pin;
       copy.setAttribute('aria-label', `Copy PIN for ${participant.name}`);
       copy.title = 'Copy PIN';
-      const icon = document.createElement('span');
-      icon.setAttribute('aria-hidden', 'true');
-      icon.textContent = '⧉';
-      copy.append(icon);
+      copy.append(copyIconTemplate.content.firstElementChild.cloneNode(true));
       row.append(identity, pin, copy);
       return row;
     });

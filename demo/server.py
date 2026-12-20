@@ -36,6 +36,14 @@ _DEMO_SAMPLE_ROUTE = "/__demo/sample.xlsx"
 _MAX_SCENARIO_ID_LENGTH = 100
 _CONTROL_TEMPLATE = Path(__file__).with_name("web") / "control.html"
 _CONTROL_TEMPLATE_TEXT = _CONTROL_TEMPLATE.read_text(encoding="utf-8")
+_COPY_ICON_HTML = (
+    '<svg class="copy-icon" viewBox="0 0 24 24" fill="none" '
+    'stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+    'stroke-linejoin="round" aria-hidden="true">'
+    '<rect width="14" height="14" x="8" y="8" rx="2"></rect>'
+    '<path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path>'
+    "</svg>"
+)
 
 HookFactory = Callable[[], SessionHooks]
 
@@ -142,7 +150,8 @@ def create_demo_app(
             response.headers[HEADER_CACHE_CONTROL] = _ASSET_CACHE_CONTROL
         return response
 
-    @app.get("/__demo/", response_class=HTMLResponse, include_in_schema=False)
+    @app.get(_DEMO_PATH_PREFIX, response_class=HTMLResponse, include_in_schema=False)
+    @app.get(_DEMO_PATH_PREFIX + "/", response_class=HTMLResponse, include_in_schema=False)
     async def demo_controls() -> HTMLResponse:
         """Render the active scenario, passes, organizer helper and reset controls."""
         return HTMLResponse(await _control_page(controller.current))
@@ -200,7 +209,7 @@ def create_demo_app(
             )
         app.state.demo_session = replacement
         return JSONResponse(
-            {"destination": "/__demo/", "scenario": replacement.scenario.to_payload()}
+            {"destination": _DEMO_PATH_PREFIX, "scenario": replacement.scenario.to_payload()}
         )
 
     app.mount("/assets", StaticFiles(directory=initial.portal.root / "assets"), name="assets")
@@ -233,6 +242,7 @@ def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict
         "__ORGANIZER_PATH__": html.escape(session.settings.admin_secret_path, quote=True),
         "__CSRF_TOKEN__": html.escape(session.csrf_token, quote=True),
         "__PASS_ROWS__": _render_participant_passes(payload),
+        "__COPY_ICON__": _COPY_ICON_HTML,
         "__EMAIL_COUNT__": str(payload["email_count"]),
         "__EXTENSION_CARDS__": "".join(_render_card(card) for card in session.hooks.cards),
         "__ORGANIZER_PIN__": html.escape(organizer["pin"]),
@@ -251,7 +261,7 @@ def _render_participant_passes(payload: SessionPayload) -> str:
         "<small>{email}</small>{badge}</span>"
         '<code>{pin}</code><button class="copy" type="button" data-value="{pin}" '
         'aria-label="Copy PIN for {name}" title="Copy PIN">'
-        '<span aria-hidden="true">{icon}</span></button></li>'.format(
+        "{icon}</button></li>".format(
             giver_id=html.escape(item["giver_id"], quote=True),
             row_class=' class="pass-highlighted"' if item["giver_id"] in highlighted else "",
             badge=(
@@ -262,7 +272,7 @@ def _render_participant_passes(payload: SessionPayload) -> str:
             name=html.escape(item["name"]),
             email=html.escape(item["email"]),
             pin=html.escape(item["pin"], quote=True),
-            icon="&#x2398;",
+            icon=_COPY_ICON_HTML,
         )
         for item in payload["participant_passes"]
     )

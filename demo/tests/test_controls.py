@@ -92,6 +92,7 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         assert 'aria-label="Copy PIN for Participant 1"' in page.text
         assert 'aria-label="Copy organizer PIN"' in page.text
         assert 'aria-label="Copy authenticator code"' in page.text
+        assert page.text.count('<svg class="copy-icon"') == 9
         assert ">Copy PIN<" not in page.text
         assert ">Copy<" not in page.text
         assert 'href="/__demo/inbox"' in page.text

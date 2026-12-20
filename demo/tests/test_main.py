@@ -103,9 +103,9 @@ def test_default_launcher_opens_demo_controls(monkeypatch: pytest.MonkeyPatch) -
     assert len(scheduled) == 1
     assert scheduled[0].started is True
     assert scheduled[0].interval > 0
-    assert scheduled[0].args == ("http://127.0.0.1:54322/__demo/",)
+    assert scheduled[0].args == ("http://127.0.0.1:54322/__demo",)
     scheduled[0].callback(*scheduled[0].args)
-    assert opened == ["http://127.0.0.1:54322/__demo/"]
+    assert opened == ["http://127.0.0.1:54322/__demo"]
 
 
 def test_reserve_port_is_loopback_only() -> None:

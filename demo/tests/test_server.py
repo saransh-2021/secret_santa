@@ -57,8 +57,9 @@ def test_demo_server_serves_real_portal_and_controls(tmp_path: Path) -> None:
         for header, value in SECURITY_RESPONSE_HEADERS.items():
             assert public.headers[header] == value
 
-        controls = client.get("/__demo/")
+        controls = client.get("/__demo", follow_redirects=False)
         assert controls.status_code == HTTPStatus.OK
+        assert client.get("/__demo/", follow_redirects=False).status_code == HTTPStatus.OK
         assert "Participant passes" in controls.text
         assert "Organizer sign-in" in controls.text
         helper = client.get("/__demo/api/session")

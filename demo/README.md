@@ -10,7 +10,7 @@ Download the `secret-santa-demo` release for your operating system and run it:
 - macOS: `secret-santa-demo`
 - Linux: `secret-santa-demo`
 
-The browser opens `/__demo/` automatically. The executable is self-contained and keeps every secret, draw, reveal count, PIN and organizer session in process memory only.
+The browser opens `/__demo` automatically. The executable is self-contained and keeps every secret, draw, reveal count, PIN and organizer session in process memory only.
 
 ## Visitor: 1 command
 
@@ -37,7 +37,7 @@ Use `python -m demo --no-browser` for a headless run.
 
 ## Participant walkthrough
 
-1. On `/__demo/`, choose one of the 36 starting points. The default is **Ready to unwrap and dispatch**.
+1. On `/__demo`, choose one of the 36 starting points. The default is **Ready to unwrap and dispatch**.
 2. Copy a fictional participant PIN from **Participant passes**. These are decrypted only from `pin_encrypted_blob`; the control page never decrypts or displays pairings.
 3. Open **Participant portal**, select the matching name, paste the PIN, and pull the gift ribbon.
 4. Confirm whether the gift was dispatched, then answer the separate gift-receipt check-in when the selected scenario opens it.
@@ -47,7 +47,7 @@ Repeat visits return the same committed pairing. A reset creates fresh pairings,
 
 ## Organizer walkthrough
 
-The `/__demo/` page shows a temporary organizer PIN and a live six-digit authenticator code. Open **Organizer portal**, sign in, and use the real pages to:
+The `/__demo` page shows a temporary organizer PIN and a live six-digit authenticator code. Open **Organizer portal**, sign in, and use the real pages to:
 
 - register participants or import `.xlsx` participant workbooks;
 - export signup, unrevealed, undispatched, unreceived and Reveal Day `.xlsx` files;

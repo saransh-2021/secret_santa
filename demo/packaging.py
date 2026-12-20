@@ -439,7 +439,7 @@ def _stop_process(process: subprocess.Popen[str]) -> None:
 
 def _smoke_pages(base_url: str) -> None:
     """Require the public portal and demo controls to return successful HTML."""
-    for path in ("/", "/__demo/"):
+    for path in ("/", "/__demo"):
         with _open_loopback(base_url + path) as response:
             if response.status != 200:
                 raise ReleaseBuildError(f"Artifact smoke route {path} did not return 200.")
@@ -473,7 +473,7 @@ def _link_href(document: str, label: str) -> str | None:
 
 def _smoke_organizer_login(base_url: str, organizer: dict[str, object]) -> None:
     """Authenticate with the temporary organizer PIN and live TOTP code."""
-    with _open_loopback(base_url + "/__demo/") as page:
+    with _open_loopback(base_url + "/__demo") as page:
         control_html = page.read().decode("utf-8")
     organizer_href = _link_href(control_html, "Organizer portal")
     if organizer_href is None:
