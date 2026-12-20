@@ -60,18 +60,6 @@ class DemoEmailCategory(StrEnum):
     OTHER = "Other"
 
 
-_CATEGORY_ORDER = (
-    DemoEmailCategory.INVITE,
-    DemoEmailCategory.PIN_RECOVERY,
-    DemoEmailCategory.UNWRAP_REMINDER,
-    DemoEmailCategory.DIRECT_REVEAL,
-    DemoEmailCategory.DISPATCH,
-    DemoEmailCategory.RECEIPT,
-    DemoEmailCategory.COMBINED,
-    DemoEmailCategory.OTHER,
-)
-
-
 @dataclass(frozen=True, slots=True)
 class DemoInboxEmail:
     """One safely renderable copy of a delivered demo message."""
@@ -179,10 +167,13 @@ class DemoEmailPlugin(EmailPlugin):
         grouped: dict[DemoEmailCategory, list[DemoInboxEmail]] = {}
         for message in messages:
             grouped.setdefault(message.category, []).append(message)
+        category_order = sorted(
+            grouped,
+            key=lambda category: max(message.sequence for message in grouped[category]),
+            reverse=True,
+        )
         sections = "".join(
-            self._render_category(category, grouped[category])
-            for category in _CATEGORY_ORDER
-            if category in grouped
+            self._render_category(category, grouped[category]) for category in category_order
         )
         if not sections:
             sections = (
@@ -294,7 +285,15 @@ class DemoEmailPlugin(EmailPlugin):
 
     @staticmethod
     def _sandbox_html(value: str) -> str:
-        """Isolate captured HTML and open every email link in a separate tab."""
+        """Isolate captured HTML and remove duplicate greeting markup before preview."""
+        greeting_pattern = re.compile(
+            r"<p\b[^>]*>\s*Hi\s+<strong>(.*?)</strong>,\s*</p>",
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        greetings = list(greeting_pattern.finditer(value))
+        if len(greetings) > 1 and len({match.group(1).strip() for match in greetings}) == 1:
+            second = greetings[1]
+            value = f"{value[: second.start()]}{value[second.end() :]}"
 
         def open_in_new_tab(match: re.Match[str]) -> str:
             """Replace unsafe target and rel attributes on one anchor."""

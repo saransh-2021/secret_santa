@@ -157,6 +157,7 @@ def test_scenario_primary_action_resolves_public_organizer_and_demo_paths(tmp_pa
         ("registration-open", "/register"),
         ("draw-ready", "{organizer}/activity"),
         ("invitation-emails-delivered", "/__demo/inbox"),
+        ("all-gifts-sent", "{organizer}"),
     )
     for index, (scenario_id, expected) in enumerate(cases):
         app = _demo_app(tmp_path / str(index), scenario_id=scenario_id)
@@ -165,10 +166,12 @@ def test_scenario_primary_action_resolves_public_organizer_and_demo_paths(tmp_pa
             organizer_path = app.state.demo_session.settings.admin_secret_path
             resolved = expected.format(organizer=organizer_path)
             assert f'id="scenario-action" href="{resolved}"' in page.text
-            if resolved == "/":
-                assert 'id="participant-portal-action"' not in page.text
-            else:
-                assert 'id="participant-portal-action"' in page.text
+            participant_visible = resolved != "/"
+            organizer_visible = resolved != organizer_path
+            inbox_visible = resolved != "/__demo/inbox"
+            assert ('id="participant-portal-action"' in page.text) is participant_visible
+            assert ('id="organizer-portal-action"' in page.text) is organizer_visible
+            assert ('id="demo-inbox-action"' in page.text) is inbox_visible
             payload = client.get("/__demo/api/session").json()
             assert payload["scenario_action_path"] == resolved
 

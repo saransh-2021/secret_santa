@@ -237,7 +237,19 @@ def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict
         "__SCENARIO_ACTION_LABEL__": html.escape(session.scenario.action.label),
         "__SCENARIO_ACTION_PATH__": html.escape(payload["scenario_action_path"], quote=True),
         "__SCENARIO_OPTIONS__": _render_scenario_options(session),
-        "__PARTICIPANT_PORTAL_ACTION__": _render_participant_portal_action(payload),
+        "__PARTICIPANT_PORTAL_ACTION__": _render_secondary_action(
+            payload,
+            destination="/",
+            label="Participant portal",
+            action_id="participant-portal-action",
+        ),
+        "__ORGANIZER_PORTAL_ACTION__": _render_secondary_action(
+            payload,
+            destination=session.settings.admin_secret_path,
+            label="Organizer portal",
+            action_id="organizer-portal-action",
+        ),
+        "__DEMO_INBOX_ACTION__": _render_demo_inbox_action(payload),
         "__SAMPLE_DOWNLOAD__": _render_sample_download(session),
         "__ORGANIZER_PATH__": html.escape(session.settings.admin_secret_path, quote=True),
         "__CSRF_TOKEN__": html.escape(session.csrf_token, quote=True),
@@ -295,13 +307,30 @@ def _render_scenario_options(session: DemoSession) -> str:
     )
 
 
-def _render_participant_portal_action(payload: SessionPayload) -> str:
-    """Render the participant shortcut only when the primary action targets another route."""
-    if payload["scenario_action_path"] == "/":
+def _render_secondary_action(
+    payload: SessionPayload,
+    *,
+    destination: str,
+    label: str,
+    action_id: str,
+) -> str:
+    """Render one secondary shortcut only when it differs from the primary action."""
+    if payload["scenario_action_path"] == destination:
         return ""
     return (
-        '<a id="participant-portal-action" class="action" href="/" '
-        'target="_blank" rel="noopener noreferrer">Participant portal</a>'
+        f'<a id="{action_id}" class="action" href="{html.escape(destination, quote=True)}" '
+        f'target="_blank" rel="noopener noreferrer">{html.escape(label)}</a>'
+    )
+
+
+def _render_demo_inbox_action(payload: SessionPayload) -> str:
+    """Render the inbox shortcut with its live count when not already primary."""
+    if payload["scenario_action_path"] == "/__demo/inbox":
+        return ""
+    return (
+        '<a id="demo-inbox-action" class="action" href="/__demo/inbox" '
+        'target="_blank" rel="noopener noreferrer"><span class="action-label">Demo inbox '
+        f'<span id="email-count">({payload["email_count"]})</span></span></a>'
     )
 
 

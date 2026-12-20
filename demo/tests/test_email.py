@@ -190,14 +190,20 @@ async def test_inbox_preserves_html_and_renders_safe_spoiler_aware_views() -> No
     assert captured[0].html_body == messages[2].html_body
     assert captured[1].category is DemoEmailCategory.UNWRAP_REMINDER
     rendered = controller.render_inbox()
-    assert rendered.index("Invitation") < rendered.index("Unwrap reminder")
-    assert rendered.index("Unwrap reminder") < rendered.index("Direct reveal")
+    headings = re.findall(r'<section class="category"><h2>(.*?) <span>', rendered)
+    assert headings == ["Direct reveal", "Unwrap reminder", "PIN recovery"]
     assert (
         '<iframe sandbox="allow-top-navigation-by-user-activation" referrerpolicy="no-referrer"'
     ) in rendered
     assert "Content-Security-Policy" in rendered
     assert "target=&quot;_top&quot; rel=&quot;noopener noreferrer&quot;" in rendered
     assert "&lt;HEAD&gt;&lt;meta http-equiv=&quot;Content-Security-Policy&quot;" in rendered
+    duplicated = (
+        "<p>Hi <strong>Participant 1</strong>,</p>"
+        "<p>More content</p>"
+        "<p>Hi <strong>Participant 1</strong>,</p>"
+    )
+    assert DemoEmailPlugin._sandbox_html(duplicated).count("Participant 1") == 1
     assert "[hidden]" in rendered
     assert "Spoiler: contains secret match &amp; delivery address" in rendered
     assert '<details class="message spoiler"' in rendered
