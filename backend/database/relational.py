@@ -15,6 +15,7 @@ from backend.constants import (
     ParticipantStatus,
     RecoveryState,
 )
+from backend.database.exceptions import ManifestImmutabilityError
 from backend.models.domain import (
     CampaignDelivery,
     CheckInRequest,
@@ -283,12 +284,9 @@ def _deliveries(
     for row in email_rows:
         try:
             kind = EmailCampaignKind(str(row["kind"]))
-        except ValueError:
-            continue
-        try:
             state = RecoveryState(str(row["state"]))
         except ValueError:
-            continue
+            raise ManifestImmutabilityError("Stored campaign history is invalid.") from None
         if state not in {RecoveryState.SENT, RecoveryState.FAILED} or row.get("sent_at") is None:
             continue
         grouped.setdefault(kind, []).append(row)
