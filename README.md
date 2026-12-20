@@ -1,6 +1,6 @@
 # 🎅 Zero-Knowledge Secret Santa Platform
 
-> **Cryptographically Verifiable, Zero-Knowledge Gift Exchange Engine** — A 100% online Secret Santa platform with a **React** single-page portal, a **FastAPI** JSON API, **Single-Cycle Hamiltonian Graph Pairing**, focused **AES-256-GCM** storage, a **PostgreSQL or MongoDB** database plugin, and a durable email queue consumed by Apps Script, SMTP or Outlook.
+> **Cryptographically Verifiable, Zero-Knowledge Gift Exchange Engine** — A 100% online Secret Santa platform with a **React** single-page portal, a **FastAPI** JSON API, **Single-Cycle Hamiltonian Graph Pairing**, focused **AES-256-GCM** storage, a **PostgreSQL or MongoDB** database plugin, independent receipt/dispatch check-ins, and private recipient thank-you delivery through a durable email queue.
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.167.0-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -108,6 +108,13 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
   2. **Individualistic Reminders**: Queue only `PENDING` participants, re-including their Private PIN and arrival deadline.
   3. **Direct Reveal Fallback**: Queue only `PENDING` participants. Drafts and ZIPs do not change status. Acknowledged consumer sends or manual confirmation mark participants `FALLBACK_SENT`. See [campaign progress and selective retries](DEPLOY.md#retrying-a-partial-campaign).
 - **Interactive Reveal Day Pairings Board**: Feature-flag gated (`REVEAL_DAY_PAIRINGS_ENABLED=true`). A fixed-layout table with **Participant (Recipient)** and **Secret Santa** columns. Each Santa stays hidden until the organizer clicks **Reveal** on that row, or **Reveal all**.
+
+### 5. Unified Gift Status and Private Thank-You
+- Receipt and dispatch are independent. The participant sees receipt first and dispatch second, completed states stay visible, and the all-caught-up message appears only when no actionable stage remains.
+- Opening `/check-in-confirm#...` never changes state. The participant explicitly confirms one POST. New links contain no Yes/No answer, stage, Santa mapping, note or image.
+- `Not yet` saves only `received=false`. `Received!` opens an accessible final confirmation with an optional note and up to two photos. The browser copy is **“Up to 2 photos, 10 MB total.”** Accepted static inputs are JPEG/JPG, PNG, WebP, HEIC, HEIF and AVIF. The server applies orientation, removes metadata and converts each static frame to JPEG; GIF, animation, multi-frame, damaged and unknown files are rejected. The combined normalized JPEG limit is 10 MiB.
+- The first positive receipt atomically saves `received=true`, the immutable encrypted thank-you record and one unique `THANK_YOU` queue intent. A later positive submission cannot replace content or enqueue duplicate mail. No note or image is stored in Redis, the filesystem, object storage or queue rows.
+- A generic thank-you email is sent even when the participant enters no note and selects no photos. The Santa receives the optional JPEG attachments directly; the recipient receives only completion and never sees a reverse Santa mapping.
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -314,6 +321,7 @@ flowchart LR
 - **Portal**: [React 19](https://react.dev/) (JavaScript/JSX) | [Vite](https://vite.dev/) | [Tailwind CSS 4](https://tailwindcss.com/)
 - **Container**: one Docker image. [Nginx](https://nginx.org/) serves the React build and proxies to a single Uvicorn worker. No Gunicorn.
 - **Email Templates**: [Jinja2](https://jinja.palletsprojects.com/) (HTML/XML autoescaping, inline-styled mail in `backend/templates/emails`)
+- **Image Processing**: [Pillow](https://pillow.readthedocs.io/) with `pillow-heif` for real JPEG, PNG, WebP, HEIC, HEIF and AVIF decoding; output is one metadata-free JPEG per static frame.
 - **Spreadsheet Engine**: [OpenPyXL](https://openpyxl.readthedocs.io/) (formula-safe `.xlsx` ingestion and export)
 - **Testing & Static Analysis**: [Pytest](https://docs.pytest.org/) | [pytest-asyncio](https://pytest-asyncio.readthedocs.io/) | [Mypy (`--strict`)](https://mypy-lang.org/) | [Ruff](https://docs.astral.sh/ruff/) | [Vitest](https://vitest.dev/) | [Playwright](https://playwright.dev/) | [ESLint](https://eslint.org/)
 
@@ -424,6 +432,8 @@ The `DATABASE_URL` format for each plugin is in `.env.example`. Run `python cli.
 
 - `DATABASE_PLUGIN` has no default, and each deployment uses exactly one primary database. The web app, the organizer CLI and the container entrypoint refuse to start if `DATABASE_PLUGIN` is missing or unknown, or if `DATABASE_URL` is empty or not valid for that plugin. Error messages never print the URL.
 - Focused state lives in the selected database: one row/document per draw, participant and registration, key/value settings, campaign state and email intent. Email queue data uses dedicated `emails` and `participant_email_requests` tables/collections; draw-specific worker heartbeats use `participant_email_worker`. Private payloads and signup contact details remain AES-256-GCM encrypted; no whole-manifest envelope is stored.
+- `participant_thank_you_records` is a separate encrypted aggregate. PostgreSQL stores ciphertext as `BYTEA`; MongoDB stores BSON binary in one document. It is never embedded in ordinary participant JSON or the email queue.
+- Positive receipt finalization writes receipt status, one content record and one unique `THANK_YOU` intent atomically. PostgreSQL uses one transaction. Real MongoDB must be a replica set with multi-document transaction support and fails closed on standalone MongoDB.
 - Missing tables or collections and queue indexes are created on startup. Existing ones are never altered or dropped.
 - Every application mutation is written directly through a short transaction or atomic conditional operation.
 
@@ -433,11 +443,11 @@ Free cloud hosts can block outbound SMTP, so [Code.gs](Code.gs) polls the hosted
 
 ### 3. Local SMTP or Outlook Queue Consumers
 
-The portal queues mail even before a consumer has started. Configure `SMTP_*` on the sender machine and run `python cli.py watch-email-requests --smtp-send` (Windows/macOS/Linux), or use `--outlook-send` with Classic Outlook on Windows. The command claims the same durable queue rows used by Apps Script. `process-email-requests` handles one available batch and exits; Docker can run the SMTP consumer with `docker compose --profile email-worker up`.
+The portal queues mail even before a consumer has started. Configure `SMTP_*` on the sender machine and run `python cli.py watch-email-requests --smtp-send` (Windows/macOS/Linux). Apps Script and SMTP support JPEG attachments. Classic Outlook cannot attach the in-memory encrypted thank-you payload without creating a temporary file, so thank-you image jobs fail explicitly on Outlook instead of silently dropping attachments; use Apps Script or SMTP for receipt thank-you delivery. All consumers claim the same durable queue. `process-email-requests` handles one available batch and exits; Docker can run the SMTP consumer with `docker compose --profile email-worker up`.
 
 ### 4. Participant recovery and check-in resend
 
-**Forgot PIN?** and **Resend check-in email** always use the durable request queue. The application selects check-in mail from current unresolved state: purpose-specific dispatch or receipt mail for one open stage, or one combined `/check-in-confirm#...` link for two open stages. Completed stages are omitted, and no email is queued for a fully complete participant. See [Outlook setup and retries](DEPLOY.md#17-participant-email-recovery).
+**Forgot PIN?** and **Resend check-in email** always use the durable request queue. Every new dispatch or receipt check-in uses `/check-in-confirm#...`, even when only one stage is unresolved. The page renders the currently open receipt and dispatch sections independently. Opening the page does nothing; an explicit POST answers one stage. Completed stages are omitted from resend mail and a fully complete participant receives no check-in email. See [Email consumer setup and retries](DEPLOY.md#17-participant-email-recovery).
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -456,17 +466,19 @@ The React portal serves the pages; FastAPI returns JSON only. In the container, 
 | `POST` | `/api/register` | Validates, sanitizes, and stores a participant signup directly in the active database (PostgreSQL or MongoDB) |
 | `POST` | `/api/reveal` | Checks the Base62 PIN, verifies `match_commitment_hash`, records the reveal, and returns the match card plus independent dispatch and receipt check-in state |
 | `POST` | `/api/dispatch-status` | Records a `yes` / `no` gift dispatch answer, authenticated by the participant's PIN |
-| `POST` | `/api/receipt-status` | Records a recipient's independent gift-received answer, authenticated by PIN or receipt token |
-| `GET`, `POST` | `/api/dispatch-confirm` | Preview a signed dispatch email choice. Only explicit confirmation updates the active draw. |
-| `GET`, `POST` | `/api/receipt-confirm` | Preview a signed receipt choice without a PIN. Only explicit confirmation records the answer. |
-| `GET`, `POST` | `/api/check-in-confirm` | Preview unresolved purposes in one signed combined link and record one explicit stage choice. |
+| `POST` | `/api/receipt-status` | Legacy status-only route; new positive receipt clients use `/api/check-in-confirm` so thank-you delivery is durable |
+| `GET`, `POST` | `/api/dispatch-confirm` | Backward-compatible purpose path; newly generated links use `/api/check-in-confirm` |
+| `GET`, `POST` | `/api/receipt-confirm` | Backward-compatible purpose path; newly generated links use `/api/check-in-confirm` |
+| `GET`, `POST` | `/api/check-in-confirm` | Side-effect-free preview plus explicit dispatch or receipt confirmation. Accepts a signed token or PIN, and positive receipt multipart note/photos. |
+| `POST` | `/api/thank-you-view` | PIN-authenticated Santa view of an authorized recipient's note and opaque image IDs |
+| `POST` | `/api/thank-you-image/{image_id}` | PIN plus pairing re-check before returning one authorized JPEG |
 | `GET`, `POST` | `/api/resend-dispatch` | Request fresh links after a recorded dispatch email to that participant. |
 | `GET`, `POST` | `/api/resend-receipt` | Request fresh receipt links after a recorded receipt email to that participant. |
 | `GET`, `POST` | `/api/resend-check-in` | Server selects direct dispatch/receipt mail for one unresolved stage, combined mail for two, and no mail when both are confirmed. |
 | `GET`, `POST` | `/api/forgot-pin` | Queue a single-use PIN link for an Apps Script, SMTP, or Outlook consumer. |
 | `GET`, `POST` | `/api/recover-pin` | Show the existing PIN only after explicit confirmation of a valid one-time link. |
 
-The React pages for these live at the same paths without `/api` (`/`, `/register`, `/dispatch-confirm`, `/receipt-confirm`, `/check-in-confirm`, `/resend-check-in`, `/resend-dispatch`, `/resend-receipt`, `/forgot-pin`, `/recover-pin`). The portal shows one current panel: receipt when opened, otherwise dispatch. **Resend check-in email** accepts only the registered email; the application selects the message. One unresolved stage uses its existing dispatch or receipt email and direct Yes/Not yet buttons with the confirmation page. Two unresolved stages use one PIN-free `/check-in-confirm#...` link with a stage dropdown. Confirmed `True` stages are skipped, and a fully complete participant receives no email.
+The React pages for these live at the same paths without `/api` (`/`, `/register`, `/check-in-confirm`, `/resend-check-in`, `/resend-dispatch`, `/resend-receipt`, `/forgot-pin`, `/recover-pin`; legacy `/dispatch-confirm` and `/receipt-confirm` pages remain compatible). The portal and `/check-in-confirm` show receipt and dispatch independently, in that order. A positive receipt opens the irreversible optional-note/photo confirmation. **Resend check-in email** accepts only the registered email; every newly generated mail uses one PIN-free `/check-in-confirm#...` link with no Yes/No value. Confirmed `True` stages are omitted from resend mail, and a fully complete participant receives no check-in email.
 
 ### Organizer mail sequence and CLI
 

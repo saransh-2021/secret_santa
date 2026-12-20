@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import secrets
 import threading
@@ -27,9 +26,11 @@ from backend.constants import (
     BRAND_CREAM,
     BRAND_CRIMSON,
     EXPECTED_INPUT_HEADERS,
+    ROUTE_CHECK_IN_EMAIL,
+    ROUTE_DISPATCH_EMAIL,
+    ROUTE_RECEIPT_EMAIL,
     AppEnv,
     CheckInPurpose,
-    DispatchAnswer,
     DispatchCampaign,
     EmailCampaignKind,
     OrganizerCommand,
@@ -40,7 +41,7 @@ from backend.constants import (
 from backend.database.repository import RelationalManifestRepository
 from backend.email import EmailTransportError, PartialDeliveryError
 from backend.models.domain import CampaignDelivery, CheckInRequest, DrawManifest, RecipientPayload
-from backend.security.dispatch_email import verify_dispatch_email_token
+from backend.security.check_in_email import read_check_in_update_link
 from backend.services import mailer
 from backend.services.campaigns import (
     CampaignBatch,
@@ -118,7 +119,8 @@ def test_receipt_email_has_recipient_safe_copy_and_dates(
 
     assert "Have you received your gift?" in content
     assert "Expected by:" in content
-    assert "Reveal:" in content
+    assert ROUTE_CHECK_IN_EMAIL in content
+    assert ROUTE_RECEIPT_EMAIL not in content
     assert "Dispatch by:" not in content
     assert all(entry.giver_name not in content for entry in manifest.entries[1:])
     assert all(entry.giver_email not in content for entry in manifest.entries[1:])
@@ -191,15 +193,10 @@ def test_purpose_mail_renderer_preserves_dispatch_output(
         purpose=CheckInPurpose.DISPATCH,
     )
 
-    assert hashlib.sha256(message.subject.encode()).hexdigest() == (
-        "cd984f906308b7bf6c992990ecea1c9f7a28a388c847377e6f39d28c3debf967"
-    )
-    assert hashlib.sha256(message.plain_body.encode()).hexdigest() == (
-        "d53cddad4ae213e6ae411250f45b0ad6c0ff2debb69ad16651363193ee50d9b8"
-    )
-    assert hashlib.sha256(message.html_body.encode()).hexdigest() == (
-        "f9f87aa2c8e5a5e8a10cc4c3eb4096680760ac411a43372c444757a21aea38f1"
-    )
+    content = message.subject + message.plain_body + message.html_body
+    assert "Have you dispatched your gift?" in content
+    assert ROUTE_CHECK_IN_EMAIL in content
+    assert ROUTE_DISPATCH_EMAIL not in content
 
 
 async def test_incomplete_delivery_count_is_reported_and_not_recorded() -> None:
@@ -732,19 +729,17 @@ async def test_dispatch_reminders_only_include_no_and_unanswered(tmp_path: Path)
             for word in text.split()
             if word.startswith(settings.portal_base_url) and "#" in word
         ]
-        assert len(links) == 2
-        for link, answer, label in zip(
-            links, (DispatchAnswer.YES, DispatchAnswer.NO), ("Dispatched!", "Not Yet"), strict=True
-        ):
-            assert f'href="{link}"' in html
-            assert label in text
-            assert label in html
-            claim = verify_dispatch_email_token(
-                urlsplit(link).fragment, settings=settings, draw_id=manifest.draw_id
-            )
-            assert claim is not None
-            assert claim.answer == answer
-            assert f"_{claim.giver_id}_" in path.name
+        assert len(links) == 1
+        assert ROUTE_CHECK_IN_EMAIL in links[0]
+        assert f'href="{links[0]}"' in html
+        assert "Review and confirm" in text
+        assert "Review and confirm" in html
+        claim = read_check_in_update_link(
+            urlsplit(links[0]).fragment, settings=settings, draw_id=manifest.draw_id
+        )
+        assert claim is not None
+        assert claim.purposes == (CheckInPurpose.DISPATCH,)
+        assert f"_{claim.giver_id}_" in path.name
 
 
 def test_invite_email_theme_content_and_xss_autoescaping() -> None:

@@ -16,7 +16,6 @@ from email.utils import format_datetime, formataddr, make_msgid
 from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
-from typing import cast
 
 import httpx
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -27,8 +26,6 @@ from backend.constants import (
     BRAND_FOREST,
     CHECK_IN_SPECS,
     DISPATCH_BUTTON_TEXT,
-    DISPATCH_NO_BACKGROUND,
-    DISPATCH_YES_BACKGROUND,
     DRAFT_STEMS,
     HTTP_READ_TIMEOUT,
     MAX_DOWNLOAD_SLUG_LENGTH,
@@ -37,7 +34,6 @@ from backend.constants import (
     ROUTE_RECOVER_PIN,
     SECONDS_PER_DAY,
     CheckInPurpose,
-    DispatchAnswer,
     EmailCampaignKind,
     OutlookMode,
     ParticipantStatus,
@@ -51,7 +47,6 @@ from backend.email.exceptions import SeedBlocksMailError as SeedBlocksMailError
 from backend.email.interface import OutlookAppFactory as OutlookAppFactory
 from backend.models.domain import EncryptedEntry, RecipientPayload
 from backend.security.check_in_email import create_check_in_update_link
-from backend.security.dispatch_email import create_check_in_email_link
 from backend.security.sanitize import validate_and_normalize_email, validate_https_webhook_url
 from backend.services.outbound_http import outbound_timeout
 from backend.services.progress import track
@@ -446,74 +441,6 @@ def prepare_pin_recovery_email(
     )
 
 
-@dataclass(frozen=True)
-class _CheckInEmailCopy:
-    """Purpose-specific text and date rows for one check-in email."""
-
-    title: ParticipantText
-    reminder: str
-    question: str
-    positive_label: ParticipantText
-    date_label: str
-    date_value: str
-    arrival_label: str
-    arrival_value: str
-
-
-def _check_in_email_copy(
-    entry: EncryptedEntry,
-    settings: AppSettings,
-    arrival: str,
-    *,
-    initial: bool,
-    purpose: CheckInPurpose,
-) -> _CheckInEmailCopy:
-    """Resolve role-specific copy without mixing recipient and sender language."""
-    spec = CHECK_IN_SPECS[purpose]
-    current_answer = cast(bool | None, getattr(entry, spec.status_attr))
-    if purpose == CheckInPurpose.DISPATCH:
-        if initial:
-            reminder = "Please let us know how your Secret Santa gift is coming along."
-        elif current_answer is False:
-            reminder = (
-                "You chose Not Dispatched Yet (No). Please send your gift as soon as possible."
-            )
-        elif entry.status == ParticipantStatus.REVEALED:
-            reminder = "We have not received your gift dispatch confirmation yet."
-        else:
-            reminder = "You have not unwrapped your match or confirmed dispatch yet."
-        return _CheckInEmailCopy(
-            title=ParticipantText.CHECK_IN if initial else ParticipantText.DISPATCH_REMINDER,
-            reminder=reminder,
-            question="Have you dispatched your gift?",
-            positive_label=ParticipantText.DISPATCHED,
-            date_label="Dispatch by",
-            date_value=settings.dispatch_date_label,
-            arrival_label="Target arrival",
-            arrival_value=arrival,
-        )
-    if purpose == CheckInPurpose.RECEIPT:
-        if initial:
-            reminder = "Please let us know whether your Secret Santa gift has arrived."
-        elif current_answer is False:
-            reminder = (
-                "You marked your gift as Not Received Yet (No). Let us know as soon as it arrives."
-            )
-        else:
-            reminder = "We have not heard whether your Secret Santa gift has arrived yet."
-        return _CheckInEmailCopy(
-            title=ParticipantText.RECEIPT_CHECK_IN if initial else ParticipantText.RECEIPT_REMINDER,
-            reminder=reminder,
-            question="Have you received your gift?",
-            positive_label=ParticipantText.RECEIVED,
-            date_label="Expected by",
-            date_value=arrival,
-            arrival_label="Reveal",
-            arrival_value=settings.reveal_date_label,
-        )
-    raise ValueError(f"Unsupported check-in email purpose: '{purpose}'.")
-
-
 def prepare_check_in_email(
     *,
     entry: EncryptedEntry,
@@ -523,28 +450,49 @@ def prepare_check_in_email(
     arrival_date_label: str | None = None,
     purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
 ) -> PreparedEmail:
-    """Build a purpose-scoped request or reminder without exposing the recipient's details."""
-    spec = CHECK_IN_SPECS[purpose]
+    """Render stage-specific copy with one no-answer-in-link unified confirmation."""
     arrival = settings.target_arrival(arrival_date_label)
-    copy = _check_in_email_copy(entry, settings, arrival, initial=initial, purpose=purpose)
-    actions = [
-        (
-            label,
-            create_check_in_email_link(
-                settings=settings,
-                draw_id=draw_id,
-                giver_id=entry.giver_id,
-                answer=answer,
-                purpose=purpose,
-            ),
-            background,
-            border,
-        )
-        for answer, label, background, border in (
-            (DispatchAnswer.YES, copy.positive_label, DISPATCH_YES_BACKGROUND, BRAND_FOREST),
-            (DispatchAnswer.NO, ParticipantText.NOT_YET, DISPATCH_NO_BACKGROUND, BRAND_CRIMSON),
-        )
-    ]
+    if purpose == CheckInPurpose.DISPATCH:
+        title = ParticipantText.CHECK_IN if initial else ParticipantText.DISPATCH_REMINDER
+        if initial:
+            reminder = "Please let us know how your Secret Santa gift is coming along."
+        elif entry.dispatched is False:
+            reminder = (
+                "You chose Not Dispatched Yet (No). Please send your gift as soon as possible."
+            )
+        elif entry.status == ParticipantStatus.REVEALED:
+            reminder = "We have not received your gift dispatch confirmation yet."
+        else:
+            reminder = "You have not unwrapped your match or confirmed dispatch yet."
+        question = "Have you dispatched your gift?"
+        date_label = "Dispatch by"
+        date_value = settings.dispatch_date_label
+        arrival_label = "Target arrival"
+        arrival_value = arrival
+    else:
+        title = ParticipantText.RECEIPT_CHECK_IN if initial else ParticipantText.RECEIPT_REMINDER
+        if initial:
+            reminder = "Please let us know whether your Secret Santa gift has arrived."
+        elif entry.received is False:
+            reminder = (
+                "You marked your gift as Not Received Yet (No). Let us know as soon as it arrives."
+            )
+        else:
+            reminder = "We have not heard whether your Secret Santa gift has arrived yet."
+        question = "Have you received your gift?"
+        date_label = "Expected by"
+        date_value = arrival
+        arrival_label = "Reveal"
+        arrival_value = settings.reveal_date_label
+
+    link = create_check_in_update_link(
+        settings=settings,
+        draw_id=draw_id,
+        giver_id=entry.giver_id,
+        purposes=(purpose,),
+    )
+    actions = [("Review and confirm", link, BRAND_FOREST, BRAND_FOREST)]
+    spec = CHECK_IN_SPECS[purpose]
     portal = settings.email_portal_url(ROUTE_INDEX)
     forgot_pin = settings.email_portal_url(ROUTE_FORGOT_PIN)
     seconds = int(getattr(settings, spec.email_max_age_setting))
@@ -552,13 +500,20 @@ def prepare_check_in_email(
     lifetime = f"{seconds} seconds" if remainder else f"{days} day{'s' if days != 1 else ''}"
     notice = f"Links expire after {lifetime}. Please do not forward this email."
     fallback = "For corrections or expired links, use your original invitation PIN in the portal."
-    lines = [f"Hi {entry.giver_name},", "", copy.reminder, "", copy.question, ""]
-    lines.extend(f"{label}: {link}" for label, link, _, _ in actions)
+    lines = [
+        f"Hi {entry.giver_name},",
+        "",
+        reminder,
+        "",
+        question,
+        "",
+        f"Review and confirm: {link}",
+    ]
     lines.extend(
         [
             "",
-            f"{copy.date_label}: {copy.date_value}.",
-            f"{copy.arrival_label}: {copy.arrival_value}.",
+            f"{date_label}: {date_value}.",
+            f"{arrival_label}: {arrival_value}.",
             notice,
             "",
             fallback,
@@ -568,24 +523,24 @@ def prepare_check_in_email(
     )
     return _render_prepared_email(
         giver_email=entry.giver_email,
-        subject_suffix=copy.question if initial else copy.title,
+        subject_suffix=question if initial else title,
         plain_body="\n".join(lines),
         template_name="emails/dispatch_reminder.html",
         context={
-            "title": copy.title,
+            "title": title,
             "giver_name": entry.giver_name,
-            "reminder": copy.reminder,
+            "reminder": reminder,
             "actions": actions,
             "dispatch_button_text": DISPATCH_BUTTON_TEXT,
-            "question": copy.question,
+            "question": question,
             "notice": notice,
             "fallback": fallback,
             "forgot_pin": forgot_pin,
             "portal_url": portal,
-            "date_label": copy.date_label,
-            "date_value": copy.date_value,
-            "arrival_label": copy.arrival_label,
-            "arrival_date_label": copy.arrival_value,
+            "date_label": date_label,
+            "date_value": date_value,
+            "arrival_label": arrival_label,
+            "arrival_date_label": arrival_value,
         },
         settings=settings,
     )
