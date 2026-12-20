@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from backend.constants import EmailCampaignKind
 from demo.scenarios.contract import (
     ScenarioAction,
     ScenarioSpec,
     SeedContext,
     initialize_draw,
-    request_dispatch,
     reveal_participants,
+    seed_campaign_history,
     set_dispatch_answers,
     set_event_dates,
 )
@@ -20,7 +21,11 @@ async def _reveal_day(context: SeedContext) -> None:
     """Seed the completed Reveal Day board for today."""
     set_event_dates(context, dispatch_after=-7, reveal_after=0)
     manifest = await initialize_draw(context)
-    await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
+    await seed_campaign_history(
+        context,
+        EmailCampaignKind.DISPATCH_REQUEST,
+        [entry.giver_id for entry in manifest.entries],
+    )
     await reveal_participants(context, 6)
     await set_dispatch_answers(context, [True, True, True, True, True, True])
 

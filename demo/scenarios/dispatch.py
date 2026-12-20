@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from backend.constants import EmailCampaignKind
 from demo.email import DemoEmailCategory, DemoInboxMode
 from demo.scenarios.contract import (
     ScenarioAction,
@@ -9,8 +10,8 @@ from demo.scenarios.contract import (
     SeedContext,
     initialize_draw,
     mark_fallback,
-    request_dispatch,
     reveal_participants,
+    seed_campaign_history,
     set_dispatch_answers,
     set_event_dates,
 )
@@ -29,7 +30,11 @@ async def _progress(context: SeedContext) -> None:
     """Seed mixed dispatch answers after every participant unwraps."""
     set_event_dates(context, dispatch_after=4, reveal_after=11)
     manifest = await initialize_draw(context)
-    await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
+    await seed_campaign_history(
+        context,
+        EmailCampaignKind.DISPATCH_REQUEST,
+        [entry.giver_id for entry in manifest.entries],
+    )
     await reveal_participants(context, 6)
     await set_dispatch_answers(context, [True, True, True, False])
 
@@ -40,7 +45,11 @@ async def _in_progress(context: SeedContext) -> None:
     manifest = await initialize_draw(context)
     await reveal_participants(context, 3)
     await mark_fallback(context, 3)
-    await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
+    await seed_campaign_history(
+        context,
+        EmailCampaignKind.DISPATCH_REQUEST,
+        [entry.giver_id for entry in manifest.entries],
+    )
     await set_dispatch_answers(context, [True, True])
 
 
@@ -48,7 +57,11 @@ async def _sent(context: SeedContext) -> None:
     """Seed a draw where every participant has dispatched their gift."""
     set_event_dates(context, dispatch_after=0, reveal_after=7)
     manifest = await initialize_draw(context)
-    await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
+    await seed_campaign_history(
+        context,
+        EmailCampaignKind.DISPATCH_REQUEST,
+        [entry.giver_id for entry in manifest.entries],
+    )
     await reveal_participants(context, 6)
     await set_dispatch_answers(context, [True, True, True, True, True, True])
 
@@ -59,8 +72,8 @@ SCENARIOS = (
         "Before the first dispatch request",
         _GROUP,
         "One participant has revealed; no dispatch request or participant check-in exists yet.",
-        "Unwrap again, then verify that downloading dispatch drafts alone does not open check-in.",
-        ScenarioAction("Open participant portal", "/"),
+        "Queue dispatch mail or download .zip .eml drafts; the .zip alone does not open check-in.",
+        ScenarioAction("Open organizer actions", "/actions"),
         _first_request,
         inbox_mode=DemoInboxMode.ORGANIZER,
         inbox_categories=(DemoEmailCategory.DISPATCH,),
@@ -70,7 +83,7 @@ SCENARIOS = (
         "Dispatch answers in progress",
         _GROUP,
         "All six revealed: three answered Yes, one answered No, and two have not answered.",
-        "Change one answer, then download reminders for the participants without a Yes answer.",
+        "Queue reminders or download .zip .eml drafts; the .zip does not change any answers.",
         ScenarioAction("Open participant portal", "/"),
         _progress,
         inbox_mode=DemoInboxMode.ORGANIZER,
@@ -91,9 +104,9 @@ SCENARIOS = (
         "all-gifts-sent",
         "All gifts confirmed sent",
         _GROUP,
-        "All six participants revealed and confirmed dispatch. Pairings remain hidden "
-        "until opened.",
-        "Check zero outstanding totals and confirm Actions has no eligible reminders.",
+        "All six participants revealed and confirmed dispatch. Receipt check-ins are "
+        "not open yet, and pairings remain hidden until opened.",
+        "Confirm every gift is dispatched, then open receipt requests as the next phase.",
         ScenarioAction("Open organizer overview", ""),
         _sent,
     ),

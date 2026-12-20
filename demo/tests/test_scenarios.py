@@ -229,7 +229,7 @@ _EXPECTED = {
         6,
         False,
         Counter({ParticipantStatus.PENDING: 6}),
-        Counter({None: 6}),
+        Counter({True: 2, None: 4}),
         True,
         True,
     ),
@@ -250,7 +250,19 @@ def _write_portal(root: Path) -> None:
     )
     (root / "assets" / "organizer.js").write_text("export {};", encoding="utf-8")
     (root / "routes.json").write_text(
-        json.dumps({"public": ["/", "/register"], "organizer": [""]}),
+        json.dumps(
+            {
+                "public": ["/", "/register", "/forgot-pin"],
+                "organizer": [
+                    "",
+                    "/activity",
+                    "/setup",
+                    "/actions",
+                    "/pairings",
+                    "/pairing-editor",
+                ],
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -291,6 +303,7 @@ async def test_scenario_seed_contract_and_first_interaction(scenario_id: str) ->
         "/register",
         "/setup",
         "/actions",
+        "/activity",
         "/pairings",
         "/pairing-editor",
         "/forgot-pin",
@@ -352,6 +365,116 @@ async def test_scenario_seed_contract_and_first_interaction(scenario_id: str) ->
     assert repeated is not None
     assert repeated.entries[0].reveal_count == target.reveal_count + 1
     assert [entry.immutable_fingerprint() for entry in repeated.entries] == immutable_before
+
+
+@pytest.mark.parametrize("scenario_id", _EXPECTED)
+def test_scenario_action_overview_delivery_and_inbox_truth(
+    tmp_path: Path,
+    scenario_id: str,
+) -> None:
+    """Every preset agrees across its first action, organizer API and demo inbox."""
+    portal = tmp_path / scenario_id / "dist"
+    _write_portal(portal)
+    app = create_demo_app(
+        portal_root=portal,
+        port=54321,
+        scenario_id=scenario_id,
+        pbkdf2_iterations=1_000,
+    )
+    dispatch_history = {
+        "ready-to-unwrap",
+        "return-visit",
+        "in-progress",
+        "dispatch-progress",
+        "all-gifts-sent",
+        "receipt-gate-locked",
+        "receipt-request-ready",
+        "receipt-emails-delivered",
+        "receipt-progress",
+        "combined-check-in-ready",
+        "reveal-day",
+    }
+    invitation_delivery = {"invitation-emails-delivered"}
+    receipt_history = {
+        "receipt-emails-delivered",
+        "receipt-progress",
+        "combined-check-in-ready",
+    }
+    preloaded_counts = {
+        "invitation-emails-delivered": 6,
+        "receipt-emails-delivered": 6,
+        "receipt-progress": 6,
+        "combined-check-in-ready": 1,
+    }
+    expected_kinds = set()
+    if scenario_id in invitation_delivery:
+        expected_kinds.add("invites")
+    if scenario_id in dispatch_history:
+        expected_kinds.add("dispatch_request")
+    if scenario_id in receipt_history:
+        expected_kinds.add("receipt_request")
+
+    with TestClient(app, base_url="http://127.0.0.1:54321") as client:
+        helper = client.get("/__demo/api/session").json()
+        scenario = get_scenario(scenario_id)
+        assert helper["scenario"]["id"] == scenario_id
+        assert client.get(helper["scenario_action_path"]).status_code == HTTPStatus.OK
+        assert set(scenario.highlighted_giver_ids).issubset(
+            item["giver_id"] for item in helper["participant_passes"]
+        )
+        controls = client.get("/__demo/")
+        assert "pairing_for_giver" not in controls.text
+        assert "Delivery Address" not in controls.text
+
+        organizer_path = app.state.demo_session.settings.admin_secret_path
+        login = client.post(
+            f"{organizer_path}/api/",
+            headers={
+                "Origin": "http://127.0.0.1:54321",
+                "X-Requested-With": "XMLHttpRequest",
+            },
+            data={
+                "admin_pin": helper["organizer"]["pin"],
+                "totp_code": helper["organizer"]["totp"],
+            },
+        )
+        assert login.status_code == HTTPStatus.OK
+        overview = client.get(f"{organizer_path}/api/").json()
+        assert set(overview["deliveries"]) == expected_kinds
+        assert all(
+            delivery["sent"] and len(delivery["sent"]) == 6
+            for delivery in overview["deliveries"].values()
+        )
+        expected_count = preloaded_counts.get(scenario_id, 0)
+        assert helper["email_count"] == expected_count
+        inbox = client.get("/__demo/inbox")
+        assert inbox.status_code == HTTPStatus.OK
+        if expected_count:
+            for category in scenario.inbox_categories:
+                assert category.value in inbox.text
+            assert ">Other <" not in inbox.text
+
+
+def test_existing_scenario_copy_matches_current_workflow() -> None:
+    """High-risk preset labels and actions name their true first interaction."""
+    assert get_scenario("draw-ready").action.path == "/activity"
+    assert get_scenario("return-visit").highlighted_giver_ids == ("p_001",)
+    assert get_scenario("first-dispatch-request").action.path == "/actions"
+    assert get_scenario("receipt-progress").action.path == "/__demo/inbox"
+    assert get_scenario("pin-recovery-email-ready").title == "PIN recovery ready to request"
+    for scenario_id in (
+        "unwrap-reminders",
+        "manual-direct-reveal",
+        "deadline-fallback",
+        "first-dispatch-request",
+        "dispatch-progress",
+    ):
+        text = get_scenario(scenario_id).try_text.lower()
+        assert ".zip" in text
+        assert "queue" in text
+    all_sent = get_scenario("all-gifts-sent")
+    assert "receipt" in all_sent.summary.lower()
+    assert "next" in all_sent.try_text.lower()
 
 
 async def test_scenario_registry_and_relative_dates_cross_year_boundary() -> None:

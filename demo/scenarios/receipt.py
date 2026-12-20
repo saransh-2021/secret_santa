@@ -9,8 +9,7 @@ from demo.scenarios.contract import (
     ScenarioSpec,
     SeedContext,
     initialize_draw,
-    request_dispatch,
-    request_receipt,
+    seed_campaign_history,
     send_campaign,
     send_check_in_update,
     set_dispatch_answers,
@@ -25,7 +24,11 @@ async def _receipt_gate_locked(context: SeedContext) -> None:
     """Seed one dispatch confirmation, below the receipt campaign threshold."""
     set_event_dates(context, dispatch_after=0, reveal_after=7)
     manifest = await initialize_draw(context)
-    await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
+    await seed_campaign_history(
+        context,
+        EmailCampaignKind.DISPATCH_REQUEST,
+        [entry.giver_id for entry in manifest.entries],
+    )
     await set_dispatch_answers(context, [True])
 
 
@@ -33,7 +36,11 @@ async def _receipt_ready(context: SeedContext) -> None:
     """Seed exactly the dispatch confirmations required to unlock receipts."""
     set_event_dates(context, dispatch_after=0, reveal_after=7)
     manifest = await initialize_draw(context)
-    await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
+    await seed_campaign_history(
+        context,
+        EmailCampaignKind.DISPATCH_REQUEST,
+        [entry.giver_id for entry in manifest.entries],
+    )
     await set_dispatch_answers(context, [True, True])
 
 
@@ -41,7 +48,11 @@ async def _receipt_delivered(context: SeedContext) -> None:
     """Deliver only receipt requests to the inbox after meeting the gate."""
     set_event_dates(context, dispatch_after=0, reveal_after=7)
     manifest = await initialize_draw(context)
-    await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
+    await seed_campaign_history(
+        context,
+        EmailCampaignKind.DISPATCH_REQUEST,
+        [entry.giver_id for entry in manifest.entries],
+    )
     await set_dispatch_answers(context, [True, True])
     await send_campaign(
         context,
@@ -55,7 +66,7 @@ async def _receipt_progress(context: SeedContext) -> None:
     set_event_dates(context, dispatch_after=-2, reveal_after=5)
     manifest = await initialize_draw(context)
     giver_ids = [entry.giver_id for entry in manifest.entries]
-    await request_dispatch(context, giver_ids)
+    await seed_campaign_history(context, EmailCampaignKind.DISPATCH_REQUEST, giver_ids)
     await set_dispatch_answers(context, [True, True])
     await send_campaign(
         context,
@@ -70,8 +81,9 @@ async def _combined_check_ins(context: SeedContext) -> None:
     set_event_dates(context, dispatch_after=-1, reveal_after=6)
     manifest = await initialize_draw(context)
     giver_ids = [entry.giver_id for entry in manifest.entries]
-    await request_dispatch(context, giver_ids)
-    await request_receipt(context, giver_ids)
+    await seed_campaign_history(context, EmailCampaignKind.DISPATCH_REQUEST, giver_ids)
+    await set_dispatch_answers(context, [True, True], start_at=1)
+    await seed_campaign_history(context, EmailCampaignKind.RECEIPT_REQUEST, giver_ids)
     await send_check_in_update(context, giver_ids[0])
 
 
@@ -118,7 +130,7 @@ SCENARIOS = (
         _GROUP,
         "Six receipt emails are preloaded: 2 received, 1 not received, and 3 unanswered.",
         "Open an unanswered email and compare the Activity counts after confirming.",
-        ScenarioAction("Open participant portal", "/"),
+        ScenarioAction("Open demo inbox", "/__demo/inbox"),
         _receipt_progress,
         inbox_mode=DemoInboxMode.PRELOADED,
         inbox_categories=(DemoEmailCategory.RECEIPT,),
@@ -127,8 +139,10 @@ SCENARIOS = (
         "combined-check-in-ready",
         "Combined check-in email received",
         _GROUP,
-        "Participant 1 has one combined dispatch-and-receipt update email; other mail is excluded.",
-        "Open the combined email and follow its single update link through both check-ins.",
+        "Participants 1 and 2 dispatched, then all six received a receipt request; "
+        "Participant 1 also has one combined update email.",
+        "Open the combined email: submit one check-in, then reopen the link for the "
+        "remaining step.",
         ScenarioAction("Open demo inbox", "/__demo/inbox"),
         _combined_check_ins,
         inbox_mode=DemoInboxMode.PRELOADED,

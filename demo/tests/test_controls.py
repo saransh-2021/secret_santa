@@ -42,7 +42,14 @@ def _write_portal(root: Path) -> None:
                     "/dispatch-confirm",
                     "/recover-pin",
                 ],
-                "organizer": ["", "/setup", "/actions", "/pairings", "/pairing-editor"],
+                "organizer": [
+                    "",
+                    "/activity",
+                    "/setup",
+                    "/actions",
+                    "/pairings",
+                    "/pairing-editor",
+                ],
             }
         ),
         encoding="utf-8",
@@ -162,7 +169,7 @@ def test_scenario_primary_action_resolves_public_organizer_and_demo_paths(tmp_pa
     """Each scenario action uses its route owner rather than the ignored raw path."""
     cases = (
         ("registration-open", "/register"),
-        ("draw-ready", "{organizer}/actions"),
+        ("draw-ready", "{organizer}/activity"),
         ("invitation-emails-delivered", "/__demo/inbox"),
     )
     for index, (scenario_id, expected) in enumerate(cases):

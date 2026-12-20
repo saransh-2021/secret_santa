@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import TypedDict
 
-from backend.constants import RECEIPT_KINDS, EmailCampaignKind, RecoveryKind
+from backend.constants import DISPATCH_KINDS, RECEIPT_KINDS, EmailCampaignKind, RecoveryKind
 from backend.event import event_date_label
 from backend.models.domain import DrawManifest, ParticipantInput
 from backend.security.crypto import decrypt_participant_pin
@@ -274,35 +274,44 @@ async def reveal_participants(
     return saved
 
 
-async def request_dispatch(context: SeedContext, giver_ids: Sequence[str]) -> None:
-    """Record one real organizer dispatch request for the selected givers."""
-    manifest = await _require_active_draw(context, "dispatch requests")
-    await context.database.manifests.mark_dispatch_requested(
-        draw_id=manifest.draw_id,
-        giver_ids=giver_ids,
-        arrival_date_label=context.settings.reveal_date_label,
-    )
+async def seed_campaign_history(
+    context: SeedContext,
+    kind: EmailCampaignKind,
+    giver_ids: Sequence[str],
+) -> None:
+    """Record acknowledged campaign provenance without retaining historical inbox mail."""
+    manifest = await _require_active_draw(context, "campaign history")
+    if kind in DISPATCH_KINDS:
+        await context.database.manifests.mark_dispatch_requested(
+            draw_id=manifest.draw_id,
+            giver_ids=giver_ids,
+            arrival_date_label=context.settings.reveal_date_label,
+        )
+        return
+    if kind in RECEIPT_KINDS:
+        await context.database.manifests.mark_receipt_requested(
+            draw_id=manifest.draw_id,
+            giver_ids=giver_ids,
+            arrival_date_label=context.settings.reveal_date_label,
+        )
+        return
+    raise ValueError(f"Campaign kind '{kind.value}' has no check-in provenance write.")
 
 
-async def set_dispatch_answers(context: SeedContext, answers: Sequence[bool]) -> None:
-    """Persist participant Yes/No answers through the direct repository."""
+async def set_dispatch_answers(
+    context: SeedContext,
+    answers: Sequence[bool],
+    *,
+    start_at: int = 0,
+) -> None:
+    """Persist participant Yes/No answers from one stable roster offset."""
     manifest = await _require_active_draw(context, "dispatch answers")
-    for index, answer in enumerate(answers):
+    for index, answer in enumerate(answers, start=start_at):
         await context.database.manifests.record_dispatch_status(
             manifest.entries[index].giver_id,
             dispatched=answer,
             updated_at_iso=_scenario_timestamp(context, index),
         )
-
-
-async def request_receipt(context: SeedContext, giver_ids: Sequence[str]) -> None:
-    """Record a real organizer gift-receipt request for the selected givers."""
-    manifest = await _require_active_draw(context, "receipt requests")
-    await context.database.manifests.mark_receipt_requested(
-        draw_id=manifest.draw_id,
-        giver_ids=giver_ids,
-        arrival_date_label=context.settings.reveal_date_label,
-    )
 
 
 async def set_receipt_answers(context: SeedContext, answers: Sequence[bool]) -> None:

@@ -47,7 +47,7 @@ SCENARIOS = (
     ),
     ScenarioSpec(
         "pin-recovery-email-ready",
-        "PIN recovery email ready",
+        "PIN recovery ready to request",
         _GROUP,
         "A verified draw exists and Participant 1 can request a one-time PIN recovery email.",
         "Choose Forgot PIN, request Participant 1's address, then check the inbox.",
