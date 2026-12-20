@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { RotateCcw, Save } from 'lucide-react'
+import { RotateCcw, Save, X } from 'lucide-react'
 import { actions } from './routes'
 
 const fields = {
@@ -81,21 +81,7 @@ function initialValues(data) {
   )
 }
 
-function ResetSettingButton({ label, onClick }) {
-  return (
-    <button
-      aria-label={`Use default for ${label}`}
-      className="secondary organizer-setting-reset"
-      title="Use default"
-      type="button"
-      onClick={onClick}
-    >
-      <RotateCcw aria-hidden="true" />
-    </button>
-  )
-}
-
-function SettingRow({ name, setting, value, onChange, onDefault, resetting }) {
+function SettingRow({ name, setting, value, onChange, resetting }) {
   const field = fields[name]
   const defaultValue = editableDefault(setting, field)
   const isCustom = !resetting && (!setting.is_default || value !== defaultValue)
@@ -116,7 +102,6 @@ function SettingRow({ name, setting, value, onChange, onDefault, resetting }) {
             type="checkbox"
             onChange={(event) => onChange(event.target.checked)}
           />
-          {isCustom && <ResetSettingButton label={field.label} onClick={onDefault} />}
         </div>
       </div>
     )
@@ -142,7 +127,6 @@ function SettingRow({ name, setting, value, onChange, onDefault, resetting }) {
           }
         />
         {field.unit && <span className="organizer-setting-unit">{field.unit}</span>}
-        {isCustom && <ResetSettingButton label={field.label} onClick={onDefault} />}
       </div>
     </div>
   )
@@ -151,12 +135,24 @@ function SettingRow({ name, setting, value, onChange, onDefault, resetting }) {
 export function Settings({ data, submit, busy }) {
   const [values, setValues] = useState(() => initialValues(data))
   const [resetNames, setResetNames] = useState(() => new Set())
+  const [resetDialogOpen, setResetDialogOpen] = useState(false)
+  const [selectedGroups, setSelectedGroups] = useState(() => new Set())
   const [liveConfirmation, setLiveConfirmation] = useState('')
   const baseline = initialValues(data)
   const changedNames = Object.keys(fields).filter((name) => values[name] !== baseline[name])
   const pendingCount = new Set([...changedNames, ...resetNames]).size
   const dirty = pendingCount > 0
   const liveConfirmed = data.environment !== 'live' || liveConfirmation === 'live'
+  const customNames = Object.keys(fields).filter((name) => {
+    const field = fields[name]
+    return (
+      !data.settings[name].is_default ||
+      values[name] !== editableDefault(data.settings[name], field)
+    )
+  })
+  const customGroups = groups.filter((group) =>
+    group.fields.some((name) => customNames.includes(name)),
+  )
 
   function update(name, value) {
     if (
@@ -183,6 +179,23 @@ export function Settings({ data, submit, busy }) {
       [name]: editableDefault(data.settings[name], field),
     }))
     setResetNames((current) => new Set(current).add(name))
+  }
+
+  function toggleGroup(group, checked) {
+    setSelectedGroups((current) => {
+      const next = new Set(current)
+      if (checked) next.add(group)
+      else next.delete(group)
+      return next
+    })
+  }
+
+  function restoreSelectedDefaults() {
+    const restoreAll = selectedGroups.has('All custom settings')
+    const names = customNames.filter((name) => restoreAll || selectedGroups.has(fields[name].group))
+    for (const name of names) restoreDefault(name)
+    setResetDialogOpen(false)
+    setSelectedGroups(new Set())
   }
 
   function save(event) {
@@ -214,7 +227,6 @@ export function Settings({ data, submit, busy }) {
                     value={values[name]}
                     resetting={resetNames.has(name)}
                     onChange={(value) => update(name, value)}
-                    onDefault={() => restoreDefault(name)}
                   />
                 ))}
               </div>
@@ -236,12 +248,83 @@ export function Settings({ data, submit, busy }) {
           <span className="text-xs text-(--organizer-muted)">
             {dirty ? `${pendingCount} pending change(s)` : 'No pending changes'}
           </span>
-          <button disabled={busy || !dirty || !liveConfirmed}>
-            <Save aria-hidden="true" />
-            Save settings
-          </button>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              className="secondary"
+              disabled={busy || customNames.length === 0}
+              type="button"
+              onClick={() => setResetDialogOpen(true)}
+            >
+              <RotateCcw aria-hidden="true" />
+              Restore defaults
+            </button>
+            <button disabled={busy || !dirty || !liveConfirmed}>
+              <Save aria-hidden="true" />
+              Save settings
+            </button>
+          </div>
         </div>
       </form>
+      {resetDialogOpen && (
+        <div
+          aria-label="Restore defaults"
+          aria-modal="true"
+          className="organizer-settings-dialog-backdrop"
+          role="dialog"
+        >
+          <div className="organizer-settings-dialog">
+            <div className="flex items-center justify-between gap-3">
+              <h3>Restore defaults</h3>
+              <button
+                aria-label="Close restore dialog"
+                className="organizer-settings-dialog-close"
+                type="button"
+                onClick={() => setResetDialogOpen(false)}
+              >
+                <X aria-hidden="true" />
+              </button>
+            </div>
+            <p className="mt-2 text-sm text-(--organizer-muted)">
+              Choose which custom settings to return to their built-in defaults.
+            </p>
+            <div className="mt-4 space-y-2">
+              <label className="organizer-reset-choice">
+                <input
+                  checked={selectedGroups.has('All custom settings')}
+                  type="checkbox"
+                  onChange={(event) => toggleGroup('All custom settings', event.target.checked)}
+                />
+                <span>All custom settings</span>
+              </label>
+              {customGroups.map((group) => (
+                <label className="organizer-reset-choice" key={group.title}>
+                  <input
+                    checked={
+                      selectedGroups.has('All custom settings') || selectedGroups.has(group.title)
+                    }
+                    disabled={selectedGroups.has('All custom settings')}
+                    type="checkbox"
+                    onChange={(event) => toggleGroup(group.title, event.target.checked)}
+                  />
+                  <span>{group.title}</span>
+                </label>
+              ))}
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <button className="secondary" type="button" onClick={() => setResetDialogOpen(false)}>
+                Cancel
+              </button>
+              <button
+                disabled={selectedGroups.size === 0}
+                type="button"
+                onClick={restoreSelectedDefaults}
+              >
+                Restore selected
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

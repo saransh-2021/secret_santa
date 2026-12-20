@@ -44,11 +44,12 @@ describe('organizer settings', () => {
 
     expect(screen.getByRole('checkbox', { name: 'Reveal day pairings' }).checked).toBe(true)
     expect(screen.queryByRole('button', { name: /Use default for/ })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Restore defaults' }).disabled).toBe(true)
     expect(screen.getByRole('button', { name: 'Save settings' }).disabled).toBe(true)
     fireEvent.change(screen.getByLabelText('Event name'), {
       target: { value: 'Winter Exchange' },
     })
-    expect(screen.getByRole('button', { name: 'Use default for Event name' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Restore defaults' }).disabled).toBe(false)
     const save = screen.getByRole('button', { name: 'Save settings' })
     expect(save.disabled).toBe(false)
     fireEvent.click(save)
@@ -62,7 +63,7 @@ describe('organizer settings', () => {
     expect(form.get('confirmed_environment')).toBeNull()
   })
 
-  test('restores one value to default without sending it as a changed value', () => {
+  test('restores selected values through grouped choices without sending changes yet', () => {
     const submit = vi.fn()
     const custom = data()
     custom.settings.event_name = {
@@ -70,17 +71,52 @@ describe('organizer settings', () => {
       default: 'Secret Santa',
       is_default: false,
     }
+    custom.settings.pairing_swaps_enabled = {
+      value: true,
+      default: false,
+      is_default: false,
+    }
     render(<Settings data={custom} submit={submit} />)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Use default for Event name' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Restore defaults' }))
+    expect(screen.getByRole('dialog', { name: 'Restore defaults' })).toBeTruthy()
+    expect(screen.getByRole('checkbox', { name: 'Event' })).toBeTruthy()
+    expect(screen.getByRole('checkbox', { name: 'Features' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Event' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Restore selected' }))
+
     expect(screen.getByLabelText('Event name').value).toBe('Secret Santa')
-    expect(screen.queryByRole('button', { name: 'Use default for Event name' })).toBeNull()
+    expect(screen.getByRole('checkbox', { name: 'Pairing swaps' }).checked).toBe(true)
+    expect(submit).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'Save settings' }).disabled).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
 
     const form = submit.mock.calls[0][1]
     expect(form.get('event_name')).toBeNull()
     expect(form.get('reset_name')).toBe('event_name')
+    expect(form.getAll('reset_name')).not.toContain('pairing_swaps_enabled')
+  })
+
+  test('can select every custom setting at once', () => {
+    const custom = data()
+    custom.settings.event_name = {
+      value: 'Winter Exchange',
+      default: 'Secret Santa',
+      is_default: false,
+    }
+    custom.settings.pairing_swaps_enabled = {
+      value: true,
+      default: false,
+      is_default: false,
+    }
+    render(<Settings data={custom} submit={vi.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restore defaults' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'All custom settings' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Restore selected' }))
+
+    expect(screen.getByLabelText('Event name').value).toBe('Secret Santa')
+    expect(screen.getByRole('checkbox', { name: 'Pairing swaps' }).checked).toBe(false)
   })
 
   test('clears an optional date by restoring its built-in default', () => {

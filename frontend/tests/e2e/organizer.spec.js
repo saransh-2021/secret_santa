@@ -140,7 +140,7 @@ async function setup(page, overrides = {}) {
   )
   return calls
 }
-test('settings tab saves changed values and restores one default', async ({ page }) => {
+test('settings tab saves changed values and restores selected defaults', async ({ page }) => {
   await setup(page)
   await page.goto(root)
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
@@ -151,7 +151,9 @@ test('settings tab saves changed values and restores one default', async ({ page
   expect((await save).postData()).toContain('name="event_name"\r\n\r\nWinter Exchange')
   await expect(page.getByRole('form', { name: 'Settings configuration' })).toBeVisible()
 
-  await page.getByRole('button', { name: 'Use default for Reveal day pairings' }).click()
+  await page.getByRole('button', { name: 'Restore defaults' }).click()
+  await page.getByRole('checkbox', { name: 'Features' }).check()
+  await page.getByRole('button', { name: 'Restore selected' }).click()
   const reset = page.waitForRequest('**' + api + actions.settings)
   await page.getByRole('button', { name: 'Save settings' }).click()
   expect((await reset).postData()).toContain('name="reset_name"\r\n\r\nreveal_day_pairings_enabled')
