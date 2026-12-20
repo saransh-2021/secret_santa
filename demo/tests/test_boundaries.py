@@ -59,7 +59,7 @@ def test_production_never_imports_demo() -> None:
 
 
 def test_demo_never_imports_tests_plugins_or_concrete_drivers() -> None:
-    """The demo depends only on production contracts and has no database/mail drivers."""
+    """Reject test, concrete plugin and forbidden driver imports from demo code."""
     violations: list[str] = []
     for path in sorted(DEMO_ROOT.rglob("*.py")):
         for module in _imports(path):
@@ -75,7 +75,7 @@ def test_demo_never_imports_tests_plugins_or_concrete_drivers() -> None:
 
 
 def test_production_paths_match_non_demo_base() -> None:
-    """Protected production paths stay identical to the branch's non-demo base."""
+    """Check protected paths against BASE_COMMIT, skipping outside a git checkout."""
     git = shutil.which("git")
     if git is None:
         pytest.skip("git is unavailable outside a source checkout")

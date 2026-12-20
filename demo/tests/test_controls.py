@@ -146,7 +146,7 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
 
 
 def test_scenario_primary_action_resolves_public_organizer_and_demo_paths(tmp_path: Path) -> None:
-    """Each scenario action uses its route owner rather than the ignored raw path."""
+    """Resolve each scenario action to its public, organizer or demo route."""
     cases = (
         ("registration-open", "/register"),
         ("draw-ready", "{organizer}/activity"),
@@ -385,7 +385,7 @@ def test_spreadsheet_scenario_downloads_real_sample_workbook(tmp_path: Path) -> 
 
 
 def test_reset_rotates_session_and_rejects_old_claims(tmp_path: Path) -> None:
-    """A confirmed reset atomically replaces keys, cookies, PINs and submission state."""
+    """Reset replaces session credentials and draw, closes old state and rejects old claims."""
     app = _demo_app(tmp_path)
     base = "http://127.0.0.1:54321"
 

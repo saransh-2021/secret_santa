@@ -111,7 +111,7 @@ class DemoEmailPlugin(EmailPlugin):
         self._failed_recipients: set[str] = set()
 
     async def send_messages(self, messages: Sequence[PreparedEmail]) -> int:
-        """Capture one acknowledged batch or fail a configured recipient."""
+        """Capture one batch, or raise when any recipient is configured to fail."""
         if any(message.to in self._failed_recipients for message in messages):
             raise EmailTransportError("The demo recipient is configured to fail.")
         sent_at = datetime.now(UTC).isoformat()
@@ -153,7 +153,7 @@ class DemoEmailPlugin(EmailPlugin):
 
     @property
     def failed_recipients(self) -> tuple[str, ...]:
-        """Return deterministic recipient failures configured for the next passes."""
+        """Return sorted recipients currently configured to fail."""
         return tuple(sorted(self._failed_recipients))
 
     def set_failure(self, recipient: str, *, enabled: bool) -> None:
@@ -261,7 +261,7 @@ class DemoEmailPlugin(EmailPlugin):
         )
 
     def _render_message(self, message: DemoInboxEmail) -> str:
-        """Render one message with a sandboxed HTML view and escaped plain text."""
+        """Render one message with sandboxed HTML and escaped, linkified plain text."""
         spoiler = message.category is DemoEmailCategory.DIRECT_REVEAL
         details_class = "message spoiler" if spoiler else "message"
         opened = "" if spoiler else " open"
@@ -445,7 +445,7 @@ class DemoMailController:
             return await self._worker.process(retry_failed=retry_failed)
 
     async def process_automatic_once(self) -> EmailWorkerCounts | None:
-        """Run and record one recoverable automatic pass without breaking the session."""
+        """Return one automatic pass result, recording recoverable queue errors as None."""
         try:
             result = await self.process_once()
         except (ManifestStorageError, QueueUnavailableError):
@@ -496,7 +496,7 @@ class DemoMailController:
             operation: str = Form(default=""),
             recipient: str = Form(default=""),
         ) -> JSONResponse:
-            """Run, retry, pause or configure the local worker after CSRF validation."""
+            """Run, retry, toggle automatic mode or toggle failure after CSRF validation."""
             if not csrf_token or not hmac.compare_digest(
                 csrf_token.encode(), self._csrf_token.encode()
             ):
@@ -536,7 +536,7 @@ class DemoMailController:
         return router
 
     async def _run(self) -> None:
-        """Continuously check the queue while automatic processing is enabled."""
+        """Poll every interval, processing only while automatic mode is enabled."""
         while True:
             if self._auto_process:
                 await self.process_automatic_once()

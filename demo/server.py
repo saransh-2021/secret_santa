@@ -149,7 +149,7 @@ def create_demo_app(
 
     @app.get("/__demo/api/session", include_in_schema=False)
     async def demo_helper_payload() -> Response:
-        """Return fresh helper values without pairings or recipient data."""
+        """Return participant passes and organizer sign-in material without pairings."""
         return JSONResponse(await controller.current.helper_payload())
 
     @app.get("/__demo/api/scenarios", include_in_schema=False)

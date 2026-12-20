@@ -66,7 +66,7 @@ class DemoCommittedStore(CommittedManifestStore):
     """Keep focused relational draw rows and encrypted fields in process memory."""
 
     def __init__(self, settings: AppSettings, *, pbkdf2_iterations: int) -> None:
-        """Initialize one isolated, disposable committed store."""
+        """Create an empty store, accepting PBKDF2 iterations only for interface parity."""
         del pbkdf2_iterations
         self._lock = asyncio.Lock()
         self._default_environment_settings = EnvironmentSettings.from_app_settings(settings)
@@ -84,7 +84,7 @@ class DemoCommittedStore(CommittedManifestStore):
     async def create_draw(
         self, manifest: DrawManifest, *, force_reinitialize: bool = False
     ) -> None:
-        """Create the first active draw or replace it only when explicitly forced."""
+        """Store a new active draw and seed environment settings when none exist."""
         async with self._lock:
             if self._manifest is not None and not force_reinitialize:
                 raise ManifestOverwriteError("Active DrawManifest already exists.")
@@ -179,7 +179,7 @@ class DemoCommittedStore(CommittedManifestStore):
         previous: CampaignDelivery | None = None,
         manual: bool = False,
     ) -> None:
-        """Persist campaign outcomes and the participant fields controlled by them."""
+        """Record campaign outcomes; accept and ignore the manual flag."""
         del manual
         async with self._lock:
             current = self._required_manifest(draw_id)
@@ -263,7 +263,7 @@ class DemoCommittedStore(CommittedManifestStore):
         updated: DrawManifest,
         selected: Sequence[str],
     ) -> None:
-        """Publish one pairing rotation only from the exact reviewed state."""
+        """Publish reviewed pairings; accept and ignore the selected-giver list."""
         del selected
         async with self._lock:
             if self._assembled_manifest() != original:

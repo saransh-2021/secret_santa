@@ -108,7 +108,7 @@ def test_demo_server_serves_real_portal_and_controls(tmp_path: Path) -> None:
 
 
 def test_demo_control_writes_require_loopback_origin(tmp_path: Path) -> None:
-    """A future reset endpoint cannot be called cross-origin or by a non-loopback Host."""
+    """Reset rejects foreign origins, non-loopback hosts and missing CSRF proof."""
     root = tmp_path / "dist"
     _write_portal(root)
     app = create_demo_app(portal_root=root, port=54321, pbkdf2_iterations=1_000)

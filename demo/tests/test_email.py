@@ -117,7 +117,7 @@ async def test_second_pin_email_supersedes_the_first_queue_token(
 async def test_worker_stop_does_not_reraise_a_failed_background_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Reset cleanup remains safe after one automatic worker pass fails."""
+    """Stopping the controller does not re-raise a failed automatic pass."""
     context = build_seed_context(port=54321, pbkdf2_iterations=1_000)
     sink = DemoEmailPlugin(
         context.settings.portal_base_url,

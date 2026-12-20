@@ -1,4 +1,4 @@
-"""Contract tests for the email-free local demo scenario registry."""
+"""Contract tests for the local demo scenario registry and seeded states."""
 
 from __future__ import annotations
 
@@ -719,7 +719,7 @@ async def test_partial_failure_and_review_scenarios_support_organizer_resolution
 
 
 def test_expired_check_in_link_can_be_renewed_once(tmp_path: Path) -> None:
-    """The real check-in route accepts expired-link renewal and queues a fresh email."""
+    """Renew an expired check-in link through the real route and queue fresh mail."""
     portal = tmp_path / "dist"
     _write_portal(portal)
     app = create_demo_app(
@@ -831,7 +831,7 @@ async def test_scenario_registry_and_relative_dates_cross_year_boundary() -> Non
 
 
 async def test_runtime_scenario_registration_appears_in_demo_api(tmp_path: Path) -> None:
-    """A feature branch can add one spec at runtime without changing core routing."""
+    """An extension can add one spec at runtime without changing core routing."""
     portal = tmp_path / "dist"
     _write_portal(portal)
 
@@ -899,7 +899,7 @@ async def test_draw_generation_yields_to_the_event_loop(
 
 
 def test_scenario_context_uses_shared_roster_without_test_helpers() -> None:
-    """The scenario contract owns six fictional entries and imports no test package."""
+    """Build seed state from six fictional example.com participants."""
     context = build_seed_context(port=54321, pbkdf2_iterations=1_000)
     assert len(context.participants) == 6
     assert all(isinstance(person, ParticipantInput) for person in context.participants)

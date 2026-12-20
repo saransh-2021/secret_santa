@@ -1,4 +1,4 @@
-"""Shared fixtures for tests that mount the built demo portal."""
+"""Shared helpers for tests that mount the built demo portal."""
 
 from __future__ import annotations
 

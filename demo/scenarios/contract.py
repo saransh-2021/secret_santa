@@ -106,7 +106,7 @@ class ScenarioSpec:
 
 
 class ParticipantPass(TypedDict):
-    """A fictional participant's recovery address and PIN pass without pairings."""
+    """A fictional participant's contact email and PIN pass without pairings."""
 
     giver_id: str
     name: str
@@ -269,7 +269,7 @@ async def reveal_participants(
     *,
     repeat_first: bool = False,
 ) -> DrawManifest:
-    """Record the requested reveal count through the direct repository."""
+    """Reveal the first participants, initializing a draw and optionally repeating the first."""
     manifest = await context.database.manifests.fetch_manifest()
     if manifest is None:
         manifest = await initialize_draw(context)
@@ -361,7 +361,7 @@ async def send_campaign(
     include_revealed: bool = False,
     force_early: bool = False,
 ) -> None:
-    """Send one production campaign through the current demo inbox plugin."""
+    """Send one campaign, enforcing the receipt gate unless force-early is set."""
     manifest = await _require_active_draw(context, "email campaign")
     if kind in RECEIPT_KINDS:
         enforce_receipt_campaign_gate(

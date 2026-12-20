@@ -163,7 +163,7 @@ async def test_disconnect_and_recovery_queue_are_single_use() -> None:
 
 
 async def test_create_draw_initializes_environment_settings_for_worker_check_in() -> None:
-    """A new draw gets a complete environment row without replacing an existing one."""
+    """A draw seeds app settings, then worker check-in records the chosen plugin."""
     settings = build_demo_settings(port=54321)
     driver = DemoDatabaseDriver(settings, pbkdf2_iterations=1_000)
     database = DemoDatabase(driver, RelationalManifestRepository(driver.committed_store))

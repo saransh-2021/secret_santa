@@ -65,7 +65,7 @@ class DemoHelperCard:
 
 @dataclass(frozen=True, slots=True)
 class SessionHooks:
-    """Additive extension points for feature branches; core plumbing stays unchanged."""
+    """Provide optional routes, helper cards and mail hooks for one demo session."""
 
     create_app_kwargs: Mapping[str, object] = field(default_factory=dict)
     routers: tuple[APIRouter, ...] = ()
@@ -78,7 +78,7 @@ class DemoSessionPreparationError(RuntimeError):
 
 
 class DemoSession:
-    """Own the settings, encrypted database and real backend for one process."""
+    """Own the settings, in-memory database and backend app for one demo session."""
 
     def __init__(
         self,
@@ -196,7 +196,7 @@ class DemoSession:
             return [participant.copy() for participant in self._participant_pass_cache]
 
     async def helper_payload(self) -> SessionPayload:
-        """Return current zero-spoiler participant passes and organizer sign-in material."""
+        """Return zero-spoiler session data after one automatic worker pass when enabled."""
         now = int(time.time())
         totp = pyotp.TOTP(self.settings.admin_mfa_secret.get_secret_value())
         manifest = await self.database.manifests.fetch_manifest()
