@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useState } from 'react'
+import { memo, useCallback, useDeferredValue, useEffect, useState } from 'react'
 import { useApi, useTask } from '../../../app/providers'
 import { ApiError, UNAUTHORIZED } from '../../../shared/api/client'
 import { StatusPill } from '../../../shared/ui/status-pill'
@@ -49,7 +49,7 @@ export const PairingEditorRow = memo(function PairingEditorRow({ row }) {
   )
 })
 
-export function Editor({ data, signIn, complete }) {
+export function Editor({ data, signIn, complete, onDraftChange }) {
   const api = useApi()
   const { run, busy, error } = useTask()
   const [giver, setGiver] = useState('')
@@ -60,6 +60,10 @@ export function Editor({ data, signIn, complete }) {
   const [restricted, setRestricted] = useState(false)
   const [shortlist, setShortlist] = useState([])
   const [preview, setPreview] = useState()
+  useEffect(() => {
+    onDraftChange?.(Boolean(giver || shortlist.length || preview))
+  }, [giver, onDraftChange, preview, shortlist.length])
+  useEffect(() => () => onDraftChange?.(false), [onDraftChange])
   const toggleShortlist = useCallback((giverId, checked) => {
     setShortlist((current) =>
       checked ? [...current, giverId] : current.filter((id) => id !== giverId),

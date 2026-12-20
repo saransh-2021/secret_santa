@@ -31,6 +31,7 @@ Keep original email fragment URLs. Capture and remove the fragment before render
 | Suffix | Input | Result |
 | --- | --- | --- |
 | empty | POST admin_pin, totp_code; GET | login or authenticated event, roster progress, integrity and queue summary by kind/state, oldest age and worker heartbeat (unavailable is not zero) |
+| `/events` | GET `text/event-stream` | authenticated, zero-polling tab revision snapshots and updates plus 25-second `heartbeat`, `unavailable`, and `session-expired` frames; no participant data |
 | `/logout` | POST | clear cookie and private state |
 | `/activity`, `/setup`, `/actions` | GET | registration state, draw, delivery history, `email_provider`, `delivery_mode`, `provider_label`, `provider_ready`, `provider_note`, worker heartbeat/stale state, feature permissions and `submissions: Record<suffix,string>` |
 | `/toggle-registration` | POST action=open/close | refreshed setup |
@@ -43,6 +44,8 @@ Keep original email fragment URLs. Capture and remove the fragment before render
 | `/pairing-editor` | GET or POST giver_id, preference=any/shortlist, repeated recipients, optional previous or confirmation | eligible options, exact three-row preview and opaque confirmation; cancel locally, stale requires new preview |
 
 Send `submission_id` for setup and action mutations, including sends, separately from origin protection. IDs are session-bound, consumed once for the exact action. ZIP and XLSX responses preserve attachment name and type. The private editor uses its own bound, single-use confirmation. Assignment rules, shortlist selection and proof verification stay server-side.
+
+The `/events` stream and silent reads carrying `X-Organizer-Sync: background` validate the organizer cookie without extending idle expiry, consuming notices, or issuing form IDs. Browser keepalives perform no database queries. A foreground tab switch or toolbar Refresh sends a normal GET. Inactive changed tabs display an update dot; the active tab reconciles only changed rows, except an open Pairing Editor draft, which waits for explicit Refresh.
 
 Organizer delivery records include `queued_count`, `sending_count`, `sent`, `failed`, `needs_review`, `skipped_count`, `recorded_at`, `arrival_date_label` and `include_revealed`. Queue payloads also include `reviews` with server-authoritative giver, kind and draw identifiers. `needs_review` means the five-minute claim expired or settlement could not be confirmed. The organizer must inspect provider evidence and choose mark sent or retry; the worker never silently reclaims it. `worker_stale=true` means email work is pending or sending while no fresh queue-consumer heartbeat is active. Apps Script, SMTP and Outlook consumers claim and settle the same durable queue. The legacy `relay` field is retained for injected transports.
 

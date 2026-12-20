@@ -507,12 +507,13 @@ Receipt reminders target only recipients whose `received` answer is `No` or unan
 | `GET` | `/ping` | Returns `pong`. When `APP_URL` or `RENDER_EXTERNAL_URL` is set, the app pings itself here every 10 minutes |
 
 ### Stealth Organizer API (prefix `<ADMIN_SECRET_PATH>/api`)
-React pages: `<ADMIN_SECRET_PATH>`, `/activity`, `/setup`, `/actions`, `/pairings`, `/pairing-editor`. Overview keeps four progress summaries plus integrity and urgent queue state. Activity holds participant rows, exports, queue details and verification evidence. Each page reads the matching API path below.
+React pages: `<ADMIN_SECRET_PATH>`, `/activity`, `/setup`, `/actions`, `/pairings`, `/pairing-editor`. Overview keeps four progress summaries plus integrity and urgent queue state. Activity holds participant rows, exports, queue details and verification evidence. An authenticated event stream (`/events`) pushes opaque tab revisions with no browser or database polling. A compact status pill and Refresh control stay independent of tab rendering; changed inactive tabs gain a dot, while the active tab reconciles only changed rows. An in-progress Pairing Editor swap waits for explicit Refresh.
 
 | Method | Endpoint (after the prefix) | Description |
 |---|---|---|
 | `GET` | *(empty)* | Overview data, or `401` without a session |
 | `POST` | *(empty)* | Verifies Admin PIN + 6-digit TOTP with anti-replay and sets the signed session cookie |
+| `GET` | `/events` | Streams authenticated tab revisions, wire-only heartbeats, storage-unavailable state, and session expiry without polling or exposing participant data |
 | `POST` | `/logout` | Ends the session and clears the cookie |
 | `GET` | `/activity`, `/setup`, `/actions` | Detailed activity, setup and campaign/status data |
 | `POST` | `/toggle-registration` | Opens or closes self-service signups (`/register`) |

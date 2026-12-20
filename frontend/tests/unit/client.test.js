@@ -107,6 +107,34 @@ test('a failed click still releases the URL and unsafe file names are refused', 
   expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
 })
 
+test('background and fresh reads bypass warm data without reusing foreground inflight reads', async () => {
+  let releaseForeground
+  fetchMock.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseForeground = resolve
+      }),
+  )
+  fetchMock.mockImplementation(() => Promise.resolve(json({ page: 2 })))
+  const api = createClient(ROOT)
+
+  const foreground = api.read('/setup')
+  await api.read('/setup', { background: true })
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(fetchMock.mock.calls[1][1].headers['X-Organizer-Sync']).toBe('background')
+  releaseForeground(json({ page: 1 }))
+  await foreground
+
+  api.prime('/actions')
+  await Promise.resolve()
+  await api.read('/actions', { background: true })
+  await api.read('/actions', { fresh: true })
+  await api.read('/actions')
+  expect(fetchMock).toHaveBeenCalledTimes(6)
+  expect(fetchMock.mock.calls[3][1].headers['X-Organizer-Sync']).toBe('background')
+  expect(fetchMock.mock.calls[4][1].headers).not.toHaveProperty('X-Organizer-Sync')
+})
+
 test('pending reads are shared, primed reads are used once and failed reads can be retried', async () => {
   fetchMock.mockImplementation(() => Promise.resolve(json({ page: 1 })))
   const now = vi.spyOn(Date, 'now').mockReturnValue(0)
