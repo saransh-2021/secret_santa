@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -13,7 +14,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 from backend.constants import ADMIN_SESSION_COOKIE_NAME, EmailCampaignKind, EmailDeliveryMode
-from demo.scenarios import register_scenario, unregister_scenario
+from demo.scenarios import get_scenario, register_scenario, unregister_scenario
 from demo.scenarios.contract import ScenarioAction, ScenarioSpec, SeedContext
 from demo.server import create_demo_app
 from demo.session import DemoHelperCard, SessionHooks
@@ -89,7 +90,8 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         assert "Reveal Day" in page.text
         assert "Open participant portal: Copy a participant PIN" in page.text
         assert "johndoe1@example.com" in page.text
-        assert 'class="scenario-action"' not in page.text
+        assert 'id="scenario-action"' in page.text
+        assert 'href="/"' in page.text
         assert 'id="reset-progress"' in page.text
         assert 'role="progressbar"' in page.text
         assert "window.confirm(" not in page.text
@@ -106,7 +108,7 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         assert ">Copy PIN<" not in page.text
         assert ">Copy<" not in page.text
         assert 'href="/__demo/inbox"' in page.text
-        assert page.text.count('target="_blank" rel="noopener noreferrer"') == 3
+        assert page.text.count('target="_blank" rel="noopener noreferrer"') == 4
         assert 'aria-label="Switch to dark mode"' in page.text
         assert "☀" in page.text
         assert "☾" in page.text
@@ -154,6 +156,76 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         session = app.state.demo_session
         assert "email" not in session.__dict__
         assert session.hooks.mail is not None
+
+
+def test_scenario_primary_action_resolves_public_organizer_and_demo_paths(tmp_path: Path) -> None:
+    """Each scenario action uses its route owner rather than the ignored raw path."""
+    cases = (
+        ("registration-open", "/register"),
+        ("draw-ready", "{organizer}/actions"),
+        ("invitation-emails-delivered", "/__demo/inbox"),
+    )
+    for index, (scenario_id, expected) in enumerate(cases):
+        app = _demo_app(tmp_path / str(index), scenario_id=scenario_id)
+        with TestClient(app, base_url="http://127.0.0.1:54321") as client:
+            page = client.get("/__demo/")
+            organizer_path = app.state.demo_session.settings.admin_secret_path
+            resolved = expected.format(organizer=organizer_path)
+            assert f'id="scenario-action" href="{resolved}"' in page.text
+            payload = client.get("/__demo/api/session").json()
+            assert payload["scenario_action_path"] == resolved
+
+
+def test_highlighted_participant_passes_render_without_spoilers(tmp_path: Path) -> None:
+    """Highlight metadata adds a neutral badge without exposing pairings."""
+    base = get_scenario("ready-to-unwrap")
+    highlighted = replace(
+        base,
+        scenario_id="highlighted-pass-contract",
+        title="Highlighted pass contract",
+        highlighted_giver_ids=("p_001",),
+    )
+    register_scenario(highlighted)
+    try:
+        app = _demo_app(tmp_path, scenario_id=highlighted.scenario_id)
+        with TestClient(app, base_url="http://127.0.0.1:54321") as client:
+            page = client.get("/__demo/")
+            payload = client.get("/__demo/api/session").json()
+        badge = '<span class="pass-highlight">Ready to try</span>'
+        assert badge in page.text
+        assert page.text.count(badge) == 1
+        assert payload["scenario"]["highlighted_giver_ids"] == ["p_001"]
+        assert "pairing_for_giver" not in page.text
+    finally:
+        unregister_scenario(highlighted.scenario_id)
+
+
+def test_demo_passes_appear_after_organizer_creates_draw(tmp_path: Path) -> None:
+    """The live helper payload replaces an empty pass list after setup completes."""
+    app = _demo_app(tmp_path, scenario_id="registration-closed")
+    base = "http://127.0.0.1:54321"
+    with TestClient(app, base_url=base) as client:
+        before = client.get("/__demo/api/session").json()
+        assert before["participant_passes"] == []
+        organizer_path = app.state.demo_session.settings.admin_secret_path
+        login = client.post(
+            f"{organizer_path}/api/",
+            headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
+            data={
+                "admin_pin": before["organizer"]["pin"],
+                "totp_code": before["organizer"]["totp"],
+            },
+        )
+        assert login.status_code == HTTPStatus.OK
+        setup = client.get(f"{organizer_path}/api/setup").json()
+        created = client.post(
+            f"{organizer_path}/api/init-draw-from-registrations",
+            headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
+            data={"submission_id": setup["submissions"]["/init-draw-from-registrations"]},
+        )
+        assert created.status_code == HTTPStatus.OK
+        after = client.get("/__demo/api/session").json()
+    assert len(after["participant_passes"]) == 6
 
 
 def test_demo_admin_campaign_sends_to_local_inbox(tmp_path: Path) -> None:

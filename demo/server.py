@@ -227,6 +227,9 @@ def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict
         "__SCENARIO_SUMMARY__": html.escape(session.scenario.summary),
         "__SCENARIO_TRY_TEXT__": html.escape(session.scenario.try_text),
         "__SCENARIO_ACTION_LABEL__": html.escape(session.scenario.action.label),
+        "__SCENARIO_ACTION_PATH__": html.escape(
+            payload["scenario_action_path"], quote=True
+        ),
         "__SCENARIO_OPTIONS__": _render_scenario_options(session),
         "__SAMPLE_DOWNLOAD__": _render_sample_download(session),
         "__ORGANIZER_PATH__": html.escape(session.settings.admin_secret_path, quote=True),
@@ -243,11 +246,21 @@ def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict
 
 def _render_participant_passes(payload: SessionPayload) -> str:
     """Render fictional identities and PIN-only passes as compact escaped rows."""
+    highlighted = set(payload["scenario"]["highlighted_giver_ids"])
     rows = "".join(
-        '<li><span class="pass-identity"><strong>{name}</strong><small>{email}</small></span>'
+        '<li data-giver-id="{giver_id}"'
+        '{row_class}><span class="pass-identity"><strong>{name}</strong>'
+        '<small>{email}</small>{badge}</span>'
         '<code>{pin}</code><button class="copy" type="button" data-value="{pin}" '
         'aria-label="Copy PIN for {name}" title="Copy PIN">'
         '<span aria-hidden="true">{icon}</span></button></li>'.format(
+            giver_id=html.escape(item["giver_id"], quote=True),
+            row_class=' class="pass-highlighted"' if item["giver_id"] in highlighted else "",
+            badge=(
+                '<span class="pass-highlight">Ready to try</span>'
+                if item["giver_id"] in highlighted
+                else ""
+            ),
             name=html.escape(item["name"]),
             email=html.escape(item["email"]),
             pin=html.escape(item["pin"], quote=True),

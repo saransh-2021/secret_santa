@@ -51,6 +51,7 @@ class SessionPayload(TypedDict):
     scenarios: list[ScenarioPayload]
     participant_passes: list[ParticipantPass]
     email_count: int
+    scenario_action_path: str
     organizer: OrganizerPass
 
 
@@ -153,6 +154,16 @@ class DemoSession:
             finally:
                 await mail.stop()
 
+    def scenario_action_path(self) -> str:
+        """Resolve one scenario action against public, demo or organizer routes."""
+        path = self.scenario.action.path
+        if path.startswith("/__demo/") or path in self.portal.public_routes:
+            return path
+        organizer_path = self.settings.admin_secret_path + path
+        if organizer_path in self.portal.organizer_routes:
+            return organizer_path
+        raise ValueError(f"Scenario action path is unavailable: {path}")
+
     async def participant_passes(self) -> list[ParticipantPass]:
         """Decrypt PIN vaults once per immutable manifest and copy the cached passes."""
         manifest = await self.database.manifests.fetch_manifest()
@@ -199,6 +210,7 @@ class DemoSession:
             "scenarios": [scenario.to_payload() for scenario in list_scenarios()],
             "participant_passes": await self._participant_passes_for(manifest),
             "email_count": mail.message_count if mail is not None else 0,
+            "scenario_action_path": self.scenario_action_path(),
             "organizer": {
                 "pin": self.settings.admin_pin.get_secret_value(),
                 "totp": totp.at(now),
