@@ -356,6 +356,51 @@ async def test_admin_settings_returns_explicit_storage_failure(
     assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
 
 
+async def test_admin_settings_save_keeps_active_draw_labels_and_updates_feature_routes(
+    tmp_path: Path,
+) -> None:
+    """New runtime values take effect without changing an existing draw's saved labels."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    database = _database(repo)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=database,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        page = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}")
+        saved = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_SETTINGS}",
+            data={
+                "submission_id": page.json()["submissions"][ADMIN_SUBROUTE_SETTINGS],
+                "expected_updated_at": "",
+                "pairing_swaps_enabled": "true",
+                "event_name": "Winter Exchange",
+                "event_budget": "750.00",
+                "event_currency": "USD",
+                "dispatch_date": "2026-12-10",
+                "reveal_date": "2026-12-24",
+            },
+        )
+        public = await client.get(f"{API_PREFIX}{ROUTE_INDEX}")
+        editor = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_PAIRING_EDITOR}")
+
+    assert saved.status_code == HTTPStatus.OK
+    assert public.status_code == HTTPStatus.OK
+    assert public.json()["event"] == {
+        "event_title": bundle.manifest.event_title,
+        "budget_label": bundle.manifest.budget_label,
+        "dispatch_date_label": bundle.manifest.dispatch_date_label,
+        "reveal_date_label": bundle.manifest.reveal_date_label,
+    }
+    assert settings.event_name == "Winter Exchange"
+    assert settings.pairing_swaps_enabled is True
+    assert editor.status_code == HTTPStatus.OK
+
+
 async def test_admin_settings_live_write_requires_explicit_confirmation() -> None:
     """LIVE organizer writes refuse to proceed without the environment confirmation."""
     settings = AppSettings(

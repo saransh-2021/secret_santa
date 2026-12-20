@@ -297,6 +297,46 @@ async def test_runtime_environment_settings_storage_failures_are_not_empty() -> 
         monkeypatch.undo()
 
 
+@pytest.mark.parametrize(
+    ("name", "input_value", "display_value", "default_display"),
+    [
+        (EnvironmentSettingName.REVEAL_DAY_PAIRINGS_ENABLED, "true", "true", "false"),
+        (EnvironmentSettingName.PAIRING_SWAPS_ENABLED, "true", "true", "false"),
+        (EnvironmentSettingName.EMAIL_WORKER_POLL_SECONDS, "90", "90", "60"),
+        (EnvironmentSettingName.EVENT_NAME, "Winter Exchange", "Winter Exchange", "Secret Santa"),
+        (EnvironmentSettingName.EVENT_BUDGET, "750.00", "750.00", "500"),
+        (EnvironmentSettingName.EVENT_CURRENCY, "usd", "USD", "INR"),
+        (EnvironmentSettingName.DISPATCH_DATE, "2026-12-15", "2026-12-15", "not set"),
+        (EnvironmentSettingName.REVEAL_DATE, "2026-12-22", "2026-12-22", "not set"),
+        (EnvironmentSettingName.DISPATCH_EMAIL_MAX_AGE_SECONDS, "120", "120", "604800"),
+        (EnvironmentSettingName.RECEIPT_EMAIL_MAX_AGE_SECONDS, "240", "240", "604800"),
+        (EnvironmentSettingName.RECEIPT_MIN_DISPATCHED_PERCENT, "50", "50", "30"),
+        (EnvironmentSettingName.PIN_RECOVERY_MINUTES, "30", "30", "60"),
+        (EnvironmentSettingName.RECOVERY_EMAIL_COOLDOWN_SECONDS, "45", "45", "300"),
+        (EnvironmentSettingName.RECOVERY_IP_MAX_REQUESTS, "5", "5", "10"),
+    ],
+)
+def test_settings_cli_parity_for_every_runtime_field(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: EnvironmentSettingName,
+    input_value: str,
+    display_value: str,
+    default_display: str,
+) -> None:
+    """Every web-editable field retains CLI set, show, and restore behavior."""
+    database = InMemoryDatabasePlugin()
+    monkeypatch.setattr("cli.build_database", lambda _settings: database)
+    monkeypatch.setattr("cli.get_settings", lambda: AppSettings(app_env=AppEnv.TEST))
+
+    assert main(["settings", "set", name.value, input_value]) == 0
+    assert f"{name.value}=\t{display_value}" in capsys.readouterr().out
+    assert main(["settings", "show"]) == 0
+    assert f"{name.value}=\t{display_value}\tstored" in capsys.readouterr().out
+    assert main(["settings", "del", name.value]) == 0
+    assert f"{name.value}=\t{default_display}" in capsys.readouterr().out
+
+
 def test_settings_cli_set_show_and_delete_without_restart(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
