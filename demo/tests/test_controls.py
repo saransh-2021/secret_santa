@@ -230,7 +230,9 @@ def test_scenario_primary_action_resolves_public_organizer_and_demo_paths(tmp_pa
             resolved = expected.format(organizer=organizer_path)
             assert f'id="scenario-action" href="{resolved}"' in page.text
             participant_visible = resolved != "/"
-            organizer_visible = resolved != organizer_path
+            organizer_visible = not (
+                resolved == organizer_path or resolved.startswith(f"{organizer_path}/")
+            )
             inbox_visible = resolved != "/__demo/inbox"
             assert ('id="participant-portal-action"' in page.text) is participant_visible
             assert ('id="organizer-portal-action"' in page.text) is organizer_visible

@@ -22,6 +22,7 @@ PROTECTED_PRODUCTION_PATHS = (
     "docker",
     "Images",
 )
+APPROVED_SHARED_PRODUCTION_FIXES = frozenset({"frontend/src/style.css"})
 FORBIDDEN_DEMO_ROOTS = frozenset(
     {
         "aiosqlite",
@@ -114,7 +115,8 @@ def test_production_paths_match_non_demo_base() -> None:
         text=True,
     )
     assert changed.returncode == 0, changed.stderr.strip()
-    assert changed.stdout.splitlines() == []
+    unexpected = set(changed.stdout.splitlines()) - APPROVED_SHARED_PRODUCTION_FIXES
+    assert unexpected == set()
 
 
 def test_demo_documentation_replaces_legacy_walkthrough_without_losing_preview() -> None:

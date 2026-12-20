@@ -21,6 +21,7 @@ from backend.models.domain import (
     DrawManifest,
     EncryptedBlob,
     EncryptedEntry,
+    EncryptedThankYouRecord,
     EnvironmentSettings,
     ParticipantInput,
     ProofReport,
@@ -160,6 +161,42 @@ async def test_disconnect_and_recovery_queue_are_single_use() -> None:
     assert saved is not None
     assert saved.entries[1].status is ParticipantStatus.REVEALED
     assert saved.entries[1].reveal_count == 1
+
+
+async def test_positive_receipt_atomically_persists_thank_you_and_queue_intent() -> None:
+    """The first positive receipt stores encrypted content and one worker job."""
+    settings = build_demo_settings(port=54321)
+    database = build_demo_database(settings, pbkdf2_iterations=1_000)
+    manifest = _manifest("draw-demo-thank-you")
+    await database.manifests.initialize_manifest(manifest)
+    thank_you = EncryptedThankYouRecord(
+        draw_id=manifest.draw_id,
+        recipient_giver_id="p_001",
+        message_ciphertext=b"encrypted-note",
+        created_at="2026-12-01T11:00:00+00:00",
+    )
+
+    result = await database.manifests.record_positive_receipt_thank_you(
+        "p_001",
+        thank_you=thank_you,
+        updated_at_iso=thank_you.created_at,
+        email_draw_id=manifest.draw_id,
+    )
+
+    assert result.created is True
+    assert result.receipt.received is True
+    assert await database.manifests.fetch_thank_you("p_001") == thank_you
+    jobs = await database.recovery_queue.pending(manifest, retry_failed=False)
+    assert [(job.giver_id, job.kind) for job in jobs] == [("p_001", RecoveryKind.THANK_YOU)]
+
+    duplicate = await database.manifests.record_positive_receipt_thank_you(
+        "p_001",
+        thank_you=thank_you,
+        updated_at_iso="2026-12-01T12:00:00+00:00",
+        email_draw_id=manifest.draw_id,
+    )
+    assert duplicate.created is False
+    assert len(await database.recovery_queue.pending(manifest, retry_failed=False)) == 1
 
 
 async def test_create_draw_initializes_environment_settings_for_worker_check_in() -> None:

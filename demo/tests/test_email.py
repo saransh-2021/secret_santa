@@ -11,8 +11,10 @@ import pytest
 
 from backend.constants import RecoveryKind, RecoveryState
 from backend.database import ManifestStorageError
-from backend.services.email_worker import EmailWorkerCounts
-from backend.services.mailer import PreparedEmail
+from backend.models.domain import NormalizedThankYouImage
+from backend.security.thank_you import encrypt_thank_you_content
+from backend.services.email_worker import EmailQueueWorker, EmailWorkerCounts
+from backend.services.mailer import EmailAttachment, PreparedEmail
 from demo.email import (
     DemoEmailCategory,
     DemoEmailPlugin,
@@ -143,6 +145,46 @@ async def test_worker_stop_does_not_reraise_a_failed_background_pass(
     assert (await controller._worker_payload())["last_worker_error"] is not None
 
 
+async def test_worker_delivers_demo_thank_you_with_note_and_image_metadata() -> None:
+    """The demo atomically queues and delivers one real encrypted thank-you message."""
+    context = build_seed_context(port=54321, pbkdf2_iterations=1_000)
+    manifest = await initialize_draw(context)
+    created_at = "2026-12-20T10:00:00+00:00"
+    encrypted = await encrypt_thank_you_content(
+        draw_id=manifest.draw_id,
+        recipient_giver_id="p_001",
+        message="Loved the thoughtful gift!",
+        images=(NormalizedThankYouImage(data=b"jpeg-payload"),),
+        master_key=context.settings.master_encryption_key.get_secret_value(),
+        iterations=1_000,
+        created_at=created_at,
+    )
+    result = await context.database.manifests.record_positive_receipt_thank_you(
+        "p_001",
+        thank_you=encrypted,
+        updated_at_iso=created_at,
+        email_draw_id=manifest.draw_id,
+    )
+    assert result.created is True
+
+    sink = DemoEmailPlugin(context.settings.portal_base_url, scenario_title="Thank-you test")
+    worker = EmailQueueWorker(
+        context.settings,
+        database=context.database,
+        email=sink,
+        pbkdf2_iterations=1_000,
+    )
+    counts = await worker.process()
+
+    assert counts.sent == 1
+    captured = sink.snapshot()
+    assert len(captured) == 1
+    assert captured[0].category is DemoEmailCategory.THANK_YOU
+    assert "Loved the thoughtful gift!" in captured[0].plain_body
+    assert captured[0].attachments[0].filename == "thank-you-1.jpg"
+    assert captured[0].attachments[0].content_type == "image/jpeg"
+
+
 async def test_inbox_preserves_html_and_renders_safe_spoiler_aware_views() -> None:
     """The inbox stores full mail while exposing sandboxed HTML and escaped text."""
     context = build_seed_context(port=54321, pbkdf2_iterations=1_000)
@@ -171,6 +213,13 @@ async def test_inbox_preserves_html_and_renders_safe_spoiler_aware_views() -> No
                 'style="background:#185c37;color:#fff">Yes</a>'
                 "</body></html>"
             ),
+            attachments=(
+                EmailAttachment(
+                    filename="thank-you.jpg",
+                    content_type="image/jpeg",
+                    data=b"demo-image",
+                ),
+            ),
         ),
         PreparedEmail(
             to="johndoe2@example.com",
@@ -190,6 +239,8 @@ async def test_inbox_preserves_html_and_renders_safe_spoiler_aware_views() -> No
     captured = sink.snapshot()
     assert captured[0].html_body == messages[2].html_body
     assert captured[1].category is DemoEmailCategory.UNWRAP_REMINDER
+    assert captured[2].attachments[0].filename == "thank-you.jpg"
+    assert captured[2].attachments[0].byte_size == len(b"demo-image")
     rendered = controller.render_inbox(
         worker_state={
             "auto_process": False,
@@ -203,15 +254,22 @@ async def test_inbox_preserves_html_and_renders_safe_spoiler_aware_views() -> No
     headings = re.findall(r'<section class="category"><h2>(.*?) <span>', rendered)
     assert headings == ["Direct reveal", "Unwrap reminder", "PIN recovery"]
     assert (
-        '<iframe sandbox="allow-top-navigation-by-user-activation" referrerpolicy="no-referrer"'
+        '<iframe sandbox="allow-popups allow-popups-to-escape-sandbox" '
+        'referrerpolicy="no-referrer"'
     ) in rendered
     assert "Content-Security-Policy" in rendered
-    assert "target=&quot;_top&quot; rel=&quot;noopener noreferrer&quot;" in rendered
+    assert "target=&quot;_blank&quot; rel=&quot;noopener noreferrer&quot;" in rendered
+    assert "thank-you.jpg" in rendered
+    assert "image/jpeg" in rendered
+    assert "10 bytes" in rendered
+    assert "Notes and uploaded images stay in this local demo process" in rendered
     assert "Worker paused" in rendered
     assert "Manual controls available" in rendered
     assert '"auto_process"' not in rendered
-    assert "background:#e2efe7" in rendered
-    assert "color:#292929" in rendered
+    assert "background:#185c37" in rendered
+    assert "color:#fff" in rendered
+    assert "background:#e2efe7" not in rendered
+    assert "color:#292929" not in rendered
     assert "&lt;HEAD&gt;&lt;meta http-equiv=&quot;Content-Security-Policy&quot;" in rendered
     duplicated = (
         "<p>Hi <strong>Participant 1</strong>,</p>"

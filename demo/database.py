@@ -58,6 +58,7 @@ from backend.models.domain import (
     EncryptedThankYouRecord,
     EnvironmentSettings,
     ParticipantInput,
+    ThankYouSubmissionResult,
     canonical_storage_datetime,
 )
 from backend.settings import AppSettings
@@ -73,9 +74,15 @@ class DemoCommittedStore(CommittedManifestStore):
         self._default_environment_settings = EnvironmentSettings.from_app_settings(settings)
         self._manifest: DrawManifest | None = None
         self._campaign_rows: dict[tuple[str, EmailCampaignKind, str], dict[str, object]] = {}
+        self._thank_you_records: dict[tuple[str, str], EncryptedThankYouRecord] = {}
+        self._recovery_queue: DemoRecoveryQueue | None = None
         self._registrations: list[ParticipantInput] = []
         self._registration_open: bool | None = None
         self._environment_settings: EnvironmentSettings | None = None
+
+    def attach_recovery_queue(self, queue: DemoRecoveryQueue) -> None:
+        """Bind atomic thank-you writes to this driver's in-memory queue."""
+        self._recovery_queue = queue
 
     async def read_active_draw(self) -> DrawManifest | None:
         """Return an independent copy of the active draw."""
@@ -91,6 +98,7 @@ class DemoCommittedStore(CommittedManifestStore):
                 raise ManifestOverwriteError("Active DrawManifest already exists.")
             self._manifest = manifest.model_copy(deep=True)
             self._campaign_rows = self._campaign_rows_from_manifest(manifest)
+            self._thank_you_records.clear()
             if self._environment_settings is None:
                 self._environment_settings = self._default_environment_settings.model_copy(
                     deep=True
@@ -171,12 +179,49 @@ class DemoCommittedStore(CommittedManifestStore):
                 self._manifest = updated
             return entry.model_copy(deep=True)
 
+    async def record_positive_receipt_thank_you(
+        self,
+        draw_id: str,
+        giver_id: str,
+        *,
+        thank_you: EncryptedThankYouRecord,
+        updated_at_iso: str,
+        queue_scope: str,
+    ) -> ThankYouSubmissionResult:
+        """Commit receipt, encrypted thank-you content and one worker intent together."""
+        if thank_you.draw_id != draw_id or thank_you.recipient_giver_id != giver_id:
+            raise ManifestStorageError(
+                "The thank-you content does not belong to this participant and draw.",
+                retryable=False,
+            )
+        async with self._lock:
+            current = self._required_manifest(draw_id)
+            queue = self._recovery_queue
+            if queue is None:
+                raise ManifestStorageError("The demo email queue is unavailable.", retryable=False)
+            updated, entry = apply_check_in_status_mutation(
+                current,
+                giver_id,
+                answer=True,
+                updated_at_iso=updated_at_iso,
+                email_draw_id=draw_id,
+                purpose=CheckInPurpose.RECEIPT,
+            )
+            if updated is current:
+                return ThankYouSubmissionResult(receipt=entry, created=False)
+            stored_record = thank_you.model_copy(deep=True)
+            queue.stage_thank_you(draw_id, queue_scope, giver_id)
+            self._manifest = updated
+            self._thank_you_records[(draw_id, giver_id)] = stored_record
+            return ThankYouSubmissionResult(receipt=entry, created=True)
+
     async def read_thank_you(
         self, draw_id: str, recipient_giver_id: str
     ) -> EncryptedThankYouRecord | None:
-        """Report no persisted thank-you aggregate in the disposable demo store."""
-        del draw_id, recipient_giver_id
-        return None
+        """Return an independent copy of one encrypted in-process thank-you aggregate."""
+        async with self._lock:
+            record = self._thank_you_records.get((draw_id, recipient_giver_id))
+            return record.model_copy(deep=True) if record is not None else None
 
     async def record_campaign_result(
         self,
@@ -463,6 +508,22 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
             for key, row in self._rows.items()
             if row.expires_at is None or row.expires_at > now
         }
+
+    def stage_thank_you(self, draw_id: str, scope: str, giver_id: str) -> None:
+        """Stage the queue half of one atomic positive-receipt commit."""
+        now = int(time.time())
+        self._expire(now)
+        key = (scope, giver_id, RecoveryKind.THANK_YOU)
+        if key in self._rows:
+            raise QueueUnavailableError("The thank-you delivery intent is already staged.")
+        self._rows[key] = _QueueRow(
+            state=RecoveryState.PENDING,
+            ready_at=now,
+            expires_at=now + self.retention_seconds,
+            queued_at=now,
+            updated_at=now,
+            draw_id=draw_id,
+        )
 
     @staticmethod
     def _ready(row: _QueueRow, now: int, retry_failed: bool) -> bool:
@@ -917,6 +978,7 @@ class DemoDatabaseDriver(DatabaseDriver):
         """Create one disposable in-memory store and queue."""
         self._store = DemoCommittedStore(settings, pbkdf2_iterations=pbkdf2_iterations)
         self._queue = DemoRecoveryQueue(settings, self._store)
+        self._store.attach_recovery_queue(self._queue)
         self.closed = False
 
     @property

@@ -318,8 +318,12 @@ def _render_secondary_action(
     label: str,
     action_id: str,
 ) -> str:
-    """Render one secondary shortcut only when it differs from the primary action."""
-    if payload["scenario_action_path"] == destination:
+    """Render one secondary shortcut only outside the primary route family."""
+    primary = payload["scenario_action_path"]
+    in_route_family = primary == destination or (
+        destination != "/" and primary.startswith(f"{destination.rstrip('/')}/")
+    )
+    if in_route_family:
         return ""
     return (
         f'<a id="{action_id}" class="action" href="{html.escape(destination, quote=True)}" '
