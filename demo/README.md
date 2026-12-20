@@ -43,6 +43,8 @@ Use `python -m demo --no-browser` for a headless run.
 4. Confirm whether the gift was dispatched, then answer the separate gift-receipt check-in when the selected scenario opens it.
 5. Open **Demo inbox** to inspect invites, PIN recovery mail, dispatch/receipt requests, reminders, and combined check-in links.
 
+![Participant login, gift unwrap, and private match reveal](../Images/0.%20Unwrap%20Animation%20Demo.gif)
+
 Repeat visits return the same committed pairing. A reset creates fresh pairings, PINs, organizer credentials, cookies and tokens.
 
 ## Organizer walkthrough

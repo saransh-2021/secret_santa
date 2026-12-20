@@ -9,6 +9,7 @@ from backend.services.pairing_swaps import PairingRow
 class Pair(BaseModel):
     giver: str
     recipient: str
+    recipient_email: str
 
 
 class Board(Page):

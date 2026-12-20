@@ -55,6 +55,7 @@ export function Board({ data, download }) {
             <thead>
               <tr>
                 <th>Participant (Recipient)</th>
+                <th>Email</th>
                 <th>Secret Santa</th>
               </tr>
             </thead>
@@ -64,6 +65,7 @@ export function Board({ data, download }) {
                 return (
                   <tr key={row.id}>
                     <td className="font-semibold text-[#2b1d19]">{row.recipient}</td>
+                    <td className="text-xs text-(--organizer-muted)">{row.recipient_email}</td>
                     <td>
                       <button
                         className={`masked-pairing-btn ${shown ? 'is-revealed' : ''}`}

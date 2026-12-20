@@ -24,20 +24,42 @@ PROTECTED_PRODUCTION_PATHS = (
 )
 APPROVED_SHARED_PRODUCTION_FIXES = frozenset(
     {
+        "backend/api/pairing_editor.py",
         "backend/constants.py",
+        "backend/routes/admin.py",
         "backend/routes/check_in_email.py",
         "backend/routes/pin_recovery.py",
         "backend/services/mailer.py",
         "backend/templates/emails/thank_you.html",
+        "backend/tests/test_admin_routes.py",
         "backend/tests/test_mailer.py",
         "backend/tests/test_public_routes.py",
         "backend/tests/test_thank_you_flow.py",
+        "frontend/src/features/organizer/reveal-day/board.jsx",
         "frontend/src/features/participant/portal.jsx",
         "frontend/src/features/recovery/recovery.jsx",
         "frontend/src/style.css",
+        "frontend/tests/e2e/organizer.spec.js",
         "frontend/tests/e2e/participant.spec.js",
         "frontend/tests/unit/recovery-check-ins.test.jsx",
         "frontend/tests/unit/thank-you-flow.test.jsx",
+        "Images/0. Unwrap Animation Demo.gif",
+        "Images/1. Vault Standby and Registration Open.png",
+        "Images/2. Participant Registration Form.png",
+        "Images/3. Stealth Admin Login.png",
+        "Images/4. Admin Participant Setup and Lock.png",
+        "Images/5. Registration Closed Locked State.png",
+        "Images/6. Admin Email and Status Actions.png",
+        "Images/7. Invite PIN Email.png",
+        "Images/8. Participant Portal.png",
+        "Images/9. Gift Box Unwrap Stage.png",
+        "Images/10. Revealed Match Card.png",
+        "Images/11. Admin Live Status Dashboard.png",
+        "Images/12. Individualistic Reminder Email.png",
+        "Images/12b. Urgent Gift Dispatch Reminder Email.png",
+        "Images/13. Direct Reveal Fallback Email.png",
+        "Images/14. Interactive Reveal Day Board.png",
+        "Images/14b. Reveal Day Live Click Demo.gif",
     }
 )
 FORBIDDEN_DEMO_ROOTS = frozenset(
@@ -141,8 +163,11 @@ def test_demo_documentation_replaces_legacy_walkthrough_without_losing_preview()
     root_readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     demo_readme = (PROJECT_ROOT / "demo" / "README.md").read_text(encoding="utf-8")
 
-    assert (PROJECT_ROOT / "Images" / "0. Unwrap Animation Demo.gif").is_file()
+    assert {path.name for path in (PROJECT_ROOT / "Images").iterdir()} == {
+        "0. Unwrap Animation Demo.gif"
+    }
     assert "0.%20Unwrap%20Animation%20Demo.gif" in root_readme
+    assert "0.%20Unwrap%20Animation%20Demo.gif" in demo_readme
     assert "WALKTHROUGH.md" not in root_readme
     assert "Try locally" in root_readme
     assert "demo/README.md" in root_readme

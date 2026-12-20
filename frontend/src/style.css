@@ -229,6 +229,10 @@
   .secret-input input {
     padding-right: 2.9rem;
   }
+  .secret-input input::-ms-reveal,
+  .secret-input input::-ms-clear {
+    display: none;
+  }
   .secret-input button {
     position: absolute;
     inset-block: 0;
