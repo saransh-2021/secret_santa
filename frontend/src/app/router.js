@@ -71,6 +71,11 @@ export const checkIns = {
   },
 }
 export const paths = Object.values(routes)
+export function visibleCheckInPurposes(match) {
+  return ['receipt', 'dispatch'].filter(
+    (purpose) => match[checkIns[purpose].visibleField] && match[checkIns[purpose].requestField],
+  )
+}
 export function activeCheckInPurpose(match) {
   if (match.receipt_visible && match.receipt_request) return 'receipt'
   if (match.dispatch_visible && match.dispatch_request) return 'dispatch'

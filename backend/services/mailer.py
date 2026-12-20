@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import re
 import zipfile
 from collections.abc import Mapping, Sequence
@@ -15,7 +16,6 @@ from email.utils import format_datetime, formataddr, make_msgid
 from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
-from typing import cast
 
 import httpx
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -26,8 +26,6 @@ from backend.constants import (
     BRAND_FOREST,
     CHECK_IN_SPECS,
     DISPATCH_BUTTON_TEXT,
-    DISPATCH_NO_BACKGROUND,
-    DISPATCH_YES_BACKGROUND,
     DRAFT_STEMS,
     HTTP_READ_TIMEOUT,
     MAX_DOWNLOAD_SLUG_LENGTH,
@@ -36,7 +34,6 @@ from backend.constants import (
     ROUTE_RECOVER_PIN,
     SECONDS_PER_DAY,
     CheckInPurpose,
-    DispatchAnswer,
     EmailCampaignKind,
     OutlookMode,
     ParticipantStatus,
@@ -50,7 +47,6 @@ from backend.email.exceptions import SeedBlocksMailError as SeedBlocksMailError
 from backend.email.interface import OutlookAppFactory as OutlookAppFactory
 from backend.models.domain import EncryptedEntry, RecipientPayload
 from backend.security.check_in_email import create_check_in_update_link
-from backend.security.dispatch_email import create_check_in_email_link
 from backend.security.sanitize import validate_and_normalize_email, validate_https_webhook_url
 from backend.services.outbound_http import outbound_timeout
 from backend.services.progress import track
@@ -67,13 +63,23 @@ _SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
 @dataclass(frozen=True)
+class EmailAttachment:
+    """One in-memory MIME attachment; the queue stores no attachment bytes."""
+
+    filename: str
+    content_type: str
+    data: bytes
+
+
+@dataclass(frozen=True)
 class PreparedEmail:
-    """Structured plain/HTML email payload avoiding redundant MIME serialization/parsing."""
+    """Structured email payload avoiding redundant MIME serialization/parsing."""
 
     to: str
     subject: str
     plain_body: str
     html_body: str
+    attachments: tuple[EmailAttachment, ...] = ()
 
     def to_email_message(self) -> EmailMessage:
         """Construct an RFC-compliant multipart EmailMessage (marked X-Unsent: 1)."""
@@ -83,6 +89,14 @@ class PreparedEmail:
         msg["X-Unsent"] = "1"
         msg.set_content(self.plain_body)
         msg.add_alternative(self.html_body, subtype="html")
+        for attachment in self.attachments:
+            maintype, _, subtype = attachment.content_type.partition("/")
+            msg.add_attachment(
+                attachment.data,
+                maintype=maintype,
+                subtype=subtype,
+                filename=attachment.filename,
+            )
         return msg
 
     def to_smtp_message(self, *, sender_email: str, sender_name: str) -> EmailMessage:
@@ -103,6 +117,14 @@ class PreparedEmail:
         message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2])
         message.set_content(self.plain_body)
         message.add_alternative(self.html_body, subtype="html")
+        for attachment in self.attachments:
+            maintype, _, subtype = attachment.content_type.partition("/")
+            message.add_attachment(
+                attachment.data,
+                maintype=maintype,
+                subtype=subtype,
+                filename=attachment.filename,
+            )
         return message
 
     def as_bytes(self) -> bytes:
@@ -138,6 +160,7 @@ def _render_prepared_email(
     template_name: str,
     context: Mapping[str, object],
     settings: AppSettings,
+    attachments: tuple[EmailAttachment, ...] = (),
 ) -> PreparedEmail:
     template = _EMAIL_JINJA_ENV.get_template(template_name)
     html_body = template.render(
@@ -155,6 +178,7 @@ def _render_prepared_email(
         subject=f"{subject_prefix}{settings.event_title} — {subject_suffix}",
         plain_body=plain_body,
         html_body=html_body,
+        attachments=attachments,
     )
 
 
@@ -348,6 +372,55 @@ def build_reminder_email(
     ).to_email_message()
 
 
+def prepare_thank_you_email(
+    *,
+    santa: EncryptedEntry,
+    recipient_name: str,
+    message: str | None,
+    image_payloads: Sequence[bytes],
+    settings: AppSettings,
+) -> PreparedEmail:
+    """Prepare one private thank-you email with optional note and JPEG attachments."""
+    anonymity_notice = f"{recipient_name} still does not know who their Secret Santa is."
+    if message or image_payloads:
+        intro_copy = f"{recipient_name} sent a thank-you for your Secret Santa gift."
+    else:
+        intro_copy = f"{recipient_name} wanted to let you know that they loved the gift."
+    lines = [f"Hi {santa.giver_name},", "", intro_copy, ""]
+    if message:
+        lines.extend([message, ""])
+    if image_payloads:
+        lines.append(
+            f"{len(image_payloads)} photo{'s' if len(image_payloads) != 1 else ''} "
+            f"{'are' if len(image_payloads) != 1 else 'is'} attached to this email."
+        )
+        lines.append("")
+    lines.append(anonymity_notice)
+    attachments = tuple(
+        EmailAttachment(
+            filename=f"thank-you-{index + 1}.jpg",
+            content_type="image/jpeg",
+            data=payload,
+        )
+        for index, payload in enumerate(image_payloads)
+    )
+    return _render_prepared_email(
+        giver_email=santa.giver_email,
+        subject_suffix=f"A thank-you from {recipient_name}",
+        plain_body="\n".join(lines),
+        template_name="emails/thank_you.html",
+        context={
+            "santa_name": santa.giver_name,
+            "intro_copy": intro_copy,
+            "thank_you_message": message,
+            "attachment_count": len(attachments),
+            "anonymity_notice": anonymity_notice,
+        },
+        settings=settings,
+        attachments=attachments,
+    )
+
+
 def prepare_pin_recovery_email(
     *, entry: EncryptedEntry, token: str, settings: AppSettings
 ) -> PreparedEmail:
@@ -368,74 +441,6 @@ def prepare_pin_recovery_email(
     )
 
 
-@dataclass(frozen=True)
-class _CheckInEmailCopy:
-    """Purpose-specific text and date rows for one check-in email."""
-
-    title: ParticipantText
-    reminder: str
-    question: str
-    positive_label: ParticipantText
-    date_label: str
-    date_value: str
-    arrival_label: str
-    arrival_value: str
-
-
-def _check_in_email_copy(
-    entry: EncryptedEntry,
-    settings: AppSettings,
-    arrival: str,
-    *,
-    initial: bool,
-    purpose: CheckInPurpose,
-) -> _CheckInEmailCopy:
-    """Resolve role-specific copy without mixing recipient and sender language."""
-    spec = CHECK_IN_SPECS[purpose]
-    current_answer = cast(bool | None, getattr(entry, spec.status_attr))
-    if purpose == CheckInPurpose.DISPATCH:
-        if initial:
-            reminder = "Please let us know how your Secret Santa gift is coming along."
-        elif current_answer is False:
-            reminder = (
-                "You chose Not Dispatched Yet (No). Please send your gift as soon as possible."
-            )
-        elif entry.status == ParticipantStatus.REVEALED:
-            reminder = "We have not received your gift dispatch confirmation yet."
-        else:
-            reminder = "You have not unwrapped your match or confirmed dispatch yet."
-        return _CheckInEmailCopy(
-            title=ParticipantText.CHECK_IN if initial else ParticipantText.DISPATCH_REMINDER,
-            reminder=reminder,
-            question="Have you dispatched your gift?",
-            positive_label=ParticipantText.DISPATCHED,
-            date_label="Dispatch by",
-            date_value=settings.dispatch_date_label,
-            arrival_label="Target arrival",
-            arrival_value=arrival,
-        )
-    if purpose == CheckInPurpose.RECEIPT:
-        if initial:
-            reminder = "Please let us know whether your Secret Santa gift has arrived."
-        elif current_answer is False:
-            reminder = (
-                "You marked your gift as Not Received Yet (No). Let us know as soon as it arrives."
-            )
-        else:
-            reminder = "We have not heard whether your Secret Santa gift has arrived yet."
-        return _CheckInEmailCopy(
-            title=ParticipantText.RECEIPT_CHECK_IN if initial else ParticipantText.RECEIPT_REMINDER,
-            reminder=reminder,
-            question="Have you received your gift?",
-            positive_label=ParticipantText.RECEIVED,
-            date_label="Expected by",
-            date_value=arrival,
-            arrival_label="Reveal",
-            arrival_value=settings.reveal_date_label,
-        )
-    raise ValueError(f"Unsupported check-in email purpose: '{purpose}'.")
-
-
 def prepare_check_in_email(
     *,
     entry: EncryptedEntry,
@@ -445,28 +450,49 @@ def prepare_check_in_email(
     arrival_date_label: str | None = None,
     purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
 ) -> PreparedEmail:
-    """Build a purpose-scoped request or reminder without exposing the recipient's details."""
-    spec = CHECK_IN_SPECS[purpose]
+    """Render stage-specific copy with one no-answer-in-link unified confirmation."""
     arrival = settings.target_arrival(arrival_date_label)
-    copy = _check_in_email_copy(entry, settings, arrival, initial=initial, purpose=purpose)
-    actions = [
-        (
-            label,
-            create_check_in_email_link(
-                settings=settings,
-                draw_id=draw_id,
-                giver_id=entry.giver_id,
-                answer=answer,
-                purpose=purpose,
-            ),
-            background,
-            border,
-        )
-        for answer, label, background, border in (
-            (DispatchAnswer.YES, copy.positive_label, DISPATCH_YES_BACKGROUND, BRAND_FOREST),
-            (DispatchAnswer.NO, ParticipantText.NOT_YET, DISPATCH_NO_BACKGROUND, BRAND_CRIMSON),
-        )
-    ]
+    if purpose == CheckInPurpose.DISPATCH:
+        title = ParticipantText.CHECK_IN if initial else ParticipantText.DISPATCH_REMINDER
+        if initial:
+            reminder = "Please let us know how your Secret Santa gift is coming along."
+        elif entry.dispatched is False:
+            reminder = (
+                "You chose Not Dispatched Yet (No). Please send your gift as soon as possible."
+            )
+        elif entry.status == ParticipantStatus.REVEALED:
+            reminder = "We have not received your gift dispatch confirmation yet."
+        else:
+            reminder = "You have not unwrapped your match or confirmed dispatch yet."
+        question = "Have you dispatched your gift?"
+        date_label = "Dispatch by"
+        date_value = settings.dispatch_date_label
+        arrival_label = "Target arrival"
+        arrival_value = arrival
+    else:
+        title = ParticipantText.RECEIPT_CHECK_IN if initial else ParticipantText.RECEIPT_REMINDER
+        if initial:
+            reminder = "Please let us know whether your Secret Santa gift has arrived."
+        elif entry.received is False:
+            reminder = (
+                "You marked your gift as Not Received Yet (No). Let us know as soon as it arrives."
+            )
+        else:
+            reminder = "We have not heard whether your Secret Santa gift has arrived yet."
+        question = "Have you received your gift?"
+        date_label = "Expected by"
+        date_value = arrival
+        arrival_label = "Reveal"
+        arrival_value = settings.reveal_date_label
+
+    link = create_check_in_update_link(
+        settings=settings,
+        draw_id=draw_id,
+        giver_id=entry.giver_id,
+        purposes=(purpose,),
+    )
+    actions = [("Review and confirm", link, BRAND_FOREST, BRAND_FOREST)]
+    spec = CHECK_IN_SPECS[purpose]
     portal = settings.email_portal_url(ROUTE_INDEX)
     forgot_pin = settings.email_portal_url(ROUTE_FORGOT_PIN)
     seconds = int(getattr(settings, spec.email_max_age_setting))
@@ -474,13 +500,20 @@ def prepare_check_in_email(
     lifetime = f"{seconds} seconds" if remainder else f"{days} day{'s' if days != 1 else ''}"
     notice = f"Links expire after {lifetime}. Please do not forward this email."
     fallback = "For corrections or expired links, use your original invitation PIN in the portal."
-    lines = [f"Hi {entry.giver_name},", "", copy.reminder, "", copy.question, ""]
-    lines.extend(f"{label}: {link}" for label, link, _, _ in actions)
+    lines = [
+        f"Hi {entry.giver_name},",
+        "",
+        reminder,
+        "",
+        question,
+        "",
+        f"Review and confirm: {link}",
+    ]
     lines.extend(
         [
             "",
-            f"{copy.date_label}: {copy.date_value}.",
-            f"{copy.arrival_label}: {copy.arrival_value}.",
+            f"{date_label}: {date_value}.",
+            f"{arrival_label}: {arrival_value}.",
             notice,
             "",
             fallback,
@@ -490,24 +523,24 @@ def prepare_check_in_email(
     )
     return _render_prepared_email(
         giver_email=entry.giver_email,
-        subject_suffix=copy.question if initial else copy.title,
+        subject_suffix=question if initial else title,
         plain_body="\n".join(lines),
         template_name="emails/dispatch_reminder.html",
         context={
-            "title": copy.title,
+            "title": title,
             "giver_name": entry.giver_name,
-            "reminder": copy.reminder,
+            "reminder": reminder,
             "actions": actions,
             "dispatch_button_text": DISPATCH_BUTTON_TEXT,
-            "question": copy.question,
+            "question": question,
             "notice": notice,
             "fallback": fallback,
             "forgot_pin": forgot_pin,
             "portal_url": portal,
-            "date_label": copy.date_label,
-            "date_value": copy.date_value,
-            "arrival_label": copy.arrival_label,
-            "arrival_date_label": copy.arrival_value,
+            "date_label": date_label,
+            "date_value": date_value,
+            "arrival_label": arrival_label,
+            "arrival_date_label": arrival_value,
         },
         settings=settings,
     )
@@ -720,11 +753,23 @@ def _coerce_prepared_email(message: MailMessageInput) -> PreparedEmail:
     parsed = BytesParser(policy=policy.default).parsebytes(message.as_bytes())
     plain_part = parsed.get_body(preferencelist=("plain",))
     html_part = parsed.get_body(preferencelist=("html",))
+    attachments_list: list[EmailAttachment] = []
+    for index, part in enumerate(parsed.iter_attachments(), start=1):
+        payload = part.get_payload(decode=True)
+        attachments_list.append(
+            EmailAttachment(
+                filename=str(part.get_filename() or f"attachment-{index}.bin"),
+                content_type=str(part.get_content_type()),
+                data=payload if isinstance(payload, bytes) else b"",
+            )
+        )
+    attachments = tuple(attachments_list)
     return PreparedEmail(
         to=str(message["To"] or ""),
         subject=str(message["Subject"] or ""),
         plain_body=str(plain_part.get_content()) if plain_part is not None else "",
         html_body=str(html_part.get_content()) if html_part is not None else "",
+        attachments=attachments,
     )
 
 
@@ -798,7 +843,7 @@ async def dispatch_messages_via_google_script(
     if not messages:
         return 0
 
-    serialized_msgs: list[dict[str, str]] = []
+    serialized_msgs: list[dict[str, object]] = []
     for raw_msg in messages:
         prepared = _coerce_prepared_email(raw_msg)
         serialized_msgs.append(
@@ -807,6 +852,14 @@ async def dispatch_messages_via_google_script(
                 "subject": prepared.subject,
                 "plain_body": prepared.plain_body,
                 "html_body": prepared.html_body,
+                "attachments": [
+                    {
+                        "filename": attachment.filename,
+                        "content_type": attachment.content_type,
+                        "data_base64": base64.b64encode(attachment.data).decode("ascii"),
+                    }
+                    for attachment in prepared.attachments
+                ],
             }
         )
 

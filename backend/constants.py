@@ -51,9 +51,37 @@ class RecoveryKind(StrEnum):
     PIN = "pin"
     DISPATCH = "dispatch"
     RECEIPT = "receipt"
+    THANK_YOU = "thank_you"
     CHECK_IN = "check_in"
     CHECK_IN_DISPATCH = "check_in_dispatch"
     CHECK_IN_RECEIPT = "check_in_receipt"
+
+
+class ThankYouImageFormat(StrEnum):
+    """Static image input formats accepted for participant thank-you processing."""
+
+    JPEG = "jpeg"
+    PNG = "png"
+    WEBP = "webp"
+    HEIC = "heic"
+    HEIF = "heif"
+    AVIF = "avif"
+
+
+class ThankYouImageMediaType(StrEnum):
+    """Normalized encrypted thank-you image media type persisted for later email delivery."""
+
+    JPEG = "image/jpeg"
+
+
+MAX_THANK_YOU_IMAGES = 2
+MAX_THANK_YOU_MULTIPART_BYTES = 24 * 1024 * 1024
+MAX_THANK_YOU_IMAGE_PIXELS = 40_000_000
+MAX_THANK_YOU_IMAGE_DIMENSION = 12_000
+MAX_THANK_YOU_NORMALIZED_BYTES = 10 * 1024 * 1024
+MAX_THANK_YOU_MESSAGE_BYTES = 16 * 1024
+THANK_YOU_JPEG_QUALITY = 90
+THANK_YOU_TABLE = "participant_thank_you_records"
 
 
 CHECK_IN_RECOVERY_KIND_BY_PURPOSE: dict[CheckInPurpose, RecoveryKind] = {
@@ -495,6 +523,8 @@ ROUTE_DISPATCH_EMAIL = "/dispatch-confirm"
 ROUTE_RECEIPT_STATUS = "/receipt-status"
 ROUTE_RECEIPT_EMAIL = "/receipt-confirm"
 ROUTE_CHECK_IN_EMAIL = "/check-in-confirm"
+ROUTE_THANK_YOU_VIEW = "/thank-you-view"
+ROUTE_THANK_YOU_IMAGE = "/thank-you-image/{image_id}"
 ROUTE_FORGOT_PIN = "/forgot-pin"
 ROUTE_RESEND_CHECK_IN = "/resend-check-in"
 ROUTE_RESEND_DISPATCH = "/resend-dispatch"
@@ -539,6 +569,7 @@ FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
         ROUTE_RECEIPT_STATUS,
         ROUTE_RECEIPT_EMAIL,
         ROUTE_CHECK_IN_EMAIL,
+        ROUTE_THANK_YOU_VIEW,
         ROUTE_FORGOT_PIN,
         ROUTE_RESEND_CHECK_IN,
         ROUTE_RESEND_DISPATCH,
@@ -578,6 +609,7 @@ MAX_RECEIPT_MIN_DISPATCHED_PERCENT = PERCENTAGE_SCALE
 DEFAULT_RECOVERY_EMAIL_COOLDOWN_SECONDS = 300
 RECOVERY_QUEUE_TABLE = "participant_email_requests"
 RECOVERY_WORKER_TABLE = "participant_email_worker"
+AES_GCM_TAG_BYTES = 16
 DEFAULT_EMAIL_QUEUE_RETENTION_HOURS = 7 * 24
 MIN_EMAIL_QUEUE_RETENTION_HOURS = 1
 MAX_EMAIL_QUEUE_RETENTION_HOURS = 30 * 24

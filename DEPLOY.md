@@ -36,7 +36,7 @@ This guide has two parts:
 5. Create `.env` from `.env.example` and fill in:
    - `APP_ENV=test` (for rehearsal) or `APP_ENV=live` (for the real draw).
    - `DATABASE_PLUGIN=postgres` or `DATABASE_PLUGIN=mongodb` (no default; one primary database per deployment).
-   - `DATABASE_URL=<database URL>`: for `postgres` a `postgres://` or `postgresql://` URL with host and database name, where `ssl` is the only allowed option (see [Preparing a PostgreSQL `DATABASE_URL`](#111-preparing-a-postgresql-database_url)); for `mongodb` a `mongodb://` or `mongodb+srv://` URL with a host (the database name comes from the URL path and defaults to `secret_santa`). The CLI and app need a reachable PostgreSQL or MongoDB server, such as a local install or a free hosted tier like Neon or MongoDB Atlas. They refuse to start if either value is missing or invalid.
+   - `DATABASE_URL=<database URL>`: for `postgres` a `postgres://` or `postgresql://` URL with host and database name, where `ssl` is the only allowed option (see [Preparing a PostgreSQL `DATABASE_URL`](#111-preparing-a-postgresql-database_url)); for `mongodb` a `mongodb://` or `mongodb+srv://` URL with a host (the database name comes from the URL path and defaults to `secret_santa`). Real MongoDB must be a replica set or sharded cluster with multi-document transactions. A standalone server is rejected when the first atomic positive receipt is submitted. The CLI and app refuse to start if either database setting is missing or invalid.
    - `MASTER_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, and `ADMIN_PIN_HASH` from Step 4 (**save `MASTER_ENCRYPTION_KEY` — Render needs the exact same value** to decrypt participant and registration fields; leave `ADMIN_PIN=` blank when using `ADMIN_PIN_HASH`).
    - `ADMIN_SECRET_PATH` and `PORTAL_BASE_URL`.
    - Optional during `APP_ENV=test`: set `TEST_SAFE_RECIPIENT_OVERRIDE=johndoe@example.com` so every test email is routed only to your own inbox.
@@ -80,7 +80,7 @@ Use:    postgresql://postgres.abcdefghijklmnop:PASSWORD@aws-0-eu-central-1.poole
 
 `ssl=verify-ca` and `ssl=verify-full` are not supported, because they need a certificate file on the server's disk. If the URL breaks any rule above, the app, CLI and container refuse to start and name the option to fix. The URL itself is never printed.
 
-**Tables and indexes:** on first start the app creates any missing tables together with their indexes. It never changes a table that already exists. If your `participant_email_requests` table was created before its indexes were added, run this once in the database's SQL console (safe to repeat):
+**Tables and indexes:** on first start the app creates any missing tables together with their indexes. It never changes a table that already exists. `participant_thank_you_records` is a dedicated encrypted aggregate, separate from ordinary participant reads. It stores the note and up to two images as binary ciphertext and no queue row contains that content. No Redis, filesystem, object-storage or CDN location is used. If your `participant_email_requests` table was created before its indexes were added, run this once in the database's SQL console (safe to repeat):
 
 ```sql
 CREATE INDEX IF NOT EXISTS ix_participant_email_requests_scope_state_ready_at
@@ -208,9 +208,9 @@ Kinds: `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `receip
 
 ### 1.6 Preview check-in emails before sending
 
-The email center and CLI share two dispatch campaigns: **Dispatch requests** (`send-dispatch-request`, heading **Gift Dispatch Check-in**) for everyone and **Dispatch reminders** (`send-dispatch-reminders`, heading **Urgent Gift Dispatch Reminder**) for participants who have not confirmed dispatch. They also share **Receipt requests** (`send-receipt-request`) and **Receipt reminders** (`send-receipt-reminders`). Requests cover the roster; reminders target only `False` or unanswered answers. Every campaign produces signed purpose-specific response links and a portal fallback without including PINs. Use the ZIP or local draft option to review them before delivery.
+The email center and CLI share dispatch and receipt request/reminder campaigns. New mail always uses one `/check-in-confirm#...` link even when only one stage is unresolved. The token contains no Yes/No value, purpose, pairing, note or image. A page preview is side-effect free, and the page renders receipt first and dispatch second from current persisted state. Requests cover the roster; reminders target `False` or unanswered answers. Legacy purpose-specific URLs remain compatible for existing mail but are not generated for new sends. Use the ZIP or local draft option to review the exact unified copy before delivery.
 
-The dispatch panel appears above the gift after PIN entry only for people included in a successful dispatch check-in or reminder send acknowledged by any queue consumer or direct CLI transport. ZIP downloads and drafts do not confirm sending. The portal cannot detect messages sent manually outside the application. After a separate CLI send, allow the web server's manifest cache to refresh and reopen the match. Older draws without a recorded send start with the panel hidden.
+The independent receipt and dispatch sections appear above the gift after PIN entry only for people included in a successful acknowledged campaign. ZIP downloads and drafts do not confirm sending. Completed states remain visible without unsafe actions. Receipt `Not yet` only saves `received=false` and does not lock a later thank-you. Positive receipt opens a final dialog with the optional note/photos and the irreversible-submission notice.
 
 **Dispatch by** is the shipping deadline (`DISPATCH_DATE`). **Target arrival** defaults to reveal day (`REVEAL_DATE`), inclusive. An arrival override such as `--arrival-date 2026-12-21` changes only the target arrival for that campaign and its participants' dispatch panel.
 
@@ -220,14 +220,23 @@ Use a synthetic TEST draw. Point `PORTAL_BASE_URL` at the test web server and us
 python cli.py send-dispatch-request --draft-only --output-dir drafts/check-in-preview
 ```
 
-1. Open one `.eml` in the target mail client. Check the personalized greeting, arrival date, **Dispatched!** and **Not Yet**. Neither the HTML nor the plain-text message should include a PIN or match details.
-2. Open **Not Yet** on a phone. Before confirming, refresh the dashboard: the answer should still be **UNANSWERED**. Confirm and check for **NO**. No PIN or match reveal is required.
-3. Use **Dispatched!** from the same email on desktop. Confirm, refresh the dashboard and check for **YES** with no change to the reveal count. The participant should disappear from the undispatched spreadsheet.
-4. Reopen **Not Yet** and confirm again. The dashboard should stay at **YES**. After the web server flushes pending writes to the primary store, `python cli.py send-dispatch-reminders --draft-only` should skip this participant.
+1. Open one `.eml` in the target mail client. Check one `/check-in-confirm#...` URL. The URL and token must not reveal an answer, purpose, pairing, note or image; neither body should include a PIN or match details.
+2. Open the page on a phone. Refresh the dashboard before confirmation: the answer must still be **UNANSWERED**. Receipt appears before dispatch and the page must show only the currently open stages.
+3. Choose **Not yet**, confirm, and verify `received=false` or `dispatched=false` with no thank-you mail for a negative receipt. The status remains actionable.
+4. Confirm dispatch through its small dialog and verify `dispatched=true` without changing reveal count. Confirm receipt through the final dialog, verify an immutable generic thank-you intent, and confirm the first positive write cannot be replaced by a second submission.
+
+For positive receipt, rehearse all content paths against a throwaway TEST draw:
+
+1. Submit no note and no photo. Verify one generic thank-you email is queued and the encrypted record is an empty valid aggregate.
+2. Submit note-only, image-only, then note plus images. Use real JPEG/JPG, PNG, WebP, HEIC, HEIF and AVIF fixtures. GIF, animated/multi-frame, SVG, TIFF, BMP, PDF, damaged and unknown files must fail without changing receipt state.
+3. Verify the server applies approved orientation, strips EXIF/GPS/metadata, flattens to one static frame and converts to JPEG. The two normalized files combined must be at most 10 MiB.
+4. Inspect the selected database: `participant_thank_you_records` contains ciphertext, not plaintext or base64. Inspect the `THANK_YOU` queue row: it contains no note, image bytes, Santa identity, mailbox, PIN or token.
+5. Inspect the received Santa email in a designated test inbox. The note is in the body, JPEGs are direct attachments, the required anonymity sentence is present, and the recipient never receives a reverse Santa mapping.
+6. Re-submit the same positive receipt and verify the original content and timestamp remain unchanged and no second mail intent exists.
 
 Check the actual delivery path with a designated test inbox before a live campaign. The browser needs JavaScript, and any mail link rewriting must preserve the part after `#`. Do not forward personalized links or paste them into logs.
 
-Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS`, and receipt links after `RECEIPT_EMAIL_MAX_AGE_SECONDS` (both default seven days). A combined update link uses the shortest lifetime among its included purposes. After a recorded send, **Resend check-in email** can request all unresolved stages or one selected stage; an expired combined link exposes **Renew link** and preserves that token's original unresolved scope. None of these actions records an answer. Drafts, ZIP exports and manual sends outside the app do not enable resends. Changing a confirmed **Yes** to **No** requires the portal PIN.
+All new links use the combined lifetime: the shortest `DISPATCH_EMAIL_MAX_AGE_SECONDS` or `RECEIPT_EMAIL_MAX_AGE_SECONDS` among included purposes (both default seven days). After a recorded send, **Resend check-in email** requests the current unresolved scope; an expired link exposes **Renew link** and preserves that token's original scope. None of these preview or renewal actions records an answer. Drafts, ZIP exports and manual sends outside the app do not enable resends.
 
 ---
 
@@ -235,7 +244,7 @@ Dispatch links expire after `DISPATCH_EMAIL_MAX_AGE_SECONDS`, and receipt links 
 
 **Forgot PIN?** sends a one-use link to the registered address, never the PIN itself. Open the link in a browser with JavaScript and select **Recover PIN**. The default 60-minute lifetime starts when the sender prepares the email, not when the participant requests it, and can be configured up to 240 minutes. Recovery does not count as a reveal, change dispatch status or regenerate the draw. Older draws without an encrypted PIN require organizer help.
 
-The portal exposes one participant action, **Resend check-in email**. The participant supplies only a registered email; the server selects the message from current state. One open stage produces the existing purpose-specific dispatch or receipt email with direct Yes/Not yet buttons. If both stages are open, the participant receives one combined PIN-free email with a stage dropdown. Confirmed `True` stages are omitted; if both are complete, the neutral response produces no participant email. Phase-specific resend URLs remain compatible. The portal queues eligible recovery mail even when consumers are offline; Apps Script, SMTP and Outlook claim the same durable queue.
+The portal exposes one participant action, **Resend check-in email**. The participant supplies only a registered email; the server selects current open stages and sends one `/check-in-confirm#...` link. The page itself renders receipt first and dispatch second; there is no stage selector or direct Yes/No URL. Confirmed `True` stages are omitted; if both are complete, the neutral response produces no check-in email. Legacy resend URLs remain compatible. The portal queues eligible recovery mail even when consumers are offline.
 
 **Apps Script queue consumer**
 
@@ -246,8 +255,8 @@ The portal exposes one participant action, **Resend check-in email**. The partic
 **Local SMTP or Outlook consumer**
 
 1. Keep the same `DATABASE_PLUGIN`, `DATABASE_URL`, active environment, encryption and signing settings, `PORTAL_BASE_URL` and link lifetimes on the portal and sender. The queue stores only draw, giver, kind, state and timing/options, never PINs, addresses or pairings.
-2. For SMTP on Windows, macOS or Linux, set `SMTP_HOST`, `SMTP_PORT` (`587` STARTTLS or `465` implicit TLS), `SMTP_SENDER_EMAIL` and `SMTP_APP_PASSWORD` only on the machine/container that sends mail. Keep these values blank on Render. For Classic Outlook on Windows, sign in to Outlook and use `--outlook-send` instead.
-3. Start one `process-email-requests` or `watch-email-requests` command with `--smtp-send` or `--outlook-send`. It registers its transport, refreshes the queue heartbeat on every pass and clears only its local heartbeat on graceful shutdown.
+2. For SMTP on Windows, macOS or Linux, set `SMTP_HOST`, `SMTP_PORT` (`587` STARTTLS or `465` implicit TLS), `SMTP_SENDER_EMAIL` and `SMTP_APP_PASSWORD` only on the machine/container that sends mail. Keep these values blank on Render. Apps Script and SMTP support `THANK_YOU` JPEG attachments. Classic Outlook cannot receive attachment bytes without temporary filesystem storage, so the application explicitly fails that transport for image-bearing jobs rather than dropping attachments. Start or retry the queue with Apps Script or SMTP for receipt thank-you delivery.
+3. Start one `process-email-requests` or `watch-email-requests` command with `--smtp-send`. `--outlook-send` remains available for ordinary queue mail. Each worker registers its transport, refreshes the queue heartbeat on every pass and clears only its local heartbeat on graceful shutdown.
 
 ```powershell
 # One batch of up to 50 requests
@@ -264,7 +273,7 @@ python cli.py watch-email-requests --outlook-send
 docker compose --profile email-worker up
 ```
 
-Requests remain queued while every consumer is offline and are processed after one starts. Recovery jobs run before campaigns, with at most 50 ready jobs per pass. A fresh queue heartbeat changes the status from waiting/offline to active. Queue rows default to seven days and use `EMAIL_QUEUE_RETENTION_HOURS` for a configurable 1–720-hour window on newly queued or settled rows. A successful count means the selected transport accepted the message, not that it reached the inbox.
+Requests remain queued while every consumer is offline and are processed after one starts. Recovery jobs, including `THANK_YOU`, run before campaigns, with at most 50 ready jobs per pass. A thank-you queue row stores only draw scope, recipient giver ID, kind and timing; the note, images, Santa identity and mailbox are loaded privately when the worker prepares the message. Queue rows default to seven days and use `EMAIL_QUEUE_RETENTION_HOURS` for a configurable 1–720-hour window on newly queued or settled rows. A successful count means the selected transport accepted the message, not that it reached the inbox.
 
 The organizer **Overview** shows concise progress and actionable email state. Open **Activity** for the resolved provider, queue heartbeat, counts by request type, oldest pending age, participant dispatch/receipt state and phase-aware exports. Before confirmed sends, the export is **Unrevealed**; after dispatch it promotes **Undispatched**; after receipt it promotes **Unreceived**. Draft ZIPs do not advance that phase.
 
@@ -340,7 +349,7 @@ Set `PORTAL_SMOKE_ORGANIZER_PATH` as well to check organizer deep links and sess
 For Compose, optionally set `PORT` in the test `.env`, then run `docker compose config --quiet`. The `web` service needs a database. Start one with its profile and point `DATABASE_URL` at it:
 
 - **PostgreSQL** (`postgres:17.6-bookworm`, database `secret_santa`, user `santa`): set `POSTGRES_PASSWORD` in `.env`, then `DATABASE_PLUGIN=postgres` and `DATABASE_URL=postgresql://santa:<POSTGRES_PASSWORD>@postgres:5432/secret_santa`. Run `docker compose --profile postgres up --build`.
-- **MongoDB** (`mongo:8.0.13-noble`, root user `santa`): set `MONGO_PASSWORD` in `.env`, then `DATABASE_PLUGIN=mongodb` and `DATABASE_URL=mongodb://santa:<MONGO_PASSWORD>@mongodb:27017/secret_santa?authSource=admin`. Run `docker compose --profile mongodb up --build`.
+- **MongoDB** (`mongo:8.0.13-noble`, root user `santa`): set `MONGO_PASSWORD` in `.env`, then `DATABASE_PLUGIN=mongodb` and `DATABASE_URL=mongodb://santa:<MONGO_PASSWORD>@mongodb:27017/secret_santa?authSource=admin`. The checked-in local Compose Mongo service is standalone, so use it only to rehearse startup/read behavior; atomic positive receipt is intentionally rejected until that local service is configured as a replica set. For the complete thank-you flow, use a replica-set test database (for example an isolated Atlas test database) instead.
 
 The `postgres` and `mongodb` services have no published ports and are reachable only on the private internal `data` network, under the hosts `postgres` and `mongodb`. The web service writes directly to the selected primary store; there is no secondary buffer or flush worker.
 
@@ -411,7 +420,7 @@ For mail, `PORTAL_BASE_URL` takes precedence over `RENDER_EXTERNAL_URL`. Local T
 ### Rehearse cutover and rollback
 
 1. Verify the exact test revision in Render's deploy history. Leave Render in charge of HTTPS and the public `PORT`; Uvicorn remains private. Confirm `/health` and run the browser smoke checks against the test URL. Review startup and shutdown logs without capturing private links or credentials.
-2. With synthetic data only, exercise registration, match reveal, dispatch and recovery links, organizer sign-in and downloads. Check durable queue and primary-store state after restart. Run the separate Docker and Compose lifecycle checks; the hosted smoke suite does not verify database failure recovery or process shutdown.
+2. With synthetic data only, exercise registration, match reveal, independent dispatch/receipt, negative receipt, note-only/image-only/both/generic positive receipt, Santa-only previews, queue delivery, organizer sign-in and downloads. Check ciphertext, transaction rollback, duplicate submission, durable queue and primary-store state after restart. Run the separate Docker and Compose lifecycle checks; the hosted smoke suite does not verify database failure recovery or process shutdown.
 3. Before production cutover, pause CLI and Outlook writers, let the old web process finish current requests, and confirm it has stopped before the replacement can use the same store. [Render's normal deploy and restart can overlap instances](https://render.com/docs/deploys#zero-downtime-deploys), even with one configured instance. Keep cutover blocked until a stop-before-start procedure has been rehearsed and approved.
 4. Rehearse rollback to the last verified revision against the current synthetic data. Stop the replacement first. Verify that rollback preserves confirmed rotations, pending email requests, and delivery history without restoring an older snapshot over newer data.
 

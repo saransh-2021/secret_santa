@@ -28,11 +28,13 @@ from backend.constants import (
     MAX_RECEIPT_MIN_DISPATCHED_PERCENT,
     MAX_RECOVERY_EMAIL_COOLDOWN_SECONDS,
     MAX_RECOVERY_REQUESTS_PER_CLIENT,
+    MAX_THANK_YOU_IMAGES,
     MIN_EMAIL_WORKER_POLL_SECONDS,
     AppEnv,
     EmailCampaignKind,
     EmailWorkerPlugin,
     ParticipantStatus,
+    ThankYouImageMediaType,
 )
 
 if TYPE_CHECKING:
@@ -163,6 +165,37 @@ class CheckInRequest(BaseModel, frozen=True):
     arrival_date_label: str = Field(min_length=1)
 
 
+class NormalizedThankYouImage(BaseModel, frozen=True):
+    """One metadata-free static JPEG ready for authenticated encryption."""
+
+    data: bytes = Field(min_length=1)
+    content_type: ThankYouImageMediaType = ThankYouImageMediaType.JPEG
+
+
+class DecryptedThankYouContent(BaseModel, frozen=True):
+    """Private plaintext thank-you content returned only to authorized server code."""
+
+    message: str | None = None
+    images: tuple[NormalizedThankYouImage, ...] = Field(default=(), max_length=MAX_THANK_YOU_IMAGES)
+
+
+class EncryptedThankYouImage(BaseModel, frozen=True):
+    """One normalized encrypted thank-you JPEG awaiting durable delivery."""
+
+    ciphertext: bytes = Field(min_length=1)
+    content_type: ThankYouImageMediaType
+
+
+class EncryptedThankYouRecord(BaseModel, frozen=True):
+    """Encrypted optional content bound to one recipient in one draw."""
+
+    draw_id: str
+    recipient_giver_id: str
+    message_ciphertext: bytes | None = None
+    images: tuple[EncryptedThankYouImage, ...] = Field(default=(), max_length=MAX_THANK_YOU_IMAGES)
+    created_at: str
+
+
 DispatchRequest = CheckInRequest
 
 
@@ -218,6 +251,13 @@ class EncryptedEntry(BaseModel):
             self.commitment_salt_hex,
             self.match_commitment_hash,
         )
+
+
+class ThankYouSubmissionResult(BaseModel, frozen=True):
+    """Receipt state and whether one atomic thank-you record and queue intent were created."""
+
+    receipt: EncryptedEntry
+    created: bool
 
 
 def compute_manifest_hash(

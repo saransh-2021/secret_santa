@@ -16,6 +16,7 @@ from backend.constants import (
     PARTICIPANTS_TABLE,
     RELATIONAL_REGISTRATIONS_TABLE,
     SETTINGS_TABLE,
+    THANK_YOU_TABLE,
 )
 from backend.database.plugins.postgres.models import (
     Base,
@@ -24,6 +25,7 @@ from backend.database.plugins.postgres.models import (
     EnvironmentRecord,
     ParticipantRecord,
     RelationalRegistrationRecord,
+    ThankYouRecord,
 )
 from backend.tests.database.conftest import TEST_POSTGRES_URL_ENV, _live_postgres_driver
 
@@ -31,6 +33,7 @@ TARGET_MODELS = {
     SETTINGS_TABLE: EnvironmentRecord,
     DRAWS_TABLE: DrawRecord,
     PARTICIPANTS_TABLE: ParticipantRecord,
+    THANK_YOU_TABLE: ThankYouRecord,
     RELATIONAL_REGISTRATIONS_TABLE: RelationalRegistrationRecord,
     EMAILS_TABLE: EmailRecord,
 }
@@ -100,7 +103,7 @@ def _check_names(model: type[Any]) -> set[str]:
     }
 
 
-def test_target_schema_contains_exactly_the_five_readable_tables() -> None:
+def test_target_schema_contains_exactly_the_planned_readable_tables() -> None:
     """The relational metadata exposes all and only the planned target tables."""
     target_tables = set(TARGET_MODELS)
     declared_targets = {
@@ -118,13 +121,14 @@ def test_target_schema_primary_keys_and_unique_rules_match_the_plan() -> None:
         SETTINGS_TABLE: ("key",),
         DRAWS_TABLE: ("draw_id",),
         PARTICIPANTS_TABLE: ("draw_id", "giver_id"),
+        THANK_YOU_TABLE: ("draw_id", "recipient_giver_id"),
         RELATIONAL_REGISTRATIONS_TABLE: ("giver_id",),
         EMAILS_TABLE: ("draw_id", "giver_id", "kind"),
     }
     assert {name: _primary_key(model) for name, model in TARGET_MODELS.items()} == expected_keys
     assert _unique_sets(ParticipantRecord) == {("draw_id", "email")}
     assert _unique_sets(RelationalRegistrationRecord) == {("email",)}
-    for model in (EnvironmentRecord, DrawRecord, EmailRecord):
+    for model in (EnvironmentRecord, DrawRecord, ThankYouRecord, EmailRecord):
         assert _unique_sets(model) == set()
 
 
@@ -134,6 +138,10 @@ def test_target_schema_has_planned_foreign_keys_and_indexes() -> None:
     assert _foreign_keys(DrawRecord) == set()
     assert _foreign_keys(ParticipantRecord) == {(("draw_id",), DRAWS_TABLE)}
     assert _foreign_keys(RelationalRegistrationRecord) == set()
+    assert _foreign_keys(ThankYouRecord) == {
+        (("draw_id", "recipient_giver_id"), PARTICIPANTS_TABLE),
+        (("draw_id",), DRAWS_TABLE),
+    }
     assert _foreign_keys(EmailRecord) == {
         (("draw_id", "giver_id"), PARTICIPANTS_TABLE),
         (("draw_id",), DRAWS_TABLE),
@@ -181,6 +189,16 @@ def test_target_schema_has_exact_fields_and_storage_types() -> None:
             "received",
             "received_at",
         ),
+        THANK_YOU_TABLE: (
+            "draw_id",
+            "recipient_giver_id",
+            "message_ciphertext",
+            "image_1_ciphertext",
+            "image_1_content_type",
+            "image_2_ciphertext",
+            "image_2_content_type",
+            "created_at",
+        ),
         RELATIONAL_REGISTRATIONS_TABLE: (
             "giver_id",
             "name",
@@ -206,7 +224,7 @@ def test_target_schema_has_exact_fields_and_storage_types() -> None:
         ),
     }
     assert {name: _columns(model) for name, model in TARGET_MODELS.items()} == expected_columns
-    for table_name in (PARTICIPANTS_TABLE, RELATIONAL_REGISTRATIONS_TABLE):
+    for table_name in (PARTICIPANTS_TABLE, THANK_YOU_TABLE, RELATIONAL_REGISTRATIONS_TABLE):
         columns = {
             column.name: column.type.python_type
             for column in TARGET_MODELS[table_name].__table__.columns
@@ -215,6 +233,9 @@ def test_target_schema_has_exact_fields_and_storage_types() -> None:
         assert columns.get("pairing_for_organizer", bytes) is bytes
         assert columns.get("sealed_pin", bytes) is bytes
         assert columns.get("commitment_salt", bytes) is bytes
+        assert columns.get("message_ciphertext", bytes) is bytes
+        assert columns.get("image_1_ciphertext", bytes) is bytes
+        assert columns.get("image_2_ciphertext", bytes) is bytes
         assert columns.get("sealed_contact", bytes) is bytes
 
 
@@ -247,6 +268,13 @@ def test_target_schema_preserves_nullable_legacy_fields_only_where_planned() -> 
             "receipt_arrival_label",
             "received",
             "received_at",
+        },
+        THANK_YOU_TABLE: {
+            "message_ciphertext",
+            "image_1_ciphertext",
+            "image_1_content_type",
+            "image_2_ciphertext",
+            "image_2_content_type",
         },
         RELATIONAL_REGISTRATIONS_TABLE: set(),
         EMAILS_TABLE: {

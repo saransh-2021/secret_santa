@@ -21,6 +21,8 @@ from backend.models.domain import (
     DrawManifest,
     EncryptedBlob,
     EncryptedEntry,
+    EncryptedThankYouImage,
+    EncryptedThankYouRecord,
     EnvironmentSettings,
     ProofReport,
     canonical_storage_datetime,
@@ -68,6 +70,48 @@ def require_open_blob(raw: bytes) -> EncryptedBlob:
     if blob is None:
         raise ValueError("Required encrypted blob cannot be empty.")
     return blob
+
+
+def thank_you_row(record: EncryptedThankYouRecord) -> dict[str, object]:
+    """Map one encrypted aggregate to the identical provider-neutral storage columns."""
+    first = record.images[0] if record.images else None
+    second = record.images[1] if len(record.images) > 1 else None
+    return {
+        "draw_id": record.draw_id,
+        "recipient_giver_id": record.recipient_giver_id,
+        "message_ciphertext": record.message_ciphertext,
+        "image_1_ciphertext": first.ciphertext if first is not None else None,
+        "image_1_content_type": first.content_type.value if first is not None else None,
+        "image_2_ciphertext": second.ciphertext if second is not None else None,
+        "image_2_content_type": second.content_type.value if second is not None else None,
+        "created_at": _as_datetime(record.created_at),
+    }
+
+
+def assemble_thank_you_record(row: Mapping[str, object]) -> EncryptedThankYouRecord:
+    """Rebuild one encrypted aggregate without exposing binary data as base64 text."""
+    images: list[EncryptedThankYouImage] = []
+    for ciphertext_field, content_type_field in (
+        ("image_1_ciphertext", "image_1_content_type"),
+        ("image_2_ciphertext", "image_2_content_type"),
+    ):
+        ciphertext = row.get(ciphertext_field)
+        content_type = row.get(content_type_field)
+        if ciphertext is None and content_type is None:
+            continue
+        if not isinstance(ciphertext, bytes) or not isinstance(content_type, str):
+            raise ValueError("Stored thank-you image fields are inconsistent.")
+        images.append(EncryptedThankYouImage(ciphertext=ciphertext, content_type=content_type))
+    message = row.get("message_ciphertext")
+    if message is not None and not isinstance(message, bytes):
+        raise ValueError("Stored thank-you message ciphertext is invalid.")
+    return EncryptedThankYouRecord(
+        draw_id=str(row["draw_id"]),
+        recipient_giver_id=str(row["recipient_giver_id"]),
+        message_ciphertext=message,
+        images=tuple(images),
+        created_at=_iso(row["created_at"]),
+    )
 
 
 def canonical_settings_write(

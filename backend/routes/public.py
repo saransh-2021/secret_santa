@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import logging
 from datetime import UTC, datetime
@@ -13,7 +14,7 @@ from fastapi import APIRouter, Form, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from backend.api import failure
-from backend.api.participant import Choice, Event, Match, Portal
+from backend.api.participant import Choice, Event, Match, Portal, SantaThankYou
 from backend.constants import (
     CHECK_IN_SPECS,
     COMMITMENT_DISPLAY_PREFIX_LENGTH,
@@ -27,6 +28,8 @@ from backend.constants import (
     ROUTE_POSTAL_CODE,
     ROUTE_REGISTER,
     ROUTE_REVEAL,
+    ROUTE_THANK_YOU_IMAGE,
+    ROUTE_THANK_YOU_VIEW,
     CheckInPurpose,
     DispatchAnswer,
 )
@@ -37,7 +40,12 @@ from backend.database import (
     RegistrationClosedError,
 )
 from backend.email import EmailPlugin
-from backend.models.domain import CheckInRequest, DrawManifest, EncryptedEntry
+from backend.models.domain import (
+    CheckInRequest,
+    DecryptedThankYouContent,
+    DrawManifest,
+    EncryptedEntry,
+)
 from backend.routes.check_in_email import build_check_in_update_router
 from backend.routes.dispatch_email import build_check_in_email_router
 from backend.routes.pin_recovery import build_pin_recovery_router
@@ -48,6 +56,8 @@ from backend.security.crypto import (
     verify_match_commitment_hash,
 )
 from backend.security.mfa import parse_check_in_token
+from backend.security.participant import authenticate_pin_match
+from backend.security.thank_you import decrypt_thank_you_content
 from backend.services.excel_io import ExcelValidationError
 from backend.services.postal_code import PostalCodeLookupError, lookup_india_postal_code
 from backend.services.recovery import RecoveryMailer
@@ -94,7 +104,13 @@ def build_public_api_router(
     """Create participant JSON API router mounted under /api."""
     router = APIRouter()
     recovery = RecoveryMailer(settings, recovery_queue, email=email)
-    router.include_router(build_check_in_update_router(repository=repository, recovery=recovery))
+    router.include_router(
+        build_check_in_update_router(
+            repository=repository,
+            recovery=recovery,
+            pbkdf2_iterations=pbkdf2_iterations,
+        )
+    )
     for purpose in CHECK_IN_SPECS:
         router.include_router(
             build_check_in_email_router(
@@ -110,6 +126,45 @@ def build_public_api_router(
             pbkdf2_iterations=pbkdf2_iterations,
         )
     )
+
+    def _image_id(*, draw_id: str, santa_giver_id: str, recipient_giver_id: str, index: int) -> str:
+        """Create an opaque, draw-bound image identifier without exposing participant ids."""
+        preimage = (f"{draw_id}:{santa_giver_id}:{recipient_giver_id}:{index}").encode()
+        secret = settings.admin_session_secret.get_secret_value().encode()
+        return hmac.new(secret, preimage, hashlib.sha256).hexdigest()
+
+    async def _authenticated_thank_you(
+        manifest: DrawManifest, *, giver_id: str, pin: str
+    ) -> tuple[str, str, str, DecryptedThankYouContent] | None:
+        """Re-check pairing and decrypt the thank-you for that authorized recipient."""
+        authenticated = await authenticate_pin_match(
+            manifest,
+            giver_id=giver_id,
+            pin=pin,
+            pbkdf2_iterations=pbkdf2_iterations,
+        )
+        if authenticated is None:
+            return None
+        santa, recipient = authenticated
+        recipient_entry = next(
+            (
+                entry
+                for entry in manifest.entries
+                if entry.giver_email == recipient.email and entry.giver_name == recipient.name
+            ),
+            None,
+        )
+        if recipient_entry is None:
+            return None
+        record = await repository.fetch_thank_you(recipient_entry.giver_id)
+        if record is None:
+            return None
+        content = await decrypt_thank_you_content(
+            record,
+            master_key=settings.master_encryption_key.get_secret_value(),
+            iterations=pbkdf2_iterations,
+        )
+        return santa.giver_id, recipient_entry.giver_id, recipient.name, content
 
     async def _authenticate_check_in_entry(
         manifest: DrawManifest,
@@ -366,6 +421,92 @@ def build_public_api_router(
             commitment_prefix=entry.match_commitment_hash[:COMMITMENT_DISPLAY_PREFIX_LENGTH],
             draw_id=manifest.draw_id,
         ).response()
+
+    @router.post(ROUTE_THANK_YOU_VIEW)
+    async def view_santa_thank_you(
+        giver_id: str = Form(default=""),
+        pin: str = Form(default=""),
+    ) -> Response:
+        """Return note and opaque image ids only for the authenticated Santa's match."""
+        cleaned_giver = giver_id.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
+        cleaned_pin = pin.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
+        try:
+            manifest = await repository.fetch_manifest()
+            if manifest is None:
+                return failure(HTTPStatus.NOT_FOUND, "There is no active draw.")
+            resolved = await _authenticated_thank_you(
+                manifest, giver_id=cleaned_giver, pin=cleaned_pin
+            )
+        except (CryptoDecryptionError, ManifestStorageError):
+            logger.exception("Unable to load authenticated thank-you view")
+            return failure(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "The thank-you is temporarily unavailable. Please try again.",
+            )
+        if resolved is None:
+            return failure(
+                HTTPStatus.NOT_FOUND,
+                "No thank-you is available for your authorized match.",
+            )
+        santa_giver_id, recipient_giver_id, recipient_name, content = resolved
+        image_ids = tuple(
+            _image_id(
+                draw_id=manifest.draw_id,
+                santa_giver_id=santa_giver_id,
+                recipient_giver_id=recipient_giver_id,
+                index=index,
+            )
+            for index in range(len(content.images))
+        )
+        return SantaThankYou(
+            event=Event.model_validate(settings.for_draw(manifest)),
+            message=content.message,
+            recipient_name=recipient_name,
+            image_ids=image_ids,
+        ).response()
+
+    @router.post(ROUTE_THANK_YOU_IMAGE)
+    async def view_santa_thank_you_image(
+        image_id: str,
+        giver_id: str = Form(default=""),
+        pin: str = Form(default=""),
+    ) -> Response:
+        """Return one JPEG only after rechecking PIN, pairing and opaque id."""
+        cleaned_giver = giver_id.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
+        cleaned_pin = pin.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
+        try:
+            manifest = await repository.fetch_manifest()
+            if manifest is None:
+                return failure(HTTPStatus.NOT_FOUND, "There is no active draw.")
+            resolved = await _authenticated_thank_you(
+                manifest, giver_id=cleaned_giver, pin=cleaned_pin
+            )
+        except (CryptoDecryptionError, ManifestStorageError):
+            logger.exception("Unable to load authenticated thank-you image")
+            return failure(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "The thank-you image is temporarily unavailable. Please try again.",
+            )
+        if resolved is None:
+            return failure(HTTPStatus.NOT_FOUND, "Thank-you image not found.")
+        santa_giver_id, recipient_giver_id, _, content = resolved
+        for index, image in enumerate(content.images):
+            expected = _image_id(
+                draw_id=manifest.draw_id,
+                santa_giver_id=santa_giver_id,
+                recipient_giver_id=recipient_giver_id,
+                index=index,
+            )
+            if hmac.compare_digest(image_id, expected):
+                return Response(
+                    content=image.data,
+                    status_code=HTTPStatus.OK,
+                    media_type="image/jpeg",
+                    headers={
+                        "Content-Disposition": f'inline; filename="thank-you-{index + 1}.jpg"'
+                    },
+                )
+        return failure(HTTPStatus.NOT_FOUND, "Thank-you image not found.")
 
     def add_check_in_status_route(purpose: CheckInPurpose) -> None:
         """Mount one purpose-scoped status endpoint with separate token and answer fields."""

@@ -46,7 +46,7 @@ from backend.constants import (
     EXPECTED_INPUT_HEADERS,
     MAX_EXCEL_FILE_BYTES,
     PAIRINGS_EXPORT_HEADERS,
-    ROUTE_DISPATCH_EMAIL,
+    ROUTE_CHECK_IN_EMAIL,
     ROUTE_DISPATCH_STATUS,
     ROUTE_EMAIL_CONSUMER_CLAIM,
     ROUTE_EMAIL_CONSUMER_FINISH,
@@ -55,6 +55,7 @@ from backend.constants import (
     ROUTE_REGISTER,
     ROUTE_REVEAL,
     AppEnv,
+    CheckInPurpose,
     DispatchAnswer,
     DispatchExportLabel,
     EmailCampaignKind,
@@ -983,6 +984,11 @@ async def test_dispatch_dashboard_and_undispatched_export(tmp_path: Path, from_e
             with zipfile.ZipFile(BytesIO(archive.content)) as files:
                 drafts = {name: files.read(name) for name in files.namelist()}
             assert len(drafts) == len(bundle.manifest.entries)
+            await repo.mark_dispatch_requested(
+                draw_id=bundle.manifest.draw_id,
+                giver_ids=tuple(entry.giver_id for entry in bundle.manifest.entries),
+                arrival_date_label=settings.target_arrival(),
+            )
         for giver_id, dispatched in (("p_001", True), ("p_002", False)):
             if not from_email:
                 await repo.record_dispatch_status(
@@ -995,20 +1001,31 @@ async def test_dispatch_dashboard_and_undispatched_export(tmp_path: Path, from_e
             message = BytesParser(policy=policy.default).parsebytes(draft)
             body = message.get_body(preferencelist=("plain",))
             assert body is not None
-            label = "Dispatched!: " if dispatched else "Not Yet: "
             lines = str(body.get_content()).splitlines()
             link = urlsplit(
-                next(line.removeprefix(label) for line in lines if line.startswith(label))
+                next(
+                    line.removeprefix("Review and confirm: ")
+                    for line in lines
+                    if line.startswith("Review and confirm: ")
+                )
             )
-            assert link.path == ROUTE_DISPATCH_EMAIL
+            assert link.path == ROUTE_CHECK_IN_EMAIL
             assert not link.query
             api_link_path = f"{API_PREFIX}{link.path}"
             assert (await client.get(api_link_path)).status_code == HTTPStatus.OK
-            data = {"dispatch_token": link.fragment}
+            data = {"check_in_token": link.fragment}
             preview = await client.post(api_link_path, data=data)
             assert preview.status_code == HTTPStatus.OK
-            assert preview.json()["choice"] is dispatched
-            response = await client.post(api_link_path, data={**data, "confirm": "1"})
+            assert preview.json()["purposes"] == [CheckInPurpose.DISPATCH]
+            response = await client.post(
+                api_link_path,
+                data={
+                    **data,
+                    "check_in_purpose": CheckInPurpose.DISPATCH,
+                    "answer": DispatchAnswer.YES if dispatched else DispatchAnswer.NO,
+                    "confirm": "1",
+                },
+            )
             assert response.status_code == HTTPStatus.OK
             assert "Thank you" in response.json()["message"]
         export_url = f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED}"

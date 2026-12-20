@@ -55,6 +55,7 @@ from backend.models.domain import (
     CheckInRequest,
     DrawManifest,
     EncryptedEntry,
+    EncryptedThankYouRecord,
     EnvironmentSettings,
     ParticipantInput,
     canonical_storage_datetime,
@@ -169,6 +170,13 @@ class DemoCommittedStore(CommittedManifestStore):
             if updated is not current:
                 self._manifest = updated
             return entry.model_copy(deep=True)
+
+    async def read_thank_you(
+        self, draw_id: str, recipient_giver_id: str
+    ) -> EncryptedThankYouRecord | None:
+        """Report no persisted thank-you aggregate in the disposable demo store."""
+        del draw_id, recipient_giver_id
+        return None
 
     async def record_campaign_result(
         self,

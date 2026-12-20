@@ -382,9 +382,9 @@ async def test_expired_combined_link_renews_only_its_original_scope(
         assert renewed.status_code == HTTPStatus.ACCEPTED
         relay.assert_not_awaited()
         message = await _process_one_queued_email(settings, database)
-        assert message.html_body.count(f"{ROUTE_RECEIPT_EMAIL}#") == 2
-        assert ROUTE_CHECK_IN_EMAIL not in message.html_body
-        assert "Received!" in message.plain_body
+        assert message.html_body.count(f"{ROUTE_CHECK_IN_EMAIL}#") == 1
+        assert ROUTE_RECEIPT_EMAIL not in message.html_body
+        assert "Have you received your gift?" in message.plain_body
         assert "Gift dispatch" not in message.plain_body
 
 
@@ -442,9 +442,9 @@ async def test_unified_resend_sends_one_link_for_only_unanswered_check_ins(
         assert receipt.status_code == HTTPStatus.ACCEPTED
         relay.assert_not_awaited()
         message = await _process_one_queued_email(settings, database)
-        assert message.html_body.count(f"{ROUTE_RECEIPT_EMAIL}#") == 2
-        assert ROUTE_CHECK_IN_EMAIL not in message.html_body
-        assert "Received!" in message.plain_body
+        assert message.html_body.count(f"{ROUTE_CHECK_IN_EMAIL}#") == 1
+        assert ROUTE_RECEIPT_EMAIL not in message.html_body
+        assert "Have you received your gift?" in message.plain_body
         assert "Gift dispatch" not in message.plain_body
 
     relay.reset_mock()
@@ -469,9 +469,9 @@ async def test_unified_resend_sends_one_link_for_only_unanswered_check_ins(
         assert dispatch_only.status_code == HTTPStatus.ACCEPTED
         relay.assert_not_awaited()
         message = await _process_one_queued_email(settings, database)
-        assert message.html_body.count(f"{ROUTE_DISPATCH_EMAIL}#") == 2
-        assert ROUTE_CHECK_IN_EMAIL not in message.html_body
-        assert "Dispatched!" in message.plain_body
+        assert message.html_body.count(f"{ROUTE_CHECK_IN_EMAIL}#") == 1
+        assert ROUTE_DISPATCH_EMAIL not in message.html_body
+        assert "Have you dispatched your gift?" in message.plain_body
         assert "Gift receipt" not in message.plain_body
 
     relay.reset_mock()
@@ -527,7 +527,8 @@ async def test_receipt_resend_requires_delivered_request_and_uses_generic_reply(
             (bundle.manifest.entries[0].giver_id, RecoveryKind.RECEIPT)
         ]
         message = await _process_one_queued_email(settings, database)
-        assert message.html_body.count(f"{ROUTE_RECEIPT_EMAIL}#") == 2
+        assert message.html_body.count(f"{ROUTE_CHECK_IN_EMAIL}#") == 1
+        assert ROUTE_RECEIPT_EMAIL not in message.html_body
         assert "dispatch" not in message.plain_body.lower()
 
 
@@ -734,7 +735,8 @@ async def test_portal_dispatch_resend_requires_individual_delivery(
         (message,) = email.sent_batches[0]
         assert message.to == first.giver_email
         assert "Dec 21st" in message.plain_body
-        assert message.html_body.count(f"{ROUTE_DISPATCH_EMAIL}#") == 2
+        assert message.html_body.count(f"{ROUTE_CHECK_IN_EMAIL}#") == 1
+        assert ROUTE_DISPATCH_EMAIL not in message.html_body
         assert await repo.fetch_manifest() == original
 
 
@@ -814,10 +816,12 @@ async def test_outlook_requests_survive_restart_and_redeem_once(
     assert outlook.await_count == 3
     messages = [call.args[0][0] for call in outlook.await_args_list]
     assert all(message.to == entry.giver_email for message in messages)
-    dispatch = next(msg for msg in messages if ROUTE_DISPATCH_EMAIL in msg.html_body)
+    dispatch = next(msg for msg in messages if "Have you dispatched your gift?" in msg.plain_body)
     assert "Dec 21st" in dispatch.plain_body
-    receipt = next(msg for msg in messages if ROUTE_RECEIPT_EMAIL in msg.html_body)
+    assert ROUTE_CHECK_IN_EMAIL in dispatch.html_body
+    receipt = next(msg for msg in messages if "Have you received your gift?" in msg.plain_body)
     assert "Dec 24th" in receipt.plain_body
+    assert ROUTE_CHECK_IN_EMAIL in receipt.html_body
     recovery = next(msg for msg in messages if msg not in {dispatch, receipt})
     link = urlsplit(next(word for word in recovery.plain_body.split() if word.startswith("https:")))
     assert link.fragment

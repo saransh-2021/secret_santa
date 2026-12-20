@@ -52,11 +52,21 @@ function processEmailQueue() {
       if (!message || !message.to || !message.subject) {
         throw new Error("Queue message is incomplete.");
       }
+      var attachments = (Array.isArray(message.attachments) ? message.attachments : []).map(
+        function (attachment) {
+          return Utilities.newBlob(
+            Utilities.base64Decode(String(attachment.data_base64 || "")),
+            String(attachment.content_type || "application/octet-stream"),
+            String(attachment.filename || "attachment.bin")
+          );
+        }
+      );
       MailApp.sendEmail({
         to: String(message.to),
         subject: String(message.subject),
         body: String(message.plain_body || ""),
-        htmlBody: String(message.html_body || "")
+        htmlBody: String(message.html_body || ""),
+        attachments: attachments
       });
       sent = true;
     } catch (sendError) {

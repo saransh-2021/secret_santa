@@ -60,24 +60,30 @@ from backend.database.plugins.mongodb.models import (
     ParticipantDocumentId,
     RecoveryRequestDocument,
     RelationalRegistrationDocument,
+    ThankYouDocument,
+    ThankYouDocumentId,
     request_id,
 )
 from backend.database.relational import (
     assemble_entry,
     assemble_manifest,
     assemble_settings,
+    assemble_thank_you_record,
     canonical_settings_write,
     draw_row,
     participant_row,
     require_open_blob,
     settings_rows,
+    thank_you_row,
 )
 from backend.models.domain import (
     CampaignDelivery,
     DrawManifest,
     EncryptedEntry,
+    EncryptedThankYouRecord,
     EnvironmentSettings,
     ParticipantInput,
+    ThankYouSubmissionResult,
     canonical_storage_datetime,
 )
 from backend.security.crypto import decrypt_registration_contact, encrypt_registration_contact
@@ -317,6 +323,46 @@ class MongoCommittedStore(CommittedManifestStore):
         if row is None:
             raise TargetedWriteUnavailableError("Relational participant document is unavailable.")
         return assemble_entry(row)
+
+    async def record_positive_receipt_thank_you(
+        self,
+        draw_id: str,
+        giver_id: str,
+        *,
+        thank_you: EncryptedThankYouRecord,
+        updated_at_iso: str,
+        queue_scope: str,
+    ) -> ThankYouSubmissionResult:
+        """Atomically finalize the first positive receipt, content and queue intent."""
+        updated_at = datetime.fromisoformat(updated_at_iso)
+        queued_at = int(time.time())
+        values = thank_you_row(thank_you)
+        document = ThankYouDocument(
+            id=ThankYouDocumentId(draw_id=draw_id, recipient_giver_id=giver_id),
+            **values,
+        )
+        async with _storage_errors():
+            created = await operations.record_positive_receipt_thank_you(
+                draw_id=draw_id,
+                giver_id=giver_id,
+                thank_you_document=document,
+                updated_at=updated_at,
+                queued_at=queued_at,
+                scope=queue_scope,
+                expires_at=queued_at + RECOVERY_QUEUE_TTL_SECONDS,
+            )
+            row = await operations.read_participant_document(draw_id, giver_id)
+        if row is None or row.get("received") is not True:
+            raise TargetedWriteUnavailableError("Relational participant document is unavailable.")
+        return ThankYouSubmissionResult(receipt=assemble_entry(row), created=created)
+
+    async def read_thank_you(
+        self, draw_id: str, recipient_giver_id: str
+    ) -> EncryptedThankYouRecord | None:
+        """Read one encrypted aggregate without embedding it in participant documents."""
+        async with _storage_errors():
+            row = await operations.read_thank_you_record(draw_id, recipient_giver_id)
+        return assemble_thank_you_record(row) if row is not None else None
 
     async def record_campaign_result(
         self,

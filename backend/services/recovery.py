@@ -116,6 +116,8 @@ def check_in_recovery_kind_for_purposes(
 
 def eligible_for_recovery(entry: EncryptedEntry, kind: RecoveryKind) -> bool:
     """Do not open a check-in panel or create a PIN through a resend request."""
+    if kind == RecoveryKind.THANK_YOU:
+        return entry.received is True
     if kind in CHECK_IN_RECOVERY_KINDS:
         return bool(check_in_purposes_for_recovery(entry, kind))
     purpose = check_in_purpose_for_recovery(kind)

@@ -6,6 +6,7 @@ import {
   checkIns,
   linkRouteRequiresToken,
   routes,
+  visibleCheckInPurposes,
 } from '../../src/app/router'
 
 describe('check-in route descriptors', () => {
@@ -37,6 +38,17 @@ describe('check-in route descriptors', () => {
       }),
     ).toBe('dispatch')
     expect(activeCheckInPurpose({ dispatch_visible: false, receipt_visible: false })).toBeNull()
+  })
+
+  test('visible portal purposes preserve receipt-first independent stages', () => {
+    expect(
+      visibleCheckInPurposes({
+        dispatch_visible: true,
+        dispatch_request: { arrival_date_label: 'Dec 21' },
+        receipt_visible: true,
+        receipt_request: { arrival_date_label: 'Dec 24' },
+      }),
+    ).toEqual(['receipt', 'dispatch'])
   })
 
   test('receipt descriptor uses distinct routes, action, and form fields', () => {

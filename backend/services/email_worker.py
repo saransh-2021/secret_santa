@@ -43,6 +43,7 @@ from backend.services.mailer import PreparedEmail
 from backend.services.matcher import ZeroKnowledgeProofError
 from backend.services.progress import report
 from backend.services.recovery import eligible_for_recovery, prepare_recovery_message
+from backend.services.thank_you_delivery import prepare_thank_you_delivery
 from backend.settings import AppSettings
 
 logger = logging.getLogger(__name__)
@@ -187,6 +188,18 @@ class EmailQueueWorker:
         if isinstance(job.kind, RecoveryKind):
             if entry is None or not eligible_for_recovery(entry, job.kind):
                 return RecoveryState.FAILED
+            if job.kind == RecoveryKind.THANK_YOU:
+                record = await self._database.manifests.fetch_thank_you(entry.giver_id)
+                if record is None:
+                    return RecoveryState.FAILED
+                message = await prepare_thank_you_delivery(
+                    manifest=manifest,
+                    recipient_entry=entry,
+                    record=record,
+                    settings=self._settings,
+                    pbkdf2_iterations=self._pbkdf2_iterations,
+                )
+                return PreparedWorkerJob(manifest=manifest, message=message)
             if job.kind == RecoveryKind.PIN:
                 token = secrets.token_urlsafe(PIN_RECOVERY_TOKEN_BYTES)
                 pin_until = int(time.time() + self._settings.pin_recovery_seconds)
