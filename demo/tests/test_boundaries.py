@@ -3,10 +3,24 @@
 from __future__ import annotations
 
 import ast
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEMO_ROOT = PROJECT_ROOT / "demo"
+BASE_COMMIT = "c3b2b15"
+PROTECTED_PRODUCTION_PATHS = (
+    "backend",
+    "frontend",
+    "cli.py",
+    ".env.example",
+    "Dockerfile",
+    "docker",
+    "Images",
+)
 FORBIDDEN_DEMO_ROOTS = frozenset(
     {
         "aiosqlite",
@@ -51,11 +65,45 @@ def test_demo_never_imports_tests_plugins_or_concrete_drivers() -> None:
         for module in _imports(path):
             root = module.split(".", maxsplit=1)[0]
             if (
-                module.startswith(("backend.tests", "backend.database.plugins"))
+                module.startswith(
+                    ("backend.tests", "backend.database.plugins", "backend.email.plugins")
+                )
                 or root in FORBIDDEN_DEMO_ROOTS
             ):
                 violations.append(f"{path.relative_to(PROJECT_ROOT)} imports {module}")
     assert violations == []
+
+
+def test_production_paths_match_non_demo_base() -> None:
+    """Protected production paths stay identical to the branch's non-demo base."""
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git is unavailable outside a source checkout")
+    inside_worktree = subprocess.run(  # noqa: S603
+        [git, "-C", str(PROJECT_ROOT), "rev-parse", "--is-inside-work-tree"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if inside_worktree.returncode != 0 or inside_worktree.stdout.strip() != "true":
+        pytest.skip("not running inside a git checkout")
+    changed = subprocess.run(  # noqa: S603
+        [
+            git,
+            "-C",
+            str(PROJECT_ROOT),
+            "diff",
+            "--name-only",
+            BASE_COMMIT,
+            "--",
+            *PROTECTED_PRODUCTION_PATHS,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert changed.returncode == 0, changed.stderr.strip()
+    assert changed.stdout.splitlines() == []
 
 
 def test_demo_documentation_replaces_legacy_walkthrough_without_losing_preview() -> None:

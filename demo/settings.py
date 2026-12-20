@@ -10,6 +10,7 @@ from pydantic import SecretStr
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
 
 from backend.constants import AppEnv, OutlookMode
+from backend.models.domain import EnvironmentSettings
 from backend.security.crypto import generate_base62_pin
 from backend.settings import AppSettings
 
@@ -41,7 +42,9 @@ def build_demo_settings(*, port: int) -> DemoSettings:
     if not 1 <= port <= 65535:
         raise ValueError("Demo port must be between 1 and 65535.")
     today = datetime.now(UTC).date()
+    runtime_defaults = EnvironmentSettings.defaults(AppEnv.TEST)
     return DemoSettings(
+        _env_file=None,
         app_env=AppEnv.TEST,
         database_plugin=None,
         database_url=SecretStr(""),
@@ -53,10 +56,23 @@ def build_demo_settings(*, port: int) -> DemoSettings:
         admin_session_secret=SecretStr(secrets.token_urlsafe(48)),
         reveal_day_pairings_enabled=True,
         pairing_swaps_enabled=True,
+        email_worker_poll_seconds=runtime_defaults.email_worker_poll_seconds,
         trust_proxy_headers=False,
         event_name="Secret Santa Demo",
+        event_budget=runtime_defaults.event_budget,
+        event_currency=runtime_defaults.event_currency,
         dispatch_date=today + timedelta(days=7),
         reveal_date=today + timedelta(days=14),
+        dispatch_email_max_age_seconds=runtime_defaults.dispatch_email_max_age_seconds,
+        receipt_email_max_age_seconds=runtime_defaults.receipt_email_max_age_seconds,
+        receipt_min_dispatched_percent=runtime_defaults.receipt_min_dispatched_percent,
+        pin_recovery_minutes=runtime_defaults.pin_recovery_minutes,
+        recovery_email_cooldown_seconds=runtime_defaults.recovery_email_cooldown_seconds,
+        recovery_ip_max_requests=runtime_defaults.recovery_ip_max_requests,
+        event_title="",
+        budget_label="",
+        dispatch_date_label="",
+        reveal_date_label="",
         portal_base_url=f"http://127.0.0.1:{port}",
         app_url="",
         google_script_webhook_url="",

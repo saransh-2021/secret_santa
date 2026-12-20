@@ -177,7 +177,7 @@ test('receipt campaigns show the dispatch gate and submit the force override', a
   await setup(page)
   await page.goto(root + pages.actions)
   await page.getByLabel('Campaign').selectOption('receipt_request')
-  await expect(page.getByText('0 confirmed · 1 required (30% rule)')).toBeVisible()
+  await expect(page.getByText('0 of 1 (30%) marked Dispatched')).toBeVisible()
   await page.getByRole('checkbox', { name: 'Send early anyway' }).check()
   await page.getByLabel('Delivery').selectOption('webhook')
   const request = page.waitForRequest('**' + api + actions.email)
