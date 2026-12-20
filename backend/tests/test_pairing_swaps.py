@@ -224,10 +224,10 @@ async def test_swap_preserves_queued_recovery_scope(
     assert queue.scope(updated) != queue.scope(original.model_copy(update={"draw_id": "new"}))
 
 
-async def test_editor_requires_flag_and_admin_and_applies_preview_once(
+async def test_editor_requires_admin_and_applies_preview_once(
     draw: tuple[AppSettings, DrawGenerationBundle],
 ) -> None:
-    """The editor needs the flag and an admin session, and a preview applies once."""
+    """The editor is always routed, requires an admin session, and applies once."""
     settings, bundle = draw
     repo = InMemoryDriver().fresh_repository()
     original = await repo.initialize_manifest(bundle.manifest)
@@ -252,15 +252,13 @@ async def test_editor_requires_flag_and_admin_and_applies_preview_once(
 
     cookie = auth.sessions.create_session_token()
     async with client_for(settings.model_copy(update={"pairing_swaps_enabled": False})) as client:
-        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, cookie)
-        assert (await client.get(route)).status_code == HTTPStatus.NOT_FOUND
-        assert (await client.post(route)).status_code == HTTPStatus.NOT_FOUND
-        assert (await client.get(api_root)).json()["editor"] is False
-    async with client_for(settings) as client:
         data = {"giver_id": giver, "preference": "shortlist", "recipients": [order[4]]}
         assert (await client.get(route)).status_code == HTTPStatus.UNAUTHORIZED
         assert (await client.post(route, data=data)).status_code == HTTPStatus.UNAUTHORIZED
         client.cookies.set(ADMIN_SESSION_COOKIE_NAME, cookie)
+        dashboard = await client.get(api_root)
+        assert dashboard.status_code == HTTPStatus.OK
+        assert "editor" not in dashboard.json()
         board = await client.get(route)
         assert board.status_code == HTTPStatus.OK
         assert "no-store" in board.headers["cache-control"]
@@ -368,7 +366,7 @@ async def test_cli_lists_previews_and_confirms_recipient_rerolls(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The pairings command lists, previews and confirms rerolls only when enabled."""
+    """The pairings command always lists, previews, and confirms recipient rerolls."""
     settings, bundle = draw
     repo = InMemoryDriver().fresh_repository()
     original = await repo.initialize_manifest(bundle.manifest)
@@ -378,9 +376,6 @@ async def test_cli_lists_previews_and_confirms_recipient_rerolls(
     )
     monkeypatch.setattr(cli, "PBKDF2_ITERATIONS", ITERATIONS)
     settings.pairing_swaps_enabled = False
-    assert await asyncio.to_thread(cli.main, ["pairings"]) == 1
-    assert original.entries[0].giver_name not in capsys.readouterr().out
-    settings.pairing_swaps_enabled = True
     assert await asyncio.to_thread(cli.main, ["pairings"]) == 0
     assert original.entries[0].giver_name in capsys.readouterr().out
     order = _cycle(bundle, original)

@@ -62,9 +62,9 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
     [pages.activity, 'Activity'],
     [pages.setup, 'Setup'],
     [pages.actions, 'Actions'],
+    [pages.board, 'Reveal day'],
+    [pages.editor, 'Pairing editor'],
   ]
-  if (overview?.board || path === pages.board) links.push([pages.board, 'Reveal day'])
-  if (overview?.editor || path === pages.editor) links.push([pages.editor, 'Pairing editor'])
   return (
     <main className="organizer min-h-dvh px-3 py-6 sm:px-6 sm:py-9">
       <Snowfall />

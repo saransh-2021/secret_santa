@@ -119,8 +119,8 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         )
         assert login.status_code == HTTPStatus.OK
         dashboard = client.get(f"{organizer_path}/api/").json()
-        assert dashboard["board"] is True
-        assert dashboard["editor"] is True
+        assert "board" not in dashboard
+        assert "editor" not in dashboard
         assert dashboard["queue_enabled"] is True
 
 

@@ -1430,14 +1430,16 @@ async def test_reveal_wrong_pins_never_lock_out_other_participants(
         assert user_resp.json()["recipient"]["name"]
 
 
-async def test_graceful_reveal_when_status_write_fails_transiently(tmp_path: Path) -> None:
-    """Valid PIN + verified commitment still returns match JSON if the status write fails."""
+async def test_reveal_fails_closed_when_conditional_status_write_fails(tmp_path: Path) -> None:
+    """A verified match is not returned unless its current status write is saved."""
     settings, _, bundle, driver = await _setup_draw(tmp_path)
 
     class WriteFailingRepo(RelationalManifestRepository):
-        """Repository whose reveal status write always fails."""
+        """Repository whose conditional reveal status write always fails."""
 
-        async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
+        async def record_current_reveal(
+            self, entry: EncryptedEntry, revealed_at_iso: str
+        ) -> EncryptedEntry:
             """Raise a storage error instead of saving the reveal."""
             msg = "Simulated transient storage outage during status write"
             raise ManifestStorageError(msg)
@@ -1454,8 +1456,8 @@ async def test_graceful_reveal_when_status_write_fails_transiently(tmp_path: Pat
             "/api/reveal",
             data={"giver_id": "p_002", "pin": bundle.pins_by_giver_id["p_002"]},
         )
-        assert resp.status_code == 200
-        assert resp.json()["recipient"]["name"]
+        assert resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        assert resp.json()["detail"] == "Could not confirm your match. Please reopen the portal."
 
 
 @pytest.mark.asyncio

@@ -96,8 +96,6 @@ class Dashboard(Page):
     queue: Backlog | None
     receipt_min_dispatched_percent: int
     receipt_required_dispatched: int
-    board: bool
-    editor: bool
     relay: bool
 
 
@@ -197,7 +195,5 @@ def dashboard(
         )
         if summary
         else None,
-        board=settings.reveal_day_pairings_enabled,
-        editor=settings.pairing_swaps_enabled,
         relay=delivery_mode == "webhook" and provider_ready,
     )

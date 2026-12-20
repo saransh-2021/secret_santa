@@ -75,10 +75,8 @@ def _rotation(order: tuple[str, ...]) -> dict[str, str]:
     return dict(zip(order, order[1:] + order[:1], strict=True))
 
 
-def _check_enabled(settings: AppSettings, manifest: DrawManifest) -> None:
-    """Refuse swaps when disabled or when the draw fails integrity or environment checks."""
-    if not settings.pairing_swaps_enabled:
-        raise SwapError("Pairing changes are disabled.")
+def _check_manifest(settings: AppSettings, manifest: DrawManifest) -> None:
+    """Refuse swaps when the draw fails integrity or environment checks."""
     if not manifest.verify_integrity() or manifest.environment != settings.app_env:
         raise SwapError("The active draw could not be verified.")
 
@@ -87,7 +85,7 @@ async def pairing_rows(
     manifest: DrawManifest, settings: AppSettings, *, pbkdf2_iterations: int = PBKDF2_ITERATIONS
 ) -> tuple[PairingRow, ...]:
     """Expose only the organizer-facing names and eligibility, not private contact details."""
-    _check_enabled(settings, manifest)
+    _check_manifest(settings, manifest)
     names = await decrypt_pairings_map(
         manifest,
         master_key=settings.master_encryption_key.get_secret_value(),
@@ -159,7 +157,7 @@ async def plan_reroll(
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> SwapPlan:
     """Choose uniformly among reachable recipients, then among their valid helpers."""
-    _check_enabled(settings, manifest)
+    _check_manifest(settings, manifest)
     if recipients is not None and (not recipients or len(recipients) > MAX_PARTICIPANTS):
         raise SwapError("Choose at least one recipient for the shortlist.")
     allowed = tuple(sorted(set(recipients or ())))
@@ -275,7 +273,7 @@ async def prepare_swap(
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> DrawManifest:
     """Rebuild the affected assignments off the event loop and verify the full draw."""
-    _check_enabled(settings, manifest)
+    _check_manifest(settings, manifest)
     if plan.confirmation != _preview_signer(
         manifest, settings, plan.order[0], plan.recipients
     ).dumps(plan.order):

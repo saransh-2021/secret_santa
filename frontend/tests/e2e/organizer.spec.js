@@ -29,8 +29,6 @@ const overview = {
   entries,
   registrations: ['johndoe'],
   registration_open: true,
-  board: true,
-  editor: true,
   relay: true,
   email_provider: 'apps_script',
   delivery_mode: 'webhook',
@@ -302,9 +300,7 @@ test('board reveals individually, editor previews, cancels and confirms once', a
   await expect(page.getByText('Draw integrity')).toBeVisible()
   expect(calls).toHaveLength(4)
 })
-test('server deadlines expire without polling and disabled features are absent', async ({
-  page,
-}) => {
+test('server deadlines expire without polling and pairing tools stay visible', async ({ page }) => {
   await page.clock.install()
   let reads = 0
   await page.route(
@@ -315,13 +311,13 @@ test('server deadlines expire without polling and disabled features are absent',
       reads++
       return route.fulfill({
         headers: { 'X-Session-Seconds': '60' },
-        json: { ...overview, board: false },
+        json: overview,
       })
     },
   )
   await page.goto(root)
   await expect(page.getByRole('button', { name: 'Pairing editor' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Reveal day' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Reveal day' })).toBeVisible()
   await expect(page.getByText(/Email queue ·/)).toHaveCount(0)
   await page.clock.fastForward(61000)
   await expect(page.getByText('Draw integrity')).toHaveCount(0)

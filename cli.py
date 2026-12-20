@@ -703,9 +703,6 @@ async def _run_pairings(args: argparse.Namespace, settings: AppSettings) -> int:
     try:
         async with _managed_database(settings) as database:
             repo = database.manifests
-            if not settings.pairing_swaps_enabled:
-                announce("Pairing editor is disabled.")
-                return 1
             manifest = await repo.refresh_if_clean()
             if manifest is None:
                 raise SwapError("No active draw.")

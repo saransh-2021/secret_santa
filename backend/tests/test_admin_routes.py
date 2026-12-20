@@ -1630,75 +1630,41 @@ async def test_lifespan_and_admin_routes_keep_targeted_reveals_committed(tmp_pat
     assert repository.is_dirty is False
 
 
-async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
-    tmp_path: Path,
-) -> None:
-    """REVEAL_DAY_PAIRINGS_ENABLED=false blocks pairings with 403; true enables board + .xlsx."""
-    settings_off, repo, _ = await _build_admin_env(tmp_path)
-    assert settings_off.reveal_day_pairings_enabled is False
-
+async def test_reveal_day_pairings_are_always_available_after_login(tmp_path: Path) -> None:
+    """Authenticated organizers can view and export pairings without feature settings."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
     fixed_ts = 1_765_450_000.0
-    auth_off = AdminAuthenticator(settings=settings_off, clock=lambda: fixed_ts)
-    app_off = create_app(
-        settings=settings_off,
+    auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
+    app = create_app(
+        settings=settings,
         database=_database(repo),
-        admin_authenticator=auth_off,
+        admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )
     pairings_page_url = f"{ADMIN_API}{ADMIN_SUBROUTE_PAIRINGS_PAGE}"
     pairings_dl_url = f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS}"
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app_off),
+        transport=httpx.ASGITransport(app=app),
         base_url=BASE_URL,
         headers=API_HEADERS,
-    ) as client_off:
-        assert (await client_off.get(pairings_page_url)).status_code == HTTPStatus.UNAUTHORIZED
-        assert (await client_off.get(pairings_dl_url)).status_code == HTTPStatus.UNAUTHORIZED
+    ) as client:
+        assert (await client.get(pairings_page_url)).status_code == HTTPStatus.UNAUTHORIZED
+        assert (await client.get(pairings_dl_url)).status_code == HTTPStatus.UNAUTHORIZED
 
         totp_code = pyotp.TOTP(TEST_MFA_SECRET).at(int(fixed_ts))
-        login_off = await client_off.post(
+        login = await client.post(
             ADMIN_API,
             data={"admin_pin": TEST_ADMIN_PIN, "totp_code": totp_code},
         )
-        assert login_off.status_code == HTTPStatus.OK
-        dash_off = await client_off.get(ADMIN_API)
-        assert dash_off.status_code == HTTPStatus.OK
-        assert dash_off.json()["board"] is False
+        assert login.status_code == HTTPStatus.OK
+        dashboard = await client.get(ADMIN_API)
+        assert dashboard.status_code == HTTPStatus.OK
+        assert "board" not in dashboard.json()
+        assert "editor" not in dashboard.json()
+        assert all("recipient" not in entry for entry in dashboard.json()["entries"])
 
-        assert (await client_off.get(pairings_page_url)).status_code == HTTPStatus.FORBIDDEN
-        assert (await client_off.get(pairings_dl_url)).status_code == HTTPStatus.FORBIDDEN
-
-    settings_on = settings_off.model_copy(update={"reveal_day_pairings_enabled": True})
-    next_ts = fixed_ts + 60.0
-    auth_on = AdminAuthenticator(settings=settings_on, clock=lambda: next_ts)
-    app_on = create_app(
-        settings=settings_on,
-        database=_database(repo),
-        admin_authenticator=auth_on,
-        pbkdf2_iterations=1_000,
-    )
-
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app_on),
-        base_url=BASE_URL,
-        headers=API_HEADERS,
-    ) as client_on:
-        assert (await client_on.get(pairings_page_url)).status_code == HTTPStatus.UNAUTHORIZED
-        assert (await client_on.get(pairings_dl_url)).status_code == HTTPStatus.UNAUTHORIZED
-
-        totp_on = pyotp.TOTP(TEST_MFA_SECRET).at(int(next_ts))
-        login_on = await client_on.post(
-            ADMIN_API,
-            data={"admin_pin": TEST_ADMIN_PIN, "totp_code": totp_on},
-        )
-        assert login_on.status_code == HTTPStatus.OK
-        dash_on = await client_on.get(ADMIN_API)
-        assert dash_on.status_code == HTTPStatus.OK
-        assert dash_on.json()["board"] is True
-        assert all("recipient" not in entry for entry in dash_on.json()["entries"])
-
-        pairings_page = await client_on.get(pairings_page_url)
+        pairings_page = await client.get(pairings_page_url)
         assert pairings_page.status_code == HTTPStatus.OK
         pairs = pairings_page.json()["pairs"]
         assert len(pairs) == 3
@@ -1708,7 +1674,7 @@ async def test_reveal_day_pairings_feature_flag_gates_view_and_excel_export(
         assert "9876543210" not in pairings_page.text
         assert "@example.com" not in pairings_page.text
 
-        dl_pairings = await client_on.get(pairings_dl_url)
+        dl_pairings = await client.get(pairings_dl_url)
         assert dl_pairings.status_code == HTTPStatus.OK
         assert dl_pairings.headers["content-type"] == XLSX_CONTENT_TYPE
 

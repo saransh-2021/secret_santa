@@ -109,7 +109,6 @@ _STORAGE_UNAVAILABLE_MSG = (
     "The Secret Santa storage vault is temporarily unreachable. Please try again."
 )
 _NO_MANIFEST_MSG = "No active draw manifest"
-_PAIRINGS_DISABLED_MSG = "Reveal day pairings feature flag is disabled"
 _CAMPAIGN_CHANGED_MSG = "Campaign changed. Refresh before retrying."
 _NO_FAILED_RECIPIENTS_MSG = "No failed recipients remain."
 
@@ -131,11 +130,6 @@ def _no_manifest_json() -> Response:
 def _storage_unavailable_json() -> Response:
     """Build the 503 reply used when storage cannot be reached."""
     return failure(HTTPStatus.SERVICE_UNAVAILABLE, _STORAGE_UNAVAILABLE_MSG)
-
-
-def _pairings_disabled_json() -> Response:
-    """Build the 403 reply used when the pairings feature is switched off."""
-    return failure(HTTPStatus.FORBIDDEN, _PAIRINGS_DISABLED_MSG)
 
 
 def _attachment_response(
@@ -273,11 +267,7 @@ def build_admin_routers(
 
     async def serialize_assignments(request: Request) -> AsyncIterator[None]:
         """Run organizer POSTs one at a time so pairing changes never overlap."""
-        if (
-            settings.pairing_swaps_enabled
-            and request.method == "POST"
-            and _is_authenticated(request)
-        ):
+        if request.method == "POST" and _is_authenticated(request):
             async with assignment_lock:
                 yield
         else:
@@ -505,8 +495,6 @@ def build_admin_routers(
         """Show every giver and recipient pair to the organizer."""
         if not _is_authenticated(request):
             return _unauthorized_json()
-        if not settings.reveal_day_pairings_enabled:
-            return _pairings_disabled_json()
 
         try:
             manifest = await _sync_and_get_live_manifest()
@@ -617,8 +605,6 @@ def build_admin_routers(
         """Download a workbook of all giver and recipient pairs."""
         if not _is_authenticated(request):
             return _unauthorized_json()
-        if not settings.reveal_day_pairings_enabled:
-            return _pairings_disabled_json()
         manifest = await _live_manifest_for_export("pairings")
         if isinstance(manifest, Response):
             return manifest
