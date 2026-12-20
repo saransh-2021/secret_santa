@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
-import { reportOptions } from '../../src/features/organizer/routes'
-import { mergeOverview } from '../../src/features/organizer/use-organizer'
+import { pages, reportOptions } from '../../src/features/organizer/routes'
+import { mergeOverview, viewFor } from '../../src/features/organizer/use-organizer'
 
 const overview = (drawId, emails, submissions) => ({
   draw_id: drawId,
@@ -21,6 +21,11 @@ test('report exports follow the newest delivered organizer phase', () => {
       receipt_request: { sent: ['p_001'], failed: [] },
     }).map((option) => option.label),
   ).toEqual(['Unreceived', 'Undispatched', 'Unrevealed'])
+})
+
+test('settings use an independent organizer view', () => {
+  expect(viewFor(pages.settings)).toBe('settings')
+  expect(viewFor(pages.overview)).toBe('overview')
 })
 
 test('emails loaded by the overview carry over only within the same draw', () => {

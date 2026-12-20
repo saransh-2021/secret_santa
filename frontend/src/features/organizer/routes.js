@@ -3,6 +3,7 @@ export const pages = {
   activity: '/activity',
   setup: '/setup',
   actions: '/actions',
+  settings: '/settings',
   board: '/pairings',
   editor: '/pairing-editor',
 }
@@ -16,6 +17,7 @@ export const actions = {
   review: '/email-review',
   manual: '/confirm-fallback',
   reset: '/reset-status',
+  settings: '/settings',
 }
 export const exportsByKind = {
   template: '/download-template.xlsx',

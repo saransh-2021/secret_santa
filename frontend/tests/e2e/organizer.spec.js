@@ -22,6 +22,36 @@ const rows = entries.map((entry, index) => ({
   recipient: `Match ${index}`,
   eligible: true,
 }))
+const settings = {
+  environment: 'test',
+  event: { event_title: 'Secret Santa' },
+  expected_updated_at: '2026-12-20T12:00:00+00:00',
+  submissions: { [actions.settings]: 'settings-token' },
+  settings: {
+    reveal_day_pairings_enabled: { value: true, default: false, is_default: false },
+    pairing_swaps_enabled: { value: false, default: false, is_default: true },
+    email_worker_poll_seconds: { value: 60, default: 60, is_default: true },
+    event_name: { value: 'Secret Santa', default: 'Secret Santa', is_default: true },
+    event_budget: { value: '500', default: '500', is_default: true },
+    event_currency: { value: 'INR', default: 'INR', is_default: true },
+    dispatch_date: { value: null, default: null, is_default: true },
+    reveal_date: { value: null, default: null, is_default: true },
+    dispatch_email_max_age_seconds: {
+      value: 604800,
+      default: 604800,
+      is_default: true,
+    },
+    receipt_email_max_age_seconds: {
+      value: 604800,
+      default: 604800,
+      is_default: true,
+    },
+    receipt_min_dispatched_percent: { value: 30, default: 30, is_default: true },
+    pin_recovery_minutes: { value: 60, default: 60, is_default: true },
+    recovery_email_cooldown_seconds: { value: 300, default: 300, is_default: true },
+    recovery_ip_max_requests: { value: 10, default: 10, is_default: true },
+  },
+}
 const overview = {
   event: { event_title: 'Secret Santa' },
   draw_id: 'sample',
@@ -96,17 +126,60 @@ async function setup(page, overrides = {}) {
                 ? pages.setup
                 : suffix === actions.email
                   ? pages.actions
-                  : pages.overview),
+                  : suffix === actions.settings
+                    ? pages.settings
+                    : pages.overview),
           },
         })
       }
       if (suffix === pages.editor) return route.fulfill({ json: { rows, changes: [] } })
       if (suffix === pages.board) return route.fulfill({ json: { pairs: rows } })
+      if (suffix === pages.settings) return route.fulfill({ json: settings })
       return route.fulfill({ json: { ...overview, ...overrides, registration_open: open } })
     },
   )
   return calls
 }
+test('settings tab saves changed values and restores one default', async ({ page }) => {
+  await setup(page)
+  await page.goto(root)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Configuration' })).toBeVisible()
+  await page.getByRole('textbox', { name: 'Event name', exact: true }).fill('Winter Exchange')
+  const save = page.waitForRequest('**' + api + actions.settings)
+  await page.getByRole('button', { name: 'Save settings' }).click()
+  expect((await save).postData()).toContain('name="event_name"\r\n\r\nWinter Exchange')
+  await expect(page.getByRole('heading', { name: 'Configuration' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Use default for Reveal day pairings' }).click()
+  const reset = page.waitForRequest('**' + api + actions.settings)
+  await page.getByRole('button', { name: 'Save settings' }).click()
+  expect((await reset).postData()).toContain('name="reset_name"\r\n\r\nreveal_day_pairings_enabled')
+})
+
+test('settings stale conflict stays on the tab and mobile form has no horizontal overflow', async ({
+  page,
+}) => {
+  await setup(page)
+  await page.route('**' + api + actions.settings, (route) => {
+    if (route.request().method() === 'POST')
+      return route.fulfill({
+        status: 409,
+        json: { detail: 'Settings changed. Refresh before trying again.' },
+      })
+    return route.fallback()
+  })
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto(root + pages.settings)
+  await page.getByRole('textbox', { name: 'Event name', exact: true }).fill('Winter Exchange')
+  await page.getByRole('button', { name: 'Save settings' }).click()
+  await expect(page.getByRole('alert')).toHaveText(/Refresh before trying again/)
+  expect(page.url()).toContain(pages.settings)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  )
+})
+
 test('setup keeps preview separate and submissions refresh safely', async ({ page, context }) => {
   const calls = await setup(page)
   await page.goto(root + pages.setup)

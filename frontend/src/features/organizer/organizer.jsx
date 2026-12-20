@@ -4,7 +4,7 @@ import { Snowfall } from '../../app/snowfall'
 import { prefetchOn } from '../../shared/ui/prefetch'
 import { SecretInput } from '../../shared/ui/secret-input'
 import { pages, actions } from './routes'
-import { loadBoard, loadEditor, useOrganizer, viewFor } from './use-organizer'
+import { loadBoard, loadEditor, loadSettings, useOrganizer, viewFor } from './use-organizer'
 import { Activity } from './activity'
 import { Dashboard } from './dashboard'
 import { Setup } from './setup'
@@ -12,6 +12,7 @@ import { Actions } from './campaigns/actions'
 
 const Board = lazy(() => loadBoard().then((mod) => ({ default: mod.Board })))
 const Editor = lazy(() => loadEditor().then((mod) => ({ default: mod.Editor })))
+const Settings = lazy(() => loadSettings().then((mod) => ({ default: mod.Settings })))
 
 const loadingState = (
   <div className="grid min-h-52 place-items-center">
@@ -62,6 +63,7 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
     [pages.activity, 'Activity'],
     [pages.setup, 'Setup'],
     [pages.actions, 'Actions'],
+    [pages.settings, 'Settings'],
   ]
   if (overview?.board || path === pages.board) links.push([pages.board, 'Reveal day'])
   if (overview?.editor || path === pages.editor) links.push([pages.editor, 'Pairing editor'])
@@ -139,6 +141,8 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
                   <Actions {...controls} data={activeView} />
                 ) : path === pages.activity ? (
                   <Activity {...controls} data={activeView} />
+                ) : path === pages.settings ? (
+                  <Settings {...controls} data={activeView} key={activeView.expected_updated_at} />
                 ) : (
                   <Dashboard
                     {...controls}

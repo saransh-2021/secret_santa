@@ -1,0 +1,116 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+import { Settings } from '../../src/features/organizer/settings'
+import { actions } from '../../src/features/organizer/routes'
+
+const values = {
+  reveal_day_pairings_enabled: true,
+  pairing_swaps_enabled: false,
+  email_worker_poll_seconds: 60,
+  event_name: 'Secret Santa',
+  event_budget: '500',
+  event_currency: 'INR',
+  dispatch_date: null,
+  reveal_date: null,
+  dispatch_email_max_age_seconds: 604800,
+  receipt_email_max_age_seconds: 604800,
+  receipt_min_dispatched_percent: 30,
+  pin_recovery_minutes: 60,
+  recovery_email_cooldown_seconds: 300,
+  recovery_ip_max_requests: 10,
+}
+
+afterEach(cleanup)
+
+function data(environment = 'test') {
+  return {
+    environment,
+    expected_updated_at: null,
+    settings: Object.fromEntries(
+      Object.entries(values).map(([name, value]) => [
+        name,
+        { value, default: value, is_default: true },
+      ]),
+    ),
+    submissions: { [actions.settings]: 'settings-token' },
+  }
+}
+
+describe('organizer settings', () => {
+  test('uses typed controls and submits only changed runtime values', () => {
+    const submit = vi.fn()
+    render(<Settings data={data()} submit={submit} />)
+
+    expect(screen.getByRole('checkbox', { name: 'Reveal day pairings' }).checked).toBe(true)
+    expect(screen.getByRole('button', { name: 'Save settings' }).disabled).toBe(true)
+    fireEvent.change(screen.getByLabelText('Event name'), {
+      target: { value: 'Winter Exchange' },
+    })
+    const save = screen.getByRole('button', { name: 'Save settings' })
+    expect(save.disabled).toBe(false)
+    fireEvent.click(save)
+
+    expect(submit).toHaveBeenCalledOnce()
+    expect(submit.mock.calls[0][0]).toBe(actions.settings)
+    const form = submit.mock.calls[0][1]
+    expect(form.get('expected_updated_at')).toBe('')
+    expect(form.get('event_name')).toBe('Winter Exchange')
+    expect(form.get('pairing_swaps_enabled')).toBeNull()
+    expect(form.get('confirmed_environment')).toBeNull()
+  })
+
+  test('restores one value to default without sending it as a changed value', () => {
+    const submit = vi.fn()
+    const custom = data()
+    custom.settings.event_name = {
+      value: 'Winter Exchange',
+      default: 'Secret Santa',
+      is_default: false,
+    }
+    render(<Settings data={custom} submit={submit} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Use default for Event name' }))
+    expect(screen.getByLabelText('Event name').value).toBe('Secret Santa')
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+
+    const form = submit.mock.calls[0][1]
+    expect(form.get('event_name')).toBeNull()
+    expect(form.get('reset_name')).toBe('event_name')
+  })
+
+  test('clears an optional date by restoring its built-in default', () => {
+    const submit = vi.fn()
+    const custom = data()
+    custom.settings.dispatch_date = {
+      value: '2026-12-15',
+      default: null,
+      is_default: false,
+    }
+    render(<Settings data={custom} submit={submit} />)
+
+    fireEvent.change(screen.getByLabelText('Dispatch date'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+
+    const form = submit.mock.calls[0][1]
+    expect(form.get('dispatch_date')).toBeNull()
+    expect(form.get('reset_name')).toBe('dispatch_date')
+  })
+
+  test('requires an explicit LIVE confirmation before saving', () => {
+    const submit = vi.fn()
+    render(<Settings data={data('live')} submit={submit} />)
+
+    fireEvent.change(screen.getByLabelText('Event name'), {
+      target: { value: 'Winter Exchange' },
+    })
+    const save = screen.getByRole('button', { name: 'Save settings' })
+    expect(save.disabled).toBe(true)
+    fireEvent.change(screen.getByLabelText('Type LIVE to confirm'), {
+      target: { value: 'live' },
+    })
+    expect(save.disabled).toBe(false)
+    fireEvent.click(save)
+    expect(submit.mock.calls[0][1].get('confirmed_environment')).toBe('live')
+  })
+})

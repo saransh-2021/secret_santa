@@ -5,11 +5,17 @@ import { actions, pages, SAVED_SWAP_QUERY } from './routes'
 
 export const loadBoard = () => import('./reveal-day/board')
 export const loadEditor = () => import('./pairing-editor/editor')
-const loaders = { [pages.board]: loadBoard, [pages.editor]: loadEditor }
+export const loadSettings = () => import('./settings')
+const loaders = {
+  [pages.board]: loadBoard,
+  [pages.editor]: loadEditor,
+  [pages.settings]: loadSettings,
+}
 
 export function viewFor(path) {
   if (path === pages.board) return 'board'
   if (path === pages.editor) return 'editor'
+  if (path === pages.settings) return 'settings'
   return 'overview'
 }
 
@@ -47,6 +53,10 @@ export function useOrganizer({ path, revision, login, navigate, signIn }) {
       setNotice(result.message)
       if ('pairs' in result) return setView('board', result)
       if ('rows' in result) return setView('editor', result)
+      if (sourcePath === pages.settings) {
+        submissionsRef.current = { ...submissionsRef.current, ...result.submissions }
+        return setView('settings', result)
+      }
       if (sourcePath === pages.overview || sourcePath === pages.activity)
         emailsLoadedRef.current = true
       submissionsRef.current = { ...submissionsRef.current, ...result.submissions }
