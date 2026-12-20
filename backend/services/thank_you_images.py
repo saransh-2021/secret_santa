@@ -7,6 +7,7 @@ import warnings
 from collections.abc import Sequence
 from io import BytesIO
 
+from fastapi import UploadFile
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pillow_heif import register_heif_opener
 
@@ -102,6 +103,28 @@ def _normalize_all(raw_images: Sequence[bytes]) -> tuple[NormalizedThankYouImage
     if sum(len(image.data) for image in images) > MAX_THANK_YOU_NORMALIZED_BYTES:
         raise ThankYouImageError("Normalized thank-you images must stay within 10 MiB combined.")
     return images
+
+
+async def read_thank_you_uploads(
+    uploads: Sequence[UploadFile],
+) -> tuple[bytes, ...]:
+    """Read bounded chunks from at most two multipart uploads without loading over the cap."""
+    if len(uploads) > MAX_THANK_YOU_IMAGES:
+        raise ThankYouImageError(f"Submit at most {MAX_THANK_YOU_IMAGES} thank-you images.")
+    chunks_by_file: list[bytes] = []
+    remaining = MAX_THANK_YOU_MULTIPART_BYTES
+    for upload in uploads:
+        file_chunks: list[bytes] = []
+        while remaining >= 0:
+            chunk = await upload.read(min(64 * 1024, remaining + 1))
+            if not chunk:
+                break
+            if len(chunk) > remaining:
+                raise ThankYouImageError("Raw thank-you image uploads exceed the multipart limit.")
+            remaining -= len(chunk)
+            file_chunks.append(chunk)
+        chunks_by_file.append(b"".join(file_chunks))
+    return tuple(chunks_by_file)
 
 
 async def normalize_thank_you_images(

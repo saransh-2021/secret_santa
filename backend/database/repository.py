@@ -391,6 +391,11 @@ class RelationalManifestRepository(ManifestRepository):
             queue_scope=recovery_queue_scope(current),
         )
 
+    async def fetch_thank_you(self, recipient_giver_id: str) -> EncryptedThankYouRecord | None:
+        """Read the active draw's encrypted aggregate for private server-side use."""
+        current = await self._required_manifest()
+        return await self._store.read_thank_you(current.draw_id, recipient_giver_id)
+
     async def mark_fallback_sent(self, giver_ids: Sequence[str], sent_at_iso: str) -> DrawManifest:
         """Persist fallback status directly and return the resulting verified draw."""
         current = await self._required_manifest()

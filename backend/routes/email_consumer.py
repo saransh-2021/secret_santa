@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hmac
 from http import HTTPStatus
 from typing import Any
@@ -24,6 +25,14 @@ from backend.services.email_worker import EmailQueueWorker, PreparedWorkerClaim
 from backend.settings import AppSettings
 
 
+class ConsumerAttachment(BaseModel):
+    """One base64 attachment exposed only to the authenticated transport consumer."""
+
+    filename: str
+    content_type: str
+    data_base64: str
+
+
 class ConsumerMessage(BaseModel):
     """One freshly rendered outbound message exposed only to the consumer."""
 
@@ -31,6 +40,7 @@ class ConsumerMessage(BaseModel):
     subject: str
     plain_body: str
     html_body: str
+    attachments: list[ConsumerAttachment] = Field(default_factory=list)
 
 
 class ConsumerClaim(BaseModel):
@@ -159,6 +169,14 @@ def build_email_consumer_router(
                         subject=item.prepared.message.subject,
                         plain_body=item.prepared.message.plain_body,
                         html_body=item.prepared.message.html_body,
+                        attachments=[
+                            ConsumerAttachment(
+                                filename=attachment.filename,
+                                content_type=attachment.content_type,
+                                data_base64=base64.b64encode(attachment.data).decode("ascii"),
+                            )
+                            for attachment in item.prepared.message.attachments
+                        ],
                     ),
                     settlement_receipt=signer.dumps(_settlement_payload(item)),
                 )

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ event_title }} - Thank You</title>
+  </head>
+  <body style="margin: 0; padding: 24px; background: {{ brand_cream }}; color: #25211d; font-family: Arial, sans-serif;">
+    <table role="presentation" style="width: 100%; max-width: 620px; margin: 0 auto; border-collapse: collapse; background: #ffffff; border: 1px solid #e8d8cc;">
+      <tr>
+        <td style="padding: 24px; border-top: 6px solid {{ brand_crimson }};">
+          <h1 style="margin: 0 0 18px; color: {{ brand_crimson }}; font-size: 26px;">{{ event_title }}</h1>
+          <p style="margin: 0 0 16px; line-height: 1.6;">Hi {{ santa_name }},</p>
+          <p style="margin: 0 0 16px; line-height: 1.6;">{{ intro_copy }}</p>
+          {% if thank_you_message %}
+            <blockquote style="margin: 18px 0; padding: 16px; border-left: 4px solid {{ brand_forest }}; background: #f6faf7; white-space: pre-wrap;">{{ thank_you_message }}</blockquote>
+          {% endif %}
+          {% if attachment_count %}
+            <p style="margin: 0 0 16px; line-height: 1.6;">{{ attachment_count }} photo{{ 's' if attachment_count != 1 else '' }} {{ 'are' if attachment_count != 1 else 'is' }} attached to this email.</p>
+          {% endif %}
+          <p style="margin: 18px 0 0; line-height: 1.6;">{{ anonymity_notice }}</p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>

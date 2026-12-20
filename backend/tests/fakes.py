@@ -424,6 +424,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
         self.positive_receipt_write_count = 0
         self.thank_you_records: dict[str, EncryptedThankYouRecord] = {}
         self.thank_you_queue_intents: set[str] = set()
+        self.thank_you_queue_scopes: dict[str, str] = {}
         self._row_lock = asyncio.Lock()
 
     async def read_active_draw(self) -> DrawManifest | None:
@@ -552,7 +553,6 @@ class InMemoryCommittedStore(CommittedManifestStore):
         queue_scope: str,
     ) -> ThankYouSubmissionResult:
         """Simulate one atomic positive receipt, content and queue-intent commit."""
-        del queue_scope
         async with self._row_lock:
             current = await self.read_active_draw()
             if current is None or current.draw_id != draw_id:
@@ -571,6 +571,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
             self.manifest = updated.model_copy(deep=True)
             self.thank_you_records[giver_id] = thank_you.model_copy(deep=True)
             self.thank_you_queue_intents.add(giver_id)
+            self.thank_you_queue_scopes[giver_id] = queue_scope
             self.positive_receipt_write_count += 1
             return ThankYouSubmissionResult(receipt=entry, created=True)
 
@@ -749,6 +750,25 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         if not self.available:
             raise QueueUnavailableError("Email queue unavailable (test outage).")
 
+    def _sync_thank_you_intents(self) -> None:
+        """Mirror atomically committed thank-you intents into this test-only queue."""
+        if self._store is None:
+            return
+        now = int(time.time())
+        for giver_id in self._store.thank_you_queue_intents:
+            scope = self._store.thank_you_queue_scopes[giver_id]
+            key = (scope, giver_id, RecoveryKind.THANK_YOU)
+            self.requests.setdefault(
+                key,
+                _QueuedRequest(
+                    RecoveryState.PENDING,
+                    now,
+                    now + self.retention_seconds,
+                    queued_at=now,
+                    updated_at=now,
+                ),
+            )
+
     def _expire(self, now: int) -> None:
         """Drop recovery rows whose expiry time has passed."""
         self.requests = {
@@ -824,6 +844,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
     async def pending(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
         """List ready requests for this draw, oldest first, up to the batch size."""
         self._require_available()
+        self._sync_thank_you_intents()
         now = int(time.time())
         scope = self.scope(manifest)
         ready = sorted(

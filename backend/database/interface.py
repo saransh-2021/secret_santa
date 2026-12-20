@@ -354,6 +354,10 @@ class ManifestRepository(abc.ABC):
     ) -> ThankYouSubmissionResult:
         """Commit positive receipt, encrypted content and queue intent as one operation."""
 
+    @abc.abstractmethod
+    async def fetch_thank_you(self, recipient_giver_id: str) -> EncryptedThankYouRecord | None:
+        """Return one encrypted aggregate for private worker or authorized Santa access."""
+
     async def record_check_in_status(
         self,
         giver_id: str,

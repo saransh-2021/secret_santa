@@ -84,6 +84,10 @@ def _dispatch_sync(
         errors = _outlook_errors()
         for index, prepared in enumerate(messages):
             try:
+                if prepared.attachments:
+                    raise EmailConfigurationError(
+                        "Thank-you image attachments require SMTP or Apps Script delivery."
+                    )
                 item = outlook_app.CreateItem(OUTLOOK_OL_MAIL_ITEM)
                 item.To = prepared.to
                 item.Subject = prepared.subject

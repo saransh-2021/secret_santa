@@ -56,3 +56,10 @@ class Link(Page):
 
 class CheckInLink(Page):
     purposes: tuple[str, ...]
+
+
+class SantaThankYou(Page):
+    """Authenticated Santa projection; image bytes are fetched by opaque id."""
+
+    recipient_name: str
+    image_ids: tuple[str, ...]
