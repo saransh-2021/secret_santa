@@ -165,6 +165,20 @@ class CheckInRequest(BaseModel, frozen=True):
     arrival_date_label: str = Field(min_length=1)
 
 
+class NormalizedThankYouImage(BaseModel, frozen=True):
+    """One metadata-free static JPEG ready for authenticated encryption."""
+
+    data: bytes = Field(min_length=1)
+    content_type: ThankYouImageMediaType = ThankYouImageMediaType.JPEG
+
+
+class DecryptedThankYouContent(BaseModel, frozen=True):
+    """Private plaintext thank-you content returned only to authorized server code."""
+
+    message: str | None = None
+    images: tuple[NormalizedThankYouImage, ...] = Field(default=(), max_length=MAX_THANK_YOU_IMAGES)
+
+
 class EncryptedThankYouImage(BaseModel, frozen=True):
     """One normalized encrypted thank-you JPEG awaiting durable delivery."""
 

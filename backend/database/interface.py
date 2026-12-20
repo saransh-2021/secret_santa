@@ -93,6 +93,12 @@ def utc_now_milliseconds() -> datetime:
     return now.replace(microsecond=(now.microsecond // 1000) * 1000)
 
 
+def recovery_queue_scope(manifest: DrawManifest) -> str:
+    """Derive the privacy-safe queue identity shared by every database provider."""
+    key = f"{manifest.draw_id}:{manifest.recovery_scope}"
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
 class CommittedManifestStore(abc.ABC):
     """Focused durable operations used to assemble application manifests from rows."""
 
@@ -141,12 +147,19 @@ class CommittedManifestStore(abc.ABC):
         *,
         thank_you: EncryptedThankYouRecord,
         updated_at_iso: str,
+        queue_scope: str,
     ) -> ThankYouSubmissionResult:
         """Atomically commit receipt, encrypted thank-you content and one queue intent."""
         raise TargetedWriteUnavailableError(
             "Atomic positive receipt submissions are unavailable for this database plugin.",
             retryable=False,
         )
+
+    @abc.abstractmethod
+    async def read_thank_you(
+        self, draw_id: str, recipient_giver_id: str
+    ) -> EncryptedThankYouRecord | None:
+        """Read one encrypted aggregate for private server-side processing."""
 
     @abc.abstractmethod
     async def record_campaign_result(
@@ -426,8 +439,7 @@ class RecoveryQueueRepository(abc.ABC):
 
     def scope(self, manifest: DrawManifest) -> str:
         """Separate active draws without storing deployment mode in queue identity."""
-        key = f"{manifest.draw_id}:{manifest.recovery_scope}"
-        return hashlib.sha256(key.encode()).hexdigest()
+        return recovery_queue_scope(manifest)
 
     @staticmethod
     def campaign_targets(manifest: DrawManifest, giver_ids: Sequence[str]) -> tuple[str, ...]:

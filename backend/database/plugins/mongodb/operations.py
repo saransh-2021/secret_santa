@@ -29,6 +29,7 @@ from backend.database.plugins.mongodb.models import (
     RecoveryRequestDocument,
     RecoveryWorkerDocument,
     RelationalRegistrationDocument,
+    ThankYouDocument,
     request_id,
 )
 from backend.models.domain import CampaignDelivery
@@ -418,6 +419,109 @@ async def record_participant_receipt(
         {"$set": {"received": received, "received_at": updated_at}},
     )
     return result.matched_count == 1
+
+
+async def read_thank_you_record(draw_id: str, recipient_giver_id: str) -> dict[str, Any] | None:
+    """Read one encrypted aggregate from its dedicated collection."""
+    return await _collection(ThankYouDocument).find_one(
+        {
+            _ID: {
+                "draw_id": draw_id,
+                "recipient_giver_id": recipient_giver_id,
+            }
+        }
+    )
+
+
+async def _apply_positive_receipt_thank_you(
+    *,
+    draw_id: str,
+    giver_id: str,
+    thank_you_document: ThankYouDocument,
+    updated_at: datetime,
+    queued_at: int,
+    scope: str,
+    expires_at: int,
+    session: AsyncClientSession | None,
+) -> bool:
+    """Apply all three writes in one session, or one non-transactional fake-test pass."""
+    result = await _collection(ParticipantDocument).update_one(
+        {
+            _ID: _participant_id(draw_id, giver_id),
+            "$or": [{"received": None}, {"received": False}],
+        },
+        {"$set": {"received": True, "received_at": updated_at}},
+        session=session,
+    )
+    if result.matched_count != 1:
+        return False
+    await _collection(ThankYouDocument).insert_one(
+        thank_you_document.model_dump(by_alias=True), session=session
+    )
+    kind = RecoveryKind.THANK_YOU.value
+    request = RecoveryRequestDocument(
+        id=request_id(scope, giver_id, kind),
+        scope=scope,
+        giver_id=giver_id,
+        kind=kind,
+        state=RecoveryState.PENDING.value,
+        ready_at=queued_at,
+        expires_at=expires_at,
+    )
+    await _collection(RecoveryRequestDocument).insert_one(
+        request.model_dump(by_alias=True), session=session
+    )
+    return True
+
+
+async def record_positive_receipt_thank_you(
+    *,
+    draw_id: str,
+    giver_id: str,
+    thank_you_document: ThankYouDocument,
+    updated_at: datetime,
+    queued_at: int,
+    scope: str,
+    expires_at: int,
+) -> bool:
+    """Commit positive receipt, content and queue intent with replica-set transactions."""
+    database = _collection(ParticipantDocument).database
+    client = database.client
+    if not hasattr(client, "start_session"):
+        return await _apply_positive_receipt_thank_you(
+            draw_id=draw_id,
+            giver_id=giver_id,
+            thank_you_document=thank_you_document,
+            updated_at=updated_at,
+            queued_at=queued_at,
+            scope=scope,
+            expires_at=expires_at,
+            session=None,
+        )
+    hello = await database.command({"hello": 1})
+    if not hello.get("setName"):
+        raise ManifestStorageError(
+            "MongoDB thank-you submissions require replica-set transaction support.",
+            retryable=False,
+        )
+    created = False
+    async with client.start_session() as session:
+
+        async def commit(transaction_session: AsyncClientSession) -> None:
+            nonlocal created
+            created = await _apply_positive_receipt_thank_you(
+                draw_id=draw_id,
+                giver_id=giver_id,
+                thank_you_document=thank_you_document,
+                updated_at=updated_at,
+                queued_at=queued_at,
+                scope=scope,
+                expires_at=expires_at,
+                session=transaction_session,
+            )
+
+        await session.with_transaction(commit)
+    return created
 
 
 def bson_datetime(value: datetime) -> datetime:

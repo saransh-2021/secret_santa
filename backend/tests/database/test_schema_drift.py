@@ -20,6 +20,7 @@ PAIRS = [
     (postgres.EnvironmentRecord, mongo.EnvironmentDocument),
     (postgres.DrawRecord, mongo.DrawDocument),
     (postgres.ParticipantRecord, mongo.ParticipantDocument),
+    (postgres.ThankYouRecord, mongo.ThankYouDocument),
     (postgres.RelationalRegistrationRecord, mongo.RelationalRegistrationDocument),
     (postgres.EmailRecord, mongo.EmailDocument),
     (postgres.RecoveryRequestRecord, mongo.RecoveryRequestDocument),
@@ -28,6 +29,7 @@ PAIRS = [
 MONGO_KEY = "id"
 TARGET_COMPOSITE_ID_DOCUMENTS = {
     mongo.ParticipantDocument,
+    mongo.ThankYouDocument,
     mongo.EmailDocument,
 }
 # Beanie's own optimistic-locking field; this app does not use it.

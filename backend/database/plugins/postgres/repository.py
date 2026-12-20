@@ -53,18 +53,22 @@ from backend.database.relational import (
     assemble_entry,
     assemble_manifest,
     assemble_settings,
+    assemble_thank_you_record,
     canonical_settings_write,
     draw_row,
     participant_row,
     require_open_blob,
     settings_rows,
+    thank_you_row,
 )
 from backend.models.domain import (
     CampaignDelivery,
     DrawManifest,
     EncryptedEntry,
+    EncryptedThankYouRecord,
     EnvironmentSettings,
     ParticipantInput,
+    ThankYouSubmissionResult,
     canonical_storage_datetime,
 )
 from backend.security.crypto import decrypt_registration_contact, encrypt_registration_contact
@@ -301,6 +305,51 @@ class PostgresCommittedStore(CommittedManifestStore):
         if row is None:
             raise TargetedWriteUnavailableError("Relational participant row is unavailable.")
         return assemble_entry(row)
+
+    async def record_positive_receipt_thank_you(
+        self,
+        draw_id: str,
+        giver_id: str,
+        *,
+        thank_you: EncryptedThankYouRecord,
+        updated_at_iso: str,
+        queue_scope: str,
+    ) -> ThankYouSubmissionResult:
+        """Atomically finalize the first positive receipt, encrypted content and queue intent."""
+        updated_at = datetime.fromisoformat(updated_at_iso)
+        queued_at = int(time.time())
+        expires_at = queued_at + RECOVERY_QUEUE_TTL_SECONDS
+        async with _transaction(self._engine, _storage_errors) as conn:
+            created = await operations.record_first_positive_receipt(
+                conn, draw_id, giver_id, updated_at=updated_at
+            )
+            if not created:
+                row = await operations.read_participant_row(conn, draw_id, giver_id)
+                if row is None or row.get("received") is not True:
+                    raise TargetedWriteUnavailableError(
+                        "Relational participant row is unavailable."
+                    )
+                return ThankYouSubmissionResult(receipt=assemble_entry(row), created=False)
+            await operations.insert_thank_you_record(conn, thank_you_row(thank_you))
+            await operations.insert_thank_you_queue_intent(
+                conn,
+                scope=queue_scope,
+                giver_id=giver_id,
+                ready_at=queued_at,
+                expires_at=expires_at,
+            )
+            row = await operations.read_participant_row(conn, draw_id, giver_id)
+            if row is None:
+                raise TargetedWriteUnavailableError("Relational participant row is unavailable.")
+            return ThankYouSubmissionResult(receipt=assemble_entry(row), created=True)
+
+    async def read_thank_you(
+        self, draw_id: str, recipient_giver_id: str
+    ) -> EncryptedThankYouRecord | None:
+        """Read one encrypted aggregate without touching ordinary participant responses."""
+        async with _transaction(self._engine, _storage_errors) as conn:
+            row = await operations.read_thank_you_record(conn, draw_id, recipient_giver_id)
+        return assemble_thank_you_record(row) if row is not None else None
 
     async def record_campaign_result(
         self,

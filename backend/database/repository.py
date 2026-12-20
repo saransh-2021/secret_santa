@@ -21,7 +21,11 @@ from backend.database.exceptions import (
     ManifestStorageError,
     RegistrationClosedError,
 )
-from backend.database.interface import CommittedManifestStore, ManifestRepository
+from backend.database.interface import (
+    CommittedManifestStore,
+    ManifestRepository,
+    recovery_queue_scope,
+)
 from backend.database.mutations import (
     apply_check_in_status_mutation,
     apply_dispatch_status_mutation,
@@ -384,6 +388,7 @@ class RelationalManifestRepository(ManifestRepository):
             giver_id,
             thank_you=thank_you,
             updated_at_iso=updated_at_iso,
+            queue_scope=recovery_queue_scope(current),
         )
 
     async def mark_fallback_sent(self, giver_ids: Sequence[str], sent_at_iso: str) -> DrawManifest:

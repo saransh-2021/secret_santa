@@ -26,6 +26,7 @@ from backend.constants import (
     RECOVERY_WORKER_TABLE,
     RELATIONAL_REGISTRATIONS_TABLE,
     SETTINGS_TABLE,
+    THANK_YOU_TABLE,
 )
 
 
@@ -43,6 +44,15 @@ class ParticipantDocumentId(BaseModel):
 
     draw_id: str
     giver_id: str
+
+
+class ThankYouDocumentId(BaseModel):
+    """MongoDB compound primary key for one encrypted recipient thank-you."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    draw_id: str
+    recipient_giver_id: str
 
 
 class EmailDocumentId(BaseModel):
@@ -132,6 +142,35 @@ class ParticipantDocument(Document):
         indexes: ClassVar[list[IndexModel]] = [
             IndexModel([("draw_id", ASCENDING), ("email", ASCENDING)], unique=True)
         ]
+
+
+class ThankYouDocument(Document):
+    """One immutable encrypted note and up to two images for a recipient."""
+
+    id: ThankYouDocumentId  # type: ignore[assignment]
+    draw_id: str
+    recipient_giver_id: str
+    message_ciphertext: bytes | None = None
+    image_1_ciphertext: bytes | None = None
+    image_1_content_type: str | None = None
+    image_2_ciphertext: bytes | None = None
+    image_2_content_type: str | None = None
+    created_at: datetime
+
+    @model_validator(mode="after")
+    def validate_compound_id(self) -> Self:
+        """Require the compound _id to match the recipient key."""
+        expected = ThankYouDocumentId(
+            draw_id=self.draw_id, recipient_giver_id=self.recipient_giver_id
+        )
+        if self.id != expected:
+            raise ValueError("Thank-you compound _id does not match its readable key.")
+        return self
+
+    class Settings:
+        """Beanie collection settings."""
+
+        name = THANK_YOU_TABLE
 
 
 class RelationalRegistrationDocument(Document):
@@ -245,6 +284,7 @@ DOCUMENT_MODELS: list[type[Document]] = [
     EnvironmentDocument,
     DrawDocument,
     ParticipantDocument,
+    ThankYouDocument,
     RelationalRegistrationDocument,
     EmailDocument,
     RecoveryRequestDocument,

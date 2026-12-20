@@ -35,6 +35,8 @@ from backend.constants import (
     RELATIONAL_REGISTRATIONS_TABLE,
     SETTINGS_TABLE,
     SHA256_HEX_LENGTH,
+    THANK_YOU_TABLE,
+    ThankYouImageMediaType,
 )
 
 
@@ -102,6 +104,40 @@ class ParticipantRecord(Base):
     receipt_arrival_label: Mapped[str | None] = mapped_column(Text)
     received: Mapped[bool | None] = mapped_column(Boolean)
     received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ThankYouRecord(Base):
+    """One immutable encrypted note and up to two images for a recipient."""
+
+    __tablename__ = THANK_YOU_TABLE
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["draw_id", "recipient_giver_id"],
+            [f"{PARTICIPANTS_TABLE}.draw_id", f"{PARTICIPANTS_TABLE}.giver_id"],
+            name="fk_thank_you_recipient",
+        ),
+        CheckConstraint(
+            f"image_1_content_type IS NULL OR image_1_content_type = "
+            f"'{ThankYouImageMediaType.JPEG.value}'",
+            name="ck_thank_you_image_1_type",
+        ),
+        CheckConstraint(
+            f"image_2_content_type IS NULL OR image_2_content_type = "
+            f"'{ThankYouImageMediaType.JPEG.value}'",
+            name="ck_thank_you_image_2_type",
+        ),
+    )
+
+    draw_id: Mapped[str] = mapped_column(
+        String(DRAW_ID_MAX_LENGTH), ForeignKey(f"{DRAWS_TABLE}.draw_id"), primary_key=True
+    )
+    recipient_giver_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    message_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+    image_1_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+    image_1_content_type: Mapped[str | None] = mapped_column(String)
+    image_2_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+    image_2_content_type: Mapped[str | None] = mapped_column(String)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class RelationalRegistrationRecord(Base):

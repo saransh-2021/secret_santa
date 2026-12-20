@@ -28,6 +28,7 @@ from backend.database.plugins.postgres.models import (
     RecoveryRequestRecord,
     RecoveryWorkerRecord,
     RelationalRegistrationRecord,
+    ThankYouRecord,
 )
 from backend.models.domain import CampaignDelivery
 
@@ -389,6 +390,67 @@ async def record_participant_receipt(
         .returning(ParticipantRecord.giver_id)
     )
     return result.scalar_one_or_none() is not None
+
+
+async def record_first_positive_receipt(
+    conn: AsyncConnection,
+    draw_id: str,
+    giver_id: str,
+    *,
+    updated_at: datetime,
+) -> bool:
+    """Conditionally finalize only the first positive receipt on this participant row."""
+    result = await conn.execute(
+        update(ParticipantRecord)
+        .where(
+            ParticipantRecord.draw_id == draw_id,
+            ParticipantRecord.giver_id == giver_id,
+            ParticipantRecord.received.is_not(True),
+        )
+        .values(received=True, received_at=updated_at)
+        .returning(ParticipantRecord.giver_id)
+    )
+    return result.scalar_one_or_none() is not None
+
+
+async def read_thank_you_record(
+    conn: AsyncConnection, draw_id: str, recipient_giver_id: str
+) -> dict[str, Any] | None:
+    """Read one encrypted aggregate from its dedicated table."""
+    result = await conn.execute(
+        select(ThankYouRecord.__table__).where(
+            ThankYouRecord.draw_id == draw_id,
+            ThankYouRecord.recipient_giver_id == recipient_giver_id,
+        )
+    )
+    row = result.mappings().one_or_none()
+    return dict(row) if row is not None else None
+
+
+async def insert_thank_you_record(conn: AsyncConnection, values: dict[str, object]) -> None:
+    """Insert one immutable encrypted aggregate inside the caller's transaction."""
+    await conn.execute(_insert(conn, ThankYouRecord).values(**values))
+
+
+async def insert_thank_you_queue_intent(
+    conn: AsyncConnection,
+    *,
+    scope: str,
+    giver_id: str,
+    ready_at: int,
+    expires_at: int,
+) -> None:
+    """Insert one unique provider-neutral thank-you queue request atomically."""
+    await conn.execute(
+        _insert(conn, RecoveryRequestRecord).values(
+            scope=scope,
+            giver_id=giver_id,
+            kind=RecoveryKind.THANK_YOU.value,
+            state=RecoveryState.PENDING.value,
+            ready_at=ready_at,
+            expires_at=expires_at,
+        )
+    )
 
 
 async def campaign_result_matches_previous(

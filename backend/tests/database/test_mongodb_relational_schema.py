@@ -18,6 +18,7 @@ from backend.constants import (
     RELATIONAL_REGISTRATIONS_TABLE,
     SETTINGS_REVISION_KEY,
     SETTINGS_TABLE,
+    THANK_YOU_TABLE,
     AppEnv,
     EmailCampaignKind,
     ParticipantStatus,
@@ -31,6 +32,8 @@ from backend.database.plugins.mongodb.models import (
     ParticipantDocument,
     ParticipantDocumentId,
     RelationalRegistrationDocument,
+    ThankYouDocument,
+    ThankYouDocumentId,
 )
 from backend.database.relational import settings_rows
 from backend.models.domain import EnvironmentSettings
@@ -118,6 +121,15 @@ def _target_documents() -> dict[str, Document]:
         sealed_contact=b"sealed-contact",
         registered_at=NOW,
     )
+    thank_you = ThankYouDocument(
+        id=ThankYouDocumentId(draw_id=DRAW_ID, recipient_giver_id=GIVER_ID),
+        draw_id=DRAW_ID,
+        recipient_giver_id=GIVER_ID,
+        message_ciphertext=b"encrypted-note",
+        image_1_ciphertext=b"encrypted-image",
+        image_1_content_type="image/jpeg",
+        created_at=NOW,
+    )
     email = EmailDocument(
         id=EmailDocumentId(
             draw_id=DRAW_ID,
@@ -136,6 +148,7 @@ def _target_documents() -> dict[str, Document]:
         SETTINGS_TABLE: environment,
         DRAWS_TABLE: draw,
         PARTICIPANTS_TABLE: participant,
+        THANK_YOU_TABLE: thank_you,
         RELATIONAL_REGISTRATIONS_TABLE: registration,
         EMAILS_TABLE: email,
     }
@@ -155,6 +168,9 @@ async def test_target_documents_preserve_compound_ids_and_binary_values() -> Non
         assert isinstance(raw["pairing_for_organizer"], bytes)
         assert isinstance(raw["sealed_pin"], bytes)
         assert isinstance(raw["commitment_salt"], bytes)
+        thank_you_raw = documents[THANK_YOU_TABLE].model_dump(by_alias=True)
+        assert isinstance(thank_you_raw["message_ciphertext"], bytes)
+        assert isinstance(thank_you_raw["image_1_ciphertext"], bytes)
 
         with pytest.raises(ValidationError, match="compound _id"):
             ParticipantDocument(

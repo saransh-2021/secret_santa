@@ -327,7 +327,7 @@ class FakeAsyncMongoDatabase:
 
     def __init__(self) -> None:
         """Start with a fake client and no collections."""
-        self.client = _FakeMongoClient()
+        self.client: Any = _FakeMongoClient()
         self.collections: dict[str, FakeAsyncMongoCollection] = {}
 
     def __getitem__(self, name: str) -> FakeAsyncMongoCollection:
@@ -549,8 +549,10 @@ class InMemoryCommittedStore(CommittedManifestStore):
         *,
         thank_you: EncryptedThankYouRecord,
         updated_at_iso: str,
+        queue_scope: str,
     ) -> ThankYouSubmissionResult:
         """Simulate one atomic positive receipt, content and queue-intent commit."""
+        del queue_scope
         async with self._row_lock:
             current = await self.read_active_draw()
             if current is None or current.draw_id != draw_id:
@@ -571,6 +573,15 @@ class InMemoryCommittedStore(CommittedManifestStore):
             self.thank_you_queue_intents.add(giver_id)
             self.positive_receipt_write_count += 1
             return ThankYouSubmissionResult(receipt=entry, created=True)
+
+    async def read_thank_you(
+        self, draw_id: str, recipient_giver_id: str
+    ) -> EncryptedThankYouRecord | None:
+        """Return an independent encrypted aggregate for the active draw."""
+        if self.active_draw_id != draw_id:
+            return None
+        record = self.thank_you_records.get(recipient_giver_id)
+        return record.model_copy(deep=True) if record is not None else None
 
     async def record_campaign_result(
         self,
