@@ -1240,7 +1240,7 @@ class InMemoryDatabasePlugin(RelationalDatabase):
         driver: InMemoryDriver | None = None,
         manifests: ManifestRepository | None = None,
     ) -> None:
-        """Build the driver and a staged repository over its store unless one is given."""
+        """Build the driver and a direct repository over its store unless one is given."""
         self.driver = driver or InMemoryDriver()
         super().__init__(
             self.driver,
