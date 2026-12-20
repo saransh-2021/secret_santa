@@ -44,7 +44,6 @@ from backend.models.domain import (
     DecryptedThankYouContent,
     DrawManifest,
     EncryptedEntry,
-    RecipientPayload,
 )
 from backend.routes.check_in_email import build_check_in_update_router
 from backend.routes.dispatch_email import build_check_in_email_router
@@ -56,6 +55,7 @@ from backend.security.crypto import (
     verify_match_commitment_hash,
 )
 from backend.security.mfa import parse_check_in_token
+from backend.security.participant import authenticate_pin_match
 from backend.security.thank_you import decrypt_thank_you_content
 from backend.services.excel_io import ExcelValidationError
 from backend.services.recovery import RecoveryMailer
@@ -125,34 +125,6 @@ def build_public_api_router(
         )
     )
 
-    async def _authenticate_pin_match(
-        manifest: DrawManifest, *, giver_id: str, pin: str
-    ) -> tuple[EncryptedEntry, RecipientPayload] | None:
-        """Decrypt and commitment-verify one Santa's authorized forward match."""
-        entry = next((item for item in manifest.entries if item.giver_id == giver_id), None)
-        if entry is None or not pin:
-            return None
-        aad = build_entry_aad(manifest.draw_id, entry.giver_id)
-        try:
-            recipient = await asyncio.to_thread(
-                decrypt_recipient_payload,
-                entry.user_encrypted_blob,
-                pin,
-                iterations=pbkdf2_iterations,
-                associated_data=aad,
-            )
-        except CryptoDecryptionError:
-            return None
-        if not verify_match_commitment_hash(
-            expected_hash=entry.match_commitment_hash,
-            draw_id=manifest.draw_id,
-            giver_id=entry.giver_id,
-            payload=recipient,
-            salt_hex=entry.commitment_salt_hex,
-        ):
-            return None
-        return entry, recipient
-
     def _image_id(*, draw_id: str, santa_giver_id: str, recipient_giver_id: str, index: int) -> str:
         """Create an opaque, draw-bound image identifier without exposing participant ids."""
         preimage = (f"{draw_id}:{santa_giver_id}:{recipient_giver_id}:{index}").encode()
@@ -163,7 +135,12 @@ def build_public_api_router(
         manifest: DrawManifest, *, giver_id: str, pin: str
     ) -> tuple[str, str, str, DecryptedThankYouContent] | None:
         """Re-check pairing and decrypt the thank-you for that authorized recipient."""
-        authenticated = await _authenticate_pin_match(manifest, giver_id=giver_id, pin=pin)
+        authenticated = await authenticate_pin_match(
+            manifest,
+            giver_id=giver_id,
+            pin=pin,
+            pbkdf2_iterations=pbkdf2_iterations,
+        )
         if authenticated is None:
             return None
         santa, recipient = authenticated

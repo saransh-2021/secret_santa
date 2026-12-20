@@ -27,6 +27,8 @@ export function ThankYouDialog({ busy, error, onCancel, onSubmit }) {
   const [photos, setPhotos] = useState([])
   const [validationError, setValidationError] = useState('')
   const dialog = useRef(null)
+  const photosRef = useRef(photos)
+  photosRef.current = photos
 
   useEffect(() => {
     const element = dialog.current
@@ -45,11 +47,11 @@ export function ThankYouDialog({ busy, error, onCancel, onSubmit }) {
 
   useEffect(
     () => () => {
-      photos.forEach(({ url }) => {
+      photosRef.current.forEach(({ url }) => {
         if (url && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
       })
     },
-    [photos],
+    [],
   )
 
   function choosePhotos(event) {

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -23,12 +22,7 @@ from backend.constants import (
 )
 from backend.database import ManifestRepository, ManifestStorageError, QueueUnavailableError
 from backend.security.check_in_email import ExpiredCheckInUpdateLink, read_check_in_update_link
-from backend.security.crypto import (
-    CryptoDecryptionError,
-    build_entry_aad,
-    decrypt_recipient_payload,
-    verify_match_commitment_hash,
-)
+from backend.security.participant import authenticate_pin_match
 from backend.security.thank_you import encrypt_thank_you_content
 from backend.services.recovery import (
     RecoveryDeliveryError,
@@ -118,30 +112,13 @@ def build_check_in_update_router(
                     )
                 cleaned_giver = giver_id.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
                 cleaned_pin = pin.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
-                entry = next(
-                    (item for item in manifest.entries if item.giver_id == cleaned_giver),
-                    None,
+                authenticated = await authenticate_pin_match(
+                    manifest,
+                    giver_id=cleaned_giver,
+                    pin=cleaned_pin,
+                    pbkdf2_iterations=pbkdf2_iterations,
                 )
-                if entry is not None and cleaned_pin:
-                    try:
-                        recipient = await asyncio.to_thread(
-                            decrypt_recipient_payload,
-                            entry.user_encrypted_blob,
-                            cleaned_pin,
-                            iterations=pbkdf2_iterations,
-                            associated_data=build_entry_aad(manifest.draw_id, entry.giver_id),
-                        )
-                    except CryptoDecryptionError:
-                        entry = None
-                    else:
-                        if not verify_match_commitment_hash(
-                            expected_hash=entry.match_commitment_hash,
-                            draw_id=manifest.draw_id,
-                            giver_id=entry.giver_id,
-                            payload=recipient,
-                            salt_hex=entry.commitment_salt_hex,
-                        ):
-                            entry = None
+                entry = authenticated[0] if authenticated is not None else None
                 source_purposes = (
                     CheckInPurpose.DISPATCH,
                     CheckInPurpose.RECEIPT,

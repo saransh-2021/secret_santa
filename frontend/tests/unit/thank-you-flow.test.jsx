@@ -60,10 +60,15 @@ test('receipt positive opens an irreversible thank-you dialog and submits multip
 })
 
 test('thank-you form enforces two photos and ten MiB with removable previews', () => {
+  const createObjectURL = vi
+    .fn()
+    .mockReturnValueOnce('blob:first')
+    .mockReturnValueOnce('blob:second')
+  const revokeObjectURL = vi.fn()
   vi.stubGlobal('URL', {
     ...URL,
-    createObjectURL: vi.fn(() => 'blob:preview'),
-    revokeObjectURL: vi.fn(),
+    createObjectURL,
+    revokeObjectURL,
   })
   const submit = vi.fn().mockResolvedValue({})
   render(
@@ -93,6 +98,9 @@ test('thank-you form enforces two photos and ten MiB with removable previews', (
   expect(within(dialog).getAllByRole('img')).toHaveLength(2)
   fireEvent.click(within(dialog).getAllByRole('button', { name: /remove photo/i })[0])
   expect(within(dialog).getAllByRole('img')).toHaveLength(1)
+  expect(within(dialog).getByRole('img').getAttribute('src')).toBe('blob:second')
+  expect(revokeObjectURL).toHaveBeenCalledWith('blob:first')
+  expect(revokeObjectURL).not.toHaveBeenCalledWith('blob:second')
 })
 
 test('dispatch positive waits for a small confirmation dialog', async () => {
