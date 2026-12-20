@@ -119,20 +119,25 @@ def dashboard(
     delivery_progress: dict[EmailCampaignKind, dict[str, object]] | None = None,
     setup: bool,
     actions: bool,
+    issue_submissions: bool = True,
 ) -> Dashboard:
     """Build the organizer dashboard, hiding emails on the setup and actions pages."""
-    submissions = {
-        suffix: session.issue(settings.admin_secret_path + suffix)
-        for suffix in (
-            ADMIN_SUBROUTE_INIT_DRAW,
-            ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
-            ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
-            ADMIN_SUBROUTE_EMAIL_ACTION,
-            ADMIN_SUBROUTE_EMAIL_REVIEW,
-            ADMIN_SUBROUTE_RESET_STATUS,
-            ADMIN_SUBROUTE_CONFIRM_FALLBACK,
-        )
-    }
+    submissions = (
+        {
+            suffix: session.issue(settings.admin_secret_path + suffix)
+            for suffix in (
+                ADMIN_SUBROUTE_INIT_DRAW,
+                ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
+                ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+                ADMIN_SUBROUTE_EMAIL_ACTION,
+                ADMIN_SUBROUTE_EMAIL_REVIEW,
+                ADMIN_SUBROUTE_RESET_STATUS,
+                ADMIN_SUBROUTE_CONFIRM_FALLBACK,
+            )
+        }
+        if issue_submissions
+        else {}
+    )
     event_settings = settings.for_draw(manifest)
     entries = [StatusRow.model_validate(entry) for entry in manifest.entries] if manifest else []
     if setup or actions:

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import math
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from http import HTTPStatus
 
 from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
+from fastapi.responses import StreamingResponse
 
 from backend.api import action_path, completed, failure
 from backend.api.organizer import dashboard
@@ -28,6 +31,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
     ADMIN_SUBROUTE_EMAIL_ACTION,
     ADMIN_SUBROUTE_EMAIL_REVIEW,
+    ADMIN_SUBROUTE_EVENTS,
     ADMIN_SUBROUTE_INIT_DRAW,
     ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
     ADMIN_SUBROUTE_LOGOUT,
@@ -36,11 +40,19 @@ from backend.constants import (
     ADMIN_SUBROUTE_RESET_STATUS,
     ADMIN_SUBROUTE_SETUP_PAGE,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+    API_PREFIX,
+    HEADER_CACHE_CONTROL,
+    HEADER_ORGANIZER_SYNC,
+    HEADER_X_ACCEL_BUFFERING,
     MAX_CREDENTIAL_INPUT_LENGTH,
     MAX_EXCEL_FILE_BYTES,
     MAX_PAIRINGS_CACHE_ENTRIES,
+    ORGANIZER_SSE_HEARTBEAT_SECONDS,
+    ORGANIZER_SYNC_BACKGROUND_VALUE,
     PBKDF2_ITERATIONS,
     RECEIPT_KINDS,
+    SSE_ACCEL_BUFFERING_VALUE,
+    SSE_CACHE_CONTROL_VALUE,
     TRUTHY_FORM_VALUES,
     EmailCampaignKind,
     EmailDeliveryMode,
@@ -52,6 +64,8 @@ from backend.constants import (
 )
 from backend.database import (
     CampaignConflictError,
+    DatabaseConfigurationError,
+    ManifestImmutabilityError,
     ManifestOverwriteError,
     ManifestRepository,
     ManifestStorageError,
@@ -99,6 +113,13 @@ from backend.services.matcher import (
     UnsafeTestSeedError,
     ZeroKnowledgeProofError,
     generate_verified_draw,
+)
+from backend.services.organizer_live import (
+    OrganizerLiveHub,
+    OrganizerLiveUnavailableSignal,
+    OrganizerLiveUpdate,
+    OrganizerStreamLimitError,
+    SessionEndedSignal,
 )
 from backend.settings import AppSettings
 
@@ -196,7 +217,9 @@ def build_admin_routers(
     authenticator: AdminAuthenticator,
     rate_limiter: SlidingWindowRateLimiter,
     email: EmailPlugin | None,
+    live_hub: OrganizerLiveHub,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+    sse_heartbeat_seconds: float = ORGANIZER_SSE_HEARTBEAT_SECONDS,
 ) -> tuple[APIRouter, APIRouter]:
     """Return (downloads_router, api_router) mounted under settings.admin_secret_path."""
     downloads_router = APIRouter()
@@ -233,10 +256,28 @@ def build_admin_routers(
         cached_pairings[manifest.manifest_hash] = decrypted
         return decrypted
 
+    def _is_non_sliding_sync(request: Request) -> bool:
+        """Return whether a request must validate without extending the idle deadline."""
+        if request.method != "GET":
+            return False
+        if request.headers.get(HEADER_ORGANIZER_SYNC) == ORGANIZER_SYNC_BACKGROUND_VALUE:
+            return True
+        return request.url.path == settings.admin_secret_path + API_PREFIX + ADMIN_SUBROUTE_EVENTS
+
+    def _is_background_sync(request: Request) -> bool:
+        """Return whether a GET is a silent organizer data refresh."""
+        return (
+            request.method == "GET"
+            and request.headers.get(HEADER_ORGANIZER_SYNC) == ORGANIZER_SYNC_BACKGROUND_VALUE
+        )
+
     def _is_authenticated(request: Request) -> bool:
         """Check the session cookie and store the session on the request."""
         cookie_val = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
-        session = authenticator.sessions.active_session(cookie_val)
+        session = authenticator.sessions.active_session(
+            cookie_val,
+            touch=not _is_non_sliding_sync(request),
+        )
         request.state.admin_session = session
         return session is not None
 
@@ -365,7 +406,12 @@ def build_admin_routers(
         """Build the organizer dashboard reply for the requested page."""
         path = action_path(request, settings.admin_secret_path)
         session: AdminSession = request.state.admin_session
-        notice = session.notices.pop(path, None) if request.method == "GET" else None
+        background_sync = _is_background_sync(request)
+        notice = (
+            None
+            if background_sync
+            else (session.notices.pop(path, None) if request.method == "GET" else None)
+        )
         try:
             manifest = await _sync_and_get_live_manifest()
             registrations = await repository.fetch_registrations()
@@ -427,6 +473,7 @@ def build_admin_routers(
             delivery_progress=delivery_progress,
             setup=path in setup_pages,
             actions=path in action_pages,
+            issue_submissions=not background_sync,
         ).response()
 
     async def _initialize_draw_and_respond(
@@ -480,6 +527,152 @@ def build_admin_routers(
                 response.delete_cookie(ADMIN_SESSION_COOKIE_NAME, path=settings.admin_secret_path)
             return response
         return await _dashboard_json(request)
+
+    @api_router.get(ADMIN_SUBROUTE_EVENTS)
+    async def admin_events(request: Request) -> Response:
+        """Stream opaque organizer tab revisions without polling the database."""
+        if not _is_authenticated(request):
+            return _unauthorized_json()
+        cookie_token = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
+        if cookie_token is None:
+            return _unauthorized_json()
+        session: AdminSession = request.state.admin_session
+        subscription_context = live_hub.subscribe(cookie_token)
+        try:
+            subscription = await subscription_context.__aenter__()
+            current_session = authenticator.sessions.active_session(cookie_token, touch=False)
+            if current_session is None:
+                await subscription_context.__aexit__(None, None, None)
+                return _unauthorized_json()
+            session = current_session
+        except OrganizerStreamLimitError:
+            return failure(HTTPStatus.TOO_MANY_REQUESTS)
+        except (
+            ManifestStorageError,
+            ManifestImmutabilityError,
+            QueueUnavailableError,
+            DatabaseConfigurationError,
+        ):
+            logger.exception("Organizer live snapshot storage read failed.")
+            return _storage_unavailable_json()
+
+        async def event_stream() -> AsyncIterator[str]:
+            try:
+                loop = asyncio.get_running_loop()
+                heartbeat_at = loop.time() + sse_heartbeat_seconds
+                expiry_at = loop.time() + authenticator.sessions.remaining_deadline_seconds(session)
+                session_deadline = min(session.idle_until, session.expires)
+
+                def frame(event: str, data: dict[str, object]) -> str:
+                    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+                def session_seconds() -> int:
+                    return max(
+                        0,
+                        math.ceil(authenticator.sessions.remaining_deadline_seconds(session)),
+                    )
+
+                if (
+                    authenticator.sessions.active_session(cookie_token, touch=False) is None
+                    or session_seconds() == 0
+                ):
+                    yield frame(
+                        "session-expired",
+                        {
+                            "server_time": datetime.now(UTC).isoformat(),
+                            "session_seconds": 0,
+                        },
+                    )
+                    return
+                yield frame(
+                    "snapshot",
+                    {
+                        "revisions": subscription.initial.revisions,
+                        "server_time": subscription.initial.server_time,
+                        "session_seconds": session_seconds(),
+                    },
+                )
+                while True:
+                    current_deadline = min(session.idle_until, session.expires)
+                    if current_deadline != session_deadline:
+                        session_deadline = current_deadline
+                        expiry_at = loop.time() + authenticator.sessions.remaining_deadline_seconds(
+                            session
+                        )
+                    timeout = max(0.0, min(heartbeat_at, expiry_at) - loop.time())
+                    try:
+                        item = await asyncio.wait_for(subscription.queue.get(), timeout=timeout)
+                    except TimeoutError:
+                        current_deadline = min(session.idle_until, session.expires)
+                        if current_deadline != session_deadline:
+                            continue
+                        now = loop.time()
+                        if now >= expiry_at:
+                            yield frame(
+                                "session-expired",
+                                {
+                                    "server_time": datetime.now(UTC).isoformat(),
+                                    "session_seconds": 0,
+                                },
+                            )
+                            return
+                        heartbeat_at = now + sse_heartbeat_seconds
+                        yield frame(
+                            "heartbeat",
+                            {
+                                "server_time": datetime.now(UTC).isoformat(),
+                                "session_seconds": session_seconds(),
+                            },
+                        )
+                        continue
+                    current_deadline = min(session.idle_until, session.expires)
+                    if current_deadline == session_deadline and loop.time() >= expiry_at:
+                        yield frame(
+                            "session-expired",
+                            {
+                                "server_time": datetime.now(UTC).isoformat(),
+                                "session_seconds": 0,
+                            },
+                        )
+                        return
+                    if isinstance(item, SessionEndedSignal):
+                        yield frame(
+                            "session-expired",
+                            {
+                                "server_time": datetime.now(UTC).isoformat(),
+                                "session_seconds": 0,
+                            },
+                        )
+                        return
+                    if isinstance(item, OrganizerLiveUnavailableSignal):
+                        yield frame(
+                            "unavailable",
+                            {
+                                "server_time": item.server_time,
+                                "session_seconds": session_seconds(),
+                            },
+                        )
+                        return
+                    if isinstance(item, OrganizerLiveUpdate):
+                        yield frame(
+                            "update",
+                            {
+                                "revisions": item.revisions,
+                                "server_time": item.server_time,
+                                "session_seconds": session_seconds(),
+                            },
+                        )
+            finally:
+                await subscription_context.__aexit__(None, None, None)
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={
+                HEADER_CACHE_CONTROL: SSE_CACHE_CONTROL_VALUE,
+                HEADER_X_ACCEL_BUFFERING: SSE_ACCEL_BUFFERING_VALUE,
+            },
+        )
 
     @api_router.get(ADMIN_SUBROUTE_SETUP_PAGE)
     @api_router.get(ADMIN_SUBROUTE_ACTIONS_PAGE)
@@ -1086,7 +1279,9 @@ def build_admin_routers(
     @api_router.post(ADMIN_SUBROUTE_LOGOUT)
     async def admin_logout(request: Request) -> Response:
         """Sign the organizer out."""
-        authenticator.sessions.end_session(request.cookies.get(ADMIN_SESSION_COOKIE_NAME))
+        cookie_token = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
+        live_hub.end_session_streams(cookie_token)
+        authenticator.sessions.end_session(cookie_token)
         response = completed(settings.admin_secret_path)
         response.delete_cookie(
             key=ADMIN_SESSION_COOKIE_NAME,

@@ -240,6 +240,10 @@ class AdminSessionManager:
         """Report the earlier deadline without extending either one."""
         return max(0, int(min(session.idle_until, session.expires) - self._clock()))
 
+    def remaining_deadline_seconds(self, session: AdminSession) -> float:
+        """Return precise seconds to the earlier deadline without mutating it."""
+        return max(0.0, min(session.idle_until, session.expires) - self._clock())
+
     def active_session(self, token: str | None, *, touch: bool = True) -> AdminSession | None:
         """Validate an admin session and extend its idle deadline only when touch is True."""
         if not token or len(token) > MAX_SIGNED_TOKEN_LENGTH:

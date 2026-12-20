@@ -13,7 +13,10 @@ from backend.api import browser_api, failure
 from backend.constants import (
     ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
     ADMIN_RATE_LIMIT_WINDOW_SECONDS,
+    ADMIN_SUBROUTE_EVENTS,
     API_PREFIX,
+    HEADER_CACHE_CONTROL,
+    ORGANIZER_SSE_HEARTBEAT_SECONDS,
     PBKDF2_ITERATIONS,
     SECURITY_RESPONSE_HEADERS,
 )
@@ -26,6 +29,7 @@ from backend.security.mfa import AdminAuthenticator
 from backend.security.rate_limit import SlidingWindowRateLimiter
 from backend.services.environment_settings import refresh_runtime_settings
 from backend.services.keep_alive import SelfPingKeepAliveService
+from backend.services.organizer_live import OrganizerLiveHub
 from backend.settings import AppSettings, get_settings
 
 
@@ -38,6 +42,7 @@ def create_app(
     admin_authenticator: AdminAuthenticator | None = None,
     keep_alive_service: SelfPingKeepAliveService | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+    sse_heartbeat_seconds: float = ORGANIZER_SSE_HEARTBEAT_SECONDS,
 ) -> FastAPI:
     """Create and configure the FastAPI JSON API and download application."""
     active_settings = settings or get_settings()
@@ -50,6 +55,10 @@ def create_app(
     active_keep_alive = keep_alive_service or SelfPingKeepAliveService.from_settings(
         active_settings
     )
+    organizer_live_hub = OrganizerLiveHub(
+        database=active_database,
+        settings=active_settings,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
@@ -61,7 +70,10 @@ def create_app(
             try:
                 yield
             finally:
-                await active_keep_alive.stop()
+                try:
+                    await active_keep_alive.stop()
+                finally:
+                    await organizer_live_hub.shutdown()
         finally:
             await active_database.disconnect()
 
@@ -79,16 +91,22 @@ def create_app(
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
         """Refresh runtime settings, then add security and session headers."""
-        try:
-            await refresh_runtime_settings(active_settings, active_database)
-        except ManifestStorageError:
-            return failure(HTTPStatus.SERVICE_UNAVAILABLE, "Runtime settings are unavailable.")
+        events_path = active_settings.admin_secret_path + API_PREFIX + ADMIN_SUBROUTE_EVENTS
+        if request.url.path != events_path:
+            try:
+                await refresh_runtime_settings(active_settings, active_database)
+            except ManifestStorageError:
+                return failure(HTTPStatus.SERVICE_UNAVAILABLE, "Runtime settings are unavailable.")
         response = await call_next(request)
         if session := getattr(request.state, "admin_session", None):
             response.headers["X-Session-Seconds"] = str(
                 active_authenticator.sessions.remaining_seconds(session)
             )
         for header_name, header_val in SECURITY_RESPONSE_HEADERS.items():
+            if header_name == HEADER_CACHE_CONTROL and response.headers.get(
+                "content-type", ""
+            ).startswith("text/event-stream"):
+                continue
             response.headers[header_name] = header_val
         return response
 
@@ -117,7 +135,9 @@ def create_app(
         authenticator=active_authenticator,
         rate_limiter=active_admin_limiter,
         email=email,
+        live_hub=organizer_live_hub,
         pbkdf2_iterations=pbkdf2_iterations,
+        sse_heartbeat_seconds=sse_heartbeat_seconds,
     )
     app.include_router(probes)
     app.include_router(email_consumer, prefix=API_PREFIX)

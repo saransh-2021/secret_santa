@@ -6,6 +6,9 @@ export const pages = {
   board: '/pairings',
   editor: '/pairing-editor',
 }
+export const streams = {
+  events: '/events',
+}
 export const SAVED_SWAP_QUERY = '?saved=1'
 export const actions = {
   logout: '/logout',

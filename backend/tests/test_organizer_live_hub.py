@@ -29,6 +29,7 @@ from backend.constants import (
 )
 from backend.database import (
     ManifestOverwriteError,
+    ManifestStorageError,
     QueueUnavailableError,
     RelationalDatabase,
 )
@@ -43,6 +44,8 @@ from backend.security.mfa import AdminSessionManager
 from backend.services.matcher import generate_verified_draw
 from backend.services.organizer_live import (
     OrganizerLiveHub,
+    OrganizerLiveUnavailableSignal,
+    OrganizerLiveUpdate,
     OrganizerStreamLimitError,
     SessionEndedSignal,
 )
@@ -590,8 +593,8 @@ async def test_live_hub_lifecycle_burst_coalescing_fanout_and_session_limits(
         phone_update = await asyncio.wait_for(phone_sub.queue.get(), timeout=2.0)
         desktop_update = await asyncio.wait_for(desktop_sub.queue.get(), timeout=2.0)
 
-        assert not isinstance(phone_update, SessionEndedSignal)
-        assert not isinstance(desktop_update, SessionEndedSignal)
+        assert isinstance(phone_update, OrganizerLiveUpdate)
+        assert isinstance(desktop_update, OrganizerLiveUpdate)
         assert set(phone_update.revisions) == {
             OrganizerTabKey.OVERVIEW.value,
             OrganizerTabKey.ACTIVITY.value,
@@ -625,3 +628,141 @@ async def test_live_hub_lifecycle_burst_coalescing_fanout_and_session_limits(
 
     assert active_driver_subscriptions == 0
     await hub.shutdown()
+
+
+async def test_first_subscriber_resnapshots_after_listener_registration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A commit between the initial read and listener start still reaches the first client."""
+    database = InMemoryDatabasePlugin()
+    hub = OrganizerLiveHub(database=database, settings=_live_settings())
+    original_read = hub.read_organizer_digest
+    reads = 0
+
+    async def _mutate_between_snapshot_and_listener() -> dict[OrganizerTabKey, str]:
+        nonlocal reads
+        reads += 1
+        snapshot = await original_read()
+        if reads == 1:
+            await database.manifests.add_registration(
+                name="John Doe",
+                email="johndoe@example.org",
+                address="42 Pine Street, Bengaluru 560001",
+                phone="+919876543210",
+            )
+        return snapshot
+
+    monkeypatch.setattr(hub, "read_organizer_digest", _mutate_between_snapshot_and_listener)
+
+    async with hub.subscribe("first-subscriber") as subscription:
+        update = await asyncio.wait_for(subscription.queue.get(), timeout=2.0)
+        assert isinstance(update, OrganizerLiveUpdate)
+        assert set(update.revisions) == {
+            OrganizerTabKey.OVERVIEW.value,
+            OrganizerTabKey.SETUP.value,
+        }
+
+
+async def test_listener_readiness_catches_up_every_waiting_subscriber(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """All subscriptions blocked on listener startup receive the same missed-write update."""
+    listener_ready = asyncio.Event()
+    initial_reads_complete = asyncio.Event()
+
+    class _GatedDriver(InMemoryDriver):
+        @asynccontextmanager
+        async def subscribe_changes(self, callback: Any) -> AsyncIterator[None]:
+            await listener_ready.wait()
+            async with super().subscribe_changes(callback):
+                yield
+
+    database = InMemoryDatabasePlugin(driver=_GatedDriver())
+    hub = OrganizerLiveHub(database=database, settings=_live_settings())
+    original_read = hub.read_organizer_digest
+    initial_reads = 0
+
+    async def _stale_initial_reads() -> dict[OrganizerTabKey, str]:
+        nonlocal initial_reads
+        snapshot = await original_read()
+        if initial_reads < 2:
+            initial_reads += 1
+            if initial_reads == 2:
+                initial_reads_complete.set()
+        return snapshot
+
+    monkeypatch.setattr(hub, "read_organizer_digest", _stale_initial_reads)
+    first_context = hub.subscribe("first-device")
+    second_context = hub.subscribe("second-device")
+    first_task = asyncio.create_task(first_context.__aenter__())
+    second_task = asyncio.create_task(second_context.__aenter__())
+    await asyncio.wait_for(initial_reads_complete.wait(), timeout=2.0)
+    await database.manifests.add_registration(
+        name="John Doe",
+        email="johndoe@example.org",
+        address="42 Pine Street, Bengaluru 560001",
+        phone="+919876543210",
+    )
+    listener_ready.set()
+    try:
+        first, second = await asyncio.gather(first_task, second_task)
+        first_update = await asyncio.wait_for(first.queue.get(), timeout=2.0)
+        second_update = await asyncio.wait_for(second.queue.get(), timeout=2.0)
+        assert isinstance(first_update, OrganizerLiveUpdate)
+        assert isinstance(second_update, OrganizerLiveUpdate)
+        assert first_update.revisions == second_update.revisions
+        assert set(first_update.revisions) == {
+            OrganizerTabKey.OVERVIEW.value,
+            OrganizerTabKey.SETUP.value,
+        }
+    finally:
+        await first_context.__aexit__(None, None, None)
+        await second_context.__aexit__(None, None, None)
+
+
+async def test_live_hub_closes_streams_visibly_on_post_connect_storage_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A digest outage becomes an explicit terminal stream signal instead of false liveness."""
+    database = InMemoryDatabasePlugin()
+    hub = OrganizerLiveHub(database=database, settings=_live_settings())
+
+    async with hub.subscribe("storage-failure") as subscription:
+
+        async def _fail_digest() -> dict[OrganizerTabKey, str]:
+            raise ManifestStorageError("storage unavailable")
+
+        monkeypatch.setattr(hub, "read_organizer_digest", _fail_digest)
+        await database.manifests.add_registration(
+            name="John Doe",
+            email="johndoe@example.org",
+            address="42 Pine Street, Bengaluru 560001",
+            phone="+919876543210",
+        )
+        item = await asyncio.wait_for(subscription.queue.get(), timeout=2.0)
+        assert isinstance(item, OrganizerLiveUnavailableSignal)
+        assert item.server_time
+
+
+async def test_logout_signal_wins_over_later_digest_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A digest failure cannot overwrite an already queued logout termination."""
+    database = InMemoryDatabasePlugin()
+    hub = OrganizerLiveHub(database=database, settings=_live_settings())
+
+    async with hub.subscribe("signed-out-session") as subscription:
+
+        async def _fail_digest() -> dict[OrganizerTabKey, str]:
+            raise ManifestStorageError("storage unavailable")
+
+        monkeypatch.setattr(hub, "read_organizer_digest", _fail_digest)
+        hub.end_session_streams("signed-out-session")
+        await database.manifests.add_registration(
+            name="John Doe",
+            email="johndoe@example.org",
+            address="42 Pine Street, Bengaluru 560001",
+            phone="+919876543210",
+        )
+        item = await asyncio.wait_for(subscription.queue.get(), timeout=2.0)
+        assert isinstance(item, SessionEndedSignal)

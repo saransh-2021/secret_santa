@@ -65,7 +65,14 @@ class SessionEndedSignal:
     """Sentinel delivered to open streams when an admin session logs out or shuts down."""
 
 
-type LiveStreamItem = OrganizerLiveUpdate | SessionEndedSignal
+@dataclass(frozen=True)
+class OrganizerLiveUnavailableSignal:
+    """Signal that live digest reads failed and the client should reconnect."""
+
+    server_time: str
+
+
+type LiveStreamItem = OrganizerLiveUpdate | OrganizerLiveUnavailableSignal | SessionEndedSignal
 
 
 @dataclass(frozen=True)
@@ -333,24 +340,25 @@ class OrganizerLiveHub:
             subscriber.queue.put_nowait(item)
             return
         merged: dict[str, str] = {}
-        preserved_end: SessionEndedSignal | None = None
+        terminal: OrganizerLiveUnavailableSignal | SessionEndedSignal | None = None
         while not subscriber.queue.empty():
             queued = subscriber.queue.get_nowait()
-            if isinstance(queued, SessionEndedSignal):
-                preserved_end = queued
-            else:
+            if isinstance(queued, OrganizerLiveUpdate):
                 merged.update(queued.revisions)
+            else:
+                terminal = queued
+        if terminal is not None:
+            subscriber.queue.put_nowait(terminal)
+            return
         merged.update(item.revisions)
         subscriber.queue.put_nowait(
             OrganizerLiveUpdate(revisions=merged, server_time=item.server_time)
         )
-        if preserved_end is not None and not subscriber.queue.full():
-            subscriber.queue.put_nowait(preserved_end)
 
     @staticmethod
     def _enqueue_session_ended(subscriber: _Subscriber) -> None:
-        """Deliver an immediate session-termination signal even when the queue is full."""
-        if subscriber.queue.full():
+        """Replace unread updates with immediate session termination."""
+        while not subscriber.queue.empty():
             with contextlib.suppress(asyncio.QueueEmpty):
                 subscriber.queue.get_nowait()
         subscriber.queue.put_nowait(SessionEndedSignal())
@@ -396,6 +404,16 @@ class OrganizerLiveHub:
                     "Transient storage error while computing organizer live digest.",
                     exc_info=True,
                 )
+                unavailable = OrganizerLiveUnavailableSignal(
+                    server_time=datetime.now(UTC).isoformat()
+                )
+                for subscriber in tuple(self._subscribers):
+                    terminal: OrganizerLiveUnavailableSignal | SessionEndedSignal = unavailable
+                    while not subscriber.queue.empty():
+                        queued = subscriber.queue.get_nowait()
+                        if isinstance(queued, SessionEndedSignal):
+                            terminal = queued
+                    subscriber.queue.put_nowait(terminal)
                 continue
             previous = self._last_revisions
             self._last_revisions = dict(current)
@@ -440,7 +458,6 @@ class OrganizerLiveHub:
             session_key=session_key,
             queue=asyncio.Queue(maxsize=MAX_ORGANIZER_LIVE_QUEUE_SIZE),
         )
-        wait_for_driver = False
         async with self._lock:
             session_set = self._by_session.setdefault(session_key, set())
             if len(session_set) >= self._max_per_session:
@@ -455,13 +472,30 @@ class OrganizerLiveHub:
                 self._driver_ready = asyncio.Event()
                 self._driver_task = asyncio.create_task(self._run_driver_listener())
                 self._pump_task = asyncio.create_task(self._run_pump_loop())
-                wait_for_driver = True
             elif self._last_revisions is None:
                 self._last_revisions = dict(initial_digests)
 
         try:
-            if wait_for_driver:
-                await self._driver_ready.wait()
+            await self._driver_ready.wait()
+            latest_digests = await self.read_organizer_digest()
+            async with self._lock:
+                current_revisions = self._last_revisions or dict(latest_digests)
+                if current_revisions == dict(initial_digests):
+                    current_revisions = dict(latest_digests)
+                    self._last_revisions = current_revisions
+                changed = {
+                    tab.value: digest
+                    for tab, digest in current_revisions.items()
+                    if initial_digests.get(tab) != digest
+                }
+                if changed:
+                    self._enqueue_update(
+                        subscriber,
+                        OrganizerLiveUpdate(
+                            revisions=changed,
+                            server_time=datetime.now(UTC).isoformat(),
+                        ),
+                    )
             yield OrganizerSubscription(
                 initial=OrganizerLiveSnapshot(
                     revisions={tab.value: digest for tab, digest in initial_digests.items()},
