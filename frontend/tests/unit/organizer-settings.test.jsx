@@ -74,6 +74,8 @@ describe('organizer settings', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Use default for Event name' }))
     expect(screen.getByLabelText('Event name').value).toBe('Secret Santa')
+    expect(screen.queryByRole('button', { name: 'Use default for Event name' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Save settings' }).disabled).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
 
     const form = submit.mock.calls[0][1]

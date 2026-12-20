@@ -98,7 +98,7 @@ function ResetSettingButton({ label, onClick }) {
 function SettingRow({ name, setting, value, onChange, onDefault, resetting }) {
   const field = fields[name]
   const defaultValue = editableDefault(setting, field)
-  const isCustom = !setting.is_default || value !== defaultValue || resetting
+  const isCustom = !resetting && (!setting.is_default || value !== defaultValue)
   if (field.type === 'checkbox')
     return (
       <div className="organizer-setting-row organizer-setting-toggle-row">
