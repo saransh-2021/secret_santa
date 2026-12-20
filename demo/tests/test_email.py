@@ -167,7 +167,8 @@ async def test_inbox_preserves_html_and_renders_safe_spoiler_aware_views() -> No
             plain_body=f"Use {context.settings.portal_base_url}/recover-pin#token=one",
             html_body=(
                 "<html><HEAD></HEAD><body><b>Invitation</b>"
-                '<a href="http://127.0.0.1:54321/receipt-confirm#yes">Yes</a>'
+                '<a href="http://127.0.0.1:54321/receipt-confirm#yes" '
+                'style="background:#185c37;color:#fff">Yes</a>'
                 "</body></html>"
             ),
         ),
@@ -189,7 +190,16 @@ async def test_inbox_preserves_html_and_renders_safe_spoiler_aware_views() -> No
     captured = sink.snapshot()
     assert captured[0].html_body == messages[2].html_body
     assert captured[1].category is DemoEmailCategory.UNWRAP_REMINDER
-    rendered = controller.render_inbox()
+    rendered = controller.render_inbox(
+        worker_state={
+            "auto_process": False,
+            "checked_at": "2026-12-20T10:00:00+00:00",
+            "counts": {},
+            "failed_recipients": [],
+            "last_worker_error": None,
+            "progress": {},
+        }
+    )
     headings = re.findall(r'<section class="category"><h2>(.*?) <span>', rendered)
     assert headings == ["Direct reveal", "Unwrap reminder", "PIN recovery"]
     assert (
@@ -197,6 +207,11 @@ async def test_inbox_preserves_html_and_renders_safe_spoiler_aware_views() -> No
     ) in rendered
     assert "Content-Security-Policy" in rendered
     assert "target=&quot;_top&quot; rel=&quot;noopener noreferrer&quot;" in rendered
+    assert "Worker paused" in rendered
+    assert "Manual controls available" in rendered
+    assert '"auto_process"' not in rendered
+    assert "background:#e2efe7" in rendered
+    assert "color:#292929" in rendered
     assert "&lt;HEAD&gt;&lt;meta http-equiv=&quot;Content-Security-Policy&quot;" in rendered
     duplicated = (
         "<p>Hi <strong>Participant 1</strong>,</p>"
@@ -204,6 +219,21 @@ async def test_inbox_preserves_html_and_renders_safe_spoiler_aware_views() -> No
         "<p>Hi <strong>Participant 1</strong>,</p>"
     )
     assert DemoEmailPlugin._sandbox_html(duplicated).count("Participant 1") == 1
+    automatic = sink.render_inbox(
+        csrf_token="demo-csrf",
+        auto_process=True,
+        worker_state={
+            "auto_process": True,
+            "checked_at": "2026-12-20T10:00:00+00:00",
+            "counts": {},
+            "failed_recipients": [],
+            "last_worker_error": None,
+            "progress": {},
+        },
+    )
+    assert "Worker active" in automatic
+    assert "Run worker pass" not in automatic
+    assert '"auto_process"' not in automatic
     assert "[hidden]" in rendered
     assert "Spoiler: contains secret match &amp; delivery address" in rendered
     assert '<details class="message spoiler"' in rendered

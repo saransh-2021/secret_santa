@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hmac
 import html
-import json
 import logging
 import re
 from collections.abc import Sequence
@@ -307,6 +306,17 @@ class DemoEmailPlugin(EmailPlugin):
             return f'{tag[:-1]} target="_top" rel="noopener noreferrer">'
 
         value = re.sub(r"<a\b[^>]*>", open_in_new_tab, value, flags=re.IGNORECASE)
+        value = re.sub(
+            r"(?i)(background(?:-color)?\s*:\s*)#185c37",
+            r"\1#e2efe7",
+            value,
+        )
+        value = re.sub(
+            r"(?i)(color\s*:\s*)#fff(?:fff)?(?=[;\"'])",
+            r"\1#292929",
+            value,
+        )
+        value = re.sub(r"(?i)bgcolor\s*=\s*[\"']#185c37[\"']", 'bgcolor="#e2efe7"', value)
         policy = (
             '<meta http-equiv="Content-Security-Policy" '
             "content=\"default-src 'none'; style-src 'unsafe-inline'; "
@@ -332,12 +342,27 @@ class DemoEmailPlugin(EmailPlugin):
             for item in recipients
         )
         mode = "Pause automatic processing" if auto_process else "Resume automatic processing"
-        state = (
-            '<pre class="message-body">'
-            f"{html.escape(json.dumps(worker_state, sort_keys=True))}</pre>"
-            if worker_state is not None
-            else ""
-        )
+        state = ""
+        if worker_state is not None:
+            worker_label = "Worker active" if auto_process else "Worker paused"
+            last_checked = worker_state["checked_at"]
+            detail = (
+                "Automatic processing is on."
+                if auto_process
+                else "Manual controls available for this developer scenario."
+            )
+            checked = (
+                f" · Last checked {html.escape(last_checked)}"
+                if last_checked
+                else " · Not checked yet"
+            )
+            state = (
+                '<div class="worker-status">'
+                f"<strong>{worker_label}</strong><span>{detail}{checked}</span>"
+                "</div>"
+            )
+        if auto_process:
+            return f'<section class="controls" aria-label="Email worker">{state}</section>'
         return (
             '<section class="controls" aria-label="Email worker">'
             f"{state}"
