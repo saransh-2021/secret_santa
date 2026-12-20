@@ -1,6 +1,6 @@
 # Local Secret Santa Demo
 
-Try the real React portal and FastAPI backend on one computer. The launcher uses a fresh direct in-memory database, binds only to `127.0.0.1`, opens a ready-to-unwrap draw, captures demo email in a local inbox, and makes no external requests. No hosting account, `.env` file, database server, SQLite driver, mail account, authenticator app, or Docker setup is required.
+Try the real React portal and FastAPI backend on one computer. The launcher uses a fresh direct in-memory database, binds only to `127.0.0.1`, opens a combined dispatch and receipt check-in email, captures demo email in a local inbox, and makes no external requests. Packaged visitor demos show a curated 15-scenario journey; source checkouts show the full 36-scenario developer catalog. No client runtime switch exposes the developer catalog. No hosting account, `.env` file, database server, SQLite driver, mail account, authenticator app, or Docker setup is required.
 
 ## Visitor: 0 commands
 
@@ -10,7 +10,7 @@ Download the `secret-santa-demo` release for your operating system and run it:
 - macOS: `secret-santa-demo`
 - Linux: `secret-santa-demo`
 
-The browser opens `/__demo` automatically. The executable is self-contained and keeps every secret, draw, reveal count, PIN and organizer session in process memory only.
+The browser opens `/__demo` automatically. The executable is self-contained, uses the compact client catalog, and keeps every secret, draw, reveal count, PIN and organizer session in process memory only.
 
 ## Visitor: 1 command
 
@@ -20,11 +20,11 @@ With Python and `uv` already installed:
 uvx --from <github-release-wheel-url> secret-santa-demo
 ```
 
-The release wheel includes the built React portal and uses the same offline runtime as the standalone executable.
+The release wheel includes the built React portal, uses the same compact client catalog as the standalone executable, and does not expose a developer-mode switch.
 
 ## Developer checkout
 
-Build the portal once, then run the module entry point from the repository root:
+Build the portal once, then run the module entry point from the repository root. Because this is an unpacked source checkout, the picker exposes all 36 developer scenarios:
 
 ```console
 npm --prefix frontend ci
@@ -37,11 +37,13 @@ Use `python -m demo --no-browser` for a headless run.
 
 ## Participant walkthrough
 
-1. On `/__demo`, choose one of the 36 starting points. The default is **Ready to unwrap and dispatch**.
+1. On `/__demo`, choose one of the 15 client-friendly starting points. The default is **Combined check-in email received**. More diagnostic presets remain available internally for testing without cluttering the client picker.
 2. Copy a fictional participant PIN from **Participant passes**. These are decrypted only from `pin_encrypted_blob`; the control page never decrypts or displays pairings.
 3. Open **Participant portal**, select the matching name, paste the PIN, and pull the gift ribbon.
 4. Confirm whether the gift was dispatched, then answer the separate gift-receipt check-in when the selected scenario opens it.
 5. Open **Demo inbox** to inspect invites, PIN recovery mail, dispatch/receipt requests, reminders, and combined check-in links.
+
+![Participant login, gift unwrap, and private match reveal](../Images/0.%20Unwrap%20Animation%20Demo.gif)
 
 Repeat visits return the same committed pairing. A reset creates fresh pairings, PINs, organizer credentials, cookies and tokens.
 
@@ -60,7 +62,7 @@ Downloading a `.zip` draft archive does not change participant status. Dispatch,
 
 ## Starting points
 
-The 36-scenario picker covers registration, draw invitations, participant return visits, pairing adjustments, reminders, direct reveal fallback, dispatch and receipt progress, delivered and expired recovery links, forced early receipt mail, queue backlog and failures, organizer review, completed gifts and Reveal Day. Reset controls are grouped into the same chronological workflow sections.
+The 15-scenario client picker covers setup/import, pairing, invitations, PIN recovery, participant unwrap and return visits, organizer follow-up, dispatch progress, receipt/combined check-ins, completed gifts and Reveal Day. Queue failures, expired links, forced overrides and other diagnostic states remain internal so visitors see a focused demo journey.
 
 Choose **Reset demo**, then **Restart current** or a different scenario. The progress bar stays visible while a fresh backend is prepared. If preparation fails, the active session remains available. Old tabs, cookies, submission IDs, PINs and recovery tokens cannot affect the new draw.
 

@@ -26,8 +26,11 @@ from backend.services.email_worker import EmailQueueWorker
 from backend.services.matcher import DrawGenerationBundle, generate_verified_draw
 from demo.email import DemoEmailPlugin
 from demo.scenarios import (
+    CLIENT_SCENARIO_IDS,
     DEFAULT_SCENARIO,
     SCENARIO_MODULES,
+    SCENARIOS,
+    ScenarioCatalog,
     get_scenario,
     list_scenarios,
     register_scenario,
@@ -417,6 +420,7 @@ def test_scenario_action_overview_delivery_and_inbox_truth(
         portal_root=portal,
         port=54321,
         scenario_id=scenario_id,
+        scenario_catalog=ScenarioCatalog.DEVELOPER,
         pbkdf2_iterations=1_000,
     )
     dispatch_history = {
@@ -653,6 +657,7 @@ def test_expired_check_in_link_can_be_renewed_once(tmp_path: Path) -> None:
         portal_root=portal,
         port=54321,
         scenario_id="expired-check-in-link",
+        scenario_catalog=ScenarioCatalog.DEVELOPER,
         pbkdf2_iterations=1_000,
     )
     base = "http://127.0.0.1:54321"
@@ -696,7 +701,8 @@ def test_existing_scenario_copy_matches_current_workflow() -> None:
 
 async def test_scenario_registry_and_relative_dates_cross_year_boundary() -> None:
     """The registry is ordered, the default is ready, and relative dates stay in the next year."""
-    scenarios = list_scenarios()
+    scenarios = list_scenarios(ScenarioCatalog.CLIENT)
+    developer_scenarios = list_scenarios(ScenarioCatalog.DEVELOPER)
     expected_modules = (
         "demo.scenarios.registration",
         "demo.scenarios.draw_setup",
@@ -719,18 +725,28 @@ async def test_scenario_registry_and_relative_dates_cross_year_boundary() -> Non
         "8. Email queue & delivery review",
         "9. Event close & Reveal Day",
     )
-    assert len(scenarios) == 36
+    assert len(SCENARIOS) == 36
+    assert tuple(scenario.scenario_id for scenario in developer_scenarios) == tuple(
+        scenario.scenario_id for scenario in SCENARIOS
+    )
+    assert tuple(scenario.scenario_id for scenario in scenarios) == CLIENT_SCENARIO_IDS
     assert expected_modules == SCENARIO_MODULES
     assert [scenario.group for scenario in scenarios] == sorted(
         (scenario.group for scenario in scenarios),
         key=lambda group: expected_groups.index(group),
     )
-    assert {scenario.group for scenario in scenarios} == set(expected_groups)
+    assert {scenario.group for scenario in scenarios} == set(expected_groups) - {
+        "8. Email queue & delivery review"
+    }
     assert not await asyncio.to_thread(_COMMUNICATIONS_MODULE.exists)
-    assert get_scenario(DEFAULT_SCENARIO).scenario_id == "ready-to-unwrap"
-    assert len({scenario.scenario_id for scenario in scenarios}) == 36
+    assert get_scenario(DEFAULT_SCENARIO).scenario_id == "combined-check-in-ready"
+    assert [scenario.scenario_id for scenario in SCENARIOS if scenario.is_default] == [
+        "combined-check-in-ready"
+    ]
+    assert len({scenario.scenario_id for scenario in scenarios}) == 15
+    assert all(scenario.group != "8. Email queue & delivery review" for scenario in scenarios)
     queue_scenarios = [
-        scenario for scenario in scenarios if scenario.group == "8. Email queue & delivery review"
+        scenario for scenario in SCENARIOS if scenario.group == "8. Email queue & delivery review"
     ]
     assert len(queue_scenarios) == 5
     assert all(not scenario.auto_process for scenario in queue_scenarios)
@@ -777,7 +793,12 @@ async def test_runtime_scenario_registration_appears_in_demo_api(tmp_path: Path)
     )
     register_scenario(extension)
     try:
-        app = create_demo_app(portal_root=portal, port=54321, pbkdf2_iterations=1_000)
+        app = create_demo_app(
+            portal_root=portal,
+            port=54321,
+            scenario_catalog=ScenarioCatalog.DEVELOPER,
+            pbkdf2_iterations=1_000,
+        )
         with TestClient(app, base_url="http://127.0.0.1:54321") as client:
             assert client.get("/__demo/api/scenarios").status_code == HTTPStatus.OK
             payload = client.get("/__demo/api/scenarios").json()

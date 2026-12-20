@@ -25,6 +25,8 @@ import cli
 from backend.constants import (
     BRAND_CREAM,
     BRAND_CRIMSON,
+    BRAND_FOREST,
+    DISPATCH_BUTTON_TEXT,
     EXPECTED_INPUT_HEADERS,
     ROUTE_CHECK_IN_EMAIL,
     ROUTE_DISPATCH_EMAIL,
@@ -122,6 +124,9 @@ def test_receipt_email_has_recipient_safe_copy_and_dates(
     assert ROUTE_CHECK_IN_EMAIL in content
     assert ROUTE_RECEIPT_EMAIL not in content
     assert "Dispatch by:" not in content
+    assert f'bgcolor="{BRAND_FOREST}"' in message.html_body
+    assert f"color:{DISPATCH_BUTTON_TEXT}" in message.html_body
+    assert DISPATCH_BUTTON_TEXT == "#ffffff"
     assert all(entry.giver_name not in content for entry in manifest.entries[1:])
     assert all(entry.giver_email not in content for entry in manifest.entries[1:])
     assert "p_" not in message.html_body

@@ -58,10 +58,22 @@
       padding:7px 10px; background:var(--surface); color:var(--ink);
     }
     .controls form,.filters form { display:flex; flex-wrap:wrap; gap:8px; margin:0; }
+    .worker-status {
+      display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 10px;
+      width:100%; color:var(--muted); font-size:.85rem;
+    }
+    .worker-status strong { color:var(--ink); }
     .worker-error { width:100%; margin:0; color:#8a2e16; font-weight:800; }
     .message summary { cursor:pointer; padding:18px 20px; font-weight:800; }
     .message-meta { padding:0 20px 18px; color:var(--muted); font-size:.84rem; }
+    .local-notice {
+      margin-bottom:18px; padding:12px 14px; border:1px solid #d7b96f;
+      border-radius:6px; background:#fff4d6; color:#5a4210; font-size:.88rem;
+    }
     .message-meta span { display:block; }
+    .attachments { padding:12px 20px; border-top:1px solid var(--line); }
+    .attachments ul { margin:4px 0 0; padding-left:20px; }
+    .attachments span { color:var(--muted); }
     .message-body {
       margin:0; padding:18px 20px; border-top:1px solid var(--line);
       background:var(--muted-surface); white-space:pre-wrap;
@@ -91,6 +103,10 @@
       </div>
       <a class="back" href="/__demo">Back to demo controls</a>
     </header>
+    <aside class="local-notice">
+      Notes and uploaded images stay in this local demo process. They are shown only in this inbox
+      session; switching scenarios or closing the demo clears them.
+    </aside>
     <section class="filters" aria-label="Inbox filters">
       <form method="get">
         <label for="recipient">Recipient</label>
@@ -106,6 +122,16 @@
     __SECTIONS__
   </main>
   <script>
+    const initialMessageCount = Number('__TOTAL_MESSAGE_COUNT__');
+    setInterval(async () => {
+      if (document.hidden) return;
+      try {
+        const response = await fetch('/__demo/api/session', {cache: 'no-store'});
+        if (!response.ok) return;
+        const state = await response.json();
+        if (state.email_count > initialMessageCount) location.reload();
+      } catch { /* The inbox keeps its last rendered state during transient resets. */ }
+    }, 1000);
     document.querySelectorAll('[data-view-button]').forEach((button) => {
       button.addEventListener('click', () => {
         const message = button.closest('.message');

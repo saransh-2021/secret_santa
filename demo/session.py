@@ -23,7 +23,12 @@ from backend.services.keep_alive import SelfPingKeepAliveService
 from demo.database import DemoDatabase, build_demo_database
 from demo.email import DemoEmailPlugin, DemoMailController
 from demo.portal import PortalAssets, discover_portal_root, load_portal_assets
-from demo.scenarios import DEFAULT_SCENARIO, get_scenario, list_scenarios
+from demo.scenarios import (
+    DEFAULT_SCENARIO,
+    ScenarioCatalog,
+    get_scenario,
+    list_scenarios,
+)
 from demo.scenarios.contract import (
     ParticipantPass,
     ScenarioPayload,
@@ -88,6 +93,7 @@ class DemoSession:
         database: DemoDatabase,
         hooks: SessionHooks,
         scenario: ScenarioSpec,
+        scenario_catalog: ScenarioCatalog,
         pbkdf2_iterations: int,
         csrf_token: str,
     ) -> None:
@@ -99,6 +105,7 @@ class DemoSession:
         if hooks.mail is None:
             raise ValueError("The demo mail controller hook is required.")
         self.scenario = scenario
+        self.scenario_catalog = scenario_catalog
         self.pbkdf2_iterations = pbkdf2_iterations
         self.csrf_token = csrf_token
         self.seed_context = SeedContext(
@@ -207,7 +214,9 @@ class DemoSession:
             "csrf_token": self.csrf_token,
             "draw_id": manifest.draw_id if manifest else None,
             "scenario": self.scenario.to_payload(),
-            "scenarios": [scenario.to_payload() for scenario in list_scenarios()],
+            "scenarios": [
+                scenario.to_payload() for scenario in list_scenarios(self.scenario_catalog)
+            ],
             "participant_passes": await self._participant_passes_for(manifest),
             "email_count": mail.message_count if mail is not None else 0,
             "scenario_action_path": self.scenario_action_path(),
@@ -224,6 +233,7 @@ def build_demo_session(
     port: int,
     portal_root: Path | None = None,
     scenario_id: str = DEFAULT_SCENARIO,
+    scenario_catalog: ScenarioCatalog = ScenarioCatalog.CLIENT,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     hooks: SessionHooks | None = None,
 ) -> DemoSession:
@@ -232,7 +242,7 @@ def build_demo_session(
     root = discover_portal_root() if portal_root is None else portal_root
     portal = load_portal_assets(root, admin_root=settings.admin_secret_path)
     database = build_demo_database(settings, pbkdf2_iterations=pbkdf2_iterations)
-    scenario = get_scenario(scenario_id)
+    scenario = get_scenario(scenario_id, scenario_catalog)
     email = DemoEmailPlugin(
         settings.portal_base_url,
         scenario_title=scenario.title,
@@ -261,6 +271,7 @@ def build_demo_session(
         database=database,
         hooks=composed_hooks,
         scenario=scenario,
+        scenario_catalog=scenario_catalog,
         pbkdf2_iterations=pbkdf2_iterations,
         csrf_token=csrf_token,
     )

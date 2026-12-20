@@ -31,6 +31,7 @@ const rows = entries.map((entry, index) => ({
   giver: entry.giver_name,
   giver_id: entry.giver_id,
   recipient: `Match ${index}`,
+  recipient_email: `match${index}@example.com`,
   eligible: true,
 }))
 const settings = {

@@ -11,7 +11,7 @@
 [![Architecture](https://img.shields.io/badge/Architecture-Zero--Knowledge%20SPA-FF6F00?logo=render&logoColor=white)](demo/README.md)
 
 <div align="center">
-  <img src="./Images/0.%20Unwrap%20Animation%20Demo.gif" alt="Zero-Knowledge Secret Santa Unwrapping Demo" width="820" style="border-radius: 10px; box-shadow: 0 4px 20px rgba(0,0,0,0.4);" />
+  <img src="./Images/0.%20Unwrap%20Animation%20Demo.gif" alt="Secret Santa participant login, gift unwrap, and private match reveal" width="820" style="border-radius: 10px; box-shadow: 0 4px 20px rgba(0,0,0,0.4);" />
   <p><strong><a href="demo/README.md">Try locally</a></strong> with the 0-command executable or 1-command <code>uvx</code> launch.</p>
 </div>
 
@@ -238,7 +238,7 @@ flowchart LR
 
 ```text
 <repository root>/
-├── Images/                              # Preview animation and portal images
+├── Images/                              # Current participant unwrap demo GIF
 ├── demo/                                # Offline launcher, encrypted in-memory database, scenarios and release packaging
 │   ├── scenarios/                       # Modular email-free starting points for the local demo
 │   ├── tests/                           # Launcher, reset, scenario, packaging and boundary contracts

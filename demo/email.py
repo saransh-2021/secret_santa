@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hmac
 import html
-import json
 import logging
 import re
 from collections.abc import Sequence
@@ -57,7 +56,17 @@ class DemoEmailCategory(StrEnum):
     RECEIPT = "Receipt check-in"
     COMBINED = "Combined check-in"
     DIRECT_REVEAL = "Direct reveal"
+    THANK_YOU = "Thank-you"
     OTHER = "Other"
+
+
+@dataclass(frozen=True, slots=True)
+class DemoInboxAttachment:
+    """Safe attachment facts retained without the source bytes."""
+
+    filename: str
+    content_type: str
+    byte_size: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +80,7 @@ class DemoInboxEmail:
     plain_body: str
     html_body: str
     category: DemoEmailCategory
+    attachments: tuple[DemoInboxAttachment, ...] = ()
 
 
 class DemoEmailPlugin(EmailPlugin):
@@ -112,6 +122,14 @@ class DemoEmailPlugin(EmailPlugin):
                 plain_body=message.plain_body,
                 html_body=message.html_body,
                 category=self._category_for(message),
+                attachments=tuple(
+                    DemoInboxAttachment(
+                        filename=attachment.filename,
+                        content_type=attachment.content_type,
+                        byte_size=len(attachment.data),
+                    )
+                    for attachment in message.attachments
+                ),
             )
             for message in messages
         ]
@@ -197,6 +215,7 @@ class DemoEmailPlugin(EmailPlugin):
         page = _INBOX_TEMPLATE_TEXT
         for marker, value in {
             "__MESSAGE_COUNT__": str(len(messages)),
+            "__TOTAL_MESSAGE_COUNT__": str(len(all_messages)),
             "__SCENARIO_TITLE__": html.escape(self._scenario_title),
             "__SCOPE__": scope,
             "__SCENARIO_NOTE__": html.escape(self._scenario_note()),
@@ -238,6 +257,8 @@ class DemoEmailPlugin(EmailPlugin):
             return DemoEmailCategory.DIRECT_REVEAL
         if "little secret santa reminder" in subject:
             return DemoEmailCategory.UNWRAP_REMINDER
+        if "a thank-you from" in subject:
+            return DemoEmailCategory.THANK_YOU
         if "your private reveal pin" in subject or "your private pin:" in body:
             return DemoEmailCategory.INVITE
         return DemoEmailCategory.OTHER
@@ -265,6 +286,17 @@ class DemoEmailPlugin(EmailPlugin):
         sandboxed = self._sandbox_html(message.html_body)
         srcdoc = html.escape(sandboxed, quote=True)
         plain = self._linkify(message.plain_body)
+        attachments = ""
+        if message.attachments:
+            items = "".join(
+                f"<li><strong>{html.escape(attachment.filename)}</strong> "
+                f"<span>{html.escape(attachment.content_type)}, "
+                f"{attachment.byte_size} bytes</span></li>"
+                for attachment in message.attachments
+            )
+            attachments = (
+                f'<div class="attachments"><strong>Attachments</strong><ul>{items}</ul></div>'
+            )
         return (
             f'<details class="{details_class}"{opened}>'
             f"<summary>{html.escape(message.subject)} {badge}</summary>"
@@ -276,9 +308,10 @@ class DemoEmailPlugin(EmailPlugin):
             '<button type="button" data-view-button="html">HTML preview</button>'
             '<button type="button" data-view-button="plain">Plain text</button>'
             "</div>"
-            '<iframe sandbox="allow-top-navigation-by-user-activation" '
+            '<iframe sandbox="allow-popups allow-popups-to-escape-sandbox" '
             f'referrerpolicy="no-referrer" title="Email HTML preview" '
             f'srcdoc="{srcdoc}" data-email-view="html"></iframe>'
+            f"{attachments}"
             f'<div class="message-body" data-email-view="plain" hidden>{plain}</div>'
             "</details>"
         )
@@ -304,7 +337,7 @@ class DemoEmailPlugin(EmailPlugin):
                 tag,
                 flags=re.IGNORECASE,
             )
-            return f'{tag[:-1]} target="_top" rel="noopener noreferrer">'
+            return f'{tag[:-1]} target="_blank" rel="noopener noreferrer">'
 
         value = re.sub(r"<a\b[^>]*>", open_in_new_tab, value, flags=re.IGNORECASE)
         policy = (
@@ -332,12 +365,27 @@ class DemoEmailPlugin(EmailPlugin):
             for item in recipients
         )
         mode = "Pause automatic processing" if auto_process else "Resume automatic processing"
-        state = (
-            '<pre class="message-body">'
-            f"{html.escape(json.dumps(worker_state, sort_keys=True))}</pre>"
-            if worker_state is not None
-            else ""
-        )
+        state = ""
+        if worker_state is not None:
+            worker_label = "Worker active" if auto_process else "Worker paused"
+            last_checked = worker_state["checked_at"]
+            detail = (
+                "Automatic processing is on."
+                if auto_process
+                else "Manual controls available for this developer scenario."
+            )
+            checked = (
+                f" · Last checked {html.escape(last_checked)}"
+                if last_checked
+                else " · Not checked yet"
+            )
+            state = (
+                '<div class="worker-status">'
+                f"<strong>{worker_label}</strong><span>{detail}{checked}</span>"
+                "</div>"
+            )
+        if auto_process:
+            return f'<section class="controls" aria-label="Email worker">{state}</section>'
         return (
             '<section class="controls" aria-label="Email worker">'
             f"{state}"

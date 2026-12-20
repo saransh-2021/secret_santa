@@ -133,6 +133,13 @@ def build_pin_recovery_router(
                 else:
                     tasks.add_task(recovery.request_pin, manifest, entry)
         if recovery.queue is not None:
+            if check_in_spec or unified_resend:
+                return respond(
+                    HTTPStatus.ACCEPTED,
+                    "Eligible requests are queued for your organizer's active mail worker. "
+                    "If you're all caught up, no new check-in email will be sent. "
+                    "Otherwise, check your inbox for the requested link.",
+                )
             return respond(
                 HTTPStatus.ACCEPTED,
                 "Eligible requests are queued for your organizer's active mail worker. "
@@ -141,8 +148,8 @@ def build_pin_recovery_router(
         if check_in_spec or unified_resend:
             return respond(
                 HTTPStatus.ACCEPTED,
-                "If your organizer has already sent you a check-in email, check your inbox "
-                "for fresh links. If they don't arrive, contact your organizer.",
+                "If a check-in is still pending, check your inbox for a fresh link. "
+                "If you're all caught up, no new check-in email will be sent.",
             )
         return respond(
             HTTPStatus.ACCEPTED,

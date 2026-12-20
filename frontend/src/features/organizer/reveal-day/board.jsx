@@ -3,11 +3,18 @@ import { Download, Eye, EyeOff, Gift } from 'lucide-react'
 import { exportsByKind } from '../routes'
 import { useUpdateHighlight } from '../update-highlight'
 
-export const PairingRow = memo(function PairingRow({ giver, recipient, shown, onToggle }) {
+export const PairingRow = memo(function PairingRow({
+  giver,
+  recipient,
+  recipientEmail,
+  shown,
+  onToggle,
+}) {
   const highlightRef = useUpdateHighlight(`${giver}:${recipient}`)
   return (
     <tr ref={highlightRef}>
       <td className="font-semibold text-[#2b1d19]">{recipient}</td>
+      <td className="text-xs text-(--organizer-muted)">{recipientEmail}</td>
       <td>
         <button
           className={`masked-pairing-btn ${shown ? 'is-revealed' : ''}`}
@@ -94,6 +101,7 @@ export function Board({ data, download }) {
             <thead>
               <tr>
                 <th>Participant (Recipient)</th>
+                <th>Email</th>
                 <th>Secret Santa</th>
               </tr>
             </thead>
@@ -103,6 +111,7 @@ export function Board({ data, download }) {
                   key={row.giver}
                   giver={row.giver}
                   recipient={row.recipient}
+                  recipientEmail={row.recipient_email}
                   shown={visible.has(row.giver)}
                   onToggle={togglePairing}
                 />

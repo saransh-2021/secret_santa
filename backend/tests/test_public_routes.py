@@ -388,6 +388,54 @@ async def test_expired_combined_link_renews_only_its_original_scope(
         assert "Gift dispatch" not in message.plain_body
 
 
+async def test_expired_completed_combined_link_reports_caught_up_without_renewal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A completed participant sees no renewal action from an expired signed link."""
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    entry = bundle.manifest.entries[0]
+    await repo.mark_receipt_requested(
+        draw_id=bundle.manifest.draw_id,
+        giver_ids=[entry.giver_id],
+        arrival_date_label="Dec 24th",
+    )
+    await repo.record_receipt_status(
+        entry.giver_id,
+        received=True,
+        updated_at_iso="2026-12-18T10:00:00+00:00",
+    )
+    with monkeypatch.context() as clock_patch:
+        clock_patch.setattr("backend.security.check_in_email.time.time", lambda: 1)
+        link = create_check_in_update_link(
+            settings=settings,
+            draw_id=bundle.manifest.draw_id,
+            giver_id=entry.giver_id,
+            purposes=(CheckInPurpose.RECEIPT,),
+        )
+    app = create_app(
+        settings=settings,
+        database=_database(repo),
+        pbkdf2_iterations=1_000,
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        response = await client.post(
+            API_PREFIX + ROUTE_CHECK_IN_EMAIL,
+            data={"check_in_token": urlsplit(link).fragment, "resend": "1"},
+        )
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.json()["purposes"] == []
+    assert response.json()["message"] == (
+        "You're all caught up. There are no pending requests from the organizer, "
+        "so no new check-in email will be sent."
+    )
+
+
 async def test_unified_resend_sends_one_link_for_only_unanswered_check_ins(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -488,6 +536,7 @@ async def test_unified_resend_sends_one_link_for_only_unanswered_check_ins(
     ) as client:
         complete = await client.post(route, data={"email": entry.giver_email})
         assert complete.status_code == HTTPStatus.ACCEPTED
+        assert "If you're all caught up, no new check-in email will be sent." in complete.text
         relay.assert_not_awaited()
 
 

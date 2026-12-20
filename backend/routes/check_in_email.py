@@ -131,6 +131,15 @@ def build_check_in_update_router(
                 )
             current = open_check_in_purposes(entry)
             allowed = tuple(purpose for purpose in source_purposes if purpose in current)
+            caught_up = not allowed
+            if caught_up:
+                return respond(
+                    request,
+                    message=(
+                        "You're all caught up. There are no pending requests from the organizer, "
+                        "so no new check-in email will be sent."
+                    ),
+                )
             if resend:
                 if link is None or confirm or not isinstance(link, ExpiredCheckInUpdateLink):
                     return respond(
@@ -138,7 +147,7 @@ def build_check_in_update_router(
                         HTTPStatus.BAD_REQUEST,
                         "Only expired links can be renewed.",
                     )
-                if not allowed or not recovery.enabled:
+                if not recovery.enabled:
                     return respond(request, HTTPStatus.FORBIDDEN, "Please contact your organizer.")
                 try:
                     if not await recovery.resend_check_in_updates(
@@ -173,12 +182,6 @@ def build_check_in_update_router(
                     expired_token=check_in_token if allowed and recovery.enabled else None,
                 )
             if not confirm:
-                if not allowed:
-                    return respond(
-                        request,
-                        HTTPStatus.CONFLICT,
-                        "These updates are already complete. No further answer is needed.",
-                    )
                 return respond(
                     request,
                     message="Choose the gift update to submit.",
@@ -202,12 +205,6 @@ def build_check_in_update_router(
                     request,
                     message="Your gift receipt and thank-you are already saved.",
                     purposes=tuple(item for item in allowed if item != purpose),
-                )
-            if not allowed:
-                return respond(
-                    request,
-                    HTTPStatus.CONFLICT,
-                    "These updates are already complete. No further answer is needed.",
                 )
             if purpose not in allowed:
                 return respond(request, HTTPStatus.FORBIDDEN, "This gift update is no longer open.")

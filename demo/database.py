@@ -75,11 +75,11 @@ class DemoCommittedStore(CommittedManifestStore):
         self._default_environment_settings = EnvironmentSettings.from_app_settings(settings)
         self._manifest: DrawManifest | None = None
         self._campaign_rows: dict[tuple[str, EmailCampaignKind, str], dict[str, object]] = {}
+        self._thank_you_records: dict[tuple[str, str], EncryptedThankYouRecord] = {}
         self._registrations: list[ParticipantInput] = []
         self._registration_timestamps: dict[str, str] = {}
         self._registration_open: bool | None = None
         self._environment_settings: EnvironmentSettings | None = None
-        self._thank_you_records: dict[tuple[str, str], EncryptedThankYouRecord] = {}
         self._thank_you_queue_sink: object | None = None
 
     def bind_thank_you_queue_sink(self, sink: object) -> None:
@@ -100,6 +100,7 @@ class DemoCommittedStore(CommittedManifestStore):
                 raise ManifestOverwriteError("Active DrawManifest already exists.")
             self._manifest = manifest.model_copy(deep=True)
             self._campaign_rows = self._campaign_rows_from_manifest(manifest)
+            self._thank_you_records.clear()
             if self._environment_settings is None:
                 self._environment_settings = self._default_environment_settings.model_copy(
                     deep=True
@@ -196,6 +197,11 @@ class DemoCommittedStore(CommittedManifestStore):
         queue_scope: str,
     ) -> ThankYouSubmissionResult:
         """Commit one first positive receipt, encrypted thank-you and queue row together."""
+        if thank_you.draw_id != draw_id or thank_you.recipient_giver_id != giver_id:
+            raise ManifestStorageError(
+                "The thank-you content does not belong to this participant and draw.",
+                retryable=False,
+            )
         async with self._lock:
             current = self._required_manifest(draw_id)
             updated, entry = apply_check_in_status_mutation(
@@ -221,7 +227,7 @@ class DemoCommittedStore(CommittedManifestStore):
     async def read_thank_you(
         self, draw_id: str, recipient_giver_id: str
     ) -> EncryptedThankYouRecord | None:
-        """Return the encrypted aggregate stored for one demo recipient and draw."""
+        """Return an independent encrypted aggregate for one demo recipient and draw."""
         async with self._lock:
             record = self._thank_you_records.get((draw_id, recipient_giver_id))
             return record.model_copy(deep=True) if record is not None else None

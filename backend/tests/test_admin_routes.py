@@ -1976,9 +1976,13 @@ async def test_reveal_day_pairings_are_always_available_after_login(tmp_path: Pa
         assert len(pairs) == 3
         assert {pair["giver"] for pair in pairs} == {"johndoe", "janedoe", "alexroe"}
         assert {pair["recipient"] for pair in pairs} == {"johndoe", "janedoe", "alexroe"}
+        assert {pair["recipient_email"] for pair in pairs} == {
+            "johndoe@example.com",
+            "janedoe@example.com",
+            "alexroe@example.com",
+        }
         assert "101 Secret Recipient Lane" not in pairings_page.text
         assert "9876543210" not in pairings_page.text
-        assert "@example.com" not in pairings_page.text
 
         dl_pairings = await client.get(pairings_dl_url)
         assert dl_pairings.status_code == HTTPStatus.OK

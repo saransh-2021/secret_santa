@@ -128,7 +128,7 @@ async def test_link_preview(tmp_path: Path) -> None:
 
 
 async def test_private_views(tmp_path: Path) -> None:
-    """Admin pairing views hide emails, and an editor preview changes nothing until confirmed."""
+    """Admin pairing views expose emails, not delivery data, and preview before writing."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
     async with httpx.AsyncClient(
@@ -140,7 +140,9 @@ async def test_private_views(tmp_path: Path) -> None:
         )
         board = await client.get(ADMIN + "/pairings")
         assert len(board.json()["pairs"]) == len(bundle.manifest.entries)
-        assert "@example.com" not in board.text
+        assert all("@example.com" in pair["recipient_email"] for pair in board.json()["pairs"])
+        assert "Secret Recipient Lane" not in board.text
+        assert "9876543210" not in board.text
         editor = ADMIN + "/pairing-editor"
         form = {"giver_id": "p_001", "preference": "any"}
         preview = await client.post(editor, data=form)

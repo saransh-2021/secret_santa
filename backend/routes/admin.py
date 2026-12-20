@@ -887,10 +887,19 @@ def build_admin_routers(
             logger.exception("Pairings decryption or commitment check failed on pairings page.")
             return failure(HTTPStatus.INTERNAL_SERVER_ERROR, "Could not verify the pairings.")
 
+        recipient_by_name = (
+            {entry.giver_name: entry.giver_email for entry in manifest.entries}
+            if manifest is not None
+            else {}
+        )
         return Board(
             event=Event.model_validate(settings.for_draw(manifest)),
             pairs=[
-                Pair(giver=entry.giver_name, recipient=pairings_by_giver_id[entry.giver_id])
+                Pair(
+                    giver=entry.giver_name,
+                    recipient=pairings_by_giver_id[entry.giver_id],
+                    recipient_email=recipient_by_name[pairings_by_giver_id[entry.giver_id]],
+                )
                 for entry in manifest.entries
             ]
             if manifest
