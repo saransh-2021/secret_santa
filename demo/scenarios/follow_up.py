@@ -9,13 +9,11 @@ from demo.scenarios.contract import (
     SeedContext,
     initialize_draw,
     mark_fallback,
-    request_dispatch,
     reveal_participants,
-    set_dispatch_answers,
     set_event_dates,
 )
 
-_GROUP = "Organizer follow-up"
+_GROUP = "5. Unwrap follow-up & fallback"
 
 
 async def _reminders(context: SeedContext) -> None:
@@ -37,16 +35,6 @@ async def _manual(context: SeedContext) -> None:
     set_event_dates(context, dispatch_after=2, reveal_after=9)
     await initialize_draw(context)
     await reveal_participants(context, 4)
-
-
-async def _progress(context: SeedContext) -> None:
-    """Seed mixed reveal, fallback and dispatch progress."""
-    set_event_dates(context, dispatch_after=3, reveal_after=8)
-    manifest = await initialize_draw(context)
-    await reveal_participants(context, 3)
-    await mark_fallback(context, 3)
-    await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
-    await set_dispatch_answers(context, [True, True])
 
 
 async def _correct(context: SeedContext) -> None:
@@ -90,17 +78,6 @@ SCENARIOS = (
         _manual,
         inbox_mode=DemoInboxMode.ORGANIZER,
         inbox_categories=(DemoEmailCategory.DIRECT_REVEAL,),
-    ),
-    ScenarioSpec(
-        "in-progress",
-        "Mixed event progress",
-        _GROUP,
-        "Three revealed, two pending, one fallback sent, and two participants confirmed dispatch.",
-        "Compare the overview totals with the unrevealed and undispatched exports.",
-        ScenarioAction("Open organizer overview", ""),
-        _progress,
-        inbox_mode=DemoInboxMode.ORGANIZER,
-        inbox_categories=(DemoEmailCategory.DISPATCH,),
     ),
     ScenarioSpec(
         "correct-a-status",

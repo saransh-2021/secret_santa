@@ -9,10 +9,13 @@ from demo.scenarios.contract import ScenarioSpec
 
 SCENARIO_MODULES: Final[tuple[str, ...]] = (
     "demo.scenarios.registration",
+    "demo.scenarios.draw_setup",
     "demo.scenarios.invitations",
+    "demo.scenarios.unwrap",
     "demo.scenarios.follow_up",
     "demo.scenarios.dispatch",
-    "demo.scenarios.communications",
+    "demo.scenarios.receipt",
+    "demo.scenarios.email_queue",
     "demo.scenarios.event_close",
 )
 DEFAULT_SCENARIO = "ready-to-unwrap"

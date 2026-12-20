@@ -13,16 +13,7 @@ from demo.scenarios.contract import (
     set_event_dates,
 )
 
-_GROUP = "Event close"
-
-
-async def _sent(context: SeedContext) -> None:
-    """Seed a draw where every participant has dispatched their gift."""
-    set_event_dates(context, dispatch_after=0, reveal_after=7)
-    manifest = await initialize_draw(context)
-    await request_dispatch(context, [entry.giver_id for entry in manifest.entries])
-    await reveal_participants(context, 6)
-    await set_dispatch_answers(context, [True, True, True, True, True, True])
+_GROUP = "9. Event close & Reveal Day"
 
 
 async def _reveal_day(context: SeedContext) -> None:
@@ -35,16 +26,6 @@ async def _reveal_day(context: SeedContext) -> None:
 
 
 SCENARIOS = (
-    ScenarioSpec(
-        "all-gifts-sent",
-        "All gifts confirmed sent",
-        _GROUP,
-        "All six participants revealed and confirmed dispatch. Pairings remain hidden "
-        "until opened.",
-        "Check zero outstanding totals and confirm Actions has no eligible reminders.",
-        ScenarioAction("Open organizer overview", ""),
-        _sent,
-    ),
     ScenarioSpec(
         "reveal-day",
         "Reveal Day is today",

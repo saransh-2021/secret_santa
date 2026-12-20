@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections import Counter
 from datetime import date
@@ -30,6 +31,10 @@ from demo.scenarios.contract import (
     build_seed_context,
 )
 from demo.server import create_demo_app
+
+_COMMUNICATIONS_MODULE = (
+    Path(__file__).resolve().parents[1] / "scenarios" / "communications.py"
+)
 
 _EXPECTED = {
     "start-empty": (False, 0, True, Counter(), Counter(), True, True),
@@ -352,16 +357,35 @@ async def test_scenario_seed_contract_and_first_interaction(scenario_id: str) ->
 async def test_scenario_registry_and_relative_dates_cross_year_boundary() -> None:
     """The registry is ordered, the default is ready, and relative dates stay in the next year."""
     scenarios = list_scenarios()
+    expected_modules = (
+        "demo.scenarios.registration",
+        "demo.scenarios.draw_setup",
+        "demo.scenarios.invitations",
+        "demo.scenarios.unwrap",
+        "demo.scenarios.follow_up",
+        "demo.scenarios.dispatch",
+        "demo.scenarios.receipt",
+        "demo.scenarios.email_queue",
+        "demo.scenarios.event_close",
+    )
+    expected_groups = (
+        "1. Registration & import",
+        "2. Draw & pairing setup",
+        "3. Invitations & PIN recovery",
+        "4. Participant unwrap",
+        "5. Unwrap follow-up & fallback",
+        "6. Gift dispatch",
+        "7. Gift receipt & check-ins",
+        "9. Event close & Reveal Day",
+    )
     assert len(scenarios) == 24
-    assert len(SCENARIO_MODULES) == 6
+    assert expected_modules == SCENARIO_MODULES
     assert [scenario.group for scenario in scenarios] == sorted(
         (scenario.group for scenario in scenarios),
-        key=lambda group: next(
-            index
-            for index, item in enumerate(SCENARIO_MODULES)
-            if item == f"demo.scenarios.{_group_module(group)}"
-        ),
+        key=lambda group: expected_groups.index(group),
     )
+    assert {scenario.group for scenario in scenarios} == set(expected_groups)
+    assert not await asyncio.to_thread(_COMMUNICATIONS_MODULE.exists)
     assert get_scenario(DEFAULT_SCENARIO).scenario_id == "ready-to-unwrap"
     assert len({scenario.scenario_id for scenario in scenarios}) == 24
 
@@ -385,18 +409,6 @@ async def test_scenario_registry_and_relative_dates_cross_year_boundary() -> Non
     await reveal_day_spec.seed(reveal_day)
     assert reveal_day.settings.dispatch_date == date(2026, 12, 23)
     assert reveal_day.settings.reveal_date == date(2026, 12, 30)
-
-
-def _group_module(group: str) -> str:
-    """Map registry group labels to the module names used for ordering assertions."""
-    return {
-        "Registration and setup": "registration",
-        "Invitations and participants": "invitations",
-        "Organizer follow-up": "follow_up",
-        "Gift dispatch": "dispatch",
-        "Email and gift receipt": "communications",
-        "Event close": "event_close",
-    }[group]
 
 
 async def test_runtime_scenario_registration_appears_in_demo_api(tmp_path: Path) -> None:

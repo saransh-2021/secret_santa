@@ -1,4 +1,4 @@
-"""Email inbox and gift-receipt starting points for the local demo."""
+"""Gift-receipt and check-in starting points for the local demo."""
 
 from __future__ import annotations
 
@@ -18,24 +18,7 @@ from demo.scenarios.contract import (
     set_receipt_answers,
 )
 
-_GROUP = "Email and gift receipt"
-
-
-async def _invites_delivered(context: SeedContext) -> None:
-    """Send the full invitation campaign into the built-in demo inbox."""
-    set_event_dates(context, dispatch_after=7, reveal_after=14)
-    manifest = await initialize_draw(context)
-    await send_campaign(
-        context,
-        EmailCampaignKind.INVITES,
-        giver_ids=tuple(entry.giver_id for entry in manifest.entries),
-    )
-
-
-async def _recovery_ready(context: SeedContext) -> None:
-    """Prepare a draw whose participant can request a PIN email."""
-    set_event_dates(context, dispatch_after=7, reveal_after=14)
-    await initialize_draw(context)
+_GROUP = "7. Gift receipt & check-ins"
 
 
 async def _receipt_gate_locked(context: SeedContext) -> None:
@@ -93,28 +76,6 @@ async def _combined_check_ins(context: SeedContext) -> None:
 
 
 SCENARIOS = (
-    ScenarioSpec(
-        "invitation-emails-delivered",
-        "Invitation emails delivered",
-        _GROUP,
-        "Six real invite emails are waiting in the local demo inbox with participant PINs.",
-        "Open the demo inbox, inspect one invitation, then use its PIN in the participant portal.",
-        ScenarioAction("Open demo inbox", "/__demo/inbox"),
-        _invites_delivered,
-        inbox_mode=DemoInboxMode.PRELOADED,
-        inbox_categories=(DemoEmailCategory.INVITE,),
-    ),
-    ScenarioSpec(
-        "pin-recovery-email-ready",
-        "PIN recovery email ready",
-        _GROUP,
-        "A verified draw exists and Participant 1 can request a one-time PIN recovery email.",
-        "Choose Forgot PIN, request Participant 1's address, then check the inbox.",
-        ScenarioAction("Open participant portal", "/forgot-pin"),
-        _recovery_ready,
-        inbox_mode=DemoInboxMode.PARTICIPANT,
-        inbox_categories=(DemoEmailCategory.PIN_RECOVERY,),
-    ),
     ScenarioSpec(
         "receipt-gate-locked",
         "Receipt send blocked: 1 confirmed",
