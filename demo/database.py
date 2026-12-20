@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import cast
@@ -16,6 +16,7 @@ from backend.constants import (
     RECOVERY_BATCH_SIZE,
     RECOVERY_CLAIM_SECONDS,
     CheckInPurpose,
+    DatabaseChangeDomain,
     EmailCampaignKind,
     EmailReviewAction,
     EmailWorkerPlugin,
@@ -58,6 +59,7 @@ from backend.models.domain import (
     EncryptedThankYouRecord,
     EnvironmentSettings,
     ParticipantInput,
+    ThankYouSubmissionResult,
     canonical_storage_datetime,
 )
 from backend.settings import AppSettings
@@ -74,8 +76,15 @@ class DemoCommittedStore(CommittedManifestStore):
         self._manifest: DrawManifest | None = None
         self._campaign_rows: dict[tuple[str, EmailCampaignKind, str], dict[str, object]] = {}
         self._registrations: list[ParticipantInput] = []
+        self._registration_timestamps: dict[str, str] = {}
         self._registration_open: bool | None = None
         self._environment_settings: EnvironmentSettings | None = None
+        self._thank_you_records: dict[tuple[str, str], EncryptedThankYouRecord] = {}
+        self._thank_you_queue_sink: object | None = None
+
+    def bind_thank_you_queue_sink(self, sink: object) -> None:
+        """Bind the queue insertion callback after the driver creates both stores."""
+        self._thank_you_queue_sink = sink
 
     async def read_active_draw(self) -> DrawManifest | None:
         """Return an independent copy of the active draw."""
@@ -95,6 +104,7 @@ class DemoCommittedStore(CommittedManifestStore):
                 self._environment_settings = self._default_environment_settings.model_copy(
                     deep=True
                 )
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
 
     async def mark_fallback_sent(
         self, draw_id: str, giver_ids: Sequence[str], sent_at_iso: str
@@ -103,6 +113,7 @@ class DemoCommittedStore(CommittedManifestStore):
         async with self._lock:
             current = self._required_manifest(draw_id)
             self._manifest = apply_fallback_sent_mutation(current, giver_ids, sent_at_iso)
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
 
     async def reset_participant_status(
         self,
@@ -117,6 +128,7 @@ class DemoCommittedStore(CommittedManifestStore):
             self._manifest = apply_reset_status_mutation(
                 current, giver_ids=giver_ids, only_fallback_sent=only_fallback_sent
             )
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
 
     async def record_reveal(
         self, draw_id: str, giver_id: str, revealed_at_iso: str
@@ -126,7 +138,8 @@ class DemoCommittedStore(CommittedManifestStore):
             current = self._required_manifest(draw_id)
             updated, entry = apply_reveal_mutation(current, giver_id, revealed_at_iso)
             self._manifest = updated
-            return entry.model_copy(deep=True)
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
+        return entry.model_copy(deep=True)
 
     async def record_dispatch(
         self,
@@ -147,7 +160,8 @@ class DemoCommittedStore(CommittedManifestStore):
             )
             if updated is not current:
                 self._manifest = updated
-            return entry.model_copy(deep=True)
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
+        return entry.model_copy(deep=True)
 
     async def record_receipt(
         self,
@@ -169,14 +183,48 @@ class DemoCommittedStore(CommittedManifestStore):
             )
             if updated is not current:
                 self._manifest = updated
-            return entry.model_copy(deep=True)
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
+        return entry.model_copy(deep=True)
+
+    async def record_positive_receipt_thank_you(
+        self,
+        draw_id: str,
+        giver_id: str,
+        *,
+        thank_you: EncryptedThankYouRecord,
+        updated_at_iso: str,
+        queue_scope: str,
+    ) -> ThankYouSubmissionResult:
+        """Commit one first positive receipt, encrypted thank-you and queue row together."""
+        async with self._lock:
+            current = self._required_manifest(draw_id)
+            updated, entry = apply_check_in_status_mutation(
+                current,
+                giver_id,
+                answer=True,
+                updated_at_iso=updated_at_iso,
+                email_draw_id=draw_id,
+                purpose=CheckInPurpose.RECEIPT,
+            )
+            if updated is current:
+                return ThankYouSubmissionResult(receipt=entry, created=False)
+            if self._thank_you_queue_sink is None:
+                raise QueueUnavailableError("The demo thank-you queue is unavailable.")
+            queue_sink = cast(Callable[..., None], self._thank_you_queue_sink)
+            self._manifest = updated
+            self._thank_you_records[(draw_id, giver_id)] = thank_you.model_copy(deep=True)
+            queue_sink(scope=queue_scope, giver_id=giver_id, draw_id=draw_id)
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
+        self._notify_change(DatabaseChangeDomain.QUEUE)
+        return ThankYouSubmissionResult(receipt=entry.model_copy(deep=True), created=True)
 
     async def read_thank_you(
         self, draw_id: str, recipient_giver_id: str
     ) -> EncryptedThankYouRecord | None:
-        """Report no persisted thank-you aggregate in the disposable demo store."""
-        del draw_id, recipient_giver_id
-        return None
+        """Return the encrypted aggregate stored for one demo recipient and draw."""
+        async with self._lock:
+            record = self._thank_you_records.get((draw_id, recipient_giver_id))
+            return record.model_copy(deep=True) if record is not None else None
 
     async def record_campaign_result(
         self,
@@ -215,6 +263,7 @@ class DemoCommittedStore(CommittedManifestStore):
             validate_update_preserves_immutability(current, updated)
             self._upsert_campaign_delivery(draw_id, kind, delivery)
             self._manifest = updated
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
 
     async def stage_campaign_rows(
         self,
@@ -277,6 +326,7 @@ class DemoCommittedStore(CommittedManifestStore):
             if self._assembled_manifest() != original:
                 raise ManifestOverwriteError("The draw changed. Preview again.")
             self._manifest = updated.model_copy(deep=True)
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
 
     async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
         """Return independent copies of signup rows and the registration-open flag."""
@@ -286,6 +336,22 @@ class DemoCommittedStore(CommittedManifestStore):
             ]
             return participants, self._registration_open
 
+    async def read_registration_metadata(
+        self,
+    ) -> tuple[tuple[tuple[str, str], ...], bool | None]:
+        """Return plaintext signup identities and timestamps without decrypting contacts."""
+        async with self._lock:
+            rows = tuple(
+                sorted(
+                    (
+                        participant.giver_id,
+                        self._registration_timestamps.get(participant.giver_id, ""),
+                    )
+                    for participant in self._registrations
+                )
+            )
+            return rows, self._registration_open
+
     async def write_registrations(
         self, participants: Sequence[ParticipantInput], *, registration_open: bool
     ) -> None:
@@ -294,7 +360,15 @@ class DemoCommittedStore(CommittedManifestStore):
             self._registrations = [
                 participant.model_copy(deep=True) for participant in participants
             ]
+            registered_at = utc_now_milliseconds().isoformat()
+            self._registration_timestamps = {
+                participant.giver_id: self._registration_timestamps.get(
+                    participant.giver_id, registered_at
+                )
+                for participant in participants
+            }
             self._registration_open = registration_open
+        self._notify_change(DatabaseChangeDomain.REGISTRATIONS)
 
     async def read_environment_settings(self) -> EnvironmentSettings | None:
         """Return an independent copy of runtime settings, when present."""
@@ -323,6 +397,7 @@ class DemoCommittedStore(CommittedManifestStore):
             self._environment_settings = canonical_settings_write(
                 settings, expected_updated_at
             ).model_copy(deep=True)
+        self._notify_change(DatabaseChangeDomain.SETTINGS)
 
     async def check_in(self, plugin: EmailWorkerPlugin) -> None:
         """Refresh the in-memory email worker heartbeat."""
@@ -455,6 +530,19 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
         self._store = store
         self._rows: dict[tuple[str, str, EmailJobKind], _QueueRow] = {}
         self._worker_checks: dict[str, int] = {}
+        store.bind_thank_you_queue_sink(self._insert_thank_you_intent)
+
+    def _insert_thank_you_intent(self, *, scope: str, giver_id: str, draw_id: str) -> None:
+        """Insert a thank-you queue row while the committed store lock is held."""
+        now = int(time.time())
+        self._rows[(scope, giver_id, RecoveryKind.THANK_YOU)] = _QueueRow(
+            state=RecoveryState.PENDING,
+            ready_at=now,
+            expires_at=now + self.retention_seconds,
+            queued_at=now,
+            updated_at=now,
+            draw_id=draw_id,
+        )
 
     def _expire(self, now: int) -> None:
         """Drop jobs after their bounded retention window."""
@@ -482,6 +570,7 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
             if checked >= now - self.retention_seconds
         }
         self._worker_checks[self.scope(manifest)] = now
+        self._notify_change(DatabaseChangeDomain.QUEUE)
 
     async def age_worker_check(self, manifest: DrawManifest, *, seconds: int) -> None:
         """Seed one intentionally stale worker heartbeat for demo inspection."""
@@ -554,6 +643,7 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
             fresh.pin_digest = existing.pin_digest
             fresh.pin_until = existing.pin_until
         self._rows[key] = fresh
+        self._notify_change(DatabaseChangeDomain.QUEUE)
         return True
 
     async def pending(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
@@ -617,6 +707,8 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
                 include_revealed=include_revealed,
                 draw_id=manifest.draw_id,
             )
+        if targets:
+            self._notify_change(DatabaseChangeDomain.QUEUE)
         return len(targets)
 
     async def ready_jobs(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
@@ -765,6 +857,8 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
                 arrival_date_label=row.arrival_date_label,
             )
             matched += 1
+        if matched:
+            self._notify_change(DatabaseChangeDomain.QUEUE)
         return matched
 
     async def claim(self, job: EmailRequest, *, retry_failed: bool) -> str | None:
@@ -776,6 +870,8 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
         row.state = RecoveryState.SENDING
         row.claim = uuid4().hex
         row.ready_at = now + RECOVERY_CLAIM_SECONDS
+        row.updated_at = now
+        self._notify_change(DatabaseChangeDomain.QUEUE)
         return row.claim
 
     async def finish(
@@ -809,6 +905,7 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
                     recorded_at=datetime.fromtimestamp(now, UTC),
                     arrival_date_label=row.arrival_date_label,
                 )
+            self._notify_change(DatabaseChangeDomain.QUEUE)
             return
         raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
 
@@ -818,6 +915,7 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
             if row.claim == claim:
                 row.pin_digest = pin_digest(token)
                 row.pin_until = pin_until
+                self._notify_change(DatabaseChangeDomain.QUEUE)
                 return
         raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
 
@@ -858,6 +956,7 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
         row.claim = uuid4().hex
         row.ready_at = now + RECOVERY_CLAIM_SECONDS
         row.updated_at = now
+        self._notify_change(DatabaseChangeDomain.QUEUE)
         return row.claim
 
     async def finish_review(self, claim: str, action: EmailReviewAction) -> None:
@@ -888,6 +987,7 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
                     recorded_at=datetime.fromtimestamp(now, UTC),
                     arrival_date_label=row.arrival_date_label,
                 )
+            self._notify_change(DatabaseChangeDomain.QUEUE)
             return
         raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
 
@@ -906,6 +1006,7 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
             ):
                 row.pin_digest = None
                 row.pin_until = None
+                self._notify_change(DatabaseChangeDomain.QUEUE)
                 return giver_id
         return None
 

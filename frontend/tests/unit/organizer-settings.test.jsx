@@ -36,6 +36,17 @@ function data(environment = 'test') {
 }
 
 describe('organizer settings', () => {
+  test('reports dirty settings drafts for live-update protection', () => {
+    const onDraftChange = vi.fn()
+    render(<Settings data={data()} submit={vi.fn()} onDraftChange={onDraftChange} />)
+
+    expect(onDraftChange).toHaveBeenLastCalledWith(false)
+    fireEvent.change(screen.getByLabelText('Event name'), {
+      target: { value: 'Winter Exchange' },
+    })
+    expect(onDraftChange).toHaveBeenLastCalledWith(true)
+  })
+
   test('uses typed controls and submits only changed runtime values', () => {
     const submit = vi.fn()
     render(<Settings data={data()} submit={submit} />)

@@ -57,6 +57,11 @@ class RelationalManifestRepository(ManifestRepository):
         self._lock = asyncio.Lock()
 
     @property
+    def committed_store(self) -> CommittedManifestStore:
+        """Expose the underlying store for post-commit change listener registration."""
+        return self._store
+
+    @property
     def is_dirty(self) -> bool:
         """Relational mutations are always committed before returning."""
         return False
@@ -81,6 +86,16 @@ class RelationalManifestRepository(ManifestRepository):
         """Read collected signup rows directly from relational storage."""
         participants, _ = await self._store.read_registrations()
         return list(participants)
+
+    async def fetch_registration_metadata(
+        self,
+    ) -> tuple[tuple[tuple[str, str], ...], bool]:
+        """Read plaintext signup timestamps and resolve the effective open flag."""
+        rows, is_open = await self._store.read_registration_metadata()
+        if is_open is not None:
+            return rows, is_open
+        manifest = await self._verified_manifest()
+        return rows, manifest is None and not rows
 
     async def is_registration_open(self) -> bool:
         """Read the current registration flag, defaulting closed once a draw exists."""

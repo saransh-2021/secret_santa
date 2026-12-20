@@ -104,6 +104,7 @@ class Dashboard(Page):
     arrival_label: str
     entries: list[StatusRow]
     registrations: list[str]
+    registration_ids: list[str]
     registration_open: bool
     integrity_ok: bool | None
     draw_id: str | None
@@ -131,6 +132,8 @@ def organizer_settings(
     snapshot: RuntimeEnvironmentSettingsSnapshot,
     manifest: DrawManifest | None,
     notice: str | None,
+    *,
+    issue_submissions: bool = True,
 ) -> OrganizerSettings:
     """Build a secret-free current/default projection with one scoped write token."""
     return OrganizerSettings(
@@ -150,7 +153,9 @@ def organizer_settings(
             ADMIN_SUBROUTE_SETTINGS: session.issue(
                 settings.admin_secret_path + ADMIN_SUBROUTE_SETTINGS
             )
-        },
+        }
+        if issue_submissions
+        else {},
     )
 
 
@@ -174,20 +179,25 @@ def dashboard(
     delivery_progress: dict[EmailCampaignKind, dict[str, object]] | None = None,
     setup: bool,
     actions: bool,
+    issue_submissions: bool = True,
 ) -> Dashboard:
     """Build the organizer dashboard, hiding emails on the setup and actions pages."""
-    submissions = {
-        suffix: session.issue(settings.admin_secret_path + suffix)
-        for suffix in (
-            ADMIN_SUBROUTE_INIT_DRAW,
-            ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
-            ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
-            ADMIN_SUBROUTE_EMAIL_ACTION,
-            ADMIN_SUBROUTE_EMAIL_REVIEW,
-            ADMIN_SUBROUTE_RESET_STATUS,
-            ADMIN_SUBROUTE_CONFIRM_FALLBACK,
-        )
-    }
+    submissions = (
+        {
+            suffix: session.issue(settings.admin_secret_path + suffix)
+            for suffix in (
+                ADMIN_SUBROUTE_INIT_DRAW,
+                ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
+                ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+                ADMIN_SUBROUTE_EMAIL_ACTION,
+                ADMIN_SUBROUTE_EMAIL_REVIEW,
+                ADMIN_SUBROUTE_RESET_STATUS,
+                ADMIN_SUBROUTE_CONFIRM_FALLBACK,
+            )
+        }
+        if issue_submissions
+        else {}
+    )
     event_settings = settings.for_draw(manifest)
     entries = [StatusRow.model_validate(entry) for entry in manifest.entries] if manifest else []
     if setup or actions:
@@ -212,6 +222,7 @@ def dashboard(
         message=notice,
         entries=entries,
         registrations=[row.name for row in registrations],
+        registration_ids=[row.giver_id for row in registrations],
         registration_open=registration_open,
         integrity_ok=manifest.verify_integrity() if manifest else None,
         draw_id=manifest.draw_id if manifest else None,

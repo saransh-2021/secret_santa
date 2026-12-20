@@ -1,9 +1,12 @@
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { Gift, LogOut, ShieldCheck } from 'lucide-react'
 import { Snowfall } from '../../app/snowfall'
 import { prefetchOn } from '../../shared/ui/prefetch'
 import { SecretInput } from '../../shared/ui/secret-input'
-import { pages, actions } from './routes'
+import { API_PREFIX } from '../../shared/api/client'
+import { createOrganizerLiveStore, tabFor, useLiveTabUnread } from './live-store'
+import { LiveStatusBar } from './live-status'
+import { pages, actions, streams } from './routes'
 import { loadBoard, loadEditor, loadSettings, useOrganizer, viewFor } from './use-organizer'
 import { Activity } from './activity'
 import { Dashboard } from './dashboard'
@@ -22,9 +25,71 @@ const loadingState = (
   </div>
 )
 
+export function OrganizerTabButton({
+  store,
+  tab,
+  label,
+  active,
+  disabled,
+  onActivate,
+  onPrefetch,
+}) {
+  const unread = useLiveTabUnread(store, tab)
+  return (
+    <button
+      aria-current={active ? 'page' : undefined}
+      aria-label={unread ? `${label}, update available` : undefined}
+      disabled={disabled}
+      {...prefetchOn(onPrefetch)}
+      onClick={onActivate}
+    >
+      {label}
+      {unread && (
+        <span className="ml-1 text-[#d94841]" aria-hidden="true">
+          •
+        </span>
+      )}
+    </button>
+  )
+}
+
 export function Organizer({ root, path, revision, login, navigate, signIn }) {
-  const { views, notice, loadError, busy, error, controls, invalidate, prefetchTab } = useOrganizer(
-    { path, revision, login, navigate, signIn },
+  const [liveStore] = useState(() =>
+    createOrganizerLiveStore({
+      url: root + API_PREFIX + streams.events,
+      activeTab: tabFor(path),
+      signIn,
+    }),
+  )
+  const {
+    views,
+    notice,
+    loadError,
+    draftStale,
+    busy,
+    error,
+    controls,
+    invalidate,
+    prefetchTab,
+    refresh,
+    setEditorDraft,
+    setSettingsDraft,
+  } = useOrganizer({ path, revision, login, navigate, signIn, liveStore })
+  useEffect(() => {
+    liveStore.setActiveTab(tabFor(path))
+  }, [liveStore, path])
+  useEffect(() => {
+    if (login) return undefined
+    liveStore.start()
+    return () => liveStore.stop()
+  }, [liveStore, login])
+  const openActivity = useCallback(() => navigate(root + pages.activity), [navigate, root])
+  const completeEditor = useCallback(
+    (destination) => {
+      invalidate()
+      navigate(destination, true)
+    },
+    [invalidate, navigate],
   )
   if (login)
     return (
@@ -86,32 +151,45 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
         <div className="organizer-toolbar flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 sm:px-6">
           <nav aria-label="Organizer" className="organizer-nav gap-2">
             {links.map(([url, label]) => (
-              <button
-                aria-current={path === url ? 'page' : undefined}
+              <OrganizerTabButton
+                store={liveStore}
+                tab={tabFor(url)}
+                label={label}
+                active={path === url}
                 disabled={busy}
                 key={url}
-                {...prefetchOn(() => prefetchTab(url))}
-                onClick={() => {
-                  if (path !== url) navigate(root + url)
+                onPrefetch={() => prefetchTab(url)}
+                onActivate={() => {
+                  if (path === url) return
+                  liveStore.activateTab(tabFor(url))
+                  navigate(root + url)
                 }}
-              >
-                {label}
-              </button>
+              />
             ))}
           </nav>
-          <button
-            className="secondary min-h-10 shrink-0 rounded-lg px-3.5 py-2 text-sm"
-            disabled={busy}
-            onClick={() => controls.submit(actions.logout, new FormData())}
-          >
-            <LogOut />
-            Sign out
-          </button>
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+            <LiveStatusBar store={liveStore} onRefresh={refresh} />
+            <button
+              className="secondary min-h-10 shrink-0 rounded-lg px-3.5 py-2 text-sm"
+              disabled={busy}
+              onClick={() => controls.submit(actions.logout, new FormData())}
+            >
+              <LogOut />
+              Sign out
+            </button>
+          </div>
         </div>
         <div className="px-4 py-6 sm:px-6 sm:py-7">
           {(error || loadError) && (
             <p className="mb-5" role="alert">
               {error?.message ?? loadError}
+            </p>
+          )}
+          {draftStale && (
+            <p className="mb-5" role="alert">
+              {path === pages.editor
+                ? 'Live pairing data changed. Refresh when your swap draft is ready to apply.'
+                : 'Live settings data changed. Refresh when your settings draft is ready to apply.'}
             </p>
           )}
           {!activeView && !loadError && loadingState}
@@ -130,10 +208,8 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
                     key={revision}
                     data={activeView}
                     signIn={signIn}
-                    complete={(destination) => {
-                      invalidate()
-                      navigate(destination, true)
-                    }}
+                    complete={completeEditor}
+                    onDraftChange={setEditorDraft}
                   />
                 ) : path === pages.setup ? (
                   <Setup {...controls} data={activeView} />
@@ -142,13 +218,14 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
                 ) : path === pages.activity ? (
                   <Activity {...controls} data={activeView} />
                 ) : path === pages.settings ? (
-                  <Settings {...controls} data={activeView} key={activeView.expected_updated_at} />
-                ) : (
-                  <Dashboard
+                  <Settings
                     {...controls}
                     data={activeView}
-                    onOpenActivity={() => navigate(root + pages.activity)}
+                    key={activeView.expected_updated_at}
+                    onDraftChange={setSettingsDraft}
                   />
+                ) : (
+                  <Dashboard {...controls} data={activeView} onOpenActivity={openActivity} />
                 )}
               </Suspense>
             </fieldset>

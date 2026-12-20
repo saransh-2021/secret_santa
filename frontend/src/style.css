@@ -447,6 +447,13 @@
     background: var(--sand);
     border-bottom: 1px solid var(--rule);
   }
+  .organizer-live-status {
+    border: 1px solid #c9d6c9;
+    border-radius: 0.35rem;
+    background: #f3f8f2;
+    color: #245432;
+    white-space: nowrap;
+  }
   .organizer-nav button {
     @apply min-h-10 rounded-sm px-3.5 py-2 text-sm font-semibold;
   }
@@ -621,6 +628,17 @@
   .organizer-detail-page,
   .organizer-overview-page {
     font-family: var(--sans);
+  }
+  .organizer-cell-updated {
+    animation: organizer-cell-refresh 500ms ease-out;
+  }
+  @keyframes organizer-cell-refresh {
+    from {
+      background-color: #fff0bd;
+    }
+    to {
+      background-color: transparent;
+    }
   }
   .organizer-flat-section {
     margin-top: 1.5rem;

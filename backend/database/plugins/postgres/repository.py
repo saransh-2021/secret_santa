@@ -3,24 +3,33 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 import time
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from typing import Any
 from uuid import uuid4
 
+import asyncpg  # type: ignore[import-untyped]
 from sqlalchemy.exc import DataError, IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from backend.constants import (
+    DATABASE_COMMAND_TIMEOUT_SECONDS,
+    DATABASE_CONNECT_TIMEOUT_SECONDS,
     DISPATCH_KINDS,
+    POSTGRES_CHANGE_CHANNEL_PREFIX,
+    POSTGRES_LISTEN_RECONNECT_SECONDS,
     RECEIPT_KINDS,
     RECOVERY_BATCH_SIZE,
     RECOVERY_CLAIM_SECONDS,
     RECOVERY_QUEUE_TTL_SECONDS,
     SETTINGS_REVISION_KEY,
     AppEnv,
+    DatabaseChangeDomain,
     EmailCampaignKind,
     EmailReviewAction,
     EmailWorkerPlugin,
@@ -40,6 +49,7 @@ from backend.database.exceptions import (
 )
 from backend.database.interface import (
     CommittedManifestStore,
+    DatabaseChangeCallback,
     DatabaseDriver,
     EmailRequest,
     QueueSummary,
@@ -48,6 +58,7 @@ from backend.database.interface import (
     utc_now_milliseconds,
 )
 from backend.database.plugins.postgres import operations
+from backend.database.plugins.postgres.connection import connect_postgres_listener
 from backend.database.plugins.postgres.models import Base
 from backend.database.relational import (
     assemble_entry,
@@ -73,6 +84,7 @@ from backend.models.domain import (
 )
 from backend.security.crypto import decrypt_registration_contact, encrypt_registration_contact
 
+logger = logging.getLogger(__name__)
 _TRANSIENT_ERRORS = (SQLAlchemyError, OSError, TimeoutError)
 _storage_errors = partial(
     translate_storage_errors,
@@ -107,8 +119,19 @@ class PostgresCommittedStore(CommittedManifestStore):
         """Bind focused relational storage to an engine and encryption parameters."""
         self._engine = engine
         self._environment = environment.value
+        self._channel = f"{POSTGRES_CHANGE_CHANNEL_PREFIX}{self._environment}"
         self._master_encryption_key = master_encryption_key
         self._pbkdf2_iterations = pbkdf2_iterations
+
+    @asynccontextmanager
+    async def _write_transaction(
+        self, domain: DatabaseChangeDomain
+    ) -> AsyncGenerator[AsyncConnection, None]:
+        """Run one write transaction, emit pg_notify, and notify in-process listeners on commit."""
+        async with _transaction(self._engine, _storage_errors) as conn:
+            yield conn
+            await operations.notify_change(conn, self._channel, domain.value)
+        self._notify_change(domain)
 
     async def read_active_draw(self) -> DrawManifest | None:
         """Assemble the active target draw from readable relational rows."""
@@ -159,8 +182,13 @@ class PostgresCommittedStore(CommittedManifestStore):
                 draw_id,
                 expected_active_draw_id=expected_active_draw_id,
             )
+            if activated:
+                await operations.notify_change(
+                    conn, self._channel, DatabaseChangeDomain.MANIFEST.value
+                )
         if not activated:
             raise ManifestOverwriteError("The active draw changed before activation.")
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
 
     async def swap_pairings(
         self,
@@ -171,7 +199,7 @@ class PostgresCommittedStore(CommittedManifestStore):
         """Atomically update three participant rows and the draw seal in one transaction."""
         original_entries = {entry.giver_id: entry for entry in original.entries}
         updated_entries = {entry.giver_id: entry for entry in updated.entries}
-        async with _transaction(self._engine, _storage_errors) as conn:
+        async with self._write_transaction(DatabaseChangeDomain.MANIFEST) as conn:
             for giver_id in selected:
                 before = participant_row(original.draw_id, original_entries[giver_id])
                 after = participant_row(updated.draw_id, updated_entries[giver_id])
@@ -207,7 +235,7 @@ class PostgresCommittedStore(CommittedManifestStore):
         self, draw_id: str, giver_ids: Sequence[str], sent_at_iso: str
     ) -> None:
         """Mark only still-pending selected participants as fallback sent."""
-        async with _transaction(self._engine, _storage_errors) as conn:
+        async with self._write_transaction(DatabaseChangeDomain.MANIFEST) as conn:
             if not await operations.participant_ids_exist(conn, draw_id, giver_ids):
                 raise TargetedWriteUnavailableError("Relational participant rows are unavailable.")
             await operations.mark_fallback_participants_sent(
@@ -222,7 +250,7 @@ class PostgresCommittedStore(CommittedManifestStore):
         only_fallback_sent: bool,
     ) -> None:
         """Reset selected participant status fields without changing pairings."""
-        async with _transaction(self._engine, _storage_errors) as conn:
+        async with self._write_transaction(DatabaseChangeDomain.MANIFEST) as conn:
             if giver_ids is not None and not await operations.participant_ids_exist(
                 conn, draw_id, giver_ids
             ):
@@ -244,8 +272,13 @@ class PostgresCommittedStore(CommittedManifestStore):
             written = await operations.record_participant_reveal(
                 conn, draw_id, giver_id, datetime.fromisoformat(revealed_at_iso)
             )
+            if written:
+                await operations.notify_change(
+                    conn, self._channel, DatabaseChangeDomain.MANIFEST.value
+                )
         if not written:
             raise TargetedWriteUnavailableError("Relational participant row is unavailable.")
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
         async with _transaction(self._engine, _storage_errors) as conn:
             row = await operations.read_participant_row(conn, draw_id, giver_id)
         if row is None:
@@ -271,8 +304,13 @@ class PostgresCommittedStore(CommittedManifestStore):
                 dispatched=dispatched,
                 updated_at=datetime.fromisoformat(updated_at_iso),
             )
+            if written:
+                await operations.notify_change(
+                    conn, self._channel, DatabaseChangeDomain.MANIFEST.value
+                )
         if not written:
             raise TargetedWriteUnavailableError("Relational participant row is unavailable.")
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
         async with _transaction(self._engine, _storage_errors) as conn:
             row = await operations.read_participant_row(conn, draw_id, giver_id)
         if row is None:
@@ -298,8 +336,13 @@ class PostgresCommittedStore(CommittedManifestStore):
                 received=received,
                 updated_at=datetime.fromisoformat(updated_at_iso),
             )
+            if written:
+                await operations.notify_change(
+                    conn, self._channel, DatabaseChangeDomain.MANIFEST.value
+                )
         if not written:
             raise TargetedWriteUnavailableError("Relational participant row is unavailable.")
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
         async with _transaction(self._engine, _storage_errors) as conn:
             row = await operations.read_participant_row(conn, draw_id, giver_id)
         if row is None:
@@ -323,25 +366,28 @@ class PostgresCommittedStore(CommittedManifestStore):
             created = await operations.record_first_positive_receipt(
                 conn, draw_id, giver_id, updated_at=updated_at
             )
-            if not created:
-                row = await operations.read_participant_row(conn, draw_id, giver_id)
-                if row is None or row.get("received") is not True:
-                    raise TargetedWriteUnavailableError(
-                        "Relational participant row is unavailable."
-                    )
-                return ThankYouSubmissionResult(receipt=assemble_entry(row), created=False)
-            await operations.insert_thank_you_record(conn, thank_you_row(thank_you))
-            await operations.insert_thank_you_queue_intent(
-                conn,
-                scope=queue_scope,
-                giver_id=giver_id,
-                ready_at=queued_at,
-                expires_at=expires_at,
-            )
             row = await operations.read_participant_row(conn, draw_id, giver_id)
-            if row is None:
+            if row is None or (not created and row.get("received") is not True):
                 raise TargetedWriteUnavailableError("Relational participant row is unavailable.")
-            return ThankYouSubmissionResult(receipt=assemble_entry(row), created=True)
+            if created:
+                await operations.insert_thank_you_record(conn, thank_you_row(thank_you))
+                await operations.insert_thank_you_queue_intent(
+                    conn,
+                    scope=queue_scope,
+                    giver_id=giver_id,
+                    ready_at=queued_at,
+                    expires_at=expires_at,
+                )
+                await operations.notify_change(
+                    conn, self._channel, DatabaseChangeDomain.MANIFEST.value
+                )
+                await operations.notify_change(
+                    conn, self._channel, DatabaseChangeDomain.QUEUE.value
+                )
+        if created:
+            self._notify_change(DatabaseChangeDomain.MANIFEST)
+            self._notify_change(DatabaseChangeDomain.QUEUE)
+        return ThankYouSubmissionResult(receipt=assemble_entry(row), created=created)
 
     async def read_thank_you(
         self, draw_id: str, recipient_giver_id: str
@@ -364,7 +410,7 @@ class PostgresCommittedStore(CommittedManifestStore):
         del manual
         giver_ids = tuple(dict.fromkeys((*delivery.sent, *delivery.failed)))
         recorded_at = datetime.fromisoformat(delivery.recorded_at)
-        async with _transaction(self._engine, _storage_errors) as conn:
+        async with self._write_transaction(DatabaseChangeDomain.MANIFEST) as conn:
             if not await operations.participant_ids_exist(conn, draw_id, giver_ids):
                 raise TargetedWriteUnavailableError("Relational participant rows are unavailable.")
             if previous is not None and not await operations.campaign_result_matches_previous(
@@ -448,6 +494,33 @@ class PostgresCommittedStore(CommittedManifestStore):
         )
         return participants, is_open
 
+    async def read_registration_metadata(
+        self,
+    ) -> tuple[tuple[tuple[str, str], ...], bool | None]:
+        """Read plaintext signup identifiers and timestamps without decrypting contacts."""
+        async with _transaction(self._engine, _storage_errors) as conn:
+            rows = await operations.read_registration_metadata(conn)
+            settings_rows_value = await operations.read_environment_settings(conn)
+        metadata = tuple(
+            (
+                giver_id,
+                (
+                    registered_at
+                    if registered_at.tzinfo is not None
+                    else registered_at.replace(tzinfo=UTC)
+                ).isoformat(),
+            )
+            for giver_id, registered_at in rows
+        )
+        is_open = (
+            assemble_settings(
+                settings_rows_value, environment=AppEnv(self._environment)
+            ).registration_open
+            if settings_rows_value
+            else None
+        )
+        return metadata, is_open
+
     async def write_registrations(
         self, participants: Sequence[ParticipantInput], *, registration_open: bool
     ) -> None:
@@ -504,8 +577,13 @@ class PostgresCommittedStore(CommittedManifestStore):
                 settings_rows(desired, current_revision + 1),
                 expected_updated_at=current.updated_at if current_rows else None,
             )
-            if not written:
-                raise ManifestOverwriteError("Environment settings changed concurrently.")
+            if written:
+                await operations.notify_change(
+                    conn, self._channel, DatabaseChangeDomain.REGISTRATIONS.value
+                )
+        if not written:
+            raise ManifestOverwriteError("Environment settings changed concurrently.")
+        self._notify_change(DatabaseChangeDomain.REGISTRATIONS)
 
     async def read_environment_settings(self) -> EnvironmentSettings | None:
         """Read and validate the stored runtime settings for this environment."""
@@ -540,8 +618,13 @@ class PostgresCommittedStore(CommittedManifestStore):
                 rows,
                 expected_updated_at=expected_version,
             )
+            if written:
+                await operations.notify_change(
+                    conn, self._channel, DatabaseChangeDomain.SETTINGS.value
+                )
         if not written:
             raise ManifestOverwriteError("Environment settings changed concurrently.")
+        self._notify_change(DatabaseChangeDomain.SETTINGS)
 
     async def check_in(self, plugin: EmailWorkerPlugin) -> None:
         """Refresh the active worker through the versioned settings store."""
@@ -583,6 +666,7 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
             retention_seconds=retention_seconds,
         )
         self._engine = engine
+        self._channel = f"{POSTGRES_CHANGE_CHANNEL_PREFIX}{environment.value}"
 
     def _transaction(self) -> AbstractAsyncContextManager[AsyncConnection]:
         """Open one short transaction that translates queue errors."""
@@ -594,6 +678,8 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
             await operations.record_check_in(
                 conn, self.scope(manifest), int(time.time()), self.retention_seconds
             )
+            await operations.notify_change(conn, self._channel, DatabaseChangeDomain.QUEUE.value)
+        self._notify_change(DatabaseChangeDomain.QUEUE)
 
     async def summary(self, manifest: DrawManifest) -> QueueSummary:
         """Return queue counts by kind and state, plus the last worker check-in."""
@@ -622,7 +708,16 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
             if giver_id is None:
                 return False
             key = {"scope": self.scope(manifest), "giver_id": giver_id, "kind": kind.value}
-            return await operations.enqueue_request(conn, key, now, now + self.retention_seconds)
+            enqueued = await operations.enqueue_request(
+                conn, key, now, now + self.retention_seconds
+            )
+            if enqueued:
+                await operations.notify_change(
+                    conn, self._channel, DatabaseChangeDomain.QUEUE.value
+                )
+        if enqueued:
+            self._notify_change(DatabaseChangeDomain.QUEUE)
+        return enqueued
 
     async def pending(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
         """Return one batch of requests that are ready to send."""
@@ -666,6 +761,12 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
                 ):
                     raise CampaignConflictError("Campaign delivery changed while queuing.")
                 queued += 1
+            if queued > 0:
+                await operations.notify_change(
+                    conn, self._channel, DatabaseChangeDomain.QUEUE.value
+                )
+        if queued > 0:
+            self._notify_change(DatabaseChangeDomain.QUEUE)
         return queued
 
     async def ready_jobs(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
@@ -769,7 +870,7 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
             return 0
         now = utc_now_milliseconds()
         async with self._transaction() as conn:
-            return await operations.retry_campaign_requests(
+            matched = await operations.retry_campaign_requests(
                 conn,
                 draw_id=manifest.draw_id,
                 kind=kind.value,
@@ -778,6 +879,13 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
                 now=now,
                 expires_at=now + timedelta(seconds=self.retention_seconds),
             )
+            if matched > 0:
+                await operations.notify_change(
+                    conn, self._channel, DatabaseChangeDomain.QUEUE.value
+                )
+        if matched > 0:
+            self._notify_change(DatabaseChangeDomain.QUEUE)
+        return matched
 
     async def claim(self, job: EmailRequest, *, retry_failed: bool) -> str | None:
         """Reserve a recovery or campaign request for this worker."""
@@ -797,6 +905,10 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
                     lease_until=now + timedelta(seconds=RECOVERY_CLAIM_SECONDS),
                     retry_failed=retry_failed,
                 )
+                if claimed:
+                    await operations.notify_change(
+                        conn, self._channel, DatabaseChangeDomain.QUEUE.value
+                    )
         else:
             key = {"scope": job.scope, "giver_id": job.giver_id, "kind": job.kind.value}
             unix_now = int(now.timestamp())
@@ -809,6 +921,12 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
                     unix_now + RECOVERY_CLAIM_SECONDS,
                     retry_failed=retry_failed,
                 )
+                if claimed:
+                    await operations.notify_change(
+                        conn, self._channel, DatabaseChangeDomain.QUEUE.value
+                    )
+        if claimed:
+            self._notify_change(DatabaseChangeDomain.QUEUE)
         return claim if claimed else None
 
     async def finish(
@@ -844,15 +962,25 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
                         "updated_at": now,
                     },
                 )
+            if finished:
+                await operations.notify_change(
+                    conn, self._channel, DatabaseChangeDomain.QUEUE.value
+                )
         if not finished:
             raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
+        self._notify_change(DatabaseChangeDomain.QUEUE)
 
     async def store_claim_token(self, claim: str, token: str, pin_until: int) -> None:
         """Persist a one-time PIN digest before returning an external claim."""
         async with self._transaction() as conn:
             stored = await operations.store_claim_token(conn, claim, pin_digest(token), pin_until)
+            if stored:
+                await operations.notify_change(
+                    conn, self._channel, DatabaseChangeDomain.QUEUE.value
+                )
         if not stored:
             raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
+        self._notify_change(DatabaseChangeDomain.QUEUE)
 
     async def review_jobs(self, manifest: DrawManifest) -> list[EmailRequest]:
         """Return unexpired recovery and campaign jobs with uncertain outcomes."""
@@ -906,6 +1034,12 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
                     int(now.timestamp()),
                     int(now.timestamp()) + RECOVERY_CLAIM_SECONDS,
                 )
+            if claimed:
+                await operations.notify_change(
+                    conn, self._channel, DatabaseChangeDomain.QUEUE.value
+                )
+        if claimed:
+            self._notify_change(DatabaseChangeDomain.QUEUE)
         return claim if claimed else None
 
     async def finish_review(self, claim: str, action: EmailReviewAction) -> None:
@@ -918,15 +1052,35 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
                 finished = await operations.finish_review_recovery_request(
                     conn, claim, recovery_values
                 )
+            if finished:
+                await operations.notify_change(
+                    conn, self._channel, DatabaseChangeDomain.QUEUE.value
+                )
         if not finished:
             raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
+        self._notify_change(DatabaseChangeDomain.QUEUE)
 
     async def consume(self, manifest: DrawManifest, token: str) -> str | None:
         """Use up a one-time PIN token once and return its giver id, or None."""
         async with self._transaction() as conn:
-            return await operations.consume_pin_digest(
+            giver_id = await operations.consume_pin_digest(
                 conn, self.scope(manifest), pin_digest(token), int(time.time())
             )
+            if giver_id is not None:
+                await operations.notify_change(
+                    conn, self._channel, DatabaseChangeDomain.QUEUE.value
+                )
+        if giver_id is not None:
+            self._notify_change(DatabaseChangeDomain.QUEUE)
+        return giver_id
+
+
+def _parse_change_domain(payload: str) -> DatabaseChangeDomain:
+    """Map a PostgreSQL NOTIFY payload to a typed change domain."""
+    try:
+        return DatabaseChangeDomain(payload)
+    except ValueError:
+        return DatabaseChangeDomain.MANIFEST
 
 
 class PostgresDriver(DatabaseDriver):
@@ -941,9 +1095,12 @@ class PostgresDriver(DatabaseDriver):
         cooldown_seconds: int,
         pbkdf2_iterations: int,
         retention_seconds: int | Callable[[], int] = RECOVERY_QUEUE_TTL_SECONDS,
+        listener_connector: Callable[[], Awaitable[Any]] | None = None,
     ) -> None:
         """Build the committed store and recovery queue on one shared engine."""
         self._engine = engine
+        self._channel = f"{POSTGRES_CHANGE_CHANNEL_PREFIX}{environment.value}"
+        self._listener_connector = listener_connector
         self._schema_lock = asyncio.Lock()
         self._store = PostgresCommittedStore(
             engine,
@@ -967,6 +1124,88 @@ class PostgresDriver(DatabaseDriver):
     def recovery_queue(self) -> PostgresRecoveryQueue:
         """Return the queue that holds participant email requests."""
         return self._queue
+
+    @asynccontextmanager
+    async def subscribe_changes(self, callback: DatabaseChangeCallback) -> AsyncIterator[None]:
+        """Hold one dedicated asyncpg LISTEN connection while organizer streams are open."""
+        connector = self._listener_connector
+        if connector is None:
+            if self._engine.dialect.name != "postgresql":
+                yield
+                return
+            connector = partial(connect_postgres_listener, self._engine.url)
+
+        ready = asyncio.Event()
+        stop = asyncio.Event()
+
+        def _on_notify(_conn: object, _pid: int, _channel: str, payload: str) -> None:
+            callback(_parse_change_domain(payload))
+
+        async def _close_listener(conn: Any, terminated_cb: Any) -> None:
+            with contextlib.suppress(asyncpg.PostgresError, OSError, TimeoutError):
+                conn.remove_termination_listener(terminated_cb)
+            with contextlib.suppress(asyncpg.PostgresError, OSError, TimeoutError):
+                await asyncio.wait_for(
+                    conn.remove_listener(self._channel, _on_notify),
+                    timeout=DATABASE_COMMAND_TIMEOUT_SECONDS,
+                )
+            with contextlib.suppress(asyncpg.PostgresError, OSError, TimeoutError):
+                await conn.close(timeout=DATABASE_CONNECT_TIMEOUT_SECONDS)
+
+        async def _supervise() -> None:
+            reconnected = False
+            while not stop.is_set():
+                conn: Any = None
+                terminated = asyncio.Event()
+
+                def _on_terminated(_conn: object, *, event: asyncio.Event = terminated) -> None:
+                    event.set()
+
+                try:
+                    conn = await connector()
+                    conn.add_termination_listener(_on_terminated)
+                    await asyncio.wait_for(
+                        conn.add_listener(self._channel, _on_notify),
+                        timeout=DATABASE_COMMAND_TIMEOUT_SECONDS,
+                    )
+                    ready.set()
+                    if reconnected:
+                        callback(DatabaseChangeDomain.MANIFEST)
+                    reconnected = True
+                    stop_wait = asyncio.create_task(stop.wait())
+                    term_wait = asyncio.create_task(terminated.wait())
+                    try:
+                        await asyncio.wait(
+                            {stop_wait, term_wait},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                    finally:
+                        for waiter in (stop_wait, term_wait):
+                            waiter.cancel()
+                        await asyncio.gather(stop_wait, term_wait, return_exceptions=True)
+                except (asyncpg.PostgresError, OSError, TimeoutError):
+                    logger.warning(
+                        "PostgreSQL LISTEN connection interrupted; reconnecting.",
+                        exc_info=True,
+                    )
+                    ready.set()
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(
+                            stop.wait(), timeout=POSTGRES_LISTEN_RECONNECT_SECONDS
+                        )
+                finally:
+                    if conn is not None:
+                        await _close_listener(conn, _on_terminated)
+
+        task = asyncio.create_task(_supervise())
+        try:
+            await ready.wait()
+            yield
+        finally:
+            stop.set()
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
     async def open(self) -> None:
         """Create missing tables; never alters or drops existing ones."""

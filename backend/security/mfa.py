@@ -232,16 +232,20 @@ class AdminSessionManager:
         if token and len(token) <= MAX_SIGNED_TOKEN_LENGTH:
             self._sessions.pop(hashlib.sha256(token.encode()).digest(), None)
 
-    def verify_session_token(self, token: str | None) -> bool:
+    def verify_session_token(self, token: str | None, *, touch: bool = True) -> bool:
         """Check whether the organizer is currently signed in."""
-        return self.active_session(token) is not None
+        return self.active_session(token, touch=touch) is not None
 
     def remaining_seconds(self, session: AdminSession) -> int:
         """Report the earlier deadline without extending either one."""
         return max(0, int(min(session.idle_until, session.expires) - self._clock()))
 
-    def active_session(self, token: str | None) -> AdminSession | None:
-        """Refresh only the idle deadline after a valid admin request."""
+    def remaining_deadline_seconds(self, session: AdminSession) -> float:
+        """Return precise seconds to the earlier deadline without mutating it."""
+        return max(0.0, min(session.idle_until, session.expires) - self._clock())
+
+    def active_session(self, token: str | None, *, touch: bool = True) -> AdminSession | None:
+        """Validate an admin session and extend its idle deadline only when touch is True."""
         if not token or len(token) > MAX_SIGNED_TOKEN_LENGTH:
             return None
         try:
@@ -261,7 +265,8 @@ class AdminSessionManager:
         if session is None or now >= min(session.expires, session.idle_until):
             self._sessions.pop(key, None)
             return None
-        session.idle_until = now + self._idle_seconds
+        if touch:
+            session.idle_until = now + self._idle_seconds
         return session
 
 

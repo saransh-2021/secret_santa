@@ -41,6 +41,13 @@ def _insert(conn: AsyncConnection, model: type[Any]) -> Any:
     return builder(model)
 
 
+async def notify_change(conn: AsyncConnection, channel: str, domain: str) -> None:
+    """Emit a transactional PostgreSQL NOTIFY when executing on PostgreSQL."""
+    if conn.dialect.name == _SQLITE_DIALECT:
+        return
+    await conn.execute(select(func.pg_notify(channel, domain)))
+
+
 # Runtime environment settings
 
 
@@ -182,6 +189,17 @@ async def read_relational_registrations(conn: AsyncConnection) -> list[dict[str,
         )
     )
     return [dict(row) for row in result.mappings()]
+
+
+async def read_registration_metadata(conn: AsyncConnection) -> list[tuple[str, datetime]]:
+    """Read plaintext signup identifiers and timestamps without sealed contact blobs."""
+    result = await conn.execute(
+        select(
+            RelationalRegistrationRecord.giver_id,
+            RelationalRegistrationRecord.registered_at,
+        ).order_by(RelationalRegistrationRecord.giver_id)
+    )
+    return [(str(giver_id), registered_at) for giver_id, registered_at in result.all()]
 
 
 async def replace_relational_registrations(
@@ -864,7 +882,7 @@ async def campaign_progress_rows(conn: AsyncConnection, draw_id: str, now: Any) 
             func.count(),
             func.max(_CAMPAIGNS.updated_at),
             func.max(_CAMPAIGNS.arrival_date_label),
-            func.bool_or(_CAMPAIGNS.include_revealed),
+            func.max(case((_CAMPAIGNS.include_revealed.is_(True), 1), else_=0)),
         )
         .where(
             _CAMPAIGNS.draw_id == draw_id,

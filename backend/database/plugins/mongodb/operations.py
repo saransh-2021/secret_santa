@@ -114,6 +114,7 @@ async def write_environment_settings(
         async with client.start_session() as session:
 
             async def commit(transaction_session: AsyncClientSession) -> None:
+                """Apply all environment rows inside the MongoDB transaction."""
                 await _apply_environment_settings(
                     documents,
                     expected_updated_at=expected_updated_at,
@@ -197,6 +198,16 @@ async def read_relational_registrations() -> list[dict[str, Any]]:
     """Read all signup documents in stable organizer order."""
     cursor = _collection(RelationalRegistrationDocument).find({}).sort([("_id", ASCENDING)])
     return [raw async for raw in cursor]
+
+
+async def read_registration_metadata() -> list[tuple[str, datetime]]:
+    """Read plaintext signup identifiers and timestamps without sealed contact blobs."""
+    cursor = (
+        _collection(RelationalRegistrationDocument)
+        .find({}, {_ID: 1, "registered_at": 1})
+        .sort([(_ID, ASCENDING)])
+    )
+    return [(str(raw[_ID]), raw["registered_at"]) async for raw in cursor]
 
 
 async def replace_relational_registrations(
@@ -287,6 +298,7 @@ async def swap_pairings_transactional(
     async with client.start_session() as session:
 
         async def commit(transaction_session: AsyncClientSession) -> None:
+            """Apply the four pairing-swap writes inside one MongoDB transaction."""
             await _apply_pairing_swap(
                 draw_id=draw_id,
                 expected_manifest_hash=expected_manifest_hash,

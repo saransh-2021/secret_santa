@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import importlib
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Final
 
-from backend.constants import DATABASE_PLUGIN_CHOICES, DatabasePluginName
+from backend.constants import DATABASE_PLUGIN_CHOICES, DatabasePluginName, EmailCampaignKind
 from backend.database.exceptions import DatabaseConfigurationError
 from backend.database.interface import (
     CommittedManifestStore,
+    DatabaseChangeCallback,
     DatabaseDriver,
     DatabasePlugin,
     DatabasePluginSpec,
     ManifestRepository,
+    OrganizerStateFingerprint,
+    QueueSummary,
     RecoveryQueueRepository,
 )
 from backend.database.repository import RelationalManifestRepository
@@ -46,6 +51,44 @@ class RelationalDatabase(DatabasePlugin):
     def recovery_queue(self) -> RecoveryQueueRepository:
         """Return the participant email queue."""
         return self._driver.recovery_queue
+
+    @asynccontextmanager
+    async def subscribe_changes(self, callback: DatabaseChangeCallback) -> AsyncIterator[None]:
+        """Subscribe to in-process store/queue commits and driver-level notifications."""
+        disposers = [
+            self._driver.committed_store.add_change_listener(callback),
+            self._driver.recovery_queue.add_change_listener(callback),
+        ]
+        if (
+            isinstance(self._manifests, RelationalManifestRepository)
+            and self._manifests.committed_store is not self._driver.committed_store
+        ):
+            disposers.append(self._manifests.committed_store.add_change_listener(callback))
+        try:
+            async with self._driver.subscribe_changes(callback):
+                yield
+        finally:
+            for dispose in disposers:
+                dispose()
+
+    async def read_organizer_state_fingerprint(self) -> OrganizerStateFingerprint:
+        """Read plaintext draw, registration, settings, and queue state without decryption."""
+        manifest = await self._manifests.refresh_if_clean()
+        registration_rows, registration_open = await self._manifests.fetch_registration_metadata()
+        environment_settings = await self.environment_settings.read_environment_settings()
+        queue_summary: QueueSummary | None = None
+        campaign_progress: dict[EmailCampaignKind, dict[str, object]] = {}
+        if manifest is not None:
+            campaign_progress = await self.recovery_queue.campaign_progress(manifest)
+            queue_summary = await self.recovery_queue.summary(manifest)
+        return OrganizerStateFingerprint(
+            manifest=manifest,
+            registration_rows=registration_rows,
+            registration_open=registration_open,
+            environment_settings=environment_settings,
+            queue_summary=queue_summary,
+            campaign_progress=campaign_progress,
+        )
 
     async def connect(self) -> None:
         """Open the selected database driver."""

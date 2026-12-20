@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { RotateCcw, Save, X } from 'lucide-react'
 import { actions } from './routes'
 
@@ -132,7 +132,7 @@ function SettingRow({ name, setting, value, onChange, resetting }) {
   )
 }
 
-export function Settings({ data, submit, busy }) {
+export function Settings({ data, submit, busy, onDraftChange }) {
   const [values, setValues] = useState(() => initialValues(data))
   const [resetNames, setResetNames] = useState(() => new Set())
   const [resetDialogOpen, setResetDialogOpen] = useState(false)
@@ -142,6 +142,10 @@ export function Settings({ data, submit, busy }) {
   const changedNames = Object.keys(fields).filter((name) => values[name] !== baseline[name])
   const pendingCount = new Set([...changedNames, ...resetNames]).size
   const dirty = pendingCount > 0
+  useEffect(() => {
+    onDraftChange?.(dirty || resetDialogOpen || Boolean(liveConfirmation))
+  }, [dirty, liveConfirmation, onDraftChange, resetDialogOpen])
+  useEffect(() => () => onDraftChange?.(false), [onDraftChange])
   const liveConfirmed = data.environment !== 'live' || liveConfirmation === 'live'
   const customNames = Object.keys(fields).filter((name) => {
     const field = fields[name]

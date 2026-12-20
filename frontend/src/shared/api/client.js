@@ -52,14 +52,18 @@ function unreachable(body) {
 export function createClient(root = '', session) {
   const inflight = new Map()
   const primed = new Map()
-  async function send(path, body, binary = false) {
+  async function send(path, body, binary = false, extraHeaders = {}) {
     try {
       const response = await fetch(endpoint(root, path, body, binary), {
         method: body ? 'POST' : 'GET',
         body,
         mode: 'same-origin',
         credentials: 'same-origin',
-        headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        headers: {
+          Accept: 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...extraHeaders,
+        },
         redirect: 'error',
         cache: 'no-store',
         signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -73,24 +77,33 @@ export function createClient(root = '', session) {
       throw unreachable(body)
     }
   }
-  function fetchOnce(path) {
-    const existing = inflight.get(path)
+  function fetchOnce(path, mode = 'foreground') {
+    const key = `${mode}:${path}`
+    const existing = inflight.get(key)
     if (existing) return existing
-    const request = send(path).finally(() => inflight.delete(path))
-    inflight.set(path, request)
+    const request = send(
+      path,
+      undefined,
+      false,
+      mode === 'background' ? { 'X-Organizer-Sync': 'background' } : {},
+    ).finally(() => inflight.delete(key))
+    inflight.set(key, request)
     return request
   }
-  function read(path) {
-    const warm = primed.get(path)
-    if (warm) {
-      primed.delete(path)
-      if (warm.expires > Date.now()) return warm.promise
+  function read(path, { background = false, fresh = false } = {}) {
+    if (background || fresh) primed.delete(path)
+    else {
+      const warm = primed.get(path)
+      if (warm) {
+        primed.delete(path)
+        if (warm.expires > Date.now()) return warm.promise
+      }
     }
-    return fetchOnce(path)
+    return fetchOnce(path, background ? 'background' : fresh ? 'fresh' : 'foreground')
   }
   function prime(path) {
     const warm = primed.get(path)
-    if ((warm && warm.expires > Date.now()) || inflight.has(path)) return
+    if ((warm && warm.expires > Date.now()) || inflight.has(`foreground:${path}`)) return
     if (primed.size >= MAX_PRIMED_PATHS) primed.delete(primed.keys().next().value)
     const promise = fetchOnce(path)
     promise.catch(() => {})

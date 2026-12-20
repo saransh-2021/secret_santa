@@ -15,19 +15,23 @@ from backend.database.exceptions import (
 )
 from backend.database.interface import (
     CommittedManifestStore,
+    DatabaseChangeCallback,
     DatabaseDriver,
     DatabasePlugin,
     DatabasePluginSpec,
     EmailRequest,
     ManifestRepository,
+    OrganizerStateFingerprint,
     QueueSummary,
     RecoveryQueueRepository,
+    UnsubscribeCallback,
 )
 from backend.database.registry import RelationalDatabase, build_database, validate_plugin_settings
 
 __all__ = [
     "CampaignConflictError",
     "CommittedManifestStore",
+    "DatabaseChangeCallback",
     "DatabaseConfigurationError",
     "DatabaseDriver",
     "DatabasePlugin",
@@ -38,12 +42,14 @@ __all__ = [
     "ManifestOverwriteError",
     "ManifestRepository",
     "ManifestStorageError",
+    "OrganizerStateFingerprint",
     "QueueSummary",
     "QueueUnavailableError",
     "RecoveryQueueRepository",
     "RegistrationClosedError",
     "RelationalDatabase",
     "TargetedWriteUnavailableError",
+    "UnsubscribeCallback",
     "build_database",
     "validate_plugin_settings",
 ]

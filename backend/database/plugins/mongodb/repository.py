@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, cast
@@ -17,12 +20,21 @@ from pymongo.errors import ConfigurationError, DuplicateKeyError, OperationFailu
 
 from backend.constants import (
     DISPATCH_KINDS,
+    MONGO_CHANGE_STREAM_MAX_AWAIT_MS,
+    MONGO_CHANGE_STREAM_RECONNECT_SECONDS,
+    MONGO_CHANGE_STREAM_UNSUPPORTED_CODES,
     RECEIPT_KINDS,
     RECOVERY_BATCH_SIZE,
     RECOVERY_CLAIM_SECONDS,
+    RECOVERY_QUEUE_TABLE,
     RECOVERY_QUEUE_TTL_SECONDS,
+    RECOVERY_WORKER_TABLE,
+    RELATIONAL_REGISTRATIONS_TABLE,
     SETTINGS_REVISION_KEY,
+    SETTINGS_TABLE,
+    WATCHED_MONGO_COLLECTIONS,
     AppEnv,
+    DatabaseChangeDomain,
     EmailCampaignKind,
     EmailReviewAction,
     EmailWorkerPlugin,
@@ -42,6 +54,7 @@ from backend.database.exceptions import (
 )
 from backend.database.interface import (
     CommittedManifestStore,
+    DatabaseChangeCallback,
     DatabaseDriver,
     EmailRequest,
     QueueSummary,
@@ -88,6 +101,7 @@ from backend.models.domain import (
 )
 from backend.security.crypto import decrypt_registration_contact, encrypt_registration_contact
 
+logger = logging.getLogger(__name__)
 _TRANSIENT_ERRORS = (PyMongoError, OSError, TimeoutError)
 _storage_errors = partial(
     translate_storage_errors,
@@ -174,6 +188,7 @@ class MongoCommittedStore(CommittedManifestStore):
             )
         if not activated:
             raise ManifestOverwriteError("The active draw changed before activation.")
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
 
     async def swap_pairings(
         self,
@@ -215,6 +230,7 @@ class MongoCommittedStore(CommittedManifestStore):
                 selected=participant_updates,
                 draw_updates=draw_updates,
             )
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
 
     async def mark_fallback_sent(
         self, draw_id: str, giver_ids: Sequence[str], sent_at_iso: str
@@ -227,6 +243,7 @@ class MongoCommittedStore(CommittedManifestStore):
             await operations.mark_fallback_participants_sent(
                 draw_id, selected, datetime.fromisoformat(sent_at_iso)
             )
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
 
     async def reset_participant_status(
         self,
@@ -247,6 +264,7 @@ class MongoCommittedStore(CommittedManifestStore):
                 giver_ids=selected,
                 only_fallback_sent=only_fallback_sent,
             )
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
 
     async def record_reveal(
         self, draw_id: str, giver_id: str, revealed_at_iso: str
@@ -262,6 +280,7 @@ class MongoCommittedStore(CommittedManifestStore):
             )
         if not written:
             raise TargetedWriteUnavailableError("Relational participant document is unavailable.")
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
         async with _storage_errors():
             row = await operations.read_participant_document(draw_id, giver_id)
         if row is None:
@@ -290,6 +309,7 @@ class MongoCommittedStore(CommittedManifestStore):
             )
         if not written:
             raise TargetedWriteUnavailableError("Relational participant document is unavailable.")
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
         async with _storage_errors():
             row = await operations.read_participant_document(draw_id, giver_id)
         if row is None:
@@ -318,6 +338,7 @@ class MongoCommittedStore(CommittedManifestStore):
             )
         if not written:
             raise TargetedWriteUnavailableError("Relational participant document is unavailable.")
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
         async with _storage_errors():
             row = await operations.read_participant_document(draw_id, giver_id)
         if row is None:
@@ -354,6 +375,9 @@ class MongoCommittedStore(CommittedManifestStore):
             row = await operations.read_participant_document(draw_id, giver_id)
         if row is None or row.get("received") is not True:
             raise TargetedWriteUnavailableError("Relational participant document is unavailable.")
+        if created:
+            self._notify_change(DatabaseChangeDomain.MANIFEST)
+            self._notify_change(DatabaseChangeDomain.QUEUE)
         return ThankYouSubmissionResult(receipt=assemble_entry(row), created=created)
 
     async def read_thank_you(
@@ -456,6 +480,7 @@ class MongoCommittedStore(CommittedManifestStore):
                 await operations.mark_campaign_fallback_sent(
                     draw_id, list(delivery.sent), recorded_at
                 )
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
 
     async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
         """Read and decrypt relational signup documents plus the persisted open flag."""
@@ -492,6 +517,33 @@ class MongoCommittedStore(CommittedManifestStore):
             else None
         )
         return participants, is_open
+
+    async def read_registration_metadata(
+        self,
+    ) -> tuple[tuple[tuple[str, str], ...], bool | None]:
+        """Read plaintext signup identifiers and timestamps without decrypting contacts."""
+        async with _storage_errors():
+            rows = await operations.read_registration_metadata()
+            settings_documents = await operations.read_environment_settings()
+        metadata = tuple(
+            (
+                giver_id,
+                (
+                    registered_at
+                    if registered_at.tzinfo is not None
+                    else registered_at.replace(tzinfo=UTC)
+                ).isoformat(),
+            )
+            for giver_id, registered_at in rows
+        )
+        is_open = (
+            assemble_settings(
+                settings_documents, environment=AppEnv(self._environment)
+            ).registration_open
+            if settings_documents
+            else None
+        )
+        return metadata, is_open
 
     async def write_registrations(
         self, participants: Sequence[ParticipantInput], *, registration_open: bool
@@ -558,6 +610,7 @@ class MongoCommittedStore(CommittedManifestStore):
             )
             if not written:
                 raise ManifestOverwriteError("Environment settings changed concurrently.")
+        self._notify_change(DatabaseChangeDomain.REGISTRATIONS)
 
     async def read_environment_settings(self) -> EnvironmentSettings | None:
         """Read and validate the stored runtime settings for this environment."""
@@ -597,6 +650,7 @@ class MongoCommittedStore(CommittedManifestStore):
             )
         if not written:
             raise ManifestOverwriteError("Environment settings changed concurrently.")
+        self._notify_change(DatabaseChangeDomain.SETTINGS)
 
     async def check_in(self, plugin: EmailWorkerPlugin) -> None:
         """Refresh the active worker through the versioned settings store."""
@@ -629,6 +683,7 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
             await operations.record_check_in(
                 self.scope(manifest), int(time.time()), self.retention_seconds
             )
+        self._notify_change(DatabaseChangeDomain.QUEUE)
 
     async def summary(self, manifest: DrawManifest) -> QueueSummary:
         """Return queue counts by kind and state, plus the last worker check-in."""
@@ -678,9 +733,12 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
             )
             try:
                 await operations.insert_request(document)
+                enqueued = True
             except DuplicateKeyError:
-                return await operations.revive_sent_request(document.id, now, expires_at)
-            return True
+                enqueued = await operations.revive_sent_request(document.id, now, expires_at)
+        if enqueued:
+            self._notify_change(DatabaseChangeDomain.QUEUE)
+        return enqueued
 
     async def pending(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
         """Return one batch of requests that are ready to send."""
@@ -743,6 +801,8 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
                 if not await operations.enqueue_email_request(document):
                     raise CampaignConflictError("Campaign delivery changed while queuing.")
                 queued += 1
+        if queued > 0:
+            self._notify_change(DatabaseChangeDomain.QUEUE)
         return queued
 
     async def ready_jobs(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
@@ -848,7 +908,7 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
         unique_ids = self.campaign_targets(manifest, giver_ids)
         now = utc_now_milliseconds()
         async with _queue_errors():
-            return await operations.retry_email_requests(
+            matched = await operations.retry_email_requests(
                 draw_id=manifest.draw_id,
                 kind=kind.value,
                 giver_ids=unique_ids,
@@ -856,6 +916,9 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
                 now=now,
                 expires_at=now + timedelta(seconds=self.retention_seconds),
             )
+        if matched > 0:
+            self._notify_change(DatabaseChangeDomain.QUEUE)
+        return matched
 
     async def claim(self, job: EmailRequest, *, retry_failed: bool) -> str | None:
         """Reserve a recovery or campaign request for this worker."""
@@ -886,6 +949,8 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
                     unix_now + RECOVERY_CLAIM_SECONDS,
                     retry=retry_failed,
                 )
+        if claimed:
+            self._notify_change(DatabaseChangeDomain.QUEUE)
         return claim if claimed else None
 
     async def finish(
@@ -922,6 +987,7 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
                 )
         if not finished:
             raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
+        self._notify_change(DatabaseChangeDomain.QUEUE)
 
     async def store_claim_token(self, claim: str, token: str, pin_until: int) -> None:
         """Persist a one-time PIN digest before returning an external claim."""
@@ -929,6 +995,7 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
             stored = await operations.store_claim_token(claim, pin_digest(token), pin_until)
         if not stored:
             raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
+        self._notify_change(DatabaseChangeDomain.QUEUE)
 
     async def review_jobs(self, manifest: DrawManifest) -> list[EmailRequest]:
         """Return unexpired recovery and campaign jobs with uncertain outcomes."""
@@ -981,6 +1048,8 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
                     int(now.timestamp()),
                     int(now.timestamp()) + RECOVERY_CLAIM_SECONDS,
                 )
+        if claimed:
+            self._notify_change(DatabaseChangeDomain.QUEUE)
         return claim if claimed else None
 
     async def finish_review(self, claim: str, action: EmailReviewAction) -> None:
@@ -993,13 +1062,28 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
                 finished = await operations.finish_request(claim, recovery_values)
         if not finished:
             raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
+        self._notify_change(DatabaseChangeDomain.QUEUE)
 
     async def consume(self, manifest: DrawManifest, token: str) -> str | None:
         """Use up a one-time PIN token once and return its giver id, or None."""
         async with _queue_errors():
-            return await operations.consume_pin_digest(
+            giver_id = await operations.consume_pin_digest(
                 self.scope(manifest), pin_digest(token), int(time.time())
             )
+        if giver_id is not None:
+            self._notify_change(DatabaseChangeDomain.QUEUE)
+        return giver_id
+
+
+def _collection_change_domain(collection_name: object) -> DatabaseChangeDomain:
+    """Map a watched MongoDB collection name to its coarse change domain."""
+    if collection_name == RELATIONAL_REGISTRATIONS_TABLE:
+        return DatabaseChangeDomain.REGISTRATIONS
+    if collection_name == SETTINGS_TABLE:
+        return DatabaseChangeDomain.SETTINGS
+    if collection_name in {RECOVERY_QUEUE_TABLE, RECOVERY_WORKER_TABLE}:
+        return DatabaseChangeDomain.QUEUE
+    return DatabaseChangeDomain.MANIFEST
 
 
 class MongoDriver(DatabaseDriver):
@@ -1033,6 +1117,75 @@ class MongoDriver(DatabaseDriver):
             cooldown_seconds=cooldown_seconds,
             retention_seconds=retention_seconds,
         )
+
+    @asynccontextmanager
+    async def subscribe_changes(self, callback: DatabaseChangeCallback) -> AsyncIterator[None]:
+        """Watch Secret Santa collections via one MongoDB Change Stream cursor while active."""
+        watch_fn = getattr(self._database, "watch", None)
+        if not callable(watch_fn):
+            yield
+            return
+
+        pipeline = [{"$match": {"ns.coll": {"$in": list(WATCHED_MONGO_COLLECTIONS)}}}]
+        ready = asyncio.Event()
+        stop = asyncio.Event()
+
+        async def _watch_loop() -> None:
+            reconnected = False
+            while not stop.is_set():
+                try:
+                    stream = await watch_fn(
+                        pipeline,
+                        max_await_time_ms=MONGO_CHANGE_STREAM_MAX_AWAIT_MS,
+                    )
+                    ready.set()
+                    if reconnected:
+                        callback(DatabaseChangeDomain.MANIFEST)
+                    reconnected = True
+                    async with stream:
+                        async for change in stream:
+                            if stop.is_set():
+                                break
+                            ns = change.get("ns") if isinstance(change, dict) else None
+                            coll = ns.get("coll") if isinstance(ns, dict) else None
+                            callback(_collection_change_domain(coll))
+                except OperationFailure as exc:
+                    ready.set()
+                    if exc.code in MONGO_CHANGE_STREAM_UNSUPPORTED_CODES:
+                        logger.info(
+                            "MongoDB change streams unavailable on standalone server (code %s); "
+                            "using in-process commit notifications.",
+                            exc.code,
+                        )
+                        return
+                    logger.warning(
+                        "MongoDB change stream failed; reconnecting.",
+                        exc_info=True,
+                    )
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(
+                            stop.wait(), timeout=MONGO_CHANGE_STREAM_RECONNECT_SECONDS
+                        )
+                except _TRANSIENT_ERRORS:
+                    ready.set()
+                    logger.warning(
+                        "MongoDB change stream interrupted; reconnecting.",
+                        exc_info=True,
+                    )
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(
+                            stop.wait(), timeout=MONGO_CHANGE_STREAM_RECONNECT_SECONDS
+                        )
+
+        task = asyncio.create_task(_watch_loop())
+        try:
+            await ready.wait()
+            yield
+        finally:
+            stop.set()
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
     @property
     def committed_store(self) -> MongoCommittedStore:

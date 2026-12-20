@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Any
 
+import asyncpg  # type: ignore[import-untyped]
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -64,3 +66,19 @@ def create_postgres_engine(raw_url: str) -> AsyncEngine:
             "command_timeout": DATABASE_COMMAND_TIMEOUT_SECONDS,
         },
     )
+
+
+async def connect_postgres_listener(url: URL) -> Any:
+    """Open one dedicated asyncpg connection outside the query pool for LISTEN."""
+    ssl_mode = url.query.get(_SSL_OPTION)
+    kwargs: dict[str, Any] = {
+        "host": url.host,
+        "port": url.port or 5432,
+        "user": url.username,
+        "password": url.password,
+        "database": url.database,
+        "timeout": DATABASE_CONNECT_TIMEOUT_SECONDS,
+    }
+    if isinstance(ssl_mode, str):
+        kwargs["ssl"] = ssl_mode
+    return await asyncpg.connect(**kwargs)

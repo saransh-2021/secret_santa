@@ -1,12 +1,51 @@
-import { useState } from 'react'
+import { memo, useCallback, useState } from 'react'
 import { Download, Eye, EyeOff, Gift } from 'lucide-react'
 import { exportsByKind } from '../routes'
+import { useUpdateHighlight } from '../update-highlight'
+
+export const PairingRow = memo(function PairingRow({ giver, recipient, shown, onToggle }) {
+  const highlightRef = useUpdateHighlight(`${giver}:${recipient}`)
+  return (
+    <tr ref={highlightRef}>
+      <td className="font-semibold text-[#2b1d19]">{recipient}</td>
+      <td>
+        <button
+          className={`masked-pairing-btn ${shown ? 'is-revealed' : ''}`}
+          aria-label={`${shown ? 'Hide' : 'Reveal'} ${recipient}`}
+          onClick={() => onToggle(giver)}
+        >
+          {shown ? (
+            <>
+              <Gift className="size-4" />
+              <span className="truncate">{giver}</span>
+            </>
+          ) : (
+            <>
+              <Eye className="size-4" />
+              Reveal
+            </>
+          )}
+        </button>
+      </td>
+    </tr>
+  )
+})
+
 export function Board({ data, download }) {
   const [visible, setVisible] = useState(new Set())
-  const rows = data.pairs
-    .map((pair, id) => ({ ...pair, id }))
-    .sort((left, right) => left.recipient.localeCompare(right.recipient) || left.id - right.id)
-  const all = rows.length > 0 && visible.size === rows.length
+  const rows = [...data.pairs].sort(
+    (left, right) =>
+      left.recipient.localeCompare(right.recipient) || left.giver.localeCompare(right.giver),
+  )
+  const all = rows.length > 0 && rows.every((row) => visible.has(row.giver))
+  const togglePairing = useCallback((giver) => {
+    setVisible((current) => {
+      const next = new Set(current)
+      if (next.has(giver)) next.delete(giver)
+      else next.add(giver)
+      return next
+    })
+  }, [])
   return (
     <section className="space-y-5">
       <div className="reveal-banner flex flex-wrap items-center justify-between gap-4">
@@ -24,7 +63,7 @@ export function Board({ data, download }) {
           <button
             className="reveal-forest-btn min-h-10 px-4 py-2 text-sm"
             disabled={!rows.length}
-            onClick={() => setVisible(new Set(all ? [] : rows.map((row) => row.id)))}
+            onClick={() => setVisible(new Set(all ? [] : rows.map((row) => row.giver)))}
           >
             {all ? (
               <>
@@ -59,38 +98,15 @@ export function Board({ data, download }) {
               </tr>
             </thead>
             <tbody>
-              {rows.map((row) => {
-                const shown = visible.has(row.id)
-                return (
-                  <tr key={row.id}>
-                    <td className="font-semibold text-[#2b1d19]">{row.recipient}</td>
-                    <td>
-                      <button
-                        className={`masked-pairing-btn ${shown ? 'is-revealed' : ''}`}
-                        aria-label={`${shown ? 'Hide' : 'Reveal'} ${row.recipient}`}
-                        onClick={() => {
-                          const next = new Set(visible)
-                          if (shown) next.delete(row.id)
-                          else next.add(row.id)
-                          setVisible(next)
-                        }}
-                      >
-                        {shown ? (
-                          <>
-                            <Gift className="size-4" />
-                            <span className="truncate">{row.giver}</span>
-                          </>
-                        ) : (
-                          <>
-                            <Eye className="size-4" />
-                            Reveal
-                          </>
-                        )}
-                      </button>
-                    </td>
-                  </tr>
-                )
-              })}
+              {rows.map((row) => (
+                <PairingRow
+                  key={row.giver}
+                  giver={row.giver}
+                  recipient={row.recipient}
+                  shown={visible.has(row.giver)}
+                  onToggle={togglePairing}
+                />
+              ))}
             </tbody>
           </table>
         </div>
