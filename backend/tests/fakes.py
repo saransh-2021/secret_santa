@@ -410,8 +410,9 @@ def sample_manifest(draw_id: str = "draw-direct-001", count: int = 5) -> DrawMan
 class InMemoryCommittedStore(CommittedManifestStore):
     """Committed storage double with focused relational operations."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, environment: AppEnv = AppEnv.TEST) -> None:
         """Start with no persisted rows and zero write counts."""
+        self.environment = environment
         self.manifest: DrawManifest | None = None
         self.registrations: list[ParticipantInput] = []
         self.registration_open: bool | None = None
@@ -449,6 +450,14 @@ class InMemoryCommittedStore(CommittedManifestStore):
         """Conditionally publish one inactive draw as active."""
         if self.active_draw_id != expected_active_draw_id:
             raise ManifestOverwriteError("The active draw changed before activation.")
+        settings = self.environment_settings or EnvironmentSettings.defaults(self.environment)
+        self.environment_settings = settings.model_copy(
+            update={
+                "active_draw_id": draw_id,
+                "registration_open": False,
+                "updated_at": utc_now_milliseconds(),
+            }
+        )
         self.active_draw_id = draw_id
 
     async def mark_fallback_sent(
@@ -1189,7 +1198,7 @@ class InMemoryDriver(DatabaseDriver):
         queue: RecoveryQueueRepository | None = None,
     ) -> None:
         """Use the given store and queue, or build in-memory ones, and zero the counters."""
-        self.store = store or InMemoryCommittedStore()
+        self.store = store or InMemoryCommittedStore(environment=environment)
         self.queue = queue or InMemoryRecoveryQueue(
             environment=environment,
             cooldown_seconds=TEST_COOLDOWN_SECONDS,

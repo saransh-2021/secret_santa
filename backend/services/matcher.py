@@ -430,6 +430,7 @@ def generate_verified_draw(
         event_title=settings.event_title,
         budget_label=settings.budget_label,
         dispatch_date_label=settings.dispatch_date_label,
+        arrival_date_label=settings.arrival_date_label,
         reveal_date_label=settings.reveal_date_label,
         proof_report=proof_report,
         entries=entries,

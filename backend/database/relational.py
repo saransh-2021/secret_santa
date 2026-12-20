@@ -176,6 +176,7 @@ def draw_row(manifest: DrawManifest) -> dict[str, Any]:
             "event_title": manifest.event_title,
             "budget_label": manifest.budget_label,
             "dispatch_date_label": manifest.dispatch_date_label,
+            "arrival_date_label": manifest.arrival_date_label,
             "reveal_date_label": manifest.reveal_date_label,
         },
         "proof": proof.model_dump(mode="json"),
@@ -222,28 +223,28 @@ def participant_row(draw_id: str, entry: EncryptedEntry) -> dict[str, Any]:
     }
 
 
-def assemble_entry(row: Mapping[str, Any]) -> EncryptedEntry:
+def assemble_entry(row: Mapping[str, Any], *, arrival_date_label: str = "") -> EncryptedEntry:
     """Assemble one domain participant from its readable row."""
     user_blob = open_blob(row["pairing_for_giver"])
     fallback_blob = open_blob(row["pairing_for_organizer"])
     if user_blob is None or fallback_blob is None:
         raise ValueError("Participant pairing locks cannot be empty.")
     dispatch_requested_at = row.get("dispatch_requested_at")
-    dispatch_arrival_label = row.get("dispatch_arrival_label")
+    dispatch_arrival_label = str(row.get("dispatch_arrival_label") or arrival_date_label)
     dispatch_request = (
         CheckInRequest(
             sent_at=_iso(dispatch_requested_at),
-            arrival_date_label=str(dispatch_arrival_label),
+            arrival_date_label=dispatch_arrival_label,
         )
         if dispatch_requested_at is not None and dispatch_arrival_label
         else None
     )
     receipt_requested_at = row.get("receipt_requested_at")
-    receipt_arrival_label = row.get("receipt_arrival_label")
+    receipt_arrival_label = str(row.get("receipt_arrival_label") or arrival_date_label)
     receipt_request = (
         CheckInRequest(
             sent_at=_iso(receipt_requested_at),
-            arrival_date_label=str(receipt_arrival_label),
+            arrival_date_label=receipt_arrival_label,
         )
         if receipt_requested_at is not None and receipt_arrival_label
         else None
@@ -327,8 +328,9 @@ def assemble_manifest(
 ) -> DrawManifest:
     """Build the DrawManifest, injecting deployment mode only at the repository boundary."""
     ordered = sorted(participant_rows, key=lambda row: str(row["giver_id"]))
-    entries = [assemble_entry(row) for row in ordered]
     details = draw_row["details"]
+    saved_arrival_label = str(details.get("arrival_date_label", details["reveal_date_label"]))
+    entries = [assemble_entry(row, arrival_date_label=saved_arrival_label) for row in ordered]
     proof = ProofReport.model_validate(draw_row["proof"])
     return DrawManifest(
         schema_version=int(details["schema_version"]),
@@ -338,6 +340,7 @@ def assemble_manifest(
         event_title=str(details["event_title"]),
         budget_label=str(details["budget_label"]),
         dispatch_date_label=str(details["dispatch_date_label"]),
+        arrival_date_label=str(details.get("arrival_date_label", details["reveal_date_label"])),
         reveal_date_label=str(details["reveal_date_label"]),
         proof_report=proof,
         entries=entries,

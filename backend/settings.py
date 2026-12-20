@@ -46,13 +46,14 @@ from backend.constants import (
     SHA256_HEX_LENGTH,
     TEST_PORTAL_BASE_URL,
     AppEnv,
+    AutomationMilestone,
     DatabasePluginName,
     EmailWorkerPlugin,
     EnvironmentSettingName,
     OutlookMode,
 )
 from backend.event import arrival_label, budget_label, event_date_label
-from backend.models.domain import DrawManifest, EnvironmentSettings
+from backend.models.domain import AutomationStepRecord, DrawManifest, EnvironmentSettings
 from backend.security.sanitize import (
     validate_and_normalize_email,
     validate_https_webhook_url,
@@ -129,6 +130,7 @@ class AppSettings(BaseSettings):
     _event_title_override: str = PrivateAttr(default="")
     _budget_label_override: str = PrivateAttr(default="")
     _dispatch_date_label_override: str = PrivateAttr(default="")
+    _arrival_date_label_override: str = PrivateAttr(default="")
     _reveal_date_label_override: str = PrivateAttr(default="")
 
     def __init__(self, **values: object) -> None:
@@ -154,6 +156,7 @@ class AppSettings(BaseSettings):
             "event_title",
             "budget_label",
             "dispatch_date_label",
+            "arrival_date_label",
             "reveal_date_label",
         ):
             key = name.upper()
@@ -171,6 +174,9 @@ class AppSettings(BaseSettings):
         self._budget_label_override = str(label_values.get("budget_label", ""))
         self._dispatch_date_label_override = str(label_values.get("dispatch_date_label", ""))
         self._reveal_date_label_override = str(label_values.get("reveal_date_label", ""))
+        self._arrival_date_label_override = str(
+            label_values.get("arrival_date_label", self._reveal_date_label_override)
+        )
 
     def _has_database(self) -> bool:
         """Report whether both a database plugin and a database URL are set."""
@@ -244,6 +250,14 @@ class AppSettings(BaseSettings):
         self._set_runtime_value(EnvironmentSettingName.DISPATCH_DATE, value)
 
     @property
+    def arrival_date(self) -> date:
+        return self._runtime_environment.arrival_date or self.reveal_date
+
+    @arrival_date.setter
+    def arrival_date(self, value: date | None) -> None:
+        self._set_runtime_value(EnvironmentSettingName.ARRIVAL_DATE, value)
+
+    @property
     def reveal_date(self) -> date:
         if self._runtime_environment.reveal_date is not None:
             return self._runtime_environment.reveal_date
@@ -254,8 +268,104 @@ class AppSettings(BaseSettings):
         self._set_runtime_value(EnvironmentSettingName.REVEAL_DATE, value)
 
     @property
+    def automation_enabled(self) -> bool:
+        return self._runtime_environment.automation_enabled
+
+    @automation_enabled.setter
+    def automation_enabled(self, value: bool) -> None:
+        self._set_runtime_value(EnvironmentSettingName.AUTOMATION_ENABLED, value)
+
+    @property
+    def event_timezone(self) -> str:
+        return self._runtime_environment.event_timezone
+
+    @event_timezone.setter
+    def event_timezone(self, value: str) -> None:
+        self._set_runtime_value(EnvironmentSettingName.EVENT_TIMEZONE, value)
+
+    @property
+    def draw_at(self) -> str | None:
+        return self._runtime_environment.draw_at
+
+    @draw_at.setter
+    def draw_at(self, value: str | None) -> None:
+        self._set_runtime_value(EnvironmentSettingName.DRAW_AT, value)
+
+    @property
+    def reveal_reminder_at(self) -> str | None:
+        return self._runtime_environment.reveal_reminder_at
+
+    @reveal_reminder_at.setter
+    def reveal_reminder_at(self, value: str | None) -> None:
+        self._set_runtime_value(EnvironmentSettingName.REVEAL_REMINDER_AT, value)
+
+    @property
+    def direct_reveal_at(self) -> str | None:
+        return self._runtime_environment.direct_reveal_at
+
+    @direct_reveal_at.setter
+    def direct_reveal_at(self, value: str | None) -> None:
+        self._set_runtime_value(EnvironmentSettingName.DIRECT_REVEAL_AT, value)
+
+    @property
+    def dispatch_request_at(self) -> str | None:
+        return self._runtime_environment.dispatch_request_at
+
+    @dispatch_request_at.setter
+    def dispatch_request_at(self, value: str | None) -> None:
+        self._set_runtime_value(EnvironmentSettingName.DISPATCH_REQUEST_AT, value)
+
+    @property
+    def dispatch_reminder_at(self) -> str | None:
+        return self._runtime_environment.dispatch_reminder_at
+
+    @dispatch_reminder_at.setter
+    def dispatch_reminder_at(self, value: str | None) -> None:
+        self._set_runtime_value(EnvironmentSettingName.DISPATCH_REMINDER_AT, value)
+
+    @property
+    def receipt_request_at(self) -> str | None:
+        return self._runtime_environment.receipt_request_at
+
+    @receipt_request_at.setter
+    def receipt_request_at(self, value: str | None) -> None:
+        self._set_runtime_value(EnvironmentSettingName.RECEIPT_REQUEST_AT, value)
+
+    @property
+    def receipt_reminder_at(self) -> str | None:
+        return self._runtime_environment.receipt_reminder_at
+
+    @receipt_reminder_at.setter
+    def receipt_reminder_at(self, value: str | None) -> None:
+        self._set_runtime_value(EnvironmentSettingName.RECEIPT_REMINDER_AT, value)
+
+    @property
+    def reveal_day_at(self) -> str | None:
+        return self._runtime_environment.reveal_day_at
+
+    @reveal_day_at.setter
+    def reveal_day_at(self, value: str | None) -> None:
+        self._set_runtime_value(EnvironmentSettingName.REVEAL_DAY_AT, value)
+
+    @property
+    def thank_you_at(self) -> str | None:
+        return self._runtime_environment.thank_you_at
+
+    @thank_you_at.setter
+    def thank_you_at(self, value: str | None) -> None:
+        self._set_runtime_value(EnvironmentSettingName.THANK_YOU_AT, value)
+
+    @property
+    def automation_state(self) -> dict[AutomationMilestone, AutomationStepRecord]:
+        return dict(self._runtime_environment.automation_state)
+
+    @property
     def _event_year(self) -> int:
-        stored = self._runtime_environment.reveal_date or self._runtime_environment.dispatch_date
+        stored = (
+            self._runtime_environment.reveal_date
+            or self._runtime_environment.arrival_date
+            or self._runtime_environment.dispatch_date
+        )
         return (stored or datetime.now(UTC).date()).year
 
     @property
@@ -331,6 +441,14 @@ class AppSettings(BaseSettings):
         self._dispatch_date_label_override = value
 
     @property
+    def arrival_date_label(self) -> str:
+        return self._arrival_date_label_override or event_date_label(self.arrival_date)
+
+    @arrival_date_label.setter
+    def arrival_date_label(self, value: str) -> None:
+        self._arrival_date_label_override = value
+
+    @property
     def reveal_date_label(self) -> str:
         return self._reveal_date_label_override or event_date_label(self.reveal_date)
 
@@ -346,6 +464,7 @@ class AppSettings(BaseSettings):
         self._event_title_override = ""
         self._budget_label_override = ""
         self._dispatch_date_label_override = ""
+        self._arrival_date_label_override = ""
         self._reveal_date_label_override = ""
         return self
 
@@ -368,6 +487,7 @@ class AppSettings(BaseSettings):
                 "event_title",
                 "budget_label",
                 "dispatch_date_label",
+                "arrival_date_label",
                 "reveal_date_label",
             )
             if name in incoming
@@ -390,6 +510,7 @@ class AppSettings(BaseSettings):
         result.event_title = manifest.event_title
         result.budget_label = manifest.budget_label
         result.dispatch_date_label = manifest.dispatch_date_label
+        result.arrival_date_label = manifest.arrival_date_label
         result.reveal_date_label = manifest.reveal_date_label
         return result
 
@@ -433,7 +554,7 @@ class AppSettings(BaseSettings):
         """Default the delivery deadline to reveal day, not the shipping deadline."""
         cleaned = (override or "").strip()
         if not cleaned:
-            return self.reveal_date_label
+            return self.arrival_date_label
         assert self.reveal_date is not None
         return arrival_label(cleaned, year=self.reveal_date.year)
 

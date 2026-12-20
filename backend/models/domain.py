@@ -8,6 +8,7 @@ import json
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from itertools import pairwise
 from typing import TYPE_CHECKING, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -18,6 +19,7 @@ from backend.constants import (
     DEFAULT_EVENT_BUDGET,
     DEFAULT_EVENT_CURRENCY,
     DEFAULT_EVENT_NAME,
+    DEFAULT_EVENT_TIMEZONE,
     DEFAULT_PIN_RECOVERY_MINUTES,
     DEFAULT_RECEIPT_EMAIL_MAX_AGE_SECONDS,
     DEFAULT_RECEIPT_MIN_DISPATCHED_PERCENT,
@@ -31,6 +33,8 @@ from backend.constants import (
     MAX_THANK_YOU_IMAGES,
     MIN_EMAIL_WORKER_POLL_SECONDS,
     AppEnv,
+    AutomationMilestone,
+    AutomationStepStatus,
     EmailCampaignKind,
     EmailWorkerPlugin,
     ParticipantStatus,
@@ -303,6 +307,27 @@ class CampaignDelivery(BaseModel, frozen=True):
     arrival_date_label: str = ""
 
 
+class AutomationStepRecord(BaseModel, frozen=True):
+    """Durable state for one attempted or completed automated lifecycle step."""
+
+    scheduled_for: datetime
+    draw_id: str | None = None
+    status: AutomationStepStatus
+    started_at: datetime | None = None
+    executed_at: datetime | None = None
+    queued_count: int = Field(default=0, ge=0)
+    skipped_count: int = Field(default=0, ge=0)
+    detail: str = ""
+
+    @field_validator("scheduled_for", "started_at", "executed_at", mode="before")
+    @classmethod
+    def normalize_step_datetime(cls, value: object) -> object:
+        """Treat timezone-less ledger values as UTC before persistence."""
+        if not isinstance(value, datetime):
+            return value
+        return canonical_storage_datetime(value)
+
+
 class EnvironmentSettings(BaseModel):
     """Validated runtime state stored for one application environment."""
 
@@ -323,7 +348,20 @@ class EnvironmentSettings(BaseModel):
     )
     event_currency: str = Field(default=DEFAULT_EVENT_CURRENCY, min_length=3, max_length=3)
     dispatch_date: date | None = None
+    arrival_date: date | None = None
     reveal_date: date | None = None
+    automation_enabled: bool = False
+    event_timezone: str = DEFAULT_EVENT_TIMEZONE
+    draw_at: str | None = None
+    reveal_reminder_at: str | None = None
+    direct_reveal_at: str | None = None
+    dispatch_request_at: str | None = None
+    dispatch_reminder_at: str | None = None
+    receipt_request_at: str | None = None
+    receipt_reminder_at: str | None = None
+    reveal_day_at: str | None = None
+    thank_you_at: str | None = None
+    automation_state: dict[AutomationMilestone, AutomationStepRecord] = Field(default_factory=dict)
     dispatch_email_max_age_seconds: int = Field(
         default=DEFAULT_DISPATCH_EMAIL_MAX_AGE_SECONDS, gt=0
     )
@@ -355,6 +393,32 @@ class EnvironmentSettings(BaseModel):
         """Store event currency codes in canonical uppercase form."""
         return value.strip().upper()
 
+    @field_validator("event_timezone")
+    @classmethod
+    def normalize_event_timezone(cls, value: str) -> str:
+        """Validate and retain one canonical IANA event timezone name."""
+        from backend.event import validate_event_timezone
+
+        validate_event_timezone(value)
+        return value.strip()
+
+    @field_validator(
+        "draw_at",
+        "reveal_reminder_at",
+        "direct_reveal_at",
+        "dispatch_request_at",
+        "dispatch_reminder_at",
+        "receipt_request_at",
+        "receipt_reminder_at",
+        "reveal_day_at",
+        "thank_you_at",
+        mode="before",
+    )
+    @classmethod
+    def normalize_schedule_value(cls, value: object) -> object:
+        """Convert blank persisted schedule inputs to the canonical unset value."""
+        return None if value is None or value == "" else value
+
     @field_validator("email_worker_checked_at", "updated_at", mode="before")
     @classmethod
     def normalize_utc_datetime(cls, value: object) -> object:
@@ -365,13 +429,50 @@ class EnvironmentSettings(BaseModel):
 
     @model_validator(mode="after")
     def validate_event_dates(self) -> Self:
-        """Require dispatch to occur no later than reveal day."""
+        """Require ordered dates and valid, increasing lifecycle timestamps."""
+        if (
+            self.dispatch_date is not None
+            and self.arrival_date is not None
+            and self.dispatch_date > self.arrival_date
+        ):
+            raise ValueError("dispatch_date must be on or before arrival_date.")
+        if (
+            self.arrival_date is not None
+            and self.reveal_date is not None
+            and self.arrival_date > self.reveal_date
+        ):
+            raise ValueError("arrival_date must be on or before reveal_date.")
         if (
             self.dispatch_date is not None
             and self.reveal_date is not None
             and self.dispatch_date > self.reveal_date
         ):
             raise ValueError("dispatch_date must be on or before reveal_date.")
+
+        from backend.event import parse_local_schedule, validate_event_timezone
+
+        scheduled = []
+        for milestone in AutomationMilestone:
+            raw = getattr(self, milestone.value)
+            if raw is not None:
+                parsed = parse_local_schedule(raw, self.event_timezone)
+                scheduled.append((milestone, parsed))
+        if any(current[1] >= following[1] for current, following in pairwise(scheduled)):
+            raise ValueError("Configured automation milestones must be chronological.")
+        if self.reveal_date is not None:
+            parse_local_schedule(f"{self.reveal_date.isoformat()}T00:00", self.event_timezone)
+        if self.automation_enabled:
+            if self.reveal_date is None:
+                raise ValueError("automation_enabled requires reveal_date.")
+            if self.active_draw_id is None and self.draw_at is None:
+                raise ValueError("draw_at is required when automation starts without a draw.")
+        if self.reveal_day_at is not None and self.reveal_date is not None:
+            reveal_day_at = parse_local_schedule(self.reveal_day_at, self.event_timezone)
+            local_reveal_day = reveal_day_at.astimezone(
+                validate_event_timezone(self.event_timezone)
+            ).date()
+            if local_reveal_day > self.reveal_date:
+                raise ValueError("reveal_day_at must be on or before reveal_date.")
         return self
 
     @classmethod
@@ -385,8 +486,21 @@ class EnvironmentSettings(BaseModel):
             event_name=settings.event_name,
             event_budget=settings.event_budget,
             event_currency=settings.event_currency,
-            dispatch_date=settings.dispatch_date,
-            reveal_date=settings.reveal_date,
+            dispatch_date=settings._runtime_environment.dispatch_date,
+            arrival_date=settings._runtime_environment.arrival_date,
+            reveal_date=settings._runtime_environment.reveal_date,
+            automation_enabled=settings.automation_enabled,
+            event_timezone=settings.event_timezone,
+            draw_at=settings.draw_at,
+            reveal_reminder_at=settings.reveal_reminder_at,
+            direct_reveal_at=settings.direct_reveal_at,
+            dispatch_request_at=settings.dispatch_request_at,
+            dispatch_reminder_at=settings.dispatch_reminder_at,
+            receipt_request_at=settings.receipt_request_at,
+            receipt_reminder_at=settings.receipt_reminder_at,
+            reveal_day_at=settings.reveal_day_at,
+            thank_you_at=settings.thank_you_at,
+            automation_state=settings.automation_state,
             dispatch_email_max_age_seconds=settings.dispatch_email_max_age_seconds,
             receipt_email_max_age_seconds=settings.receipt_email_max_age_seconds,
             receipt_min_dispatched_percent=settings.receipt_min_dispatched_percent,
@@ -411,12 +525,20 @@ class DrawManifest(BaseModel):
     event_title: str
     budget_label: str
     dispatch_date_label: str
+    arrival_date_label: str = ""
     reveal_date_label: str
     proof_report: ProofReport
     entries: list[EncryptedEntry]
     manifest_hash: str
     initial_manifest_hash: str | None = None
     deliveries: dict[EmailCampaignKind, CampaignDelivery] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def default_arrival_date_label(self) -> Self:
+        """Use the saved reveal label when loading a draw created before arrival dates."""
+        if not self.arrival_date_label:
+            self.arrival_date_label = self.reveal_date_label
+        return self
 
     @property
     def recovery_scope(self) -> str:

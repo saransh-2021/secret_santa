@@ -171,7 +171,9 @@ async def test_create_draw_initializes_environment_settings_for_worker_check_in(
     await database.manifests.initialize_manifest(_manifest("draw-demo-settings"))
 
     stored = await driver.committed_store.read_environment_settings()
-    expected = EnvironmentSettings.from_app_settings(settings)
+    expected = EnvironmentSettings.from_app_settings(settings).model_copy(
+        update={"active_draw_id": "draw-demo-settings", "registration_open": False}
+    )
     assert stored is not None
     assert stored.model_dump(exclude={"updated_at"}) == expected.model_dump(exclude={"updated_at"})
     await driver.committed_store.check_in(EmailWorkerPlugin.SMTP)

@@ -91,10 +91,15 @@ class DemoCommittedStore(CommittedManifestStore):
                 raise ManifestOverwriteError("Active DrawManifest already exists.")
             self._manifest = manifest.model_copy(deep=True)
             self._campaign_rows = self._campaign_rows_from_manifest(manifest)
-            if self._environment_settings is None:
-                self._environment_settings = self._default_environment_settings.model_copy(
-                    deep=True
-                )
+            current = self._environment_settings or self._default_environment_settings
+            self._environment_settings = current.model_copy(
+                update={
+                    "active_draw_id": manifest.draw_id,
+                    "registration_open": False,
+                    "updated_at": utc_now_milliseconds(),
+                },
+                deep=True,
+            )
 
     async def mark_fallback_sent(
         self, draw_id: str, giver_ids: Sequence[str], sent_at_iso: str

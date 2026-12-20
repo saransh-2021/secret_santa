@@ -11,6 +11,8 @@ import pytest
 from backend.constants import (
     RECOVERY_CLAIM_SECONDS,
     AppEnv,
+    AutomationMilestone,
+    AutomationStepStatus,
     CheckInPurpose,
     EmailCampaignKind,
     EmailReviewAction,
@@ -32,7 +34,7 @@ from backend.database.mutations import (
     apply_check_in_status_mutation,
     apply_dispatch_status_mutation,
 )
-from backend.models.domain import EnvironmentSettings
+from backend.models.domain import AutomationStepRecord, EnvironmentSettings
 from backend.services.matcher import generate_verified_draw
 from backend.services.pairing_swaps import plan_reroll, prepare_swap
 from backend.settings import AppSettings
@@ -257,8 +259,17 @@ async def test_environment_settings_persist_and_reject_stale_write(
 async def test_email_worker_heartbeat_uses_versioned_environment_settings(
     plugin: RelationalDatabase, driver: DatabaseDriver
 ) -> None:
-    """Worker check-in/out updates operational state without requiring an active draw."""
-    initial = EnvironmentSettings.from_app_settings(AppSettings(app_env="test"))
+    """Worker check-in/out updates operational state without replacing the scheduler ledger."""
+    ledger = AutomationStepRecord(
+        scheduled_for=datetime(2027, 12, 10, 18, tzinfo=UTC),
+        draw_id="draw-ledger",
+        status=AutomationStepStatus.COMPLETED,
+        executed_at=datetime(2027, 12, 10, 18, 1, tzinfo=UTC),
+        queued_count=5,
+    )
+    initial = EnvironmentSettings.from_app_settings(AppSettings(app_env="test")).model_copy(
+        update={"automation_state": {AutomationMilestone.DRAW: ledger}}
+    )
     await driver.committed_store.write_environment_settings(initial)
     assert initial.active_draw_id is None
 
@@ -267,12 +278,14 @@ async def test_email_worker_heartbeat_uses_versioned_environment_settings(
     assert active is not None
     assert active.email_worker_plugin == EmailWorkerPlugin.SMTP
     assert active.email_worker_checked_at is not None
+    assert active.automation_state == {AutomationMilestone.DRAW: ledger}
 
     await plugin.environment_settings.check_out()
     stopped = await plugin.environment_settings.read_environment_settings()
     assert stopped is not None
     assert stopped.email_worker_plugin == EmailWorkerPlugin.SMTP
     assert stopped.email_worker_checked_at is None
+    assert stopped.automation_state == {AutomationMilestone.DRAW: ledger}
 
 
 async def test_environment_settings_canonicalize_high_precision_versions(

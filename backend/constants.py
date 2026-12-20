@@ -45,6 +45,40 @@ class CheckInPurpose(StrEnum):
     RECEIPT = "receipt"
 
 
+class AutomationMilestone(StrEnum):
+    """Ordered lifecycle milestones scheduled by the organizer."""
+
+    DRAW = "draw_at"
+    REVEAL_REMINDER = "reveal_reminder_at"
+    DIRECT_REVEAL = "direct_reveal_at"
+    DISPATCH_REQUEST = "dispatch_request_at"
+    DISPATCH_REMINDER = "dispatch_reminder_at"
+    RECEIPT_REQUEST = "receipt_request_at"
+    RECEIPT_REMINDER = "receipt_reminder_at"
+    REVEAL_DAY = "reveal_day_at"
+    THANK_YOU = "thank_you_at"
+
+
+class AutomationStepStatus(StrEnum):
+    """Durable scheduler progress for one lifecycle milestone."""
+
+    ENQUEUING = "enqueuing"
+    COMPLETED = "completed"
+    SKIPPED = "skipped"
+    BLOCKED = "blocked"
+    FAILED = "failed"
+
+
+class TimelineStepState(StrEnum):
+    """Public progress state for one lifecycle milestone."""
+
+    UPCOMING = "upcoming"
+    COMPLETED = "completed"
+    SKIPPED = "skipped"
+    BLOCKED = "blocked"
+    FAILED = "failed"
+
+
 class RecoveryKind(StrEnum):
     """Participant requests supported by both delivery methods."""
 
@@ -157,7 +191,19 @@ class EnvironmentSettingName(StrEnum):
     EVENT_BUDGET = "event_budget"
     EVENT_CURRENCY = "event_currency"
     DISPATCH_DATE = "dispatch_date"
+    ARRIVAL_DATE = "arrival_date"
     REVEAL_DATE = "reveal_date"
+    AUTOMATION_ENABLED = "automation_enabled"
+    EVENT_TIMEZONE = "event_timezone"
+    DRAW_AT = AutomationMilestone.DRAW.value
+    REVEAL_REMINDER_AT = AutomationMilestone.REVEAL_REMINDER.value
+    DIRECT_REVEAL_AT = AutomationMilestone.DIRECT_REVEAL.value
+    DISPATCH_REQUEST_AT = AutomationMilestone.DISPATCH_REQUEST.value
+    DISPATCH_REMINDER_AT = AutomationMilestone.DISPATCH_REMINDER.value
+    RECEIPT_REQUEST_AT = AutomationMilestone.RECEIPT_REQUEST.value
+    RECEIPT_REMINDER_AT = AutomationMilestone.RECEIPT_REMINDER.value
+    REVEAL_DAY_AT = AutomationMilestone.REVEAL_DAY.value
+    THANK_YOU_AT = AutomationMilestone.THANK_YOU.value
     DISPATCH_EMAIL_MAX_AGE_SECONDS = "dispatch_email_max_age_seconds"
     RECEIPT_EMAIL_MAX_AGE_SECONDS = "receipt_email_max_age_seconds"
     RECEIPT_MIN_DISPATCHED_PERCENT = "receipt_min_dispatched_percent"
@@ -418,6 +464,7 @@ FORMULA_DANGEROUS_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
 DEFAULT_EVENT_NAME = "Secret Santa"
 DEFAULT_EVENT_BUDGET = 500
 DEFAULT_EVENT_CURRENCY = "INR"
+DEFAULT_EVENT_TIMEZONE = "UTC"
 DEFAULT_DISPATCH_MONTH_DAY = (12, 15)
 DEFAULT_REVEAL_MONTH_DAY = (12, 22)
 TEST_PORTAL_BASE_URL = "http://127.0.0.1:8000"

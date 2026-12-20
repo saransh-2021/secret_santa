@@ -36,7 +36,19 @@ def test_environment_setting_names_are_fixed_and_complete() -> None:
         "event_budget",
         "event_currency",
         "dispatch_date",
+        "arrival_date",
         "reveal_date",
+        "automation_enabled",
+        "event_timezone",
+        "draw_at",
+        "reveal_reminder_at",
+        "direct_reveal_at",
+        "dispatch_request_at",
+        "dispatch_reminder_at",
+        "receipt_request_at",
+        "receipt_reminder_at",
+        "reveal_day_at",
+        "thank_you_at",
         "dispatch_email_max_age_seconds",
         "receipt_email_max_age_seconds",
         "receipt_min_dispatched_percent",
@@ -299,7 +311,49 @@ async def test_runtime_environment_settings_storage_failures_are_not_empty() -> 
         (EnvironmentSettingName.EVENT_BUDGET, "750.00", "750.00", "500"),
         (EnvironmentSettingName.EVENT_CURRENCY, "usd", "USD", "INR"),
         (EnvironmentSettingName.DISPATCH_DATE, "2026-12-15", "2026-12-15", "not set"),
+        (EnvironmentSettingName.ARRIVAL_DATE, "2026-12-19", "2026-12-19", "not set"),
         (EnvironmentSettingName.REVEAL_DATE, "2026-12-22", "2026-12-22", "not set"),
+        (EnvironmentSettingName.AUTOMATION_ENABLED, "true", "true", "false"),
+        (EnvironmentSettingName.EVENT_TIMEZONE, "Asia/Kolkata", "Asia/Kolkata", "UTC"),
+        (EnvironmentSettingName.DRAW_AT, "2026-12-10T18:00", "2026-12-10T18:00", "not set"),
+        (
+            EnvironmentSettingName.REVEAL_REMINDER_AT,
+            "2026-12-11T18:00",
+            "2026-12-11T18:00",
+            "not set",
+        ),
+        (
+            EnvironmentSettingName.DIRECT_REVEAL_AT,
+            "2026-12-12T18:00",
+            "2026-12-12T18:00",
+            "not set",
+        ),
+        (
+            EnvironmentSettingName.DISPATCH_REQUEST_AT,
+            "2026-12-13T18:00",
+            "2026-12-13T18:00",
+            "not set",
+        ),
+        (
+            EnvironmentSettingName.DISPATCH_REMINDER_AT,
+            "2026-12-14T18:00",
+            "2026-12-14T18:00",
+            "not set",
+        ),
+        (
+            EnvironmentSettingName.RECEIPT_REQUEST_AT,
+            "2026-12-15T18:00",
+            "2026-12-15T18:00",
+            "not set",
+        ),
+        (
+            EnvironmentSettingName.RECEIPT_REMINDER_AT,
+            "2026-12-16T18:00",
+            "2026-12-16T18:00",
+            "not set",
+        ),
+        (EnvironmentSettingName.REVEAL_DAY_AT, "2026-12-21T18:00", "2026-12-21T18:00", "not set"),
+        (EnvironmentSettingName.THANK_YOU_AT, "2026-12-23T18:00", "2026-12-23T18:00", "not set"),
         (EnvironmentSettingName.DISPATCH_EMAIL_MAX_AGE_SECONDS, "120", "120", "604800"),
         (EnvironmentSettingName.RECEIPT_EMAIL_MAX_AGE_SECONDS, "240", "240", "604800"),
         (EnvironmentSettingName.RECEIPT_MIN_DISPATCHED_PERCENT, "50", "50", "30"),
@@ -318,6 +372,11 @@ def test_settings_cli_parity_for_every_runtime_field(
 ) -> None:
     """Every web-editable field retains CLI set, show, and restore behavior."""
     database = InMemoryDatabasePlugin()
+    database.driver.store.environment_settings = EnvironmentSettings(
+        environment=AppEnv.TEST,
+        active_draw_id="draw-cli-parity",
+        reveal_date=date(2026, 12, 22),
+    )
     monkeypatch.setattr("cli.build_database", lambda _settings: database)
     monkeypatch.setattr("cli.get_settings", lambda: AppSettings(app_env=AppEnv.TEST))
 
