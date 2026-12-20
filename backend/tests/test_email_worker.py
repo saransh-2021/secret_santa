@@ -164,6 +164,33 @@ async def test_worker_records_check_in_only_after_confirmed_send(
     assert getattr(stored.entries[0], request_attr) is not None
 
 
+async def test_worker_expands_grouped_event_thank_you_from_chunk_anchors() -> None:
+    """One queue row per thank-you chunk prepares all participant recipients."""
+    from backend.tests.fakes import sample_manifest
+
+    manifest = sample_manifest("grouped-thank-you", count=51)
+    database = InMemoryDatabasePlugin()
+    await database.manifests.initialize_manifest(manifest)
+    await database.recovery_queue.enqueue_campaign(
+        manifest,
+        giver_ids=("p_001", "p_051"),
+        kind=EmailCampaignKind.EVENT_THANK_YOU,
+    )
+    email = InMemoryEmailPlugin()
+    worker = EmailQueueWorker(
+        settings=AppSettings(app_env=AppEnv.TEST), database=database, email=email
+    )
+
+    counts = await worker.process()
+
+    assert counts.sent == 2
+    assert [len(batch[0].recipients) for batch in email.sent_batches] == [50, 1]
+    assert email.sent_batches[0][0].recipients == tuple(
+        entry.giver_email for entry in manifest.entries[:50]
+    )
+    assert email.sent_batches[1][0].recipients == (manifest.entries[50].giver_email,)
+
+
 async def test_worker_marks_direct_reveal_sent_after_delivery(tmp_path: Path) -> None:
     """Successful fallback mail marks only that participant as FALLBACK_SENT."""
     settings, driver, repository, manifest = await _draw(tmp_path)

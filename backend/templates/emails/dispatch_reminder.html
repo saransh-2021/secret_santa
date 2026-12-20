@@ -16,7 +16,8 @@
     {% endfor %}
   </tr></table>
   <p>{{ date_label }}: <strong>{{ date_value }}</strong><br>
-    {{ arrival_label }}: <strong>{{ arrival_date_label }}</strong></p>
+    {{ arrival_label }}: <strong>{{ arrival_date_label }}</strong>{% if reveal_date_label %}<br>
+    Reveal day: <strong>{{ reveal_date_label }}</strong>{% endif %}</p>
   <p style="font-size:13px;">{{ notice }}</p>
   <p style="border-top:1px solid #cbb799;padding-top:16px;">{{ fallback }}</p>
   <a href="{{ portal_url }}" style="color:{{ brand_forest }};font-weight:bold;">{{ ParticipantText.PORTAL }}</a>

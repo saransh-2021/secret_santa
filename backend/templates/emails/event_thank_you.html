@@ -1,0 +1,11 @@
+{% extends "emails/base_email.html" %}
+{% block email_title %}{{ event_title }} — Thank you{% endblock %}
+{% block email_header %}
+  <div style="font-size:32px;line-height:1;">&#127876; &#127873; &#10084;&#65039;</div>
+  <h1 style="margin:10px 0 4px;font-size:24px;color:#fff;">Thank you, Secret Santas</h1>
+{% endblock %}
+{% block email_body %}
+  <p style="font-size:16px;line-height:1.6;">Thank you for making this Secret Santa event a joyful one for everyone.</p>
+  <p style="font-size:15px;line-height:1.6;">Your thoughtful gifting and participation made the celebration possible.</p>
+{% endblock %}
+{% block email_footer %}{% endblock %}

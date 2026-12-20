@@ -80,6 +80,21 @@ class PreparedEmail:
     plain_body: str
     html_body: str
     attachments: tuple[EmailAttachment, ...] = ()
+    recipients: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Validate and normalize every address, then derive canonical display forms."""
+        raw_recipients = self.recipients or (self.to,)
+        normalized = tuple(validate_and_normalize_email(value) for value in raw_recipients)
+        if not normalized:
+            raise ValueError("Email must have at least one recipient.")
+        object.__setattr__(self, "recipients", normalized)
+        object.__setattr__(self, "to", ", ".join(normalized))
+
+    @property
+    def outlook_to(self) -> str:
+        """Return the recipient separator required by Classic Outlook COM."""
+        return "; ".join(self.recipients)
 
     def to_email_message(self) -> EmailMessage:
         """Construct an RFC-compliant multipart EmailMessage (marked X-Unsent: 1)."""
@@ -102,7 +117,7 @@ class PreparedEmail:
     def to_smtp_message(self, *, sender_email: str, sender_name: str) -> EmailMessage:
         """Construct an outbound RFC 5322 MIME message without draft-only headers."""
         sender = validate_and_normalize_email(sender_email)
-        recipient = validate_and_normalize_email(self.to)
+        recipients = tuple(validate_and_normalize_email(value) for value in self.recipients)
         for label, value in (
             ("subject", self.subject),
             ("sender_name", sender_name),
@@ -111,7 +126,7 @@ class PreparedEmail:
                 raise ValueError(f"Email {label} contains forbidden control characters.")
         message = EmailMessage(policy=policy.SMTP)
         message["From"] = formataddr((sender_name.strip(), sender))
-        message["To"] = recipient
+        message["To"] = ", ".join(recipients)
         message["Subject"] = self.subject
         message["Date"] = format_datetime(datetime.now(UTC))
         message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2])
@@ -152,9 +167,20 @@ def _resolve_target_recipient(original_email: str, settings: AppSettings) -> str
     return original_email
 
 
+def _resolve_target_recipients(
+    original_emails: Sequence[str], settings: AppSettings
+) -> tuple[str, ...]:
+    """Validate recipient lists and collapse all test mail to the safe override inbox."""
+    normalized = tuple(validate_and_normalize_email(value) for value in original_emails)
+    if settings.is_test and settings.test_safe_recipient_override.strip():
+        return (validate_and_normalize_email(settings.test_safe_recipient_override),)
+    return normalized
+
+
 def _render_prepared_email(
     *,
-    giver_email: str,
+    giver_email: str | None = None,
+    recipient_emails: Sequence[str] = (),
     subject_suffix: str,
     plain_body: str,
     template_name: str,
@@ -173,8 +199,11 @@ def _render_prepared_email(
         **context,
     )
     subject_prefix = "[TEST] " if settings.is_test else ""
+    originals = tuple(recipient_emails) or ((giver_email,) if giver_email else ())
+    recipients = _resolve_target_recipients(originals, settings)
     return PreparedEmail(
-        to=_resolve_target_recipient(giver_email, settings),
+        to=recipients[0] if recipients else "",
+        recipients=recipients,
         subject=f"{subject_prefix}{settings.event_title} — {subject_suffix}",
         plain_body=plain_body,
         html_body=html_body,
@@ -197,7 +226,9 @@ def prepare_invite_pin_email(
         f"Your Private PIN: {pin}\n"
         f"Unwrap your match at: {portal_url}\n\n"
         f"Budget: {settings.budget_label}\n"
-        f"Dispatch by: {settings.dispatch_date_label} | Reveal: {settings.reveal_date_label}\n"
+        f"Dispatch by: {settings.dispatch_date_label} | "
+        f"Arrive by: {settings.arrival_date_label} | "
+        f"Reveal: {settings.reveal_date_label}\n"
     )
     return _render_prepared_email(
         giver_email=giver_email,
@@ -210,6 +241,7 @@ def prepare_invite_pin_email(
             "portal_url": portal_url,
             "budget_label": settings.budget_label,
             "dispatch_date_label": settings.dispatch_date_label,
+            "arrival_date_label": settings.arrival_date_label,
             "reveal_date_label": settings.reveal_date_label,
         },
         settings=settings,
@@ -256,7 +288,7 @@ def prepare_direct_reveal_email(
             f"Phone Number: {recipient.phone}",
             "",
             f"Budget: {settings.budget_label} | Dispatch: {settings.dispatch_date_label} | "
-            f"Reveal: {settings.reveal_date_label}",
+            f"Arrive by: {settings.arrival_date_label} | Reveal: {settings.reveal_date_label}",
         ]
     )
     return _render_prepared_email(
@@ -269,6 +301,7 @@ def prepare_direct_reveal_email(
             "recipient": recipient,
             "budget_label": settings.budget_label,
             "dispatch_date_label": settings.dispatch_date_label,
+            "arrival_date_label": settings.arrival_date_label,
             "reveal_date_label": settings.reveal_date_label,
         },
         settings=settings,
@@ -327,6 +360,7 @@ def prepare_reminder_email(
         [
             f"Dispatch by: {settings.dispatch_date_label}.",
             f"Make sure the gift arrives by {arrival}.",
+            f"Reveal day: {settings.reveal_date_label}.",
             "",
             "Key detail while ordering:",
             "- Enter the receiver's name, address and phone number as the delivery details.",
@@ -349,6 +383,7 @@ def prepare_reminder_email(
             "portal_url": portal_url,
             "dispatch_date_label": settings.dispatch_date_label,
             "arrival_date_label": arrival,
+            "reveal_date_label": settings.reveal_date_label,
         },
         settings=settings,
     )
@@ -370,6 +405,50 @@ def build_reminder_email(
         has_revealed=has_revealed,
         settings=settings,
     ).to_email_message()
+
+
+def prepare_reveal_day_email(
+    *,
+    giver_email: str,
+    settings: AppSettings,
+) -> PreparedEmail:
+    """Prepare a Reveal Day announcement without exposing any pairing information."""
+    lines = [
+        "Hello Secret Santa,",
+        "",
+        f"Secret Santas will be revealed on {settings.reveal_date_label}.",
+        "Open the portal on Reveal Day and celebrate with the team.",
+    ]
+    return _render_prepared_email(
+        giver_email=giver_email,
+        subject_suffix="Reveal Day is coming",
+        plain_body="\n".join(lines),
+        template_name="emails/reveal_day.html",
+        context={"reveal_date_label": settings.reveal_date_label},
+        settings=settings,
+    )
+
+
+def prepare_event_thank_you_email(
+    *,
+    participant_emails: Sequence[str],
+    settings: AppSettings,
+) -> PreparedEmail:
+    """Prepare one shared closing email for all participants in a bounded chunk."""
+    lines = [
+        "Hello Secret Santas,",
+        "",
+        "Thank you for making this Secret Santa event a joyful one for everyone.",
+        "Your thoughtful gifting and participation made the celebration possible.",
+    ]
+    return _render_prepared_email(
+        recipient_emails=participant_emails,
+        subject_suffix="Thank you for joining the celebration",
+        plain_body="\n".join(lines),
+        template_name="emails/event_thank_you.html",
+        context={},
+        settings=settings,
+    )
 
 
 def prepare_thank_you_email(
@@ -514,6 +593,11 @@ def prepare_check_in_email(
             "",
             f"{date_label}: {date_value}.",
             f"{arrival_label}: {arrival_value}.",
+            *(
+                [f"Reveal day: {settings.reveal_date_label}."]
+                if purpose == CheckInPurpose.DISPATCH
+                else []
+            ),
             notice,
             "",
             fallback,
@@ -541,6 +625,9 @@ def prepare_check_in_email(
             "date_value": date_value,
             "arrival_label": arrival_label,
             "arrival_date_label": arrival_value,
+            "reveal_date_label": (
+                settings.reveal_date_label if purpose == CheckInPurpose.DISPATCH else ""
+            ),
         },
         settings=settings,
     )

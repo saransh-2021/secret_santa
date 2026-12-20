@@ -350,6 +350,15 @@ def test_prepared_email_smtp_message_rejects_header_injection(field: str) -> Non
         "html_body": "<p>HTML</p>",
     }
     values[field] = f"{values[field]}\r\nBcc: attacker@example.com"
+    if field == "to":
+        with pytest.raises(ValueError, match="forbidden control"):
+            PreparedEmail(
+                to=values["to"],
+                subject=values["subject"],
+                plain_body=values["plain_body"],
+                html_body=values["html_body"],
+            )
+        return
     prepared = PreparedEmail(
         to=values["to"],
         subject=values["subject"],

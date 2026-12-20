@@ -112,7 +112,10 @@ async def test_load_runtime_environment_settings_marks_defaults_and_stored_value
 
     empty = await load_runtime_environment_settings(settings, database)
 
-    assert empty.current == EnvironmentSettings.defaults(AppEnv.TEST)
+    expected_defaults = EnvironmentSettings.defaults(AppEnv.TEST)
+    assert empty.current.model_dump(exclude={"updated_at"}) == expected_defaults.model_dump(
+        exclude={"updated_at"}
+    )
     assert empty.stored is None
     assert empty.version is None
     assert empty.is_default(EnvironmentSettingName.EVENT_NAME)

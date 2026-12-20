@@ -12,6 +12,7 @@ from typing import cast
 from backend.constants import (
     CHECK_IN_SPECS,
     DRAFT_STEMS,
+    MAX_GROUPED_EMAIL_RECIPIENTS,
     PBKDF2_ITERATIONS,
     PERCENTAGE_SCALE,
     RECEIPT_KINDS,
@@ -39,8 +40,10 @@ from backend.services.mailer import (
     load_pins_from_invite_dir,
     prepare_check_in_email,
     prepare_direct_reveal_email,
+    prepare_event_thank_you_email,
     prepare_invite_pin_email,
     prepare_reminder_email,
+    prepare_reveal_day_email,
     safe_filename_slug,
 )
 from backend.services.matcher import ZeroKnowledgeProofError
@@ -132,6 +135,8 @@ def select_campaign_targets(
             eligible = entry.received is not True
         elif kind == EmailCampaignKind.UNREVEALED_FALLBACK:
             eligible = entry.status == ParticipantStatus.PENDING
+        elif kind in {EmailCampaignKind.REVEAL_DAY, EmailCampaignKind.EVENT_THANK_YOU}:
+            eligible = True
         else:
             raise ValueError(f"Unsupported email campaign kind: '{kind}'.")
         if eligible:
@@ -139,6 +144,19 @@ def select_campaign_targets(
         else:
             skipped += 1
     return CampaignTargetSelection(tuple(selected), skipped)
+
+
+def event_thank_you_chunks(manifest: DrawManifest) -> tuple[tuple[EncryptedEntry, ...], ...]:
+    """Split a manifest into stable bounded recipient chunks."""
+    return tuple(
+        tuple(manifest.entries[offset : offset + MAX_GROUPED_EMAIL_RECIPIENTS])
+        for offset in range(0, len(manifest.entries), MAX_GROUPED_EMAIL_RECIPIENTS)
+    )
+
+
+def event_thank_you_queue_targets(manifest: DrawManifest) -> tuple[str, ...]:
+    """Return the participant anchors that satisfy the email queue foreign key."""
+    return tuple(chunk[0].giver_id for chunk in event_thank_you_chunks(manifest))
 
 
 @dataclass(frozen=True)
@@ -427,6 +445,45 @@ async def build_campaign_batch(
     master_key = settings.master_encryption_key.get_secret_value()
     draw_slug = safe_filename_slug(manifest.draw_id)
 
+    if kind == EmailCampaignKind.REVEAL_DAY:
+        named_announcements = [
+            (
+                draft_filename(index, entry.giver_id, kind),
+                prepare_reveal_day_email(giver_email=entry.giver_email, settings=settings),
+            )
+            for index, entry in enumerate(selected_manifest.entries, start=1)
+        ]
+        return CampaignBatch(
+            kind=kind,
+            zip_filename=f"{kind.value}_{draw_slug}.zip",
+            named_emails=named_announcements,
+            giver_ids=selection.giver_ids,
+            skipped_count=selection.skipped_count,
+        )
+
+    if kind == EmailCampaignKind.EVENT_THANK_YOU:
+        requested = set(selection.giver_ids)
+        chunks = [
+            chunk for chunk in event_thank_you_chunks(manifest) if chunk[0].giver_id in requested
+        ]
+        named_thanks = [
+            (
+                draft_filename(index, chunk[0].giver_id, kind),
+                prepare_event_thank_you_email(
+                    participant_emails=tuple(entry.giver_email for entry in chunk),
+                    settings=settings,
+                ),
+            )
+            for index, chunk in enumerate(chunks, start=1)
+        ]
+        return CampaignBatch(
+            kind=kind,
+            zip_filename=f"{kind.value}_{draw_slug}.zip",
+            named_emails=named_thanks,
+            giver_ids=tuple(chunk[0].giver_id for chunk in chunks),
+            skipped_count=selection.skipped_count,
+        )
+
     if kind == EmailCampaignKind.INVITES:
         pins_by_giver_id = (
             dict(pins_override)
@@ -545,15 +602,19 @@ async def build_retry_batch(
         return None
     targets = set(previous.failed)
     purpose = check_in_purpose_for_campaign(kind)
-    entries = [
-        entry
-        for entry in manifest.entries
-        if entry.giver_id in targets
-        and not (
-            purpose is not None
-            and cast(bool | None, getattr(entry, CHECK_IN_SPECS[purpose].status_attr)) is True
-        )
-    ]
+    entries = (
+        list(manifest.entries)
+        if kind == EmailCampaignKind.EVENT_THANK_YOU
+        else [
+            entry
+            for entry in manifest.entries
+            if entry.giver_id in targets
+            and not (
+                purpose is not None
+                and cast(bool | None, getattr(entry, CHECK_IN_SPECS[purpose].status_attr)) is True
+            )
+        ]
+    )
     include_revealed = any(entry.status == ParticipantStatus.REVEALED for entry in entries)
     batch = await build_campaign_batch(
         manifest=manifest.model_copy(update={"entries": entries}),

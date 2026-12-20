@@ -727,6 +727,50 @@ async def test_admin_campaign_queues_intent_without_decryption_when_worker_activ
     }
 
 
+async def test_admin_queues_grouped_thank_you_on_participant_anchor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One grouped closing-email queue row uses an existing participant anchor."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings.google_script_webhook_url = ""
+    settings.google_script_secret = SecretStr("")
+    settings.apply_environment_settings(
+        EnvironmentSettings.from_app_settings(settings).model_copy(
+            update={
+                "email_worker_plugin": EmailWorkerPlugin.SMTP,
+                "email_worker_checked_at": datetime.now(UTC),
+            }
+        )
+    )
+    database = _database(repo)
+    auth = AdminAuthenticator(settings=settings)
+    prepare = AsyncMock(side_effect=AssertionError("queued mail must not be rendered"))
+    monkeypatch.setattr("backend.routes.admin.build_campaign_batch", prepare)
+    app = create_app(
+        settings=settings,
+        database=database,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        response = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.EVENT_THANK_YOU,
+                "delivery_mode": EmailDeliveryMode.QUEUE,
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+
+    assert response.status_code == HTTPStatus.OK
+    prepare.assert_not_awaited()
+    jobs = await database.recovery_queue.ready_jobs(bundle.manifest, retry_failed=False)
+    assert {(job.giver_id, job.kind) for job in jobs} == {
+        (bundle.manifest.entries[0].giver_id, EmailCampaignKind.EVENT_THANK_YOU)
+    }
+
+
 async def test_admin_queues_stale_safe_campaign_retry(tmp_path: Path) -> None:
     """Queued retry requeues only failed recipients and refuses an old concurrency token."""
     settings, repo, bundle = await _build_admin_env(tmp_path)

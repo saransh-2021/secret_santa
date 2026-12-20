@@ -222,8 +222,13 @@ class EmailQueueWorker:
         effective_arrival = (
             job.arrival_date_label or self._settings.for_draw(manifest).target_arrival()
         )
+        campaign_manifest = (
+            manifest
+            if job.kind == EmailCampaignKind.EVENT_THANK_YOU
+            else manifest.model_copy(update={"entries": [entry]})
+        )
         batch = await build_campaign_batch(
-            manifest=manifest.model_copy(update={"entries": [entry]}),
+            manifest=campaign_manifest,
             kind=job.kind,
             settings=self._settings,
             arrival_date_label=effective_arrival,
@@ -434,6 +439,8 @@ class EmailQueueWorker:
             return True
         if kind == EmailCampaignKind.RECEIPT_REMINDERS:
             return entry.received is not True
+        if kind in {EmailCampaignKind.REVEAL_DAY, EmailCampaignKind.EVENT_THANK_YOU}:
+            return True
         return entry.status == ParticipantStatus.PENDING
 
     async def _record_campaign_success(self, manifest: DrawManifest, job: EmailRequest) -> None:

@@ -225,6 +225,8 @@ class EmailCampaignKind(StrEnum):
     RECEIPT_REQUEST = "receipt_request"
     RECEIPT_REMINDERS = "receipt_reminders"
     UNREVEALED_FALLBACK = "unrevealed_fallback"
+    REVEAL_DAY = "reveal_day"
+    EVENT_THANK_YOU = "event_thank_you"
 
 
 class OrganizerCommand(StrEnum):
@@ -233,6 +235,7 @@ class OrganizerCommand(StrEnum):
     INIT_DRAW = "init-draw"
     SEND_REMINDERS = "send-reminders"
     SEND_UNREVEALED = "send-unrevealed"
+    SEND_CAMPAIGN = "send-campaign"
     SETUP_MFA = "setup-mfa"
     GENERATE_TEMPLATE = "generate-template"
     PROCESS_EMAIL_REQUESTS = "process-email-requests"
@@ -248,6 +251,8 @@ INVITE_DIR = DRAFTS_DIR / EmailCampaignKind.INVITES.value
 REMINDER_DIR = DRAFTS_DIR / EmailCampaignKind.REMINDERS.value
 UNREVEALED_DIR = DRAFTS_DIR / "unrevealed"
 PARTICIPANT_TEMPLATE_PATH = DRAFTS_DIR / "sample_participants.xlsx"
+MAX_GROUPED_EMAIL_RECIPIENTS = 50
+
 DRAFT_STEMS = {
     EmailCampaignKind.INVITES: "invite",
     EmailCampaignKind.REMINDERS: "reminder",
@@ -256,6 +261,8 @@ DRAFT_STEMS = {
     EmailCampaignKind.DISPATCH_REMINDERS: "dispatch_reminder",
     EmailCampaignKind.RECEIPT_REQUEST: EmailCampaignKind.RECEIPT_REQUEST.value,
     EmailCampaignKind.RECEIPT_REMINDERS: "receipt_reminder",
+    EmailCampaignKind.REVEAL_DAY: "reveal_day",
+    EmailCampaignKind.EVENT_THANK_YOU: "event_thank_you",
 }
 
 

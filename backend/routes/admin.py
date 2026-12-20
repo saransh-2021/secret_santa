@@ -88,6 +88,7 @@ from backend.services.campaigns import (
     build_retry_batch,
     decrypt_pairings_map,
     enforce_receipt_campaign_gate,
+    event_thank_you_queue_targets,
     select_campaign_targets,
 )
 from backend.services.email_worker import resolve_email_review
@@ -413,6 +414,11 @@ def build_admin_routers(
                 kind=kind,
                 include_revealed=include_revealed,
             )
+            queue_targets = (
+                event_thank_you_queue_targets(manifest)
+                if kind == EmailCampaignKind.EVENT_THANK_YOU
+                else targets.giver_ids
+            )
             arrival_label = (
                 settings.for_draw(manifest).target_arrival(arrival_date)
                 if kind
@@ -427,7 +433,7 @@ def build_admin_routers(
             )
             return await queue.enqueue_campaign(
                 manifest,
-                giver_ids=targets.giver_ids,
+                giver_ids=queue_targets,
                 kind=kind,
                 arrival_date_label=arrival_label,
                 include_revealed=include_revealed,

@@ -89,7 +89,7 @@ def _dispatch_sync(
                         "Thank-you image attachments require SMTP or Apps Script delivery."
                     )
                 item = outlook_app.CreateItem(OUTLOOK_OL_MAIL_ITEM)
-                item.To = prepared.to
+                item.To = prepared.outlook_to
                 item.Subject = prepared.subject
                 item.Body = prepared.plain_body
                 if prepared.html_body:
