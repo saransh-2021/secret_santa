@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -42,6 +42,24 @@ def _collection(model: type[Any]) -> Collection:
     """Return the raw PyMongo collection that backs a Beanie document."""
     collection: Collection = model.get_pymongo_collection()
     return collection
+
+
+async def _run_transaction[TransactionResult](
+    collection: Collection,
+    *,
+    callback: Callable[[AsyncClientSession | None], Awaitable[TransactionResult]],
+    unsupported_message: str,
+) -> TransactionResult:
+    """Run one operation with a session when transactions are supported."""
+    database = collection.database
+    client = database.client
+    if not hasattr(client, "start_session"):
+        return await callback(None)
+    hello = await database.command({"hello": 1})
+    if not hello.get("setName") and hello.get("msg") != "isdbgrid":
+        raise ManifestStorageError(unsupported_message, retryable=False)
+    async with client.start_session() as session:
+        return await session.with_transaction(callback)
 
 
 # Runtime environment settings
@@ -92,35 +110,22 @@ async def write_environment_settings(
     documents: list[EnvironmentDocument], *, expected_updated_at: datetime | None
 ) -> bool:
     """Atomically replace every setting row, or fail clearly without transaction support."""
-    database = _collection(EnvironmentDocument).database
-    client = database.client
-    if not hasattr(client, "start_session"):
-        try:
-            await _apply_environment_settings(
-                documents,
-                expected_updated_at=expected_updated_at,
-                session=None,
-            )
-        except (_SettingsOverwriteError, DuplicateKeyError):
-            return False
-        return True
-    hello = await database.command({"hello": 1})
-    if not hello.get("setName"):
-        raise ManifestStorageError(
-            "MongoDB multi-row settings updates require replica-set transaction support.",
-            retryable=False,
+
+    async def commit(session: AsyncClientSession | None) -> None:
+        await _apply_environment_settings(
+            documents,
+            expected_updated_at=expected_updated_at,
+            session=session,
         )
+
     try:
-        async with client.start_session() as session:
-
-            async def commit(transaction_session: AsyncClientSession) -> None:
-                await _apply_environment_settings(
-                    documents,
-                    expected_updated_at=expected_updated_at,
-                    session=transaction_session,
-                )
-
-            await session.with_transaction(commit)
+        await _run_transaction(
+            _collection(EnvironmentDocument),
+            callback=commit,
+            unsupported_message=(
+                "MongoDB multi-row settings updates require replica-set transaction support."
+            ),
+        )
     except (_SettingsOverwriteError, DuplicateKeyError):
         return False
     return True
@@ -268,34 +273,21 @@ async def swap_pairings_transactional(
     draw_updates: dict[str, Any],
 ) -> None:
     """Run the four-write swap in one Mongo transaction, or fail clearly if unavailable."""
-    database = _collection(DrawDocument).database
-    client = database.client
-    if not hasattr(client, "start_session"):
+
+    async def commit(session: AsyncClientSession | None) -> None:
         await _apply_pairing_swap(
             draw_id=draw_id,
             expected_manifest_hash=expected_manifest_hash,
             selected=selected,
             draw_updates=draw_updates,
-            session=None,
+            session=session,
         )
-        return
-    hello = await database.command({"hello": 1})
-    if not hello.get("setName"):
-        raise ManifestStorageError(
-            "MongoDB pairing swaps require replica-set transaction support.", retryable=False
-        )
-    async with client.start_session() as session:
 
-        async def commit(transaction_session: AsyncClientSession) -> None:
-            await _apply_pairing_swap(
-                draw_id=draw_id,
-                expected_manifest_hash=expected_manifest_hash,
-                selected=selected,
-                draw_updates=draw_updates,
-                session=transaction_session,
-            )
-
-        await session.with_transaction(commit)
+    await _run_transaction(
+        _collection(DrawDocument),
+        callback=commit,
+        unsupported_message="MongoDB pairing swaps require replica-set transaction support.",
+    )
 
 
 # Targeted participant and campaign writes
@@ -485,10 +477,11 @@ async def record_positive_receipt_thank_you(
     expires_at: int,
 ) -> bool:
     """Commit positive receipt, content and queue intent with replica-set transactions."""
-    database = _collection(ParticipantDocument).database
-    client = database.client
-    if not hasattr(client, "start_session"):
-        return await _apply_positive_receipt_thank_you(
+    created = False
+
+    async def commit(session: AsyncClientSession | None) -> None:
+        nonlocal created
+        created = await _apply_positive_receipt_thank_you(
             draw_id=draw_id,
             giver_id=giver_id,
             thank_you_document=thank_you_document,
@@ -496,31 +489,16 @@ async def record_positive_receipt_thank_you(
             queued_at=queued_at,
             scope=scope,
             expires_at=expires_at,
-            session=None,
+            session=session,
         )
-    hello = await database.command({"hello": 1})
-    if not hello.get("setName"):
-        raise ManifestStorageError(
-            "MongoDB thank-you submissions require replica-set transaction support.",
-            retryable=False,
-        )
-    created = False
-    async with client.start_session() as session:
 
-        async def commit(transaction_session: AsyncClientSession) -> None:
-            nonlocal created
-            created = await _apply_positive_receipt_thank_you(
-                draw_id=draw_id,
-                giver_id=giver_id,
-                thank_you_document=thank_you_document,
-                updated_at=updated_at,
-                queued_at=queued_at,
-                scope=scope,
-                expires_at=expires_at,
-                session=transaction_session,
-            )
-
-        await session.with_transaction(commit)
+    await _run_transaction(
+        _collection(ParticipantDocument),
+        callback=commit,
+        unsupported_message=(
+            "MongoDB thank-you submissions require replica-set transaction support."
+        ),
+    )
     return created
 
 
