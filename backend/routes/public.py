@@ -347,6 +347,7 @@ def build_public_api_router(
             revealed_at = datetime.now(UTC).isoformat()
             current_entry = await repository.record_current_reveal(entry, revealed_at)
         except ManifestStorageError:
+            logger.exception("Could not persist reveal status for giver_id=%s", entry.giver_id)
             return failure(
                 HTTPStatus.SERVICE_UNAVAILABLE,
                 "Could not confirm your match. Please reopen the portal.",

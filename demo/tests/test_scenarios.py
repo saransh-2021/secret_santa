@@ -31,18 +31,16 @@ from demo.scenarios.contract import (
 from demo.server import create_demo_app
 
 _EXPECTED = {
-    "start-empty": (False, 0, True, Counter(), Counter(), True, True),
-    "registration-open": (False, 6, True, Counter(), Counter(), True, True),
-    "registration-closed": (False, 6, False, Counter(), Counter(), True, True),
-    "spreadsheet-import": (False, 0, True, Counter(), Counter(), True, True),
+    "start-empty": (False, 0, True, Counter(), Counter()),
+    "registration-open": (False, 6, True, Counter(), Counter()),
+    "registration-closed": (False, 6, False, Counter(), Counter()),
+    "spreadsheet-import": (False, 0, True, Counter(), Counter()),
     "draw-ready": (
         True,
         6,
         False,
         Counter({ParticipantStatus.PENDING: 6}),
         Counter({None: 6}),
-        True,
-        True,
     ),
     "ready-to-unwrap": (
         True,
@@ -50,8 +48,6 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.PENDING: 6}),
         Counter({None: 6}),
-        True,
-        True,
     ),
     "return-visit": (
         True,
@@ -59,8 +55,6 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.REVEALED: 1, ParticipantStatus.PENDING: 5}),
         Counter({None: 6}),
-        True,
-        True,
     ),
     "adjust-pairings": (
         True,
@@ -68,8 +62,6 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.PENDING: 6}),
         Counter({None: 6}),
-        True,
-        True,
     ),
     "unwrap-reminders": (
         True,
@@ -77,8 +69,6 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.REVEALED: 4, ParticipantStatus.PENDING: 2}),
         Counter({None: 6}),
-        True,
-        True,
     ),
     "deadline-fallback": (
         True,
@@ -86,8 +76,6 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.REVEALED: 5, ParticipantStatus.PENDING: 1}),
         Counter({None: 6}),
-        True,
-        True,
     ),
     "manual-direct-reveal": (
         True,
@@ -95,8 +83,6 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.REVEALED: 4, ParticipantStatus.PENDING: 2}),
         Counter({None: 6}),
-        True,
-        True,
     ),
     "in-progress": (
         True,
@@ -110,8 +96,6 @@ _EXPECTED = {
             }
         ),
         Counter({True: 2, None: 4}),
-        True,
-        True,
     ),
     "correct-a-status": (
         True,
@@ -125,8 +109,6 @@ _EXPECTED = {
             }
         ),
         Counter({None: 6}),
-        True,
-        True,
     ),
     "first-dispatch-request": (
         True,
@@ -134,8 +116,6 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.REVEALED: 1, ParticipantStatus.PENDING: 5}),
         Counter({None: 6}),
-        True,
-        True,
     ),
     "dispatch-progress": (
         True,
@@ -143,8 +123,6 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.REVEALED: 6}),
         Counter({True: 3, False: 1, None: 2}),
-        True,
-        True,
     ),
     "all-gifts-sent": (
         True,
@@ -152,8 +130,6 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.REVEALED: 6}),
         Counter({True: 6}),
-        True,
-        True,
     ),
     "reveal-day": (
         True,
@@ -161,8 +137,6 @@ _EXPECTED = {
         False,
         Counter({ParticipantStatus.REVEALED: 6}),
         Counter({True: 6}),
-        True,
-        True,
     ),
 }
 
@@ -195,22 +169,12 @@ async def test_scenario_seed_contract_and_first_interaction(scenario_id: str) ->
     manifest = await context.database.manifests.fetch_manifest()
     registrations = await context.database.manifests.fetch_registrations()
     registration_open = await context.database.manifests.is_registration_open()
-    (
-        has_draw,
-        registered_count,
-        expected_open,
-        statuses,
-        dispatches,
-        editor,
-        board,
-    ) = _EXPECTED[scenario_id]
+    has_draw, registered_count, expected_open, statuses, dispatches = _EXPECTED[scenario_id]
 
     assert (manifest is not None) is has_draw
     expected_registrations = registered_count if not has_draw else 0
     assert len(registrations) == expected_registrations
     assert registration_open is expected_open
-    assert editor is True
-    assert board is True
     assert scenario.action.label
     assert scenario.action.path in {
         "",

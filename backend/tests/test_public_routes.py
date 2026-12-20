@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
 import time
 from datetime import UTC, datetime, timedelta
@@ -1430,9 +1431,12 @@ async def test_reveal_wrong_pins_never_lock_out_other_participants(
         assert user_resp.json()["recipient"]["name"]
 
 
-async def test_reveal_fails_closed_when_conditional_status_write_fails(tmp_path: Path) -> None:
+async def test_reveal_fails_closed_when_conditional_status_write_fails(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     """A verified match is not returned unless its current status write is saved."""
     settings, _, bundle, driver = await _setup_draw(tmp_path)
+    caplog.set_level(logging.ERROR)
 
     class WriteFailingRepo(RelationalManifestRepository):
         """Repository whose conditional reveal status write always fails."""
@@ -1458,6 +1462,8 @@ async def test_reveal_fails_closed_when_conditional_status_write_fails(tmp_path:
         )
         assert resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
         assert resp.json()["detail"] == "Could not confirm your match. Please reopen the portal."
+        assert "Could not persist reveal status for giver_id=p_002" in caplog.text
+        assert bundle.pins_by_giver_id["p_002"] not in caplog.text
 
 
 @pytest.mark.asyncio

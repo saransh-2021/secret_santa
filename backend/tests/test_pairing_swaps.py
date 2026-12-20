@@ -236,22 +236,17 @@ async def test_editor_requires_admin_and_applies_preview_once(
     order = _cycle(bundle, original)
     giver = order[0]
     auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=InMemoryDatabasePlugin(manifests=repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=ITERATIONS,
+    )
     headers = {"Origin": "http://test", "X-Requested-With": "XMLHttpRequest"}
-
-    def client_for(config: AppSettings) -> httpx.AsyncClient:
-        """Build a test client for an app that uses the given settings."""
-        app = create_app(
-            settings=config,
-            database=InMemoryDatabasePlugin(manifests=repo),
-            admin_authenticator=auth,
-            pbkdf2_iterations=ITERATIONS,
-        )
-        return httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers
-        )
-
     cookie = auth.sessions.create_session_token()
-    async with client_for(settings) as client:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers
+    ) as client:
         data = {"giver_id": giver, "preference": "shortlist", "recipients": [order[4]]}
         assert (await client.get(route)).status_code == HTTPStatus.UNAUTHORIZED
         assert (await client.post(route, data=data)).status_code == HTTPStatus.UNAUTHORIZED
