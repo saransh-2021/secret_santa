@@ -141,6 +141,26 @@ class EnvironmentSettingName(StrEnum):
 DATABASE_PLUGIN_CHOICES = ", ".join(plugin.value for plugin in DatabasePluginName)
 
 
+class DatabaseChangeDomain(StrEnum):
+    """Coarse storage domains emitted when committed rows change."""
+
+    MANIFEST = "manifest"
+    REGISTRATIONS = "registrations"
+    SETTINGS = "settings"
+    QUEUE = "queue"
+
+
+class OrganizerTabKey(StrEnum):
+    """Organizer workspace views that carry independent live-update revisions."""
+
+    OVERVIEW = "overview"
+    ACTIVITY = "activity"
+    SETUP = "setup"
+    ACTIONS = "actions"
+    PAIRINGS = "pairings"
+    PAIRING_EDITOR = "pairing-editor"
+
+
 class EmailCampaignKind(StrEnum):
     """Supported organizer email campaign types."""
 
@@ -512,6 +532,7 @@ ADMIN_SUBROUTE_ACTIONS_PAGE = "/actions"
 ADMIN_SUBROUTE_ACTIVITY_PAGE = "/activity"
 ADMIN_SUBROUTE_PAIRINGS_PAGE = "/pairings"
 ADMIN_SUBROUTE_PAIRING_EDITOR = "/pairing-editor"
+ADMIN_SUBROUTE_EVENTS = "/events"
 ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED = "/download-unrevealed.xlsx"
 ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED = "/download-undispatched.xlsx"
 ADMIN_SUBROUTE_DOWNLOAD_UNRECEIVED = "/download-unreceived.xlsx"
@@ -557,6 +578,15 @@ ADMIN_SESSION_COOKIE_NAME = "ss_admin_session"
 ADMIN_SESSION_MAX_AGE_SECONDS = 3600
 DEFAULT_ADMIN_SESSION_IDLE_SECONDS = 15 * 60
 MAX_ACTIVE_ADMIN_SESSIONS = 128
+MAX_ADMIN_SSE_CONNECTIONS_PER_SESSION = 4
+MAX_ORGANIZER_LIVE_QUEUE_SIZE = 32
+ORGANIZER_SSE_HEARTBEAT_SECONDS = 25.0
+ORGANIZER_DIGEST_HEX_LENGTH = 16
+POSTGRES_CHANGE_CHANNEL_PREFIX = "secret_santa_changes_"
+POSTGRES_LISTEN_RECONNECT_SECONDS = 1.0
+MONGO_CHANGE_STREAM_MAX_AWAIT_MS = 5000
+MONGO_CHANGE_STREAM_RECONNECT_SECONDS = 1.0
+MONGO_CHANGE_STREAM_UNSUPPORTED_CODES: frozenset[int] = frozenset({40573, 136, 303})
 MAX_PENDING_ADMIN_FORMS = 64
 ADMIN_SESSION_SIGNER_SALT = "secret-santa-admin-session-v1"
 ADMIN_CLAIM_PREFIX = "admin"
@@ -587,6 +617,15 @@ RECOVERY_QUEUE_TTL_SECONDS = int(
 RECOVERY_CLAIM_SECONDS = 300
 RECOVERY_POLL_SECONDS = 60
 MIN_EMAIL_WORKER_POLL_SECONDS = 5
+WATCHED_MONGO_COLLECTIONS: tuple[str, ...] = (
+    DRAWS_TABLE,
+    PARTICIPANTS_TABLE,
+    RELATIONAL_REGISTRATIONS_TABLE,
+    EMAILS_TABLE,
+    SETTINGS_TABLE,
+    RECOVERY_QUEUE_TABLE,
+    RECOVERY_WORKER_TABLE,
+)
 MAX_EMAIL_WORKER_POLL_SECONDS = 3600
 DEFAULT_EMAIL_WORKER_POLL_SECONDS = 60
 WORKER_STALE_MULTIPLIER = 3
@@ -684,6 +723,11 @@ HEADER_X_CONTENT_TYPE_OPTIONS = "X-Content-Type-Options"
 HEADER_X_FRAME_OPTIONS = "X-Frame-Options"
 HEADER_REFERRER_POLICY = "Referrer-Policy"
 HEADER_CACHE_CONTROL = "Cache-Control"
+HEADER_X_ACCEL_BUFFERING = "X-Accel-Buffering"
+HEADER_ORGANIZER_SYNC = "X-Organizer-Sync"
+ORGANIZER_SYNC_BACKGROUND_VALUE = "background"
+SSE_CACHE_CONTROL_VALUE = "no-store, no-transform"
+SSE_ACCEL_BUFFERING_VALUE = "no"
 
 CONTENT_SECURITY_POLICY = (
     "default-src 'self'; "

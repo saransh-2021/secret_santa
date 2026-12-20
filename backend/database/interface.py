@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import abc
 import hashlib
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -14,6 +15,7 @@ from backend.constants import (
     RECOVERY_QUEUE_TTL_SECONDS,
     AppEnv,
     CheckInPurpose,
+    DatabaseChangeDomain,
     DatabasePluginName,
     EmailCampaignKind,
     EmailReviewAction,
@@ -65,6 +67,35 @@ class QueueSummary:
 
 
 type EmailJobKind = RecoveryKind | EmailCampaignKind
+type DatabaseChangeCallback = Callable[[DatabaseChangeDomain], None]
+type UnsubscribeCallback = Callable[[], None]
+
+
+class _ChangeBroadcasterMixin:
+    """In-process post-commit notification registry shared by stores and queues."""
+
+    _change_listeners: set[DatabaseChangeCallback]
+
+    def add_change_listener(self, callback: DatabaseChangeCallback) -> UnsubscribeCallback:
+        """Register a synchronous post-commit listener and return its disposer."""
+        listeners = getattr(self, "_change_listeners", None)
+        if listeners is None:
+            listeners = set()
+            self._change_listeners = listeners
+        listeners.add(callback)
+
+        def _unsubscribe() -> None:
+            listeners.discard(callback)
+
+        return _unsubscribe
+
+    def _notify_change(self, domain: DatabaseChangeDomain) -> None:
+        """Notify registered in-process listeners after a durable write commits."""
+        listeners = getattr(self, "_change_listeners", None)
+        if not listeners:
+            return
+        for callback in tuple(listeners):
+            callback(domain)
 
 
 @dataclass(frozen=True)
@@ -90,7 +121,7 @@ def utc_now_milliseconds() -> datetime:
     return now.replace(microsecond=(now.microsecond // 1000) * 1000)
 
 
-class CommittedManifestStore(abc.ABC):
+class CommittedManifestStore(_ChangeBroadcasterMixin, abc.ABC):
     """Focused durable operations used to assemble application manifests from rows."""
 
     @abc.abstractmethod
@@ -173,6 +204,12 @@ class CommittedManifestStore(abc.ABC):
         """Read signup rows and the persisted registration-open flag."""
 
     @abc.abstractmethod
+    async def read_registration_metadata(
+        self,
+    ) -> tuple[tuple[tuple[str, str], ...], bool | None]:
+        """Read plaintext (giver_id, registered_at_iso) pairs and open flag without decryption."""
+
+    @abc.abstractmethod
     async def write_registrations(
         self, participants: Sequence[ParticipantInput], *, registration_open: bool
     ) -> None:
@@ -207,6 +244,12 @@ class ManifestRepository(abc.ABC):
     @abc.abstractmethod
     def is_dirty(self) -> bool:
         """Return True when any repository changes are not yet committed."""
+
+    @abc.abstractmethod
+    async def fetch_registration_metadata(
+        self,
+    ) -> tuple[tuple[tuple[str, str], ...], bool]:
+        """Return plaintext (giver_id, registered_at_iso) pairs and effective open flag."""
 
     @abc.abstractmethod
     async def fetch_registrations(self) -> list[ParticipantInput]:
@@ -374,7 +417,7 @@ class ManifestRepository(abc.ABC):
         """Release repository-owned resources."""
 
 
-class RecoveryQueueRepository(abc.ABC):
+class RecoveryQueueRepository(_ChangeBroadcasterMixin, abc.ABC):
     """Participant email request queue; never stores a mailbox, PIN or link."""
 
     def __init__(
@@ -558,6 +601,18 @@ class RecoveryQueueRepository(abc.ABC):
         """Use an unexpired one-time link once; return its giver_id or None."""
 
 
+@dataclass(frozen=True)
+class OrganizerStateFingerprint:
+    """Plaintext storage snapshot used to compute per-tab organizer digests."""
+
+    manifest: DrawManifest | None
+    registration_rows: tuple[tuple[str, str], ...]
+    registration_open: bool
+    environment_settings: EnvironmentSettings | None
+    queue_summary: QueueSummary | None
+    campaign_progress: dict[EmailCampaignKind, dict[str, object]]
+
+
 class DatabaseDriver(abc.ABC):
     """What a plugin package provides: committed storage, a queue and one connection."""
 
@@ -579,6 +634,12 @@ class DatabaseDriver(abc.ABC):
     async def close(self) -> None:
         """Release the connection."""
 
+    @asynccontextmanager
+    async def subscribe_changes(self, callback: DatabaseChangeCallback) -> AsyncIterator[None]:
+        """Subscribe to cross-process database notifications while active."""
+        del callback
+        yield
+
 
 class DatabasePlugin(abc.ABC):
     """The single active persistence plugin the application talks to."""
@@ -597,6 +658,16 @@ class DatabasePlugin(abc.ABC):
     @abc.abstractmethod
     def recovery_queue(self) -> RecoveryQueueRepository:
         """Return the participant email queue."""
+
+    @abc.abstractmethod
+    def subscribe_changes(
+        self, callback: DatabaseChangeCallback
+    ) -> AbstractAsyncContextManager[None]:
+        """Subscribe to both in-process commits and cross-process database notifications."""
+
+    @abc.abstractmethod
+    async def read_organizer_state_fingerprint(self) -> OrganizerStateFingerprint:
+        """Read plaintext metadata for organizer tab digests without running decryption."""
 
     @abc.abstractmethod
     async def connect(self) -> None:

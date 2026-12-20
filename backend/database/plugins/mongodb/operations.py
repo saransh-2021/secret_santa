@@ -198,6 +198,16 @@ async def read_relational_registrations() -> list[dict[str, Any]]:
     return [raw async for raw in cursor]
 
 
+async def read_registration_metadata() -> list[tuple[str, datetime]]:
+    """Read plaintext signup identifiers and timestamps without sealed contact blobs."""
+    cursor = (
+        _collection(RelationalRegistrationDocument)
+        .find({}, {_ID: 1, "registered_at": 1})
+        .sort([(_ID, ASCENDING)])
+    )
+    return [(str(raw[_ID]), raw["registered_at"]) async for raw in cursor]
+
+
 async def replace_relational_registrations(
     documents: list[RelationalRegistrationDocument], giver_ids: set[str]
 ) -> None:

@@ -6,7 +6,7 @@ import asyncio
 import copy
 import json
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -23,6 +23,7 @@ from backend.constants import (
     RECOVERY_QUEUE_TTL_SECONDS,
     AppEnv,
     CheckInPurpose,
+    DatabaseChangeDomain,
     DatabasePluginName,
     EmailCampaignKind,
     EmailDeliveryMode,
@@ -204,9 +205,18 @@ class FakeAsyncMongoCollection:
         found = self._matching(query)
         return copy.deepcopy(found[0]) if found else None
 
-    def find(self, query: dict[str, Any]) -> FakeAsyncMongoCursor:
-        """Imitate find: return a cursor over the matching documents."""
-        return FakeAsyncMongoCursor(self._matching(query))
+    def find(
+        self, query: dict[str, Any], projection: Mapping[str, int] | None = None
+    ) -> FakeAsyncMongoCursor:
+        """Imitate find: return a cursor over matching documents with optional fields."""
+        matched = self._matching(query)
+        if projection is not None:
+            included = {field for field, flag in projection.items() if flag}
+            included.add(_MONGO_ID)
+            matched = [
+                {key: value for key, value in doc.items() if key in included} for doc in matched
+            ]
+        return FakeAsyncMongoCursor(matched)
 
     @staticmethod
     def _key(document_id: object) -> str:
@@ -412,6 +422,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
         """Start with no persisted rows and zero write counts."""
         self.manifest: DrawManifest | None = None
         self.registrations: list[ParticipantInput] = []
+        self.registration_timestamps: dict[str, str] = {}
         self.registration_open: bool | None = None
         self.environment_settings: EnvironmentSettings | None = None
         self.relational_draws: dict[str, DrawManifest] = {}
@@ -444,6 +455,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
         if self.active_draw_id != expected_active_draw_id:
             raise ManifestOverwriteError("The active draw changed before activation.")
         self.active_draw_id = draw_id
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
 
     async def mark_fallback_sent(
         self, draw_id: str, giver_ids: Sequence[str], sent_at_iso: str
@@ -456,6 +468,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
             updated = apply_fallback_sent_mutation(current, giver_ids, sent_at_iso)
             self.relational_draws[draw_id] = updated.model_copy(deep=True)
             self.manifest = updated.model_copy(deep=True)
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
 
     async def reset_participant_status(
         self,
@@ -474,6 +487,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
             )
             self.relational_draws[draw_id] = updated.model_copy(deep=True)
             self.manifest = updated.model_copy(deep=True)
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
 
     async def record_reveal(
         self, draw_id: str, giver_id: str, revealed_at_iso: str
@@ -486,7 +500,8 @@ class InMemoryCommittedStore(CommittedManifestStore):
             updated, entry = apply_reveal_mutation(current, giver_id, revealed_at_iso)
             self.manifest = updated
             self.relational_draws[draw_id] = updated.model_copy(deep=True)
-            return entry
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
+        return entry
 
     async def record_dispatch(
         self,
@@ -497,6 +512,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
         updated_at_iso: str,
     ) -> EncryptedEntry:
         """Apply and conditionally persist one dispatch answer."""
+        changed = False
         async with self._row_lock:
             current = await self.read_active_draw()
             if current is None or current.draw_id != draw_id:
@@ -510,7 +526,10 @@ class InMemoryCommittedStore(CommittedManifestStore):
             if updated is not current:
                 self.manifest = updated
                 self.relational_draws[draw_id] = updated.model_copy(deep=True)
-            return entry
+                changed = True
+        if changed:
+            self._notify_change(DatabaseChangeDomain.MANIFEST)
+        return entry
 
     async def record_receipt(
         self,
@@ -521,6 +540,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
         updated_at_iso: str,
     ) -> EncryptedEntry:
         """Apply and conditionally persist one receipt answer."""
+        changed = False
         async with self._row_lock:
             current = await self.read_active_draw()
             if current is None or current.draw_id != draw_id:
@@ -535,7 +555,10 @@ class InMemoryCommittedStore(CommittedManifestStore):
             if updated is not current:
                 self.manifest = updated
                 self.relational_draws[draw_id] = updated.model_copy(deep=True)
-            return entry
+                changed = True
+        if changed:
+            self._notify_change(DatabaseChangeDomain.MANIFEST)
+        return entry
 
     async def record_campaign_result(
         self,
@@ -580,6 +603,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
             validate_update_preserves_immutability(current, updated)
             self.manifest = updated
             self.relational_draws[draw_id] = updated.model_copy(deep=True)
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
 
     async def swap_pairings(
         self,
@@ -594,18 +618,37 @@ class InMemoryCommittedStore(CommittedManifestStore):
                 raise ManifestOverwriteError("The draw changed. Preview again.")
             self.relational_draws[original.draw_id] = updated.model_copy(deep=True)
             self.manifest = updated.model_copy(deep=True)
+        self._notify_change(DatabaseChangeDomain.MANIFEST)
 
     async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
         """Return independent copies of signup rows and the open flag."""
         return list(self.registrations), self.registration_open
 
+    async def read_registration_metadata(
+        self,
+    ) -> tuple[tuple[tuple[str, str], ...], bool | None]:
+        """Return sorted (giver_id, registered_at_iso) pairs and the open flag."""
+        rows = tuple(
+            sorted(
+                (row.giver_id, self.registration_timestamps.get(row.giver_id, ""))
+                for row in self.registrations
+            )
+        )
+        return rows, self.registration_open
+
     async def write_registrations(
         self, participants: Sequence[ParticipantInput], *, registration_open: bool
     ) -> None:
         """Replace signup rows and the open flag."""
+        now_iso = utc_now_milliseconds().isoformat()
+        self.registration_timestamps = {
+            participant.giver_id: self.registration_timestamps.get(participant.giver_id, now_iso)
+            for participant in participants
+        }
         self.registrations = list(participants)
         self.registration_open = registration_open
         self.registration_writes += 1
+        self._notify_change(DatabaseChangeDomain.REGISTRATIONS)
 
     async def read_environment_settings(self) -> EnvironmentSettings | None:
         """Return an independent environment-settings value, if one exists."""
@@ -636,6 +679,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
         canonical = canonical_settings_write(settings, expected_updated_at)
         self.environment_settings = canonical.model_copy(deep=True)
         self.settings_writes += 1
+        self._notify_change(DatabaseChangeDomain.SETTINGS)
 
     async def check_in(self, plugin: EmailWorkerPlugin) -> None:
         """Refresh the in-memory environment worker heartbeat."""
@@ -726,6 +770,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         now = int(time.time())
         self.checked = {k: v for k, v in self.checked.items() if v >= now - self.retention_seconds}
         self.checked[self.scope(manifest)] = now
+        self._notify_change(DatabaseChangeDomain.QUEUE)
 
     async def summary(self, manifest: DrawManifest) -> QueueSummary:
         """Build the queue summary for this draw, treating stale sending rows as failed."""
@@ -773,6 +818,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         if row is not None:
             fresh.pin_digest, fresh.pin_until = row.pin_digest, row.pin_until
         self.requests[key] = fresh
+        self._notify_change(DatabaseChangeDomain.QUEUE)
         return True
 
     async def pending(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
@@ -827,6 +873,8 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
                 arrival_date_label=arrival_date_label,
                 include_revealed=include_revealed,
             )
+        if unique_ids:
+            self._notify_change(DatabaseChangeDomain.QUEUE)
         return len(unique_ids)
 
     async def ready_jobs(self, manifest: DrawManifest, *, retry_failed: bool) -> list[EmailRequest]:
@@ -969,6 +1017,8 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
             row.expires_at = now + self.retention_seconds
             row.updated_at = now
             matched += 1
+        if matched > 0:
+            self._notify_change(DatabaseChangeDomain.QUEUE)
         return matched
 
     async def claim(self, job: EmailRequest, *, retry_failed: bool) -> str | None:
@@ -981,6 +1031,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         row.state = RecoveryState.SENDING
         row.claim = uuid4().hex
         row.ready_at = now + RECOVERY_CLAIM_SECONDS
+        self._notify_change(DatabaseChangeDomain.QUEUE)
         return row.claim
 
     async def finish(
@@ -1006,6 +1057,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
                     row.expires_at = now + self.retention_seconds
                 row.pin_digest = pin_digest(token) if sent and token else None
                 row.pin_until = pin_until if sent and token else None
+                self._notify_change(DatabaseChangeDomain.QUEUE)
                 if self._store is not None and self._store.environment_settings is not None:
                     heartbeat = utc_now_milliseconds()
                     self._store.environment_settings = self._store.environment_settings.model_copy(
@@ -1024,6 +1076,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
             if row.claim == claim:
                 row.pin_digest = pin_digest(token)
                 row.pin_until = pin_until
+                self._notify_change(DatabaseChangeDomain.QUEUE)
                 return
         raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
 
@@ -1066,6 +1119,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         row.claim = uuid4().hex
         row.ready_at = now + RECOVERY_CLAIM_SECONDS
         row.updated_at = now
+        self._notify_change(DatabaseChangeDomain.QUEUE)
         return row.claim
 
     async def finish_review(self, claim: str, action: EmailReviewAction) -> None:
@@ -1088,6 +1142,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
             row.claim = None
             row.expires_at = now + self.retention_seconds
             row.updated_at = now
+            self._notify_change(DatabaseChangeDomain.QUEUE)
             return
         raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
 
@@ -1107,6 +1162,7 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
             ):
                 row.pin_digest = None
                 row.pin_until = None
+                self._notify_change(DatabaseChangeDomain.QUEUE)
                 return giver_id
         return None
 
