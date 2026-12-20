@@ -112,6 +112,7 @@ def create_app(
     )
     admin_downloads, admin_api = build_admin_routers(
         settings=active_settings,
+        database=active_database,
         repository=active_database.manifests,
         recovery_queue=active_database.recovery_queue,
         authenticator=active_authenticator,

@@ -320,7 +320,7 @@ def test_demo_email_scenarios_use_production_recovery_routes(tmp_path: Path) -> 
         assert "Receipt emails received" in inbox_page.text
         assert "Receipt check-in" in inbox_page.text
         assert "Have you received your gift?" in inbox_page.text
-        assert "/receipt-confirm#" in inbox_page.text
+        assert "/check-in-confirm#" in inbox_page.text
 
     organizer_app = _demo_app(tmp_path / "organizer-send", scenario_id="receipt-request-ready")
     with TestClient(organizer_app, base_url="http://127.0.0.1:54321") as client:

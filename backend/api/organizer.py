@@ -1,5 +1,7 @@
 """Authorized organizer views, separate from the encrypted storage representation."""
 
+from datetime import datetime
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.participant import Event, Page
@@ -10,8 +12,11 @@ from backend.constants import (
     ADMIN_SUBROUTE_INIT_DRAW,
     ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
     ADMIN_SUBROUTE_RESET_STATUS,
+    ADMIN_SUBROUTE_SETTINGS,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+    AppEnv,
     EmailCampaignKind,
+    EnvironmentSettingName,
     ParticipantStatus,
     RecoveryKind,
     RecoveryState,
@@ -20,6 +25,10 @@ from backend.database import QueueSummary
 from backend.models.domain import DrawManifest, ParticipantInput, ProofReport
 from backend.security.mfa import AdminSession
 from backend.services.campaigns import required_receipt_dispatched_count
+from backend.services.environment_settings import (
+    EnvironmentSettingValue,
+    RuntimeEnvironmentSettingsSnapshot,
+)
 from backend.settings import AppSettings
 
 
@@ -71,6 +80,23 @@ class DeliveryStatus(BaseModel):
     include_revealed: bool = False
 
 
+class RuntimeSetting(BaseModel):
+    """One UI-safe runtime value, its built-in default, and default state."""
+
+    value: EnvironmentSettingValue
+    default: EnvironmentSettingValue
+    is_default: bool
+
+
+class OrganizerSettings(Page):
+    """Editable runtime values and versions without deployment or secret configuration."""
+
+    environment: AppEnv
+    settings: dict[EnvironmentSettingName, RuntimeSetting]
+    expected_updated_at: datetime | None
+    submissions: dict[str, str]
+
+
 class Dashboard(Page):
     """Authenticated organizer response for event, participant, and delivery state."""
 
@@ -97,6 +123,35 @@ class Dashboard(Page):
     receipt_min_dispatched_percent: int
     receipt_required_dispatched: int
     relay: bool
+
+
+def organizer_settings(
+    settings: AppSettings,
+    session: AdminSession,
+    snapshot: RuntimeEnvironmentSettingsSnapshot,
+    manifest: DrawManifest | None,
+    notice: str | None,
+) -> OrganizerSettings:
+    """Build a secret-free current/default projection with one scoped write token."""
+    return OrganizerSettings(
+        event=Event.model_validate(settings.for_draw(manifest)),
+        message=notice,
+        environment=settings.app_env,
+        settings={
+            name: RuntimeSetting(
+                value=snapshot.value(name),
+                default=snapshot.default(name),
+                is_default=snapshot.is_default(name),
+            )
+            for name in EnvironmentSettingName
+        },
+        expected_updated_at=snapshot.version,
+        submissions={
+            ADMIN_SUBROUTE_SETTINGS: session.issue(
+                settings.admin_secret_path + ADMIN_SUBROUTE_SETTINGS
+            )
+        },
+    )
 
 
 def dashboard(

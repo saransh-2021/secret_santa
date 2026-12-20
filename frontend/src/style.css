@@ -644,6 +644,168 @@
   .organizer-queue-grid strong {
     grid-column: 1 / -1;
   }
+  .organizer-settings-page {
+    font-family: var(--sans);
+  }
+  .organizer-settings-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.5rem 2rem;
+  }
+  .organizer-settings-section {
+    min-width: 0;
+    padding-top: 1.1rem;
+    border-top: 1px solid var(--rule);
+  }
+  .organizer-settings-section h3 {
+    margin-bottom: 0.35rem;
+    color: var(--wine);
+    font-family: var(--sans);
+    font-size: 0.78rem;
+    font-weight: 750;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .organizer-setting-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(10rem, 1.1fr);
+    align-items: center;
+    gap: 1rem;
+    min-height: 4.75rem;
+    padding: 0.8rem 0;
+    border-bottom: 1px solid #eee1cc;
+  }
+  .organizer-setting-row:last-child {
+    border-bottom: 0;
+  }
+  .organizer-setting-label {
+    display: flex;
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 0.2rem;
+    min-width: 0;
+  }
+  .organizer-setting-state {
+    color: var(--organizer-muted);
+    font-size: 0.72rem;
+    font-weight: 450;
+  }
+  .organizer-setting-control {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-width: 0;
+  }
+  .organizer-setting-control input {
+    min-width: 0;
+  }
+  .organizer-setting-unit {
+    flex: 0 0 auto;
+    color: var(--organizer-muted);
+    font-size: 0.72rem;
+  }
+  .organizer-setting-toggle-row .organizer-setting-label {
+    font-size: 0.92rem;
+  }
+  .organizer-settings-dialog-backdrop {
+    position: fixed;
+    z-index: 50;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 1rem;
+    background: rgba(22, 7, 9, 0.68);
+  }
+  .organizer-settings-dialog {
+    width: min(100%, 30rem);
+    padding: 1.25rem;
+    border: 1px solid var(--rule);
+    border-top: 3px solid var(--gold);
+    border-radius: 0.35rem;
+    background: var(--paper);
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.38);
+  }
+  .organizer-settings-dialog h3 {
+    color: var(--wine);
+    font-family: var(--sans);
+    font-size: 1.1rem;
+    font-weight: 750;
+  }
+  .organizer-settings-dialog-close {
+    width: 2.25rem;
+    min-height: 2.25rem;
+    padding: 0;
+  }
+  .organizer-reset-list {
+    max-height: min(60dvh, 32rem);
+    overflow-y: auto;
+  }
+  .organizer-reset-group {
+    margin-top: 0.75rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid #eee1cc;
+  }
+  .organizer-reset-group-choice {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    padding: 0.2rem 0.5rem 0.5rem;
+    color: var(--wine);
+    font-size: 0.76rem;
+    font-weight: 750;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .organizer-reset-choice {
+    display: grid;
+    grid-template-columns: auto minmax(7rem, 0.8fr) minmax(0, 1.2fr);
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 3rem;
+    padding: 0.5rem;
+    border-bottom: 1px solid #eee1cc;
+  }
+  .organizer-reset-choice:last-child {
+    border-bottom: 0;
+  }
+  .organizer-reset-choice-all {
+    grid-template-columns: auto minmax(0, 1fr);
+    padding-bottom: 0.7rem;
+  }
+  .organizer-reset-name {
+    min-width: 0;
+    font-size: 0.82rem;
+    font-weight: 650;
+  }
+  .organizer-reset-values {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.45rem;
+    min-width: 0;
+    color: var(--organizer-muted);
+    font-size: 0.75rem;
+  }
+  .organizer-reset-current,
+  .organizer-reset-default {
+    overflow-wrap: anywhere;
+  }
+  .organizer-reset-current {
+    color: #5c463b;
+  }
+  .organizer-reset-default {
+    color: #185c37;
+    font-weight: 700;
+  }
+  .organizer-settings-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-top: 1.5rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+  }
   @media (max-width: 760px) {
     .organizer-overview-summary {
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -660,6 +822,24 @@
     }
     .organizer-queue-grid {
       grid-template-columns: 1fr;
+    }
+    .organizer-settings-grid {
+      grid-template-columns: 1fr;
+    }
+    .organizer-setting-row {
+      grid-template-columns: 1fr;
+      gap: 0.55rem;
+      min-height: 0;
+    }
+    .organizer-setting-toggle-row {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .organizer-reset-choice:not(.organizer-reset-choice-all) {
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+    .organizer-reset-values {
+      grid-column: 2;
+      justify-content: flex-start;
     }
   }
   .segmented-toggle {

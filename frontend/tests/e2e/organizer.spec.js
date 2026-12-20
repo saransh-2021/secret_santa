@@ -22,6 +22,34 @@ const rows = entries.map((entry, index) => ({
   recipient: `Match ${index}`,
   eligible: true,
 }))
+const settings = {
+  environment: 'test',
+  event: { event_title: 'Secret Santa' },
+  expected_updated_at: '2026-12-20T12:00:00+00:00',
+  submissions: { [actions.settings]: 'settings-token' },
+  settings: {
+    email_worker_poll_seconds: { value: 60, default: 60, is_default: true },
+    event_name: { value: 'Secret Santa', default: 'Secret Santa', is_default: true },
+    event_budget: { value: '500', default: '500', is_default: true },
+    event_currency: { value: 'INR', default: 'INR', is_default: true },
+    dispatch_date: { value: null, default: null, is_default: true },
+    reveal_date: { value: null, default: null, is_default: true },
+    dispatch_email_max_age_seconds: {
+      value: 604800,
+      default: 604800,
+      is_default: true,
+    },
+    receipt_email_max_age_seconds: {
+      value: 604800,
+      default: 604800,
+      is_default: true,
+    },
+    receipt_min_dispatched_percent: { value: 30, default: 30, is_default: true },
+    pin_recovery_minutes: { value: 60, default: 60, is_default: true },
+    recovery_email_cooldown_seconds: { value: 300, default: 300, is_default: true },
+    recovery_ip_max_requests: { value: 10, default: 10, is_default: true },
+  },
+}
 const overview = {
   event: { event_title: 'Secret Santa' },
   draw_id: 'sample',
@@ -68,6 +96,7 @@ const overview = {
 }
 async function setup(page, overrides = {}) {
   const calls = []
+  const settingsSnapshot = structuredClone(settings)
   let open = true
   await page.route(
     (url) => url.pathname.startsWith(api),
@@ -78,6 +107,12 @@ async function setup(page, overrides = {}) {
         calls.push(suffix)
         expect(request.headers()['x-requested-with']).toBe('XMLHttpRequest')
         if (suffix === actions.toggle) open = !open
+        if (suffix === actions.settings) {
+          const resetting = request.postData()?.includes('name="reset_name"')
+          settingsSnapshot.settings.event_name = resetting
+            ? { value: 'Secret Santa', default: 'Secret Santa', is_default: true }
+            : { value: 'Winter Exchange', default: 'Secret Santa', is_default: false }
+        }
         if (suffix === pages.editor && !request.postData()?.includes('confirmation'))
           return route.fulfill({
             json: {
@@ -94,17 +129,65 @@ async function setup(page, overrides = {}) {
                 ? pages.setup
                 : suffix === actions.email
                   ? pages.actions
-                  : pages.overview),
+                  : suffix === actions.settings
+                    ? pages.settings
+                    : pages.overview),
           },
         })
       }
       if (suffix === pages.editor) return route.fulfill({ json: { rows, changes: [] } })
       if (suffix === pages.board) return route.fulfill({ json: { pairs: rows } })
+      if (suffix === pages.settings) return route.fulfill({ json: settingsSnapshot })
       return route.fulfill({ json: { ...overview, ...overrides, registration_open: open } })
     },
   )
   return calls
 }
+test('settings tab saves changed values and restores selected defaults', async ({ page }) => {
+  await setup(page)
+  await page.goto(root)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await expect(page.getByRole('form', { name: 'Settings configuration' })).toBeVisible()
+  await page.getByRole('textbox', { name: 'Event name', exact: true }).fill('Winter Exchange')
+  const save = page.waitForRequest('**' + api + actions.settings)
+  await page.getByRole('button', { name: 'Save settings' }).click()
+  expect((await save).postData()).toContain('name="event_name"\r\n\r\nWinter Exchange')
+  await expect(page.getByRole('form', { name: 'Settings configuration' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Restore defaults' }).click()
+  await expect(page.getByRole('checkbox', { name: 'Restore Event name' })).toBeVisible()
+  await expect(page.locator('.organizer-reset-current').first()).toBeVisible()
+  await expect(page.locator('.organizer-reset-default').first()).toBeVisible()
+  await page.getByRole('checkbox', { name: 'Restore Event name' }).check()
+  await page.getByRole('button', { name: 'Restore selected' }).click()
+  const reset = page.waitForRequest('**' + api + actions.settings)
+  await page.getByRole('button', { name: 'Save settings' }).click()
+  expect((await reset).postData()).toContain('name="reset_name"\r\n\r\nevent_name')
+})
+
+test('settings stale conflict stays on the tab and mobile form has no horizontal overflow', async ({
+  page,
+}) => {
+  await setup(page)
+  await page.route('**' + api + actions.settings, (route) => {
+    if (route.request().method() === 'POST')
+      return route.fulfill({
+        status: 409,
+        json: { detail: 'Settings changed. Refresh before trying again.' },
+      })
+    return route.fallback()
+  })
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto(root + pages.settings)
+  await page.getByRole('textbox', { name: 'Event name', exact: true }).fill('Winter Exchange')
+  await page.getByRole('button', { name: 'Save settings' }).click()
+  await expect(page.getByRole('alert')).toHaveText(/Refresh before trying again/)
+  expect(page.url()).toContain(pages.settings)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  )
+})
+
 test('setup keeps preview separate and submissions refresh safely', async ({ page, context }) => {
   const calls = await setup(page)
   await page.goto(root + pages.setup)

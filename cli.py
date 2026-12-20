@@ -63,7 +63,12 @@ from backend.services.campaigns import (
     validate_unrevealed_rows_for_manifest,
 )
 from backend.services.email_worker import EmailQueueWorker
-from backend.services.environment_settings import refresh_runtime_settings
+from backend.services.environment_settings import (
+    load_runtime_environment_settings,
+    refresh_runtime_settings,
+    runtime_setting_value,
+    save_runtime_environment_settings,
+)
 from backend.services.excel_io import (
     generate_sample_template_bytes,
     read_participants_excel,
@@ -1002,7 +1007,7 @@ def _display_runtime_value(value: object) -> str:
 
 
 async def _run_settings_command(args: argparse.Namespace, settings: AppSettings) -> int:
-    """Show or conditionally change database-backed runtime values."""
+    """Run CLI settings show/set/delete through the shared typed CAS service."""
     if settings.is_live and args.env != AppEnv.LIVE:
         announce("LIVE settings changes require --env live.")
         return 1
@@ -1010,39 +1015,35 @@ async def _run_settings_command(args: argparse.Namespace, settings: AppSettings)
         announce("--env must match APP_ENV.")
         return 1
     async with _managed_database(settings) as database:
-        stored = await database.environment_settings.read_environment_settings()
-        defaults = EnvironmentSettings.defaults(settings.app_env)
-        current = stored or defaults
+        snapshot = await load_runtime_environment_settings(settings, database)
         action = args.settings_action
         if action == "show":
             for setting_name in EnvironmentSettingName:
-                value = getattr(current, setting_name.value)
-                marker = "default" if value == getattr(defaults, setting_name.value) else "stored"
+                value = snapshot.value(setting_name)
+                marker = "default" if snapshot.is_default(setting_name) else "stored"
                 print(f"{setting_name.value}=\t{_display_runtime_value(value)}\t{marker}")
             return 0
 
         setting_name = EnvironmentSettingName(args.name)
-        old_value = getattr(current, setting_name.value)
-        values = current.model_dump()
-        if action == "set":
-            values[setting_name.value] = args.value
-        else:
-            values[setting_name.value] = getattr(defaults, setting_name.value)
-        updated = EnvironmentSettings.model_validate({**values, "updated_at": datetime.now(UTC)})
-        await database.environment_settings.write_environment_settings(
-            updated,
-            expected_updated_at=stored.updated_at if stored is not None else None,
+        old_value = snapshot.value(setting_name)
+        updated = await save_runtime_environment_settings(
+            settings,
+            database,
+            changes={setting_name: args.value} if action == "set" else {},
+            reset_names=(setting_name,) if action == "del" else (),
+            expected_updated_at=snapshot.version,
+            confirmed_environment=args.env,
         )
-        settings.apply_environment_settings(updated)
         logger.info(
             "Runtime setting changed: name=%s old=%s new=%s at=%s",
             setting_name.value,
             _display_runtime_value(old_value),
-            _display_runtime_value(getattr(updated, setting_name.value)),
+            _display_runtime_value(runtime_setting_value(updated, setting_name)),
             updated.updated_at.isoformat(),
         )
         print(
-            f"{setting_name.value}=\t{_display_runtime_value(getattr(updated, setting_name.value))}"
+            f"{setting_name.value}=\t"
+            f"{_display_runtime_value(runtime_setting_value(updated, setting_name))}"
         )
         return 0
 

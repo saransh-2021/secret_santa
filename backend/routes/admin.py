@@ -5,13 +5,16 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
 
 from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
+from pydantic import ValidationError
+from starlette.datastructures import FormData
 
 from backend.api import action_path, completed, failure
-from backend.api.organizer import dashboard
+from backend.api.organizer import dashboard, organizer_settings
 from backend.api.pairing_editor import Board, Pair
 from backend.api.participant import Event
 from backend.constants import (
@@ -34,6 +37,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_PAIRING_EDITOR,
     ADMIN_SUBROUTE_PAIRINGS_PAGE,
     ADMIN_SUBROUTE_RESET_STATUS,
+    ADMIN_SUBROUTE_SETTINGS,
     ADMIN_SUBROUTE_SETUP_PAGE,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
     MAX_CREDENTIAL_INPUT_LENGTH,
@@ -42,9 +46,11 @@ from backend.constants import (
     PBKDF2_ITERATIONS,
     RECEIPT_KINDS,
     TRUTHY_FORM_VALUES,
+    AppEnv,
     EmailCampaignKind,
     EmailDeliveryMode,
     EmailReviewAction,
+    EnvironmentSettingName,
     ParticipantStatus,
     RecoveryKind,
     RegistrationAction,
@@ -52,6 +58,7 @@ from backend.constants import (
 )
 from backend.database import (
     CampaignConflictError,
+    DatabasePlugin,
     ManifestOverwriteError,
     ManifestRepository,
     ManifestStorageError,
@@ -83,6 +90,12 @@ from backend.services.campaigns import (
     select_campaign_targets,
 )
 from backend.services.email_worker import resolve_email_review
+from backend.services.environment_settings import (
+    EnvironmentSettingsInputError,
+    EnvironmentSettingsPermissionError,
+    load_runtime_environment_settings,
+    save_runtime_environment_settings,
+)
 from backend.services.excel_io import (
     ExcelValidationError,
     export_pairings_excel_bytes,
@@ -111,6 +124,24 @@ _STORAGE_UNAVAILABLE_MSG = (
 _NO_MANIFEST_MSG = "No active draw manifest"
 _CAMPAIGN_CHANGED_MSG = "Campaign changed. Refresh before retrying."
 _NO_FAILED_RECIPIENTS_MSG = "No failed recipients remain."
+_SETTINGS_FIELDS = frozenset(name.value for name in EnvironmentSettingName)
+_SETTINGS_FORM_CONTROLS = frozenset(
+    {"submission_id", "expected_updated_at", "confirmed_environment", "reset_name"}
+)
+
+
+class _SettingsFormError(ValueError):
+    """One organizer settings form field is unsupported or malformed."""
+
+
+@dataclass(frozen=True)
+class _SettingsFormUpdate:
+    """Parsed organizer settings changes ready for the shared service."""
+
+    changes: dict[EnvironmentSettingName, str]
+    reset_names: tuple[EnvironmentSettingName, ...]
+    expected_updated_at: datetime | None
+    confirmed_environment: AppEnv | None
 
 
 class _CampaignQueueRequestError(RuntimeError):
@@ -151,6 +182,59 @@ def _form_flag(value: str) -> bool:
     return value.strip().lower() in TRUTHY_FORM_VALUES
 
 
+def _settings_text_value(form: FormData, name: str) -> str:
+    """Return one non-file settings form value or reject duplicate/malformed input."""
+    values = form.getlist(name)
+    if len(values) > 1:
+        raise _SettingsFormError("Duplicate settings field.")
+    if not values:
+        return ""
+    value = values[0]
+    if not isinstance(value, str):
+        raise _SettingsFormError("File values are not supported for settings.")
+    return value
+
+
+def _parse_settings_form(form: FormData) -> _SettingsFormUpdate:
+    """Reject unknown, duplicate or file values before parsing one settings update."""
+    if any(key not in _SETTINGS_FIELDS | _SETTINGS_FORM_CONTROLS for key in form):
+        raise _SettingsFormError("Unsupported settings field.")
+    _settings_text_value(form, "submission_id")
+    expected_raw = _settings_text_value(form, "expected_updated_at")
+    try:
+        expected_updated_at = (
+            datetime.fromisoformat(expected_raw.replace("Z", "+00:00")) if expected_raw else None
+        )
+        reset_names = tuple(
+            EnvironmentSettingName(_settings_reset_value(value))
+            for value in form.getlist("reset_name")
+        )
+        confirmed_raw = _settings_text_value(form, "confirmed_environment")
+        confirmed_environment = AppEnv(confirmed_raw) if confirmed_raw else None
+    except _SettingsFormError:
+        raise
+    except ValueError as exc:
+        raise _SettingsFormError("Check your settings fields.") from exc
+
+    return _SettingsFormUpdate(
+        changes={
+            EnvironmentSettingName(name): _settings_text_value(form, name)
+            for name in _SETTINGS_FIELDS
+            if name in form
+        },
+        reset_names=reset_names,
+        expected_updated_at=expected_updated_at,
+        confirmed_environment=confirmed_environment,
+    )
+
+
+def _settings_reset_value(value: object) -> str:
+    """Return one reset setting name without accepting multipart file values."""
+    if not isinstance(value, str):
+        raise _SettingsFormError("File values are not supported for settings.")
+    return value
+
+
 def _manifest_counts(manifest: DrawManifest | None) -> dict[str, int]:
     """Count participants by reveal and dispatch state (all zeros without a draw)."""
     entries = manifest.entries if manifest is not None else []
@@ -177,6 +261,7 @@ def _build_admin_urls(base_path: str) -> dict[str, str]:
         "setup_page_url": f"{base_path}{ADMIN_SUBROUTE_SETUP_PAGE}",
         "actions_page_url": f"{base_path}{ADMIN_SUBROUTE_ACTIONS_PAGE}",
         "activity_page_url": f"{base_path}{ADMIN_SUBROUTE_ACTIVITY_PAGE}",
+        "settings_page_url": f"{base_path}{ADMIN_SUBROUTE_SETTINGS}",
         "pairing_editor_url": f"{base_path}{ADMIN_SUBROUTE_PAIRING_EDITOR}",
         "init_draw_url": f"{base_path}{ADMIN_SUBROUTE_INIT_DRAW}",
         "init_from_reg_url": f"{base_path}{ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS}",
@@ -191,6 +276,7 @@ def _build_admin_urls(base_path: str) -> dict[str, str]:
 def build_admin_routers(
     *,
     settings: AppSettings,
+    database: DatabasePlugin,
     repository: ManifestRepository,
     recovery_queue: RecoveryQueueRepository,
     authenticator: AdminAuthenticator,
@@ -489,6 +575,72 @@ def build_admin_routers(
         if not _is_authenticated(request):
             return _unauthorized_json()
         return await _dashboard_json(request)
+
+    @api_router.get(ADMIN_SUBROUTE_SETTINGS)
+    async def admin_settings_page(request: Request) -> Response:
+        """Return only editable runtime settings plus one fresh scoped submission ID."""
+        if not _is_authenticated(request):
+            return _unauthorized_json()
+        session: AdminSession = request.state.admin_session
+        try:
+            snapshot = await load_runtime_environment_settings(settings, database)
+            manifest = await _sync_and_get_live_manifest()
+        except ManifestStorageError:
+            logger.exception("Admin storage read failed during settings load.")
+            return _storage_unavailable_json()
+        notice = session.notices.pop(nav_urls["settings_page_url"], None)
+        return organizer_settings(
+            settings,
+            session,
+            snapshot,
+            manifest,
+            notice,
+        ).response()
+
+    @api_router.post(ADMIN_SUBROUTE_SETTINGS)
+    async def admin_settings_save(request: Request) -> Response:
+        """Consume one form ID, then validate and CAS-save a settings batch."""
+        form = await request.form()
+        submission_id = form.get("submission_id", "")
+        if not isinstance(submission_id, str):
+            return failure(HTTPStatus.BAD_REQUEST, "Check your settings fields.")
+        if rejected := await _check_submission(request, submission_id):
+            return rejected
+        try:
+            update = _parse_settings_form(form)
+        except _SettingsFormError as exc:
+            return failure(HTTPStatus.BAD_REQUEST, str(exc))
+        try:
+            await save_runtime_environment_settings(
+                settings,
+                database,
+                changes=update.changes,
+                reset_names=update.reset_names,
+                expected_updated_at=update.expected_updated_at,
+                confirmed_environment=update.confirmed_environment,
+            )
+        except EnvironmentSettingsPermissionError as exc:
+            return failure(HTTPStatus.BAD_REQUEST, str(exc))
+        except ValidationError:
+            return failure(HTTPStatus.BAD_REQUEST, "Check your settings values.")
+        except ManifestOverwriteError:
+            return failure(
+                HTTPStatus.CONFLICT,
+                "Settings changed. Refresh before trying again.",
+            )
+        except ManifestStorageError:
+            logger.exception("Failed to save organizer settings.")
+            return failure(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "Settings storage is temporarily unavailable.",
+            )
+        except EnvironmentSettingsInputError as exc:
+            return failure(HTTPStatus.BAD_REQUEST, str(exc))
+        return _success(
+            request,
+            nav_urls["settings_page_url"],
+            "Runtime settings saved.",
+        )
 
     @api_router.get(ADMIN_SUBROUTE_PAIRINGS_PAGE)
     async def admin_pairings_page(request: Request) -> Response:
