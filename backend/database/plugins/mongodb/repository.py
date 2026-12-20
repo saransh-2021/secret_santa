@@ -513,7 +513,7 @@ class MongoCommittedStore(CommittedManifestStore):
         async with _storage_errors():
             existing = await operations.read_relational_registrations()
             registered_at = {str(row["_id"]): row["registered_at"] for row in existing}
-            documents = [
+            registration_documents = [
                 RelationalRegistrationDocument(
                     id=participant.giver_id,
                     name=participant.name,
@@ -525,9 +525,6 @@ class MongoCommittedStore(CommittedManifestStore):
                 )
                 for participant, blob in zip(participants, blobs, strict=True)
             ]
-            await operations.replace_relational_registrations(
-                documents, {participant.giver_id for participant in participants}
-            )
             current_documents = await operations.read_environment_settings()
             current = (
                 assemble_settings(current_documents, environment=AppEnv(self._environment))
@@ -548,12 +545,14 @@ class MongoCommittedStore(CommittedManifestStore):
                 if current_documents
                 else 0
             )
-            documents = [
+            settings_documents = [
                 EnvironmentDocument(id=row["key"], value=row["value"], updated_at=row["updated_at"])
                 for row in settings_rows(desired, current_revision + 1)
             ]
-            written = await operations.write_environment_settings(
-                documents,
+            written = await operations.replace_relational_registrations_transactional(
+                documents=registration_documents,
+                giver_ids={participant.giver_id for participant in participants},
+                settings_documents=settings_documents,
                 expected_updated_at=current.updated_at if current_documents else None,
             )
             if not written:

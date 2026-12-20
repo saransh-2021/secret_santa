@@ -205,17 +205,56 @@ async def read_relational_registrations() -> list[dict[str, Any]]:
 
 
 async def replace_relational_registrations(
-    documents: list[RelationalRegistrationDocument], giver_ids: set[str]
+    documents: list[RelationalRegistrationDocument],
+    giver_ids: set[str],
+    *,
+    session: AsyncClientSession | None = None,
 ) -> None:
     """Upsert the reviewed signup set and remove rows no longer present."""
     collection = _collection(RelationalRegistrationDocument)
     for document in documents:
         raw = document.model_dump(by_alias=True)
-        await collection.replace_one({_ID: document.id}, raw, upsert=True)
+        await collection.replace_one({_ID: document.id}, raw, upsert=True, session=session)
     if giver_ids:
-        await collection.delete_many({_ID: {"$nin": list(giver_ids)}})
+        await collection.delete_many(
+            {_ID: {"$nin": list(giver_ids)}},
+            session=session,
+        )
     else:
-        await collection.delete_many({})
+        await collection.delete_many({}, session=session)
+
+
+async def replace_relational_registrations_transactional(
+    *,
+    documents: list[RelationalRegistrationDocument],
+    giver_ids: set[str],
+    settings_documents: list[EnvironmentDocument],
+    expected_updated_at: datetime | None,
+) -> bool:
+    """Replace signups and the registration setting in one MongoDB transaction."""
+
+    async def commit(session: AsyncClientSession | None) -> None:
+        await replace_relational_registrations(documents, giver_ids, session=session)
+        try:
+            await _apply_environment_settings(
+                settings_documents,
+                expected_updated_at=expected_updated_at,
+                session=session,
+            )
+        except DuplicateKeyError as exc:
+            raise _SettingsOverwriteError from exc
+
+    try:
+        await _run_transaction(
+            _collection(RelationalRegistrationDocument),
+            callback=commit,
+            unsupported_message=(
+                "MongoDB registration updates require replica-set transaction support."
+            ),
+        )
+    except _SettingsOverwriteError:
+        return False
+    return True
 
 
 async def read_participant_document(draw_id: str, giver_id: str) -> dict[str, Any] | None:

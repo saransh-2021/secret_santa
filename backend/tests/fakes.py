@@ -308,7 +308,7 @@ class FakeAsyncMongoCollection:
         found[0].update(copy.deepcopy(update["$set"]))
         return copy.deepcopy(found[0]) if return_document else before
 
-    async def delete_many(self, query: dict[str, Any]) -> None:
+    async def delete_many(self, query: dict[str, Any], *, session: object | None = None) -> None:
         """Imitate delete_many: remove every document that matches the query."""
         for document in self._matching(query):
             del self.documents[self._document_key(document[_MONGO_ID])]
