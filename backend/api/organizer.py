@@ -72,7 +72,7 @@ class DeliveryStatus(BaseModel):
 
 
 class Dashboard(Page):
-    """Everything the organizer dashboard shows."""
+    """Authenticated organizer response for event, participant, and delivery state."""
 
     proof: ProofReport | None
     arrival_label: str

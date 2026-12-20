@@ -118,7 +118,7 @@ def test_env_example_follows_the_report_sections() -> None:
 def test_report_prints_safe_values_and_hides_secrets(
     env_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Modes and flags print their values; secrets and URLs print only present or absent."""
+    """Modes print their values while secrets and URLs print only present or absent."""
     (env_dir / ".env").write_text(
         "".join(f"{key}={value}\n" for key, value in SECRET_VALUES.items())
         + "DATABASE_PLUGIN=postgres\n"

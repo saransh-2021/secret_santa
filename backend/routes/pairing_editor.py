@@ -48,7 +48,7 @@ def build_pairing_editor(
     editor_url: str,
     pbkdf2_iterations: int,
 ) -> APIRouter:
-    """Mount JSON endpoints for private pairing inspection, preview, and swap confirmation."""
+    """Mount authenticated pairing inspection, preview, and confirmation endpoints."""
     router = APIRouter()
 
     @router.get(ADMIN_SUBROUTE_PAIRING_EDITOR)
@@ -61,7 +61,7 @@ def build_pairing_editor(
         previous: Annotated[str | None, Form()] = None,
         confirmation: Annotated[str | None, Form()] = None,
     ) -> Response:
-        """Show pairings, preview a three-giver swap, or confirm it."""
+        """Require an organizer session, then show, preview, or confirm a swap."""
         if not authenticated(request):
             return failure(HTTPStatus.UNAUTHORIZED)
         rows: tuple[PairingRow, ...] = ()

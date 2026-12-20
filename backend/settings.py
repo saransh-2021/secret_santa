@@ -355,7 +355,7 @@ class AppSettings(BaseSettings):
         update: Mapping[str, Any] | None = None,
         deep: bool = False,
     ) -> Self:
-        """Copy private runtime settings when callers update legacy public attributes."""
+        """Copy runtime and label properties through their typed private storage."""
         incoming = dict(update or {})
         runtime_updates = {
             name.value: incoming.pop(name.value)

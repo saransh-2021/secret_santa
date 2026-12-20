@@ -283,7 +283,7 @@ def build_public_api_router(
         giver_id: str = Form(default=""),
         pin: str = Form(default=""),
     ) -> Response:
-        """Reveal a participant's match when the PIN is correct."""
+        """Return a verified match only after its conditional reveal write succeeds."""
         cleaned_giver = giver_id.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
         cleaned_pin = pin.strip()[:MAX_CREDENTIAL_INPUT_LENGTH]
 

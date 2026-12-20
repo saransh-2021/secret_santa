@@ -1630,7 +1630,7 @@ async def test_lifespan_and_admin_routes_keep_targeted_reveals_committed(tmp_pat
 
 
 async def test_reveal_day_pairings_are_always_available_after_login(tmp_path: Path) -> None:
-    """Authenticated organizers can view and export pairings without feature settings."""
+    """Authenticated organizers can always view and export pairings."""
     settings, repo, _ = await _build_admin_env(tmp_path)
     fixed_ts = 1_765_450_000.0
     auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
