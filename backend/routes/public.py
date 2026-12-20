@@ -24,6 +24,7 @@ from backend.constants import (
     ROUTE_HEALTH,
     ROUTE_INDEX,
     ROUTE_PING,
+    ROUTE_POSTAL_CODE,
     ROUTE_REGISTER,
     ROUTE_REVEAL,
     CheckInPurpose,
@@ -48,6 +49,7 @@ from backend.security.crypto import (
 )
 from backend.security.mfa import parse_check_in_token
 from backend.services.excel_io import ExcelValidationError
+from backend.services.postal_code import PostalCodeLookupError, lookup_india_postal_code
 from backend.services.recovery import RecoveryMailer
 from backend.settings import AppSettings
 
@@ -209,6 +211,30 @@ def build_public_api_router(
             draw_ready=manifest is not None,
             participants=[],
         ).response()
+
+    @router.get(ROUTE_POSTAL_CODE)
+    async def postal_code_lookup(pin_code: str) -> Response:
+        """Resolve district, state and country for one valid Indian PIN code."""
+        try:
+            location = await lookup_india_postal_code(pin_code)
+        except ValueError as exc:
+            return failure(HTTPStatus.BAD_REQUEST, str(exc))
+        except PostalCodeLookupError:
+            logger.exception("Postal code lookup provider failed")
+            return failure(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "Postal code lookup is temporarily unavailable. Enter the address manually.",
+            )
+        if location is None:
+            return failure(HTTPStatus.NOT_FOUND, "PIN code was not found.")
+        return JSONResponse(
+            status_code=HTTPStatus.OK,
+            content={
+                "state": location.state,
+                "district": location.district,
+                "country": location.country,
+            },
+        )
 
     @router.post(ROUTE_REGISTER)
     async def submit_registration(

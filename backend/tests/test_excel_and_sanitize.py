@@ -71,6 +71,7 @@ def test_phone_normalization_handles_int_float_and_rejects_formulas() -> None:
     assert normalize_phone_number(9876543210.0) == "9876543210"
     assert normalize_phone_number("  9876543210.0  ") == "9876543210"
     assert normalize_phone_number("+91 98765-43210") == "+91 98765-43210"
+    assert normalize_phone_number("'+91 98765-43210") == "+91 98765-43210"
 
     for invalid in ("", "123", "=CMD|' /C calc'!A0", "+SUM(A1:A2)", "abc-def-ghij"):
         with pytest.raises(ValueError, match="Phone Number"):
@@ -383,7 +384,7 @@ def test_csv_ingestion_and_self_service_registration_validation() -> None:
         name="John Doe",
         email="johndoe@example.com",
         address="Some amazing address that has a lovely house",
-        phone="9876543210",
+        phone="+91 98765 43210",
         interests="Mountain climbing",
         please_avoid="Allergic to peanuts",
     )
@@ -392,12 +393,21 @@ def test_csv_ingestion_and_self_service_registration_validation() -> None:
         name="Jane Smith",
         email="janesmith@example.com",
         address="202 Pine St",
-        phone="",
+        phone="+91 98765 43211",
         interests="Books",
         please_avoid="",
     )
     assert len(roster) == 2
     assert [p.giver_id for p in roster] == ["p_001", "p_002"]
+
+    with pytest.raises(ExcelValidationError, match="Phone Number"):
+        validate_and_append_registration(
+            roster,
+            name="Alex Smith",
+            email="alexsmith@example.com",
+            address="303 Elm St",
+            phone="",
+        )
 
     # Duplicate name or email fails closed
     with pytest.raises(ExcelValidationError, match="duplicate"):
@@ -406,6 +416,7 @@ def test_csv_ingestion_and_self_service_registration_validation() -> None:
             name="john doe",
             email="new@example.com",
             address="303 Elm St",
+            phone="+91 98765 43212",
         )
     with pytest.raises(ExcelValidationError, match="duplicate"):
         validate_and_append_registration(
@@ -413,6 +424,7 @@ def test_csv_ingestion_and_self_service_registration_validation() -> None:
             name="Alex Rivera",
             email="JOHNDOE@example.com",
             address="303 Elm St",
+            phone="+91 98765 43213",
         )
 
     # Export collected registrations to .xlsx and re-ingest cleanly

@@ -230,6 +230,7 @@ async def test_scenario_seed_contract_and_first_interaction(scenario_id: str) ->
             name="Extra Participant",
             email="johndoe@example.com",
             address="700 Example Street",
+            phone="+91 98765 43210",
         )
         assert len(updated) == registered_count + 1
         return

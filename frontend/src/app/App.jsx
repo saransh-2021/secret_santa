@@ -148,7 +148,11 @@ export function App({ path, token, revision, navigate }) {
           </ul>
         )}
       </header>
-      <div className="sheet mx-auto max-w-[30rem] bg-paper px-5 py-6 sm:p-8">
+      <div
+        className={`sheet mx-auto bg-paper px-5 py-6 sm:p-8 ${
+          path === routes.register ? 'registration-sheet' : 'max-w-[30rem]'
+        }`}
+      >
         {error && <p role="alert">{error.message}</p>}
         {pending && !stale && (
           <p role="status" className="loading-state">

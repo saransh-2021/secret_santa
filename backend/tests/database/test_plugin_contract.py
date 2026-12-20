@@ -329,7 +329,10 @@ async def test_registration_closes_on_draw_and_persists(
     repo = plugin.manifests
     assert await repo.is_registration_open()
     roster = await repo.add_registration(
-        name="John Doe", email="johndoe@example.com", address="1 Test Street"
+        name="John Doe",
+        email="johndoe@example.com",
+        address="1 Test Street",
+        phone="+91 98765 43210",
     )
     assert [p.name for p in roster] == ["John Doe"]
     await repo.initialize_manifest(sample_manifest())

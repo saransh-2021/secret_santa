@@ -10,6 +10,9 @@ export const routes = {
   checkInEmail: '/check-in-confirm',
   recover: '/recover-pin',
 }
+export const reads = {
+  postalCode: '/postal-code',
+}
 export const actions = {
   reveal: '/reveal',
   dispatchStatus: '/dispatch-status',

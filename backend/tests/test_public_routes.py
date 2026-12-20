@@ -1628,7 +1628,7 @@ async def test_self_service_participant_registration_form() -> None:
                 "name": "John Doe",
                 "email": "johndoe@example.com",
                 "address": "Some amazing address that has a lovely house",
-                "phone": "9876543210",
+                "phone": "+91 98765 43210",
                 "interests": "Mountain climbing",
                 "please_avoid": "Allergic to peanuts",
             },
@@ -1649,12 +1649,24 @@ async def test_self_service_participant_registration_form() -> None:
                 "name": "Jane Smith",
                 "email": "janesmith@example.com",
                 "address": "202 Pine St",
-                "phone": "",
+                "phone": "+91 98765 43211",
                 "interests": "Tea",
                 "please_avoid": "",
             },
         )
         assert r2.status_code == 200
+
+        missing_phone_resp = await client.post(
+            "/api/register",
+            data={
+                "name": "Alex Smith",
+                "email": "alexsmith@example.com",
+                "address": "303 Elm St",
+                "phone": "",
+            },
+        )
+        assert missing_phone_resp.status_code == HTTPStatus.BAD_REQUEST
+        assert "phone number" in missing_phone_resp.json()["detail"].lower()
 
         dup_resp = await client.post(
             "/api/register",
@@ -1662,6 +1674,7 @@ async def test_self_service_participant_registration_form() -> None:
                 "name": "John Doe",
                 "email": "other@example.com",
                 "address": "303 Elm St",
+                "phone": "+91 98765 43212",
             },
         )
         assert dup_resp.status_code == 400

@@ -208,6 +208,7 @@ def _validate_participant_fields(
     raw_interests: object,
     raw_avoid: object,
     row_num: int | None = None,
+    require_phone: bool = False,
 ) -> tuple[_NormalizedParticipantFields, list[str]]:
     """Sanitize and validate a single participant record, returning normalized fields + errors."""
     errors: list[str] = []
@@ -231,10 +232,19 @@ def _validate_participant_fields(
 
     phone = ""
     if _is_blank_value(raw_phone) or str(raw_phone).strip() == DEFAULT_MISSING_PHONE_TEXT:
-        phone = DEFAULT_MISSING_PHONE_TEXT
+        if require_phone:
+            errors.append(
+                f"Row {row_num}: missing required field '{COL_PHONE}'."
+                if row_num is not None
+                else f"Missing required field '{COL_PHONE}'."
+            )
+        else:
+            phone = DEFAULT_MISSING_PHONE_TEXT
     else:
         try:
             phone = normalize_phone_number(raw_phone)
+            if require_phone and not phone.startswith("+"):
+                errors.append("Phone Number must include a country code (for example, +91).")
         except ValueError as exc:
             errors.append(
                 f"Row {row_num} ({COL_PHONE}): {exc}"
@@ -482,6 +492,7 @@ def validate_and_append_registration(
         raw_interests=interests,
         raw_avoid=please_avoid,
         row_num=None,
+        require_phone=True,
     )
     if field_errors:
         raise ExcelValidationError(field_errors[0], errors=field_errors)

@@ -160,7 +160,7 @@ def shared_roster() -> tuple[ParticipantInput, ...]:
             name=f"Participant {index}",
             email=f"johndoe{index}@example.com",
             address=f"{100 + index} Example Street",
-            phone="",
+            phone=f"+91 90000 {index:05d}",
             interests=interests[index - 1],
             please_avoid=avoid[index - 1],
         )

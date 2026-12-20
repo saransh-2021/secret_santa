@@ -75,6 +75,7 @@ def normalize_phone_number(raw: object) -> str:
         candidate = str(raw).replace("\x00", "").strip()
         if candidate.endswith(".0") and candidate[:-2].lstrip("+").isdigit():
             candidate = candidate[:-2]
+        candidate = candidate.removeprefix("'").strip()
 
     if not candidate:
         msg = "Phone Number is required."

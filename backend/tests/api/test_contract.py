@@ -168,6 +168,7 @@ async def test_browser_route_tables_have_handlers(tmp_path: Path) -> None:
     }
     tables = (
         (HTTPMethod.GET, API_PREFIX, PUBLIC_ROUTES_JS, "routes"),
+        (HTTPMethod.GET, API_PREFIX, PUBLIC_ROUTES_JS, "reads"),
         (HTTPMethod.POST, API_PREFIX, PUBLIC_ROUTES_JS, "actions"),
         (HTTPMethod.GET, ADMIN, ORGANIZER_ROUTES_JS, "pages"),
         (HTTPMethod.POST, ADMIN, ORGANIZER_ROUTES_JS, "actions"),

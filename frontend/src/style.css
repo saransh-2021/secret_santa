@@ -246,6 +246,113 @@
     background: var(--sand);
     color: var(--wine);
   }
+  .address-field,
+  .phone-number-field {
+    display: grid;
+    gap: 0.35rem;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    text-align: left;
+  }
+  .address-field {
+    gap: 0.85rem;
+  }
+  .address-field legend,
+  .phone-number-field legend {
+    width: 100%;
+    margin: 0 0 0.35rem;
+    color: #432c25;
+    font-size: 0.92rem;
+    font-weight: 650;
+    text-align: left;
+  }
+  .address-detail-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 0.9fr) minmax(6.5rem, 0.65fr);
+    gap: 0.65rem;
+    min-width: 0;
+  }
+  .street-address-input {
+    height: 4.75rem;
+    min-height: 4.75rem;
+    resize: none;
+    line-height: 1.4;
+  }
+  .select-control {
+    position: relative;
+    display: block;
+    min-width: 0;
+  }
+  .select-control select {
+    appearance: none;
+    padding-right: 2.25rem;
+  }
+  .select-control svg {
+    position: absolute;
+    top: 50%;
+    right: 0.75rem;
+    width: 1rem;
+    height: 1rem;
+    color: var(--muted);
+    pointer-events: none;
+    transform: translateY(-50%);
+  }
+  .phone-number-control {
+    display: flex;
+    min-width: 0;
+    overflow: hidden;
+    background: #ffffff;
+    border: 1px solid #d2bf9f;
+    border-radius: 0.55rem;
+  }
+  .phone-number-control:focus-within {
+    outline: 2px solid var(--wine);
+    outline-offset: 2px;
+  }
+  .phone-number-control select,
+  .phone-number-control input {
+    border: 0;
+    border-radius: 0;
+  }
+  .phone-country-control {
+    flex: 0 0 8.5rem;
+    width: 8.5rem;
+  }
+  .phone-country-control select {
+    width: 100%;
+    border-right: 1px solid #d2bf9f;
+    font-size: 0.92rem;
+  }
+  .phone-number-control input {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
+  }
+  .phone-number-control select:focus-visible,
+  .phone-number-control input:focus-visible {
+    outline: 0;
+  }
+  .field-hint {
+    color: var(--muted);
+    font-size: 0.8rem;
+    font-weight: 430;
+    margin: -0.45rem 0 0;
+  }
+  .registration-sheet {
+    width: 100%;
+    max-width: 42rem;
+  }
+  @media (max-width: 640px) {
+    .address-detail-row {
+      grid-template-columns: 1fr;
+    }
+    .phone-country-control {
+      flex-basis: 7.75rem;
+      width: 7.75rem;
+    }
+  }
   .public,
   .organizer {
     --backdrop-dark: #160709;
