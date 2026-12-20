@@ -48,7 +48,7 @@ from backend.database.mutations import (
     validate_update_preserves_immutability,
 )
 from backend.database.registry import RelationalDatabase
-from backend.database.relational import canonical_settings_write
+from backend.database.relational import _deliveries, canonical_settings_write
 from backend.database.repository import RelationalManifestRepository
 from backend.models.domain import (
     CampaignDelivery,
@@ -70,6 +70,9 @@ class DemoCommittedStore(CommittedManifestStore):
         del settings, pbkdf2_iterations
         self._lock = asyncio.Lock()
         self._manifest: DrawManifest | None = None
+        self._campaign_rows: dict[
+            tuple[str, EmailCampaignKind, str], dict[str, object]
+        ] = {}
         self._registrations: list[ParticipantInput] = []
         self._registration_open: bool | None = None
         self._environment_settings: EnvironmentSettings | None = None
@@ -77,7 +80,7 @@ class DemoCommittedStore(CommittedManifestStore):
     async def read_active_draw(self) -> DrawManifest | None:
         """Return an independent copy of the active draw."""
         async with self._lock:
-            return self._manifest.model_copy(deep=True) if self._manifest is not None else None
+            return self._assembled_manifest()
 
     async def create_draw(
         self, manifest: DrawManifest, *, force_reinitialize: bool = False
@@ -87,6 +90,9 @@ class DemoCommittedStore(CommittedManifestStore):
             if self._manifest is not None and not force_reinitialize:
                 raise ManifestOverwriteError("Active DrawManifest already exists.")
             self._manifest = manifest.model_copy(deep=True)
+            self._campaign_rows = self._campaign_rows_from_manifest(manifest)
+            if self._environment_settings is None:
+                self._environment_settings = EnvironmentSettings.defaults(manifest.environment)
 
     async def mark_fallback_sent(
         self, draw_id: str, giver_ids: Sequence[str], sent_at_iso: str
@@ -118,7 +124,7 @@ class DemoCommittedStore(CommittedManifestStore):
             current = self._required_manifest(draw_id)
             updated, entry = apply_reveal_mutation(current, giver_id, revealed_at_iso)
             self._manifest = updated
-            return entry
+            return entry.model_copy(deep=True)
 
     async def record_dispatch(
         self,
@@ -139,7 +145,7 @@ class DemoCommittedStore(CommittedManifestStore):
             )
             if updated is not current:
                 self._manifest = updated
-            return entry
+            return entry.model_copy(deep=True)
 
     async def record_receipt(
         self,
@@ -161,7 +167,7 @@ class DemoCommittedStore(CommittedManifestStore):
             )
             if updated is not current:
                 self._manifest = updated
-            return entry
+            return entry.model_copy(deep=True)
 
     async def record_campaign_result(
         self,
@@ -173,6 +179,7 @@ class DemoCommittedStore(CommittedManifestStore):
         manual: bool = False,
     ) -> None:
         """Persist campaign outcomes and the participant fields controlled by them."""
+        del manual
         async with self._lock:
             current = self._required_manifest(draw_id)
             if previous is not None and current.deliveries.get(kind) != previous:
@@ -196,12 +203,33 @@ class DemoCommittedStore(CommittedManifestStore):
                             entry.dispatch_request = request
                         else:
                             entry.receipt_request = request
-            if not manual:
-                if previous is not None:
-                    delivery = delivery.model_copy(update={"sent": previous.sent + delivery.sent})
-                updated.deliveries[kind] = delivery
             validate_update_preserves_immutability(current, updated)
+            self._upsert_campaign_delivery(draw_id, kind, delivery)
             self._manifest = updated
+
+    async def settle_campaign_row(
+        self,
+        draw_id: str,
+        kind: EmailCampaignKind,
+        giver_id: str,
+        *,
+        state: RecoveryState,
+        recorded_at: datetime,
+        arrival_date_label: str,
+    ) -> None:
+        """Mirror one queue settlement into the draw's relational campaign rows."""
+        async with self._lock:
+            current = self._required_manifest(draw_id)
+            if not any(entry.giver_id == giver_id for entry in current.entries):
+                raise ManifestOverwriteError("The campaign audience changed.")
+            self._campaign_rows[(draw_id, kind, giver_id)] = {
+                "draw_id": draw_id,
+                "kind": kind.value,
+                "giver_id": giver_id,
+                "state": state.value,
+                "sent_at": recorded_at if state == RecoveryState.SENT else None,
+                "arrival_date_label": arrival_date_label,
+            }
 
     async def swap_pairings(
         self,
@@ -212,7 +240,7 @@ class DemoCommittedStore(CommittedManifestStore):
         """Publish one pairing rotation only from the exact reviewed state."""
         del selected
         async with self._lock:
-            if self._manifest != original:
+            if self._assembled_manifest() != original:
                 raise ManifestOverwriteError("The draw changed. Preview again.")
             self._manifest = updated.model_copy(deep=True)
 
@@ -283,12 +311,65 @@ class DemoCommittedStore(CommittedManifestStore):
         desired = current.model_copy(update={"email_worker_checked_at": None})
         await self.write_environment_settings(desired, expected_updated_at=current.updated_at)
 
+    def _assembled_manifest(self) -> DrawManifest | None:
+        """Assemble one independent manifest from focused rows."""
+        if self._manifest is None:
+            return None
+        current = self._manifest.model_copy(deep=True)
+        rows = [
+            row
+            for (draw_id, _, _), row in self._campaign_rows.items()
+            if draw_id == current.draw_id
+        ]
+        current.deliveries = _deliveries(
+            rows, tuple(entry.giver_id for entry in current.entries)
+        )
+        return current
+
     def _required_manifest(self, draw_id: str) -> DrawManifest:
         """Return the active manifest copy or fail a stale write."""
-        current = self._manifest
+        current = self._assembled_manifest()
         if current is None or current.draw_id != draw_id:
             raise ManifestOverwriteError("The active draw changed before the status write.")
-        return current.model_copy(deep=True)
+        return current
+
+    @staticmethod
+    def _campaign_rows_from_manifest(
+        manifest: DrawManifest,
+    ) -> dict[tuple[str, EmailCampaignKind, str], dict[str, object]]:
+        """Expand a supplied manifest's delivery aggregates into relational rows."""
+        rows: dict[tuple[str, EmailCampaignKind, str], dict[str, object]] = {}
+        for kind, delivery in manifest.deliveries.items():
+            recorded_at = datetime.fromisoformat(delivery.recorded_at)
+            failed = set(delivery.failed)
+            for giver_id in dict.fromkeys((*delivery.sent, *delivery.failed)):
+                state = RecoveryState.FAILED if giver_id in failed else RecoveryState.SENT
+                rows[(manifest.draw_id, kind, giver_id)] = {
+                    "draw_id": manifest.draw_id,
+                    "kind": kind.value,
+                    "giver_id": giver_id,
+                    "state": state.value,
+                    "sent_at": recorded_at,
+                    "arrival_date_label": delivery.arrival_date_label,
+                }
+        return rows
+
+    def _upsert_campaign_delivery(
+        self, draw_id: str, kind: EmailCampaignKind, delivery: CampaignDelivery
+    ) -> None:
+        """Upsert one campaign outcome per recipient without concatenating duplicates."""
+        recorded_at = datetime.fromisoformat(delivery.recorded_at)
+        failed = set(delivery.failed)
+        for giver_id in dict.fromkeys((*delivery.sent, *delivery.failed)):
+            state = RecoveryState.FAILED if giver_id in failed else RecoveryState.SENT
+            self._campaign_rows[(draw_id, kind, giver_id)] = {
+                "draw_id": draw_id,
+                "kind": kind.value,
+                "giver_id": giver_id,
+                "state": state.value,
+                "sent_at": recorded_at,
+                "arrival_date_label": delivery.arrival_date_label,
+            }
 
 
 @dataclass(slots=True)
@@ -306,6 +387,7 @@ class _QueueRow:
     arrival_date_label: str = ""
     include_revealed: bool = False
     sent_at: int | None = None
+    draw_id: str = ""
 
 
 class DemoRecoveryQueue(RecoveryQueueRepository):
@@ -440,7 +522,7 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
             ):
                 raise CampaignConflictError("Campaign delivery is already pending.")
         for giver_id in targets:
-            self._rows[(scope, giver_id, kind)] = _QueueRow(
+            row = _QueueRow(
                 state=RecoveryState.PENDING,
                 ready_at=now,
                 expires_at=now + self.retention_seconds,
@@ -448,6 +530,16 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
                 updated_at=now,
                 arrival_date_label=arrival_date_label,
                 include_revealed=include_revealed,
+                draw_id=manifest.draw_id,
+            )
+            self._rows[(scope, giver_id, kind)] = row
+            await self._store.settle_campaign_row(
+                manifest.draw_id,
+                kind,
+                giver_id,
+                state=row.state,
+                recorded_at=datetime.fromtimestamp(now, UTC),
+                arrival_date_label=row.arrival_date_label,
             )
         return len(targets)
 
@@ -588,6 +680,14 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
             row.ready_at = now
             row.expires_at = now + self.retention_seconds
             row.updated_at = now
+            await self._store.settle_campaign_row(
+                row.draw_id,
+                kind,
+                giver_id,
+                state=row.state,
+                recorded_at=datetime.fromtimestamp(now, UTC),
+                arrival_date_label=row.arrival_date_label,
+            )
             matched += 1
         return matched
 
@@ -613,7 +713,7 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
     ) -> None:
         """Settle a claimed job as sent, failed or skipped."""
         now = int(time.time())
-        for row in self._rows.values():
+        for (_, giver_id, kind), row in self._rows.items():
             if row.claim != claim:
                 continue
             row.state = state or (RecoveryState.SENT if sent else RecoveryState.FAILED)
@@ -624,6 +724,15 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
             row.expires_at = now + self.retention_seconds
             row.pin_digest = pin_digest(token) if sent and token else None
             row.pin_until = pin_until if sent and token else None
+            if isinstance(kind, EmailCampaignKind):
+                await self._store.settle_campaign_row(
+                    row.draw_id,
+                    kind,
+                    giver_id,
+                    state=row.state,
+                    recorded_at=datetime.fromtimestamp(now, UTC),
+                    arrival_date_label=row.arrival_date_label,
+                )
             return
         raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
 
@@ -678,7 +787,7 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
     async def finish_review(self, claim: str, action: EmailReviewAction) -> None:
         """Settle an owned organizer review as sent or explicitly retried."""
         now = int(time.time())
-        for row in self._rows.values():
+        for (_, giver_id, kind), row in self._rows.items():
             if row.claim != claim:
                 continue
             if action == EmailReviewAction.MARK_SENT:
@@ -694,6 +803,15 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
             row.claim = None
             row.expires_at = now + self.retention_seconds
             row.updated_at = now
+            if isinstance(kind, EmailCampaignKind):
+                await self._store.settle_campaign_row(
+                    row.draw_id,
+                    kind,
+                    giver_id,
+                    state=row.state,
+                    recorded_at=datetime.fromtimestamp(now, UTC),
+                    arrival_date_label=row.arrival_date_label,
+                )
             return
         raise QueueUnavailableError(CLAIM_LOST_MESSAGE)
 
