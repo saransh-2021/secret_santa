@@ -35,7 +35,9 @@ from backend.models.domain import (
     CheckInRequest,
     DrawManifest,
     EncryptedEntry,
+    EncryptedThankYouRecord,
     ParticipantInput,
+    ThankYouSubmissionResult,
 )
 from backend.services.excel_io import validate_and_append_registration
 
@@ -347,6 +349,40 @@ class RelationalManifestRepository(ManifestRepository):
             current.draw_id,
             giver_id,
             received=received,
+            updated_at_iso=updated_at_iso,
+        )
+
+    async def record_positive_receipt_thank_you(
+        self,
+        giver_id: str,
+        *,
+        thank_you: EncryptedThankYouRecord,
+        updated_at_iso: str,
+        email_draw_id: str | None = None,
+    ) -> ThankYouSubmissionResult:
+        """Validate identity and atomically finalize a first positive receipt."""
+        current = await self._required_manifest()
+        if email_draw_id is not None and email_draw_id != current.draw_id:
+            raise ManifestStorageError("The active draw has changed.", retryable=False)
+        if thank_you.draw_id != current.draw_id or thank_you.recipient_giver_id != giver_id:
+            raise ManifestStorageError(
+                "The thank-you content does not belong to this participant and draw.",
+                retryable=False,
+            )
+        updated, matched = apply_check_in_status_mutation(
+            current,
+            giver_id,
+            answer=True,
+            updated_at_iso=updated_at_iso,
+            email_draw_id=current.draw_id,
+            purpose=CheckInPurpose.RECEIPT,
+        )
+        if updated is current:
+            return ThankYouSubmissionResult(receipt=matched, created=False)
+        return await self._store.record_positive_receipt_thank_you(
+            current.draw_id,
+            giver_id,
+            thank_you=thank_you,
             updated_at_iso=updated_at_iso,
         )
 

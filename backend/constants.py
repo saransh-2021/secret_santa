@@ -51,9 +51,31 @@ class RecoveryKind(StrEnum):
     PIN = "pin"
     DISPATCH = "dispatch"
     RECEIPT = "receipt"
+    THANK_YOU = "thank_you"
     CHECK_IN = "check_in"
     CHECK_IN_DISPATCH = "check_in_dispatch"
     CHECK_IN_RECEIPT = "check_in_receipt"
+
+
+class ThankYouImageFormat(StrEnum):
+    """Static image input formats accepted for participant thank-you processing."""
+
+    JPEG = "jpeg"
+    PNG = "png"
+    WEBP = "webp"
+    HEIC = "heic"
+    HEIF = "heif"
+    AVIF = "avif"
+
+
+class ThankYouImageMediaType(StrEnum):
+    """Normalized encrypted thank-you image media type persisted for later email delivery."""
+
+    JPEG = "image/jpeg"
+
+
+MAX_THANK_YOU_IMAGES = 2
+MAX_THANK_YOU_NORMALIZED_BYTES = 10 * 1024 * 1024
 
 
 CHECK_IN_RECOVERY_KIND_BY_PURPOSE: dict[CheckInPurpose, RecoveryKind] = {

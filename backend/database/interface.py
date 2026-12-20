@@ -21,12 +21,15 @@ from backend.constants import (
     RecoveryKind,
     RecoveryState,
 )
+from backend.database.exceptions import TargetedWriteUnavailableError
 from backend.models.domain import (
     CampaignDelivery,
     DrawManifest,
     EncryptedEntry,
+    EncryptedThankYouRecord,
     EnvironmentSettings,
     ParticipantInput,
+    ThankYouSubmissionResult,
 )
 
 if TYPE_CHECKING:
@@ -130,6 +133,20 @@ class CommittedManifestStore(abc.ABC):
         updated_at_iso: str,
     ) -> EncryptedEntry:
         """Atomically record one participant receipt answer and return the entry."""
+
+    async def record_positive_receipt_thank_you(
+        self,
+        draw_id: str,
+        giver_id: str,
+        *,
+        thank_you: EncryptedThankYouRecord,
+        updated_at_iso: str,
+    ) -> ThankYouSubmissionResult:
+        """Atomically commit receipt, encrypted thank-you content and one queue intent."""
+        raise TargetedWriteUnavailableError(
+            "Atomic positive receipt submissions are unavailable for this database plugin.",
+            retryable=False,
+        )
 
     @abc.abstractmethod
     async def record_campaign_result(
@@ -312,6 +329,17 @@ class ManifestRepository(abc.ABC):
         email_draw_id: str | None = None,
     ) -> EncryptedEntry:
         """Stage a participant's gift-receipt answer."""
+
+    @abc.abstractmethod
+    async def record_positive_receipt_thank_you(
+        self,
+        giver_id: str,
+        *,
+        thank_you: EncryptedThankYouRecord,
+        updated_at_iso: str,
+        email_draw_id: str | None = None,
+    ) -> ThankYouSubmissionResult:
+        """Commit positive receipt, encrypted content and queue intent as one operation."""
 
     async def record_check_in_status(
         self,

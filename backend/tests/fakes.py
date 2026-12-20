@@ -65,9 +65,11 @@ from backend.models.domain import (
     DrawManifest,
     EncryptedBlob,
     EncryptedEntry,
+    EncryptedThankYouRecord,
     EnvironmentSettings,
     ParticipantInput,
     ProofReport,
+    ThankYouSubmissionResult,
     canonical_storage_datetime,
     compute_manifest_hash,
 )
@@ -419,6 +421,9 @@ class InMemoryCommittedStore(CommittedManifestStore):
         self.manifest_writes = 0
         self.registration_writes = 0
         self.settings_writes = 0
+        self.positive_receipt_write_count = 0
+        self.thank_you_records: dict[str, EncryptedThankYouRecord] = {}
+        self.thank_you_queue_intents: set[str] = set()
         self._row_lock = asyncio.Lock()
 
     async def read_active_draw(self) -> DrawManifest | None:
@@ -536,6 +541,36 @@ class InMemoryCommittedStore(CommittedManifestStore):
                 self.manifest = updated
                 self.relational_draws[draw_id] = updated.model_copy(deep=True)
             return entry
+
+    async def record_positive_receipt_thank_you(
+        self,
+        draw_id: str,
+        giver_id: str,
+        *,
+        thank_you: EncryptedThankYouRecord,
+        updated_at_iso: str,
+    ) -> ThankYouSubmissionResult:
+        """Simulate one atomic positive receipt, content and queue-intent commit."""
+        async with self._row_lock:
+            current = await self.read_active_draw()
+            if current is None or current.draw_id != draw_id:
+                raise ManifestOverwriteError("The active draw changed before the receipt write.")
+            updated, entry = apply_check_in_status_mutation(
+                current,
+                giver_id,
+                answer=True,
+                updated_at_iso=updated_at_iso,
+                email_draw_id=draw_id,
+                purpose=CheckInPurpose.RECEIPT,
+            )
+            if updated is current:
+                return ThankYouSubmissionResult(receipt=entry, created=False)
+            self.relational_draws[draw_id] = updated.model_copy(deep=True)
+            self.manifest = updated.model_copy(deep=True)
+            self.thank_you_records[giver_id] = thank_you.model_copy(deep=True)
+            self.thank_you_queue_intents.add(giver_id)
+            self.positive_receipt_write_count += 1
+            return ThankYouSubmissionResult(receipt=entry, created=True)
 
     async def record_campaign_result(
         self,
