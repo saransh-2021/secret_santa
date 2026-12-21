@@ -4,6 +4,7 @@ import { pages } from './routes'
 export function tabFor(path) {
   if (path === pages.activity) return 'activity'
   if (path === pages.setup) return 'setup'
+  if (path === pages.email) return 'email'
   if (path === pages.actions) return 'actions'
   if (path === pages.settings) return 'settings'
   if (path === pages.board) return 'pairings'

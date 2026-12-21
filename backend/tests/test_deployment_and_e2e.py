@@ -280,6 +280,7 @@ def test_container_generates_react_only_routes(
         "/health",
         "/ping",
         "/api/reveal",
+        "/private-organizer/api/email",
         "/private-organizer/api/actions",
         *("/private-organizer" + suffix for suffix in downloads),
         "/private-organizer/download-unreceived.xlsx",

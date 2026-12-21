@@ -10,6 +10,7 @@ import { pages, actions, streams } from './routes'
 import { loadBoard, loadEditor, loadSettings, useOrganizer, viewFor } from './use-organizer'
 import { Activity } from './activity'
 import { Dashboard } from './dashboard'
+import { Email } from './email'
 import { Setup } from './setup'
 import { Actions } from './campaigns/actions'
 
@@ -83,7 +84,7 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
     liveStore.start()
     return () => liveStore.stop()
   }, [liveStore, login])
-  const openActivity = useCallback(() => navigate(root + pages.activity), [navigate, root])
+  const openEmail = useCallback(() => navigate(root + pages.email), [navigate, root])
   const completeEditor = useCallback(
     (destination) => {
       invalidate()
@@ -127,7 +128,8 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
     [pages.overview, 'Overview'],
     [pages.activity, 'Activity'],
     [pages.setup, 'Setup'],
-    [pages.actions, 'Actions'],
+    [pages.email, 'Email'],
+    [pages.actions, 'Reveal tools'],
     [pages.board, 'Reveal day'],
     [pages.editor, 'Pairing editor'],
     [pages.settings, 'Settings'],
@@ -213,6 +215,8 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
                   />
                 ) : path === pages.setup ? (
                   <Setup {...controls} data={activeView} />
+                ) : path === pages.email ? (
+                  <Email {...controls} data={activeView} />
                 ) : path === pages.actions ? (
                   <Actions {...controls} data={activeView} />
                 ) : path === pages.activity ? (
@@ -225,7 +229,7 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
                     onDraftChange={setSettingsDraft}
                   />
                 ) : (
-                  <Dashboard {...controls} data={activeView} onOpenActivity={openActivity} />
+                  <Dashboard {...controls} data={activeView} onOpenEmail={openEmail} />
                 )}
               </Suspense>
             </fieldset>

@@ -6,6 +6,7 @@ const INITIAL_REVISIONS = {
   overview: 'overview-1',
   activity: 'activity-1',
   setup: 'setup-1',
+  email: 'email-1',
   actions: 'actions-1',
   pairings: 'pairings-1',
   'pairing-editor': 'editor-1',
@@ -216,7 +217,8 @@ test('participant reveal updates the organizer live without reload or overflow',
   await expect(page.getByText('1 / 2')).toBeVisible()
   await expect(page.getByText('1 pending')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Activity, update available' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Actions, update available' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Reveal tools, update available' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Email', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Setup' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Reveal day' })).toBeVisible()
   await expect
@@ -232,6 +234,35 @@ test('participant reveal updates the organizer live without reload or overflow',
       adminReads.some((read) => read.path === '/activity' && read.background !== 'background'),
     )
     .toBe(true)
+
+  await page.evaluate(() => {
+    window.__organizerSse.emit('update', {
+      revisions: { email: 'email-2' },
+      server_time: '2026-12-20T10:00:20+00:00',
+      session_seconds: 880,
+    })
+  })
+  await page.getByRole('button', { name: 'Email, update available' }).click()
+  await expect(page.getByRole('heading', { name: 'Campaigns' })).toBeVisible()
+  await expect
+    .poll(() =>
+      adminReads.some((read) => read.path === '/email' && read.background !== 'background'),
+    )
+    .toBe(true)
+
+  await page.evaluate(() => {
+    window.__organizerSse.emit('update', {
+      revisions: { email: 'email-3' },
+      server_time: '2026-12-20T10:00:30+00:00',
+      session_seconds: 870,
+    })
+  })
+  await expect
+    .poll(() =>
+      adminReads.some((read) => read.path === '/email' && read.background === 'background'),
+    )
+    .toBe(true)
+  await expect(page.getByRole('button', { name: 'Email', exact: true })).toBeVisible()
 
   const readsBeforeRefresh = adminReads.length
   await page.getByRole('button', { name: 'Refresh organizer data' }).click()

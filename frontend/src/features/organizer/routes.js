@@ -2,6 +2,7 @@ export const pages = {
   overview: '',
   activity: '/activity',
   setup: '/setup',
+  email: '/email',
   actions: '/actions',
   settings: '/settings',
   board: '/pairings',

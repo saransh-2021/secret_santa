@@ -68,7 +68,7 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
         submissionsRef.current = { ...submissionsRef.current, ...result.submissions }
         return setView('settings', result)
       }
-      if (sourcePath === pages.overview || sourcePath === pages.activity)
+      if (sourcePath === pages.overview || sourcePath === pages.email)
         emailsLoadedRef.current = true
       submissionsRef.current = { ...submissionsRef.current, ...result.submissions }
       setView('overview', reconcileOverview(viewsRef.current.overview, result))
@@ -91,7 +91,7 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
       dirtyRef.current ||
       savedSwap ||
       !viewsRef.current[key] ||
-      ((path === pages.overview || path === pages.activity) && !emailsLoadedRef.current)
+      ((path === pages.overview || path === pages.email) && !emailsLoadedRef.current)
     if (!needsFetch) return
     dirtyRef.current = false
     let current = true

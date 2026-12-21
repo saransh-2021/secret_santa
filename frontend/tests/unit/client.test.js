@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { pages } from '../../src/features/organizer/routes'
 import { ApiError, createClient } from '../../src/shared/api/client'
 
 const ROOT = '/organizer-root'
@@ -42,6 +43,15 @@ test('JSON reads and writes use the API prefix and report the session time', asy
   expect(fetchMock.mock.calls[1][1].body).toBe(form)
   expect(session).toHaveBeenCalledTimes(1)
   expect(session).toHaveBeenCalledWith(90)
+})
+
+test('the Email page uses the organizer API prefix', async () => {
+  fetchMock.mockResolvedValueOnce(json({ deliveries: {} }))
+  const api = createClient(ROOT)
+
+  await api.read(pages.email)
+
+  expect(calls(fetchMock)).toEqual([[`${ROOT}/api/email`, 'GET']])
 })
 
 test('server errors keep their detail, status and renewable flag', async () => {
