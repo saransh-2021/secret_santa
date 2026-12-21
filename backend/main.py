@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from http import HTTPStatus
+from typing import Protocol
 
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -24,9 +25,23 @@ from backend.routes.email_consumer import build_email_consumer_router
 from backend.routes.public import build_probe_router, build_public_api_router
 from backend.security.mfa import AdminAuthenticator
 from backend.security.rate_limit import SlidingWindowRateLimiter
+from backend.services.automation import AutomationSchedulerService
 from backend.services.environment_settings import refresh_runtime_settings
 from backend.services.keep_alive import SelfPingKeepAliveService
 from backend.settings import AppSettings, get_settings
+
+
+class AutomationLifecycle(Protocol):
+    """Lifecycle operations owned by an application automation service."""
+
+    async def start(self) -> None:
+        """Start automation work."""
+
+    async def stop(self) -> None:
+        """Stop automation work."""
+
+    def wake(self) -> None:
+        """Wake automation after external state changes."""
 
 
 def create_app(
@@ -37,6 +52,7 @@ def create_app(
     admin_rate_limiter: SlidingWindowRateLimiter | None = None,
     admin_authenticator: AdminAuthenticator | None = None,
     keep_alive_service: SelfPingKeepAliveService | None = None,
+    automation_service: AutomationLifecycle | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> FastAPI:
     """Create and configure the FastAPI JSON API and download application."""
@@ -50,6 +66,11 @@ def create_app(
     active_keep_alive = keep_alive_service or SelfPingKeepAliveService.from_settings(
         active_settings
     )
+    active_automation = automation_service or AutomationSchedulerService(
+        active_settings,
+        database=active_database,
+        pbkdf2_iterations=pbkdf2_iterations,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
@@ -57,11 +78,15 @@ def create_app(
         await active_database.connect()
         try:
             await refresh_runtime_settings(active_settings, active_database)
-            await active_keep_alive.start()
+            await active_automation.start()
             try:
-                yield
+                await active_keep_alive.start()
+                try:
+                    yield
+                finally:
+                    await active_keep_alive.stop()
             finally:
-                await active_keep_alive.stop()
+                await active_automation.stop()
         finally:
             await active_database.disconnect()
 
@@ -109,6 +134,7 @@ def create_app(
         recovery_queue=active_database.recovery_queue,
         email=email,
         pbkdf2_iterations=pbkdf2_iterations,
+        automation_wake=active_automation.wake,
     )
     admin_downloads, admin_api = build_admin_routers(
         settings=active_settings,
@@ -119,6 +145,7 @@ def create_app(
         rate_limiter=active_admin_limiter,
         email=email,
         pbkdf2_iterations=pbkdf2_iterations,
+        automation_wake=active_automation.wake,
     )
     app.include_router(probes)
     app.include_router(email_consumer, prefix=API_PREFIX)

@@ -79,6 +79,10 @@ async def test_portal(browser: tuple[httpx.AsyncClient, str]) -> None:
         "registration_open": False,
         "draw_ready": True,
         "registered_count": 3,
+        "event_timezone": "UTC",
+        "registration_closes_at_utc": None,
+        "registration_closes_label": None,
+        "timeline": [],
     }
 
 

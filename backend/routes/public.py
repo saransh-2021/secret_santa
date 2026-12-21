@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import hmac
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from http import HTTPStatus
 from typing import cast
@@ -40,6 +41,7 @@ from backend.database import (
     RegistrationClosedError,
 )
 from backend.email import EmailPlugin
+from backend.event import parse_local_schedule
 from backend.models.domain import (
     CheckInRequest,
     DecryptedThankYouContent,
@@ -58,6 +60,7 @@ from backend.security.crypto import (
 from backend.security.mfa import parse_check_in_token
 from backend.security.participant import authenticate_pin_match
 from backend.security.thank_you import decrypt_thank_you_content
+from backend.services.automation import automation_timeline, registration_closes_label
 from backend.services.excel_io import ExcelValidationError
 from backend.services.postal_code import PostalCodeLookupError, lookup_india_postal_code
 from backend.services.recovery import RecoveryMailer
@@ -100,6 +103,7 @@ def build_public_api_router(
     recovery_queue: RecoveryQueueRepository,
     email: EmailPlugin | None,
     pbkdf2_iterations: int,
+    automation_wake: Callable[[], None] | None = None,
 ) -> APIRouter:
     """Create participant JSON API router mounted under /api."""
     router = APIRouter()
@@ -232,12 +236,24 @@ def build_public_api_router(
                 "The Secret Santa vault is temporarily unreachable. Please try again.",
             )
 
+        effective_settings = settings.for_draw(manifest)
+        draw_at = settings.draw_at
         return Portal(
-            event=Event.model_validate(settings.for_draw(manifest)),
+            event=Event.model_validate(effective_settings),
             registration_open=registration_open,
             registered_count=registered_count,
             draw_ready=manifest is not None,
             participants=_participant_options(manifest),
+            event_timezone=settings.event_timezone,
+            registration_closes_at_utc=(
+                parse_local_schedule(draw_at, settings.event_timezone)
+                .isoformat()
+                .replace("+00:00", "Z")
+                if draw_at is not None
+                else None
+            ),
+            registration_closes_label=registration_closes_label(settings),
+            timeline=automation_timeline(settings),
         ).response()
 
     @router.get(ROUTE_REGISTER)
@@ -259,12 +275,23 @@ def build_public_api_router(
             if registrations
             else (len(manifest.entries) if manifest is not None else 0)
         )
+        draw_at = settings.draw_at
         return Portal(
             event=Event.model_validate(settings.for_draw(manifest)),
             registration_open=registration_open,
             registered_count=effective_count,
             draw_ready=manifest is not None,
             participants=[],
+            event_timezone=settings.event_timezone,
+            registration_closes_at_utc=(
+                parse_local_schedule(draw_at, settings.event_timezone)
+                .isoformat()
+                .replace("+00:00", "Z")
+                if draw_at is not None
+                else None
+            ),
+            registration_closes_label=registration_closes_label(settings),
+            timeline=automation_timeline(settings),
         ).response()
 
     @router.get(ROUTE_POSTAL_CODE)
@@ -321,6 +348,9 @@ def build_public_api_router(
                 "Registration vault is temporarily unreachable. Try again.",
             )
 
+        draw_at = settings.draw_at
+        if automation_wake is not None:
+            automation_wake()
         return Portal(
             event=Event.model_validate(settings),
             message=(
@@ -331,6 +361,16 @@ def build_public_api_router(
             registered_count=len(updated_roster),
             draw_ready=False,
             participants=[],
+            event_timezone=settings.event_timezone,
+            registration_closes_at_utc=(
+                parse_local_schedule(draw_at, settings.event_timezone)
+                .isoformat()
+                .replace("+00:00", "Z")
+                if draw_at is not None
+                else None
+            ),
+            registration_closes_label=registration_closes_label(settings),
+            timeline=automation_timeline(settings),
         ).response()
 
     @router.post(ROUTE_REVEAL)

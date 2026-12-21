@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -286,6 +286,7 @@ def build_admin_routers(
     rate_limiter: SlidingWindowRateLimiter,
     email: EmailPlugin | None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+    automation_wake: Callable[[], None] | None = None,
 ) -> tuple[APIRouter, APIRouter]:
     """Return (downloads_router, api_router) mounted under settings.admin_secret_path."""
     downloads_router = APIRouter()
@@ -654,6 +655,8 @@ def build_admin_routers(
             )
         except EnvironmentSettingsInputError as exc:
             return failure(HTTPStatus.BAD_REQUEST, str(exc))
+        if automation_wake is not None:
+            automation_wake()
         return _success(
             request,
             nav_urls["settings_page_url"],

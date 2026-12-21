@@ -395,6 +395,7 @@ async def test_admin_settings_save_keeps_active_draw_labels_and_updates_runtime_
         "event_title": bundle.manifest.event_title,
         "budget_label": bundle.manifest.budget_label,
         "dispatch_date_label": bundle.manifest.dispatch_date_label,
+        "arrival_date_label": bundle.manifest.arrival_date_label,
         "reveal_date_label": bundle.manifest.reveal_date_label,
     }
     assert settings.event_name == "Winter Exchange"
@@ -510,6 +511,7 @@ async def test_active_draw_keeps_its_event_details_after_settings_change(tmp_pat
                 "event_title": draw.event_title,
                 "budget_label": draw.budget_label,
                 "dispatch_date_label": draw.dispatch_date_label,
+                "arrival_date_label": draw.arrival_date_label,
                 "reveal_date_label": draw.reveal_date_label,
             }
             assert changed.event_title not in page.text

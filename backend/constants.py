@@ -73,6 +73,7 @@ class TimelineStepState(StrEnum):
     """Public progress state for one lifecycle milestone."""
 
     UPCOMING = "upcoming"
+    ACTIVE = "active"
     COMPLETED = "completed"
     SKIPPED = "skipped"
     BLOCKED = "blocked"
@@ -227,6 +228,44 @@ class EmailCampaignKind(StrEnum):
     UNREVEALED_FALLBACK = "unrevealed_fallback"
     REVEAL_DAY = "reveal_day"
     EVENT_THANK_YOU = "event_thank_you"
+
+
+AUTOMATION_CAMPAIGN_KIND_BY_MILESTONE: dict[AutomationMilestone, EmailCampaignKind] = {
+    AutomationMilestone.DRAW: EmailCampaignKind.INVITES,
+    AutomationMilestone.REVEAL_REMINDER: EmailCampaignKind.REMINDERS,
+    AutomationMilestone.DIRECT_REVEAL: EmailCampaignKind.UNREVEALED_FALLBACK,
+    AutomationMilestone.DISPATCH_REQUEST: EmailCampaignKind.DISPATCH_REQUEST,
+    AutomationMilestone.DISPATCH_REMINDER: EmailCampaignKind.DISPATCH_REMINDERS,
+    AutomationMilestone.RECEIPT_REQUEST: EmailCampaignKind.RECEIPT_REQUEST,
+    AutomationMilestone.RECEIPT_REMINDER: EmailCampaignKind.RECEIPT_REMINDERS,
+    AutomationMilestone.REVEAL_DAY: EmailCampaignKind.REVEAL_DAY,
+    AutomationMilestone.THANK_YOU: EmailCampaignKind.EVENT_THANK_YOU,
+}
+AUTOMATION_SUPERSEDED_BY: dict[AutomationMilestone, AutomationMilestone] = {
+    AutomationMilestone.REVEAL_REMINDER: AutomationMilestone.DIRECT_REVEAL,
+    AutomationMilestone.DISPATCH_REMINDER: AutomationMilestone.DISPATCH_REQUEST,
+    AutomationMilestone.RECEIPT_REMINDER: AutomationMilestone.RECEIPT_REQUEST,
+}
+AUTOMATION_MILESTONE_LABELS: dict[AutomationMilestone, str] = {
+    AutomationMilestone.DRAW: "Draw and invitations",
+    AutomationMilestone.REVEAL_REMINDER: "Reveal reminder",
+    AutomationMilestone.DIRECT_REVEAL: "Direct reveal",
+    AutomationMilestone.DISPATCH_REQUEST: "Dispatch check-in",
+    AutomationMilestone.DISPATCH_REMINDER: "Dispatch reminder",
+    AutomationMilestone.RECEIPT_REQUEST: "Receipt check-in",
+    AutomationMilestone.RECEIPT_REMINDER: "Receipt reminder",
+    AutomationMilestone.REVEAL_DAY: "Reveal Day announcement",
+    AutomationMilestone.THANK_YOU: "Closing thank-you",
+}
+AUTOMATION_ARRIVAL_CAMPAIGN_KINDS = frozenset(
+    {
+        EmailCampaignKind.REMINDERS,
+        EmailCampaignKind.DISPATCH_REQUEST,
+        EmailCampaignKind.DISPATCH_REMINDERS,
+        EmailCampaignKind.RECEIPT_REQUEST,
+        EmailCampaignKind.RECEIPT_REMINDERS,
+    }
+)
 
 
 class OrganizerCommand(StrEnum):
@@ -673,6 +712,7 @@ RECOVERY_QUEUE_TTL_SECONDS = int(
 )
 RECOVERY_CLAIM_SECONDS = 300
 RECOVERY_POLL_SECONDS = 60
+AUTOMATION_MAX_SLEEP_SECONDS = 60.0
 MIN_EMAIL_WORKER_POLL_SECONDS = 5
 MAX_EMAIL_WORKER_POLL_SECONDS = 3600
 DEFAULT_EMAIL_WORKER_POLL_SECONDS = 60

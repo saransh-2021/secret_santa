@@ -3,8 +3,9 @@
 from http import HTTPStatus
 
 from fastapi import Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
+from backend.constants import AutomationMilestone, TimelineStepState
 from backend.models.domain import DispatchRequest, RecipientPayload
 
 
@@ -13,7 +14,17 @@ class Event(BaseModel):
     event_title: str
     budget_label: str
     dispatch_date_label: str
+    arrival_date_label: str
     reveal_date_label: str
+
+
+class TimelineStep(BaseModel):
+    """One non-sensitive automation milestone exposed to participants."""
+
+    milestone: AutomationMilestone
+    label: str
+    scheduled_at_utc: str
+    state: TimelineStepState
 
 
 class Page(BaseModel):
@@ -34,6 +45,10 @@ class Portal(Page):
     draw_ready: bool
     registration_open: bool
     registered_count: int | None
+    event_timezone: str = "UTC"
+    registration_closes_at_utc: str | None = None
+    registration_closes_label: str | None = None
+    timeline: list[TimelineStep] = Field(default_factory=list)
 
 
 class Match(Page):
