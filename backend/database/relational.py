@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypedDict
 
 from backend.constants import (
     AES_NONCE_BYTES,
@@ -130,10 +131,28 @@ def canonical_settings_write(
     )
 
 
-def settings_rows(settings: EnvironmentSettings, revision: int) -> list[dict[str, Any]]:
+class SettingsWriteRow(TypedDict):
+    """One provider-neutral serialized runtime setting row."""
+
+    key: str
+    value: object
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedSettingsWrite:
+    """Canonical values and versions for one provider-specific CAS write."""
+
+    canonical: EnvironmentSettings
+    next_revision: int
+    rows: tuple[SettingsWriteRow, ...]
+    expected_updated_at: datetime | None
+
+
+def settings_rows(settings: EnvironmentSettings, revision: int) -> list[SettingsWriteRow]:
     """Map runtime settings to one atomic-save revision plus one row per key."""
     values = settings.model_dump(mode="json", exclude={"environment", "updated_at"})
-    rows = [
+    rows: list[SettingsWriteRow] = [
         {"key": key, "value": value, "updated_at": settings.updated_at}
         for key, value in values.items()
     ]
@@ -145,6 +164,36 @@ def settings_rows(settings: EnvironmentSettings, revision: int) -> list[dict[str
         }
     )
     return rows
+
+
+def prepare_settings_write(
+    settings: EnvironmentSettings,
+    existing_rows: Sequence[Mapping[str, object]],
+    *,
+    expected_updated_at: datetime | None,
+) -> PreparedSettingsWrite:
+    """Canonicalize one settings save and derive its revision, rows and CAS version."""
+    revision_value = next(
+        (
+            row["value"]
+            for row in existing_rows
+            if str(row.get("key", row.get("_id"))) == SETTINGS_REVISION_KEY
+        ),
+        0,
+    )
+    if not isinstance(revision_value, int):
+        raise ValueError("Stored settings revision is invalid.")
+    revision = revision_value
+    canonical = canonical_settings_write(settings, expected_updated_at)
+    expected_version = (
+        canonical_storage_datetime(expected_updated_at) if expected_updated_at is not None else None
+    )
+    return PreparedSettingsWrite(
+        canonical=canonical,
+        next_revision=revision + 1,
+        rows=tuple(settings_rows(canonical, revision + 1)),
+        expected_updated_at=expected_version,
+    )
 
 
 def assemble_settings(

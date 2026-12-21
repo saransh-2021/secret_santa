@@ -99,7 +99,7 @@ def _settings_documents(settings: EnvironmentSettings, revision: int) -> list[En
         EnvironmentDocument(
             id=row["key"],
             value=row["value"],
-            updated_at=cast(datetime, row["updated_at"]),
+            updated_at=row["updated_at"],
         )
         for row in settings_rows(settings, revision)
     ]

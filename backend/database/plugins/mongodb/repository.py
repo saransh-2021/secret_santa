@@ -19,7 +19,6 @@ from backend.constants import (
     RECOVERY_BATCH_SIZE,
     RECOVERY_CLAIM_SECONDS,
     RECOVERY_QUEUE_TTL_SECONDS,
-    SETTINGS_REVISION_KEY,
     AppEnv,
     EmailCampaignKind,
     EmailReviewAction,
@@ -67,9 +66,9 @@ from backend.database.relational import (
     assemble_manifest,
     assemble_settings,
     assemble_thank_you_record,
-    canonical_settings_write,
     draw_row,
     participant_row,
+    prepare_settings_write,
     require_open_blob,
     settings_rows,
     thank_you_row,
@@ -458,26 +457,20 @@ class MongoCommittedStore(CommittedManifestStore):
             desired = EnvironmentSettings.model_validate(
                 current.model_dump() | {"registration_open": registration_open, "updated_at": now}
             )
-            current_revision = (
-                int(
-                    next(
-                        row["value"]
-                        for row in current_documents
-                        if row["_id"] == SETTINGS_REVISION_KEY
-                    )
-                )
-                if current_documents
-                else 0
+            prepared = prepare_settings_write(
+                desired,
+                current_documents,
+                expected_updated_at=current.updated_at if current_documents else None,
             )
             settings_documents = [
                 EnvironmentDocument(id=row["key"], value=row["value"], updated_at=row["updated_at"])
-                for row in settings_rows(desired, current_revision + 1)
+                for row in prepared.rows
             ]
             written = await operations.replace_relational_registrations_transactional(
                 documents=registration_documents,
                 giver_ids={participant.giver_id for participant in participants},
                 settings_documents=settings_documents,
-                expected_updated_at=current.updated_at if current_documents else None,
+                expected_updated_at=prepared.expected_updated_at,
             )
             if not written:
                 raise ManifestOverwriteError("Environment settings changed concurrently.")
@@ -497,26 +490,20 @@ class MongoCommittedStore(CommittedManifestStore):
         expected_updated_at: datetime | None = None,
     ) -> None:
         """Insert or conditionally replace runtime settings without racing newer values."""
-        canonical = canonical_settings_write(settings, expected_updated_at)
         async with _storage_errors():
             existing_rows = await operations.read_environment_settings()
-        current_revision = (
-            int(next(row["value"] for row in existing_rows if row["_id"] == SETTINGS_REVISION_KEY))
-            if existing_rows
-            else 0
+        prepared = prepare_settings_write(
+            settings,
+            existing_rows,
+            expected_updated_at=expected_updated_at,
         )
         documents = [
             EnvironmentDocument(id=row["key"], value=row["value"], updated_at=row["updated_at"])
-            for row in settings_rows(canonical, current_revision + 1)
+            for row in prepared.rows
         ]
-        expected_version = (
-            canonical_storage_datetime(expected_updated_at)
-            if expected_updated_at is not None
-            else None
-        )
         async with _storage_errors():
             written = await operations.write_environment_settings(
-                documents, expected_updated_at=expected_version
+                documents, expected_updated_at=prepared.expected_updated_at
             )
         if not written:
             raise ManifestOverwriteError("Environment settings changed concurrently.")
