@@ -370,7 +370,7 @@ class MongoCommittedStore(CommittedManifestStore):
         previous: CampaignDelivery | None = None,
         manual: bool = False,
     ) -> None:
-        """Upsert campaign documents and targeted participant fields transactionally."""
+        """Atomically store acknowledged delivery results and targeted fields."""
         del manual
         async with _storage_errors():
             await operations.record_campaign_result_transactional(
@@ -955,7 +955,7 @@ class MongoDriver(DatabaseDriver):
         return self._queue
 
     async def open(self) -> None:
-        """Bind the documents and create missing indexes; never drops an index."""
+        """Bind documents and create missing indexes without starting a worker."""
         try:
             await init_beanie(database=self._database, document_models=DOCUMENT_MODELS)
         except _TRANSIENT_ERRORS as exc:
@@ -963,6 +963,6 @@ class MongoDriver(DatabaseDriver):
             raise ManifestStorageError(msg, retryable=False) from None
 
     async def close(self) -> None:
-        """Close the client if this driver owns one."""
+        """Close owned client resources without flushing direct writes."""
         if self._client is not None:
             await self._client.close()

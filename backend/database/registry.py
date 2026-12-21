@@ -48,11 +48,11 @@ class RelationalDatabase(DatabasePlugin):
         return self._driver.recovery_queue
 
     async def connect(self) -> None:
-        """Open the selected database driver."""
+        """Open database resources without starting a commit worker."""
         await self._driver.open()
 
     async def disconnect(self) -> None:
-        """Release the database driver."""
+        """Release database resources without flushing a persistence buffer."""
         await self._driver.close()
 
 

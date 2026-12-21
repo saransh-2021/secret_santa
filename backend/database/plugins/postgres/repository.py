@@ -960,7 +960,7 @@ class PostgresDriver(DatabaseDriver):
         return self._queue
 
     async def open(self) -> None:
-        """Create missing tables; never alters or drops existing ones."""
+        """Create missing tables without starting a persistence worker."""
         async with self._schema_lock:
             try:
                 async with self._engine.begin() as conn:
@@ -970,5 +970,5 @@ class PostgresDriver(DatabaseDriver):
                 raise ManifestStorageError(msg, retryable=False) from None
 
     async def close(self) -> None:
-        """Release the engine and its pooled connections."""
+        """Release pooled connections without flushing direct writes."""
         await self._engine.dispose()

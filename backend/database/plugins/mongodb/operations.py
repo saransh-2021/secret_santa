@@ -56,7 +56,7 @@ async def _run_transaction[TransactionResult](
     callback: Callable[[AsyncClientSession | None], Awaitable[TransactionResult]],
     unsupported_message: str,
 ) -> TransactionResult:
-    """Run one operation with a session when transactions are supported."""
+    """Use a real replica-set or mongos transaction, or the explicit fake fallback."""
     database = collection.database
     client = database.client
     if not hasattr(client, "start_session"):
@@ -704,7 +704,7 @@ async def record_campaign_result_transactional(
     *,
     previous: CampaignDelivery | None = None,
 ) -> None:
-    """Commit every campaign outcome and participant update as one MongoDB transaction."""
+    """Atomically store one acknowledged campaign result after delivery completes."""
     giver_ids = list(dict.fromkeys((*delivery.sent, *delivery.failed)))
     recorded_at = datetime.fromisoformat(delivery.recorded_at)
 

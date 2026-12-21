@@ -328,7 +328,7 @@ def assemble_entry(row: Mapping[str, Any]) -> EncryptedEntry:
 def _deliveries(
     email_rows: Sequence[Mapping[str, Any]], participant_ids: Sequence[str]
 ) -> dict[EmailCampaignKind, CampaignDelivery]:
-    """Assemble per-recipient email rows into the legacy campaign result view."""
+    """Assemble valid completed outcomes and fail on invalid persisted rows."""
     grouped: dict[EmailCampaignKind, list[Mapping[str, Any]]] = {}
     for row in email_rows:
         try:
