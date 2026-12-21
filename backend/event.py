@@ -20,10 +20,14 @@ class RevealSchedule(Protocol):
     """Settings surface needed to compute the Reveal Day unlock instant."""
 
     @property
-    def reveal_date(self) -> date | None: ...
+    def reveal_date(self) -> date | None:
+        """Return the configured Reveal Day date, if set."""
+        ...
 
     @property
-    def event_timezone(self) -> str: ...
+    def event_timezone(self) -> str:
+        """Return the IANA timezone used for local event instants."""
+        ...
 
 
 ORDINAL_SUFFIXES = {"one": "st", "two": "nd", "few": "rd", "other": "th"}

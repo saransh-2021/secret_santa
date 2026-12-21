@@ -10,6 +10,8 @@ from backend.models.domain import DispatchRequest, RecipientPayload
 
 
 class Event(BaseModel):
+    """Public event labels safe to show on participant pages and messages."""
+
     model_config = ConfigDict(from_attributes=True)
     event_title: str
     budget_label: str
@@ -28,19 +30,26 @@ class TimelineStep(BaseModel):
 
 
 class Page(BaseModel):
+    """Common participant response envelope with event metadata."""
+
     event: Event
     message: str | None = None
 
     def response(self, status: int = HTTPStatus.OK) -> Response:
+        """Serialize one no-store participant projection with the requested HTTP status."""
         return Response(self.model_dump_json(), status_code=status, media_type="application/json")
 
 
 class Choice(BaseModel):
+    """One privacy-safe participant option for the PIN reveal form."""
+
     giver_id: str
     name: str
 
 
 class Portal(Page):
+    """Public home and registration state, including the configured event timeline."""
+
     participants: list[Choice]
     draw_ready: bool
     registration_open: bool
@@ -52,6 +61,8 @@ class Portal(Page):
 
 
 class Match(Page):
+    """PIN-authorized match and independent dispatch/receipt visibility state."""
+
     recipient: RecipientPayload
     reveal_count: int
     dispatched: bool | None
@@ -65,11 +76,15 @@ class Match(Page):
 
 
 class Link(Page):
+    """Recovery or signed-link page projection without stored queue credentials."""
+
     pin: str | None = None
     choice: bool | None = None
 
 
 class CheckInLink(Page):
+    """Current unresolved dispatch and receipt purposes for one signed link."""
+
     purposes: tuple[str, ...]
 
 

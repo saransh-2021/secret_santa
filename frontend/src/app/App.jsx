@@ -19,6 +19,7 @@ const timelineTone = {
   failed: 'rose',
 }
 
+/** Capitalize the server-owned timeline state without deriving product meaning locally. */
 function timelineStateLabel(state) {
   return state.charAt(0).toUpperCase() + state.slice(1)
 }

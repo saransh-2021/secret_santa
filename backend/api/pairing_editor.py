@@ -9,11 +9,15 @@ from backend.services.pairing_swaps import PairingRow
 
 
 class Pair(BaseModel):
+    """One verified organizer-facing Santa and recipient display pair."""
+
     giver: str
     recipient: str
 
 
 class Board(Page):
+    """Reveal Day board state, including its server-enforced unlock boundary."""
+
     pairs: list[Pair]
     locked: bool
     reveal_at_utc: datetime | None
@@ -24,6 +28,8 @@ class Board(Page):
 
 
 class Editor(Page):
+    """Pairing editor options, preview changes, and bounded confirmation state."""
+
     rows: tuple[PairingRow, ...]
     changes: list[tuple[PairingRow, str]]
     confirmation: str | None

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Clock3, Download, Eye, EyeOff, Gift } from 'lucide-react'
 import { exportsByKind } from '../routes'
+/** Format the server-derived remaining duration as stable fixed-width countdown units. */
 function countdownParts(milliseconds) {
   const seconds = Math.max(0, Math.ceil(milliseconds / 1000))
   const days = Math.floor(seconds / 86400)

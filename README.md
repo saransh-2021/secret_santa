@@ -45,7 +45,7 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
 
 1. **Mathematically Proven Single-Cycle Hamiltonian Pairing**: Guarantees every participant gives `1` gift and receives `1` gift in a **single continuous closed loop of length $N$** (`0` self-matches, `0` isolated 2-person mutual swaps when $N > 2$). Before saving a draw, an automated **Pre-Flight Zero-Knowledge Self-Test** test-decrypts every lock in memory and verifies all 6 mathematical invariants without exposing a single match to the organizer.
 2. **Triple-Layer Authenticated Encryption (`AES-256-GCM`)**: Each participant's match card (`Name`, `Email-id`, `Delivery Address`, `Phone Number`, `Interests`, `Please Avoid`) is padded to a uniform `512` bytes (preventing ciphertext length analysis) and encrypted under separate locks using `PBKDF2-HMAC-SHA256` (`210,000` iterations) + `AES-256-GCM` with Associated Authenticated Data (`AAD`) bound to `draw_id:giver_id`. Even the outer database payload is encrypted end-to-end.
-3. **Unified Queue-First Email Control Center**: Upload the team `.xlsx` sheet, initialize the draw, and queue **Initial Invites**, **Individualistic Reminders**, **Dispatch Requests**, recovery mail or **Direct Reveals**. Apps Script, SMTP and Outlook consume the same durable queue, while the portal can still download a `.zip` of `.eml` drafts.
+3. **Configure-Once Automated Lifecycle with Manual Override**: Set three event dates, one IANA timezone, and nine date-times once. The scheduler closes signup, creates the verified draw, and queues invites, reminders, direct reveal fallback, dispatch/receipt check-ins, Reveal Day announcement, and one grouped closing thank-you. Every campaign remains manually repeatable through Actions, ZIP drafts, SMTP, Outlook and CLI.
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -103,11 +103,9 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
 ### 👑 4. Unified Online Admin Portal & Interactive Reveal Day Board
 - **Stealth Route Mounting**: Mounted strictly at `ADMIN_SECRET_PATH`; probing `/admin`, `/login`, or `/docs` returns `404 Not Found`.
 - **Browser `.xlsx` Upload & Formula Sanitization**: Upload the team spreadsheet directly in the browser; neutralizes spreadsheet formula injection prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`) and normalizes numeric phone numbers automatically.
-- **3-Stage Queue-First Email Lifecycle**:
-  1. **Initial Invites**: Queue each participant's Base62 PIN and portal URL.
-  2. **Individualistic Reminders**: Queue only `PENDING` participants, re-including their Private PIN and arrival deadline.
-  3. **Direct Reveal Fallback**: Queue only `PENDING` participants. Drafts and ZIPs do not change status. Acknowledged consumer sends or manual confirmation mark participants `FALLBACK_SENT`. See [campaign progress and selective retries](DEPLOY.md#retrying-a-partial-campaign).
-- **Interactive Reveal Day Pairings Board**: Available to authenticated organizers. A fixed-layout table shows **Participant (Recipient)** and **Secret Santa** columns. Each Santa stays hidden until the organizer clicks **Reveal** on that row, or **Reveal all**.
+- **Nine-Step Automated Lifecycle**: At organizer-configured local times, the platform queues draw/invites, reveal reminder, direct reveal fallback, dispatch request/reminder, receipt request/reminder, Reveal Day announcement, and grouped event thank-you. Manual campaigns remain repeatable before or after scheduled runs.
+- **Three-Date Participant Context**: The portal and ordering/shipping mail show **Dispatch by**, **Arrive by**, and **Reveal day**. Receipt mail uses **Expected by** plus **Reveal day**; closing/security mail omits past deadlines.
+- **Interactive Reveal Day Pairings Board**: Pairings JSON and `.xlsx` stay backend-locked until `00:00:00` on `reveal_date` in `event_timezone`. The tab shows a live countdown before that instant; `reveal_day_at` schedules only the announcement email and never unlocks pairings.
 - **Organizer Settings Tab**: View, change and restore database-backed event, email-timing and recovery settings without restarting the app. It shares the CLI's typed validation and conditional write path. LIVE saves require an explicit `LIVE` confirmation; deployment credentials and secrets never enter this page.
 
 ### 5. Unified Gift Status and Private Thank-You
@@ -249,7 +247,7 @@ flowchart LR
 │   ├── tests/                           # Python API, service, CLI and deployment tests
 │   ├── constants.py                     # Single source of truth for domain constants & enums
 │   ├── container.py                     # Writes the Nginx config and React page shells at container start
-│   ├── event.py                         # Event date, arrival and budget labels
+│   ├── event.py                         # Event labels and IANA schedule helpers
 │   ├── settings.py                      # Typed Pydantic settings (TEST/LIVE fail-closed checks)
 │   ├── main.py                          # FastAPI app factory, security headers & lifespan hooks
 │   ├── models/domain.py                 # DrawManifest, EncryptedEntry, ProofReport & SHA-256 hashes
@@ -268,6 +266,7 @@ flowchart LR
 │   │   ├── rate_limit.py                # Sliding-window brute-force protection
 │   │   └── sanitize.py                  # Formula-injection neutralization, phone/email/webhook checks
 │   ├── services/
+│   │   ├── automation.py                # Nine-step scheduler, CAS ledger and public timeline projection
 │   │   ├── excel_io.py                  # Bounded .xlsx/.csv parser, template & exports
 │   │   ├── matcher.py                   # Single-cycle Hamiltonian matcher & pre-flight ZK verifier
 │   │   ├── campaigns.py                 # Shared web/CLI campaign builder and retries
@@ -276,7 +275,7 @@ flowchart LR
 │   │   ├── pairing_swaps.py             # Private pairing editor previews and rotations
 │   │   ├── progress.py                  # CLI progress display
 │   │   └── keep_alive.py                # Background self-ping for the Render free tier
-│   └── templates/emails/                # Invite, reminder, dispatch, recovery and direct reveal mail
+│   └── templates/emails/                # Invite, reminder, check-in, reveal-day, recovery, direct reveal and closing mail
 ├── frontend/
 │   ├── src/app/                         # App shell, providers and public page routes
 │   ├── src/features/                    # participant, registration, dispatch, recovery, organizer
@@ -464,8 +463,8 @@ The React portal serves the pages; FastAPI returns JSON only. In the container, 
 ### Public Participant API (prefix `/api`)
 | Method | Endpoint | Description |
 |---|---|---|
-| `GET` | `/api/` | Event, registration and draw state; participant name list once a draw exists |
-| `GET` | `/api/register` | Registration availability and count |
+| `GET` | `/api/` | Three event dates, registration state/deadline/timezone, typed automation timeline, and participant name list once a draw exists |
+| `GET` | `/api/register` | Registration availability, count, configured deadline/timezone and public timeline |
 | `POST` | `/api/register` | Validates, sanitizes, and stores a participant signup directly in the active database (PostgreSQL or MongoDB) |
 | `POST` | `/api/reveal` | Checks the Base62 PIN, verifies `match_commitment_hash`, records the reveal, and returns the match card plus independent dispatch and receipt check-in state |
 | `POST` | `/api/dispatch-status` | Records a `yes` / `no` gift dispatch answer, authenticated by the participant's PIN |
@@ -507,6 +506,8 @@ python cli.py send-dispatch-request --draft-only
 python cli.py send-dispatch-reminders --draft-only
 python cli.py send-receipt-request --draft-only
 python cli.py send-receipt-reminders --draft-only
+python cli.py send-campaign --kind reveal_day --draft-only
+python cli.py send-campaign --kind event_thank_you --draft-only
 python cli.py retry-campaign --kind receipt_request --outlook-send
 ```
 
@@ -533,7 +534,7 @@ React pages: `<ADMIN_SECRET_PATH>`, `/activity`, `/setup`, `/actions`, `/pairing
 | `POST` | `/toggle-registration` | Opens or closes self-service signups (`/register`) |
 | `POST` | `/init-draw` | Accepts an uploaded `.xlsx` or `.csv` file, runs the matcher + ZK self-test, saves the encrypted manifest and closes registration |
 | `POST` | `/init-draw-from-registrations` | Generates a verified single-loop draw from the `/register` roster and closes registration |
-| `POST` | `/email-action` | Builds `.zip` drafts or queues invite, reveal reminder, dispatch, receipt, and unrevealed-fallback campaigns for an Apps Script, SMTP, or Outlook consumer. Receipt campaigns require the configured dispatched percentage unless forced. |
+| `POST` | `/email-action` | Builds `.zip` drafts or queues any supported manual campaign, including Reveal Day announcement and grouped event thank-you, for Apps Script, SMTP, or Outlook. Receipt campaigns require the configured dispatched percentage unless forced. |
 | `POST` | `/confirm-fallback` | Records an externally sent direct reveal for one pending participant without sending another email |
 | `POST` | `/reset-status` | Resets one participant, everyone, or only `FALLBACK_SENT` participants back to `PENDING` (`reveal_count = 0`) |
 | `GET` | `/pairings` | Reveal Day board data for authenticated organizers |
@@ -546,7 +547,7 @@ React pages: `<ADMIN_SECRET_PATH>`, `/activity`, `/setup`, `/actions`, `/pairing
 | `GET` | `/download-unrevealed.xlsx` | Currently `PENDING` participants |
 | `GET` | `/download-undispatched.xlsx` | Participants who have not confirmed gift dispatch (`NO` / `UNANSWERED`) |
 | `GET` | `/download-unreceived.xlsx` | Participants who have not confirmed gift receipt (`NO` / `UNANSWERED`) |
-| `GET` | `/download-pairings.xlsx` | Full Secret Santa and recipient list for authenticated organizers |
+| `GET` | `/download-pairings.xlsx` | Full Secret Santa and recipient list, available only after local Reveal Day unlock |
 | `GET` | `/download-template.xlsx` | Sample workbook with the required headers |
 
 ---
