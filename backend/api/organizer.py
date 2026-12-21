@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.participant import Event, Page
 from backend.constants import (
+    ADMIN_SUBROUTE_CHECK_IN_STATUS,
     ADMIN_SUBROUTE_CONFIRM_FALLBACK,
     ADMIN_SUBROUTE_EMAIL_ACTION,
     ADMIN_SUBROUTE_EMAIL_REVIEW,
@@ -193,6 +194,7 @@ def dashboard(
                 ADMIN_SUBROUTE_EMAIL_REVIEW,
                 ADMIN_SUBROUTE_RESET_STATUS,
                 ADMIN_SUBROUTE_CONFIRM_FALLBACK,
+                ADMIN_SUBROUTE_CHECK_IN_STATUS,
             )
         }
         if issue_submissions

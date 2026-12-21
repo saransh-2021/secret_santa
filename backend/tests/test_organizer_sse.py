@@ -19,6 +19,7 @@ from pydantic import SecretStr
 
 from backend.constants import (
     ADMIN_SESSION_COOKIE_NAME,
+    ADMIN_SUBROUTE_CHECK_IN_STATUS,
     ADMIN_SUBROUTE_EVENTS,
     API_PREFIX,
     EMAIL_CONSUMER_AUTH_HEADER,
@@ -305,6 +306,25 @@ async def test_sse_streams_snapshot_heartbeats_and_autonomous_updates_with_zero_
             dispatch_update = await _next_update()
             assert OrganizerTabKey.OVERVIEW.value in dispatch_update.data["revisions"]
             assert OrganizerTabKey.ACTIVITY.value in dispatch_update.data["revisions"]
+
+            # Organizer check-in POST also triggers the same live notification path.
+            actions_page = await client.get(ADMIN_API + "/actions")
+            check_in_id = actions_page.json()["submissions"][ADMIN_SUBROUTE_CHECK_IN_STATUS]
+            manual_resp = await client.post(
+                ADMIN_API + ADMIN_SUBROUTE_CHECK_IN_STATUS,
+                data={
+                    "draw_id": bundle.manifest.draw_id,
+                    "giver_id": "p_002",
+                    "purpose": "receipt",
+                    "status_value": "yes",
+                    "return_to": "activity",
+                    "submission_id": check_in_id,
+                },
+            )
+            assert manual_resp.status_code == HTTPStatus.OK
+            manual_update = await _next_update()
+            assert OrganizerTabKey.OVERVIEW.value in manual_update.data["revisions"]
+            assert OrganizerTabKey.ACTIVITY.value in manual_update.data["revisions"]
 
             # 3. Enqueue campaign + external consumer claim/finish pushes update autonomously.
             current_manifest = await repo.fetch_manifest()

@@ -52,6 +52,15 @@ class AdminCheckInState(StrEnum):
     NO = "no"
     UNANSWERED = "unanswered"
 
+    @property
+    def answer(self) -> bool | None:
+        """Return the persisted representation for this organizer choice."""
+        if self == AdminCheckInState.YES:
+            return True
+        if self == AdminCheckInState.NO:
+            return False
+        return None
+
 
 class OrganizerCheckInReturnPage(StrEnum):
     """Organizer pages that may receive a manual check-in form submission."""

@@ -24,6 +24,7 @@ from backend.constants import (
     ADMIN_SESSION_COOKIE_NAME,
     ADMIN_SESSION_MAX_AGE_SECONDS,
     ADMIN_SUBROUTE_ACTIONS_PAGE,
+    ADMIN_SUBROUTE_CHECK_IN_STATUS,
     ADMIN_SUBROUTE_CONFIRM_FALLBACK,
     ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS,
     ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS,
@@ -55,6 +56,7 @@ from backend.constants import (
     ROUTE_RECOVER_PIN,
     ROUTE_REGISTER,
     ROUTE_REVEAL,
+    AdminCheckInState,
     AppEnv,
     CheckInPurpose,
     DispatchAnswer,
@@ -73,7 +75,11 @@ from backend.constants import (
 from backend.database import ManifestRepository, ManifestStorageError
 from backend.database.repository import RelationalManifestRepository
 from backend.main import create_app
-from backend.models.domain import EnvironmentSettings, ParticipantInput
+from backend.models.domain import (
+    EncryptedThankYouRecord,
+    EnvironmentSettings,
+    ParticipantInput,
+)
 from backend.security.mfa import AdminAuthenticator, AdminSessionManager
 from backend.services.excel_io import read_unrevealed_excel
 from backend.services.matcher import (
@@ -189,6 +195,136 @@ async def _submission_id(client: httpx.AsyncClient, action: str) -> str:
     assert response.status_code == HTTPStatus.OK
     submissions: dict[str, str] = response.json()["submissions"]
     return submissions[subroute]
+
+
+async def test_admin_manual_check_in_status_contract(tmp_path: Path) -> None:
+    """Manual check-ins require one-time auth and persist tri-state values safely."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=_database(repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        action = f"{ADMIN_API}{ADMIN_SUBROUTE_CHECK_IN_STATUS}"
+        base_data = {
+            "draw_id": bundle.manifest.draw_id,
+            "giver_id": "p_001",
+            "purpose": CheckInPurpose.DISPATCH,
+            "status_value": AdminCheckInState.YES,
+            "return_to": "activity",
+        }
+        denied = await client.post(action, data=base_data)
+        assert denied.status_code == HTTPStatus.UNAUTHORIZED
+
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        submission_id = await _submission_id(client, ADMIN_SUBROUTE_CHECK_IN_STATUS)
+        updated = await client.post(
+            action,
+            data={**base_data, "submission_id": submission_id},
+        )
+        assert updated.status_code == HTTPStatus.OK
+        assert updated.json()["destination"] == f"{TEST_SECRET_PATH}/activity"
+        current = await repo.fetch_manifest()
+        assert current is not None
+        assert current.entries[0].dispatched is True
+        assert current.entries[0].dispatched_at is not None
+
+        replay = await client.post(
+            action,
+            data={**base_data, "submission_id": submission_id},
+        )
+        assert replay.status_code == HTTPStatus.CONFLICT
+
+        submission_id = await _submission_id(client, ADMIN_SUBROUTE_CHECK_IN_STATUS)
+        cleared = await client.post(
+            action,
+            data={
+                **base_data,
+                "status_value": AdminCheckInState.UNANSWERED,
+                "return_to": "actions",
+                "submission_id": submission_id,
+            },
+        )
+        assert cleared.status_code == HTTPStatus.OK
+        assert cleared.json()["destination"] == f"{TEST_SECRET_PATH}/actions"
+        current = await repo.fetch_manifest()
+        assert current is not None
+        assert current.entries[0].dispatched is None
+        assert current.entries[0].dispatched_at is None
+
+        submission_id = await _submission_id(client, ADMIN_SUBROUTE_CHECK_IN_STATUS)
+        invalid_return = await client.post(
+            action,
+            data={
+                **base_data,
+                "return_to": "https://example.invalid",
+                "submission_id": submission_id,
+            },
+        )
+        assert invalid_return.status_code == HTTPStatus.BAD_REQUEST
+
+
+async def test_admin_manual_receipt_locks_thank_you_and_hides_storage_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Receipt lock conflicts and storage failures never leak as client successes."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    database = _database(repo)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=database,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    thank_you = EncryptedThankYouRecord(
+        draw_id=bundle.manifest.draw_id,
+        recipient_giver_id="p_001",
+        message_ciphertext=b"encrypted-note",
+        created_at="2026-12-20T10:00:00+00:00",
+    )
+    await repo.record_positive_receipt_thank_you(
+        "p_001",
+        thank_you=thank_you,
+        updated_at_iso=thank_you.created_at,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        action = f"{ADMIN_API}{ADMIN_SUBROUTE_CHECK_IN_STATUS}"
+        submission_id = await _submission_id(client, ADMIN_SUBROUTE_CHECK_IN_STATUS)
+        locked = await client.post(
+            action,
+            data={
+                "draw_id": bundle.manifest.draw_id,
+                "giver_id": "p_001",
+                "purpose": CheckInPurpose.RECEIPT,
+                "status_value": AdminCheckInState.NO,
+                "return_to": "actions",
+                "submission_id": submission_id,
+            },
+        )
+        assert locked.status_code == HTTPStatus.CONFLICT
+        assert "thank-you" in locked.json()["detail"]
+
+        submission_id = await _submission_id(client, ADMIN_SUBROUTE_CHECK_IN_STATUS)
+        fail = AsyncMock(side_effect=ManifestStorageError("postgres://secret@internal"))
+        monkeypatch.setattr(repo, "record_dispatch_status", fail)
+        unavailable = await client.post(
+            action,
+            data={
+                "draw_id": bundle.manifest.draw_id,
+                "giver_id": "p_001",
+                "purpose": CheckInPurpose.DISPATCH,
+                "status_value": AdminCheckInState.YES,
+                "return_to": "actions",
+                "submission_id": submission_id,
+            },
+        )
+        assert unavailable.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        assert "postgres" not in unavailable.text
 
 
 async def test_admin_settings_page_requires_session_and_exposes_only_runtime_settings(

@@ -20,6 +20,7 @@ export const actions = {
   review: '/email-review',
   manual: '/confirm-fallback',
   reset: '/reset-status',
+  checkInStatus: '/check-in-status',
   settings: '/settings',
 }
 export const exportsByKind = {
