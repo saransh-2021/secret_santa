@@ -1,4 +1,4 @@
-import { ArrowRight, Mail, ShieldCheck } from 'lucide-react'
+import { ArrowRight, Clock3, Mail, ShieldCheck } from 'lucide-react'
 import { StatusPill } from '../../shared/ui/status-pill'
 
 function queueAttention(queue) {
@@ -20,6 +20,9 @@ export function Dashboard({ data, onOpenActivity }) {
   const failedIntegrity = Boolean(data.draw_id && !data.integrity_ok)
   const total = data.counts.total_count
   const attention = data.queue_enabled ? queueAttention(data.queue) : null
+  const automationStep = data.automation_timeline?.find(
+    (step) => step.state === 'active' || step.state === 'upcoming',
+  )
   const stats = [
     {
       label: 'Revealed',
@@ -96,6 +99,27 @@ export function Dashboard({ data, onOpenActivity }) {
               : 'Verification failed'
             : 'No active draw'}
         </StatusPill>
+      </section>
+
+      <section className="organizer-overview-band">
+        <div className="flex min-w-0 items-start gap-3">
+          <Clock3 className="mt-0.5 size-5 shrink-0 text-[#9a5b13]" aria-hidden="true" />
+          <div className="min-w-0">
+            <h3>Automation · {data.automation_enabled ? 'On' : 'Off'}</h3>
+            <p className="mt-1 flex flex-wrap gap-x-1.5 text-sm text-(--organizer-muted)">
+              {data.automation_enabled ? (
+                <>
+                  <span>{automationStep?.label ?? 'All configured steps complete'}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{data.event_timezone}</span>
+                </>
+              ) : (
+                'Manual campaign controls remain available.'
+              )}
+            </p>
+          </div>
+        </div>
+        {automationStep && <StatusPill tone="warm">{automationStep.state}</StatusPill>}
       </section>
 
       {attention && (

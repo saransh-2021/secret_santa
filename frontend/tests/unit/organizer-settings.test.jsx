@@ -10,7 +10,19 @@ const values = {
   event_budget: '500',
   event_currency: 'INR',
   dispatch_date: null,
+  arrival_date: null,
   reveal_date: null,
+  automation_enabled: false,
+  event_timezone: 'UTC',
+  draw_at: null,
+  reveal_reminder_at: null,
+  direct_reveal_at: null,
+  dispatch_request_at: null,
+  dispatch_reminder_at: null,
+  receipt_request_at: null,
+  receipt_reminder_at: null,
+  reveal_day_at: null,
+  thank_you_at: null,
   dispatch_email_max_age_seconds: 604800,
   receipt_email_max_age_seconds: 604800,
   receipt_min_dispatched_percent: 30,
@@ -36,6 +48,35 @@ function data(environment = 'test') {
 }
 
 describe('organizer settings', () => {
+  test('configures event dates and the complete automated schedule', () => {
+    const submit = vi.fn()
+    render(<Settings data={data()} submit={submit} />)
+
+    expect(screen.getByLabelText('Arrive-by date').type).toBe('date')
+    expect(screen.getByLabelText('Automated lifecycle').type).toBe('checkbox')
+    expect(screen.getByLabelText('Event timezone').value).toBe('UTC')
+    const milestoneLabels = [
+      'Draw and invitations',
+      'Reveal reminder',
+      'Direct reveal fallback',
+      'Dispatch request',
+      'Dispatch reminder',
+      'Receipt request',
+      'Receipt reminder',
+      'Reveal Day announcement',
+      'Closing thank-you',
+    ]
+    for (const label of milestoneLabels) {
+      expect(screen.getByLabelText(label).type).toBe('datetime-local')
+    }
+
+    fireEvent.change(screen.getByLabelText('Draw and invitations'), {
+      target: { value: '2027-12-10T18:00' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+    expect(submit.mock.calls[0][1].get('draw_at')).toBe('2027-12-10T18:00')
+  })
+
   test('uses typed controls and submits only changed runtime values', () => {
     const submit = vi.fn()
     render(<Settings data={data()} submit={submit} />)

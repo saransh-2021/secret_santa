@@ -4,7 +4,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.api.participant import Event, Page
+from backend.api.participant import Event, Page, TimelineStep
 from backend.constants import (
     ADMIN_SUBROUTE_CONFIRM_FALLBACK,
     ADMIN_SUBROUTE_EMAIL_ACTION,
@@ -24,6 +24,7 @@ from backend.constants import (
 from backend.database import QueueSummary
 from backend.models.domain import DrawManifest, ParticipantInput, ProofReport
 from backend.security.mfa import AdminSession
+from backend.services.automation import automation_timeline
 from backend.services.campaigns import required_receipt_dispatched_count
 from backend.services.environment_settings import (
     EnvironmentSettingValue,
@@ -118,6 +119,9 @@ class Dashboard(Page):
     provider_note: str | None
     worker_checked_at: str | None
     worker_stale: bool
+    automation_enabled: bool
+    event_timezone: str
+    automation_timeline: list[TimelineStep]
     queue_enabled: bool
     queue: Backlog | None
     receipt_min_dispatched_percent: int
@@ -233,6 +237,9 @@ def dashboard(
         provider_note=provider_note,
         worker_checked_at=worker_checked_at,
         worker_stale=worker_stale,
+        automation_enabled=settings.automation_enabled,
+        event_timezone=settings.event_timezone,
+        automation_timeline=automation_timeline(settings),
         queue=Backlog(
             counts=summary.counts,
             checked_at=summary.checked_at,

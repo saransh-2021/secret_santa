@@ -12,6 +12,8 @@ const campaigns = {
   receipt_request: 'Receipt requests',
   receipt_reminders: 'Receipt reminders',
   unrevealed_fallback: 'Direct reveals',
+  reveal_day: 'Reveal Day announcement',
+  event_thank_you: 'Closing thank-you',
 }
 const delivery = { zip: 'zip' }
 const scopes = { single: 'One participant', fallback_only: 'Fallback only', all: 'Everyone' }

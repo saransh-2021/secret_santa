@@ -680,6 +680,9 @@ async def test_dashboard_exposes_dynamic_worker_provider_contract(tmp_path: Path
             assert payload["provider_note"] is None
             assert payload["worker_checked_at"] is not None
             assert payload["worker_stale"] is False
+            assert payload["automation_enabled"] is False
+            assert payload["event_timezone"] == "UTC"
+            assert payload["automation_timeline"] == []
             progress = payload["deliveries"][EmailCampaignKind.INVITES]["queued_count"]
             assert progress == 1
             assert payload["deliveries"][EmailCampaignKind.INVITES]["sending_count"] == 0

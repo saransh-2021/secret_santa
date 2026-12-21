@@ -7,7 +7,64 @@ const fields = {
   event_budget: { group: 'Event', label: 'Gift budget', type: 'number' },
   event_currency: { group: 'Event', label: 'Currency code', type: 'text' },
   dispatch_date: { group: 'Event', label: 'Dispatch date', type: 'date' },
+  arrival_date: { group: 'Event', label: 'Arrive-by date', type: 'date' },
   reveal_date: { group: 'Event', label: 'Reveal date', type: 'date' },
+  automation_enabled: {
+    group: 'Automation & Timeline',
+    label: 'Automated lifecycle',
+    type: 'checkbox',
+  },
+  event_timezone: {
+    group: 'Automation & Timeline',
+    label: 'Event timezone',
+    type: 'text',
+    required: true,
+  },
+  draw_at: {
+    group: 'Automation & Timeline',
+    label: 'Draw and invitations',
+    type: 'datetime-local',
+  },
+  reveal_reminder_at: {
+    group: 'Automation & Timeline',
+    label: 'Reveal reminder',
+    type: 'datetime-local',
+  },
+  direct_reveal_at: {
+    group: 'Automation & Timeline',
+    label: 'Direct reveal fallback',
+    type: 'datetime-local',
+  },
+  dispatch_request_at: {
+    group: 'Automation & Timeline',
+    label: 'Dispatch request',
+    type: 'datetime-local',
+  },
+  dispatch_reminder_at: {
+    group: 'Automation & Timeline',
+    label: 'Dispatch reminder',
+    type: 'datetime-local',
+  },
+  receipt_request_at: {
+    group: 'Automation & Timeline',
+    label: 'Receipt request',
+    type: 'datetime-local',
+  },
+  receipt_reminder_at: {
+    group: 'Automation & Timeline',
+    label: 'Receipt reminder',
+    type: 'datetime-local',
+  },
+  reveal_day_at: {
+    group: 'Automation & Timeline',
+    label: 'Reveal Day announcement',
+    type: 'datetime-local',
+  },
+  thank_you_at: {
+    group: 'Automation & Timeline',
+    label: 'Closing thank-you',
+    type: 'datetime-local',
+  },
   email_worker_poll_seconds: {
     group: 'Email timing',
     label: 'Worker poll interval',
@@ -51,10 +108,12 @@ const fields = {
   },
 }
 
-const groups = ['Event', 'Email timing', 'Recovery limits'].map((title) => ({
-  title,
-  fields: Object.keys(fields).filter((name) => fields[name].group === title),
-}))
+const groups = ['Event', 'Automation & Timeline', 'Email timing', 'Recovery limits'].map(
+  (title) => ({
+    title,
+    fields: Object.keys(fields).filter((name) => fields[name].group === title),
+  }),
+)
 
 function editableValue(setting, field) {
   if (field.type === 'checkbox') return Boolean(setting.value)
@@ -118,7 +177,7 @@ function SettingRow({ name, setting, value, onChange, resetting }) {
           id={`setting-${name}`}
           type={field.type}
           value={value}
-          required={field.type !== 'date'}
+          required={field.required ?? ['text', 'number'].includes(field.type)}
           step={field.type === 'number' ? 'any' : undefined}
           onChange={(event) =>
             onChange(

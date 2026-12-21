@@ -124,7 +124,14 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
             <fieldset disabled={busy} className="min-w-0">
               <Suspense fallback={loadingState}>
                 {path === pages.board ? (
-                  <Board data={activeView} download={controls.download} />
+                  <Board
+                    data={activeView}
+                    download={controls.download}
+                    reload={() => {
+                      invalidate()
+                      navigate(path, true)
+                    }}
+                  />
                 ) : path === pages.editor ? (
                   <Editor
                     key={revision}

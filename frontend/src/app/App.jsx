@@ -1,12 +1,28 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Gift as Present, Truck, CalendarDays } from 'lucide-react'
+import { ArrowLeft, Gift as Present, Truck, CalendarDays, PackageCheck } from 'lucide-react'
 import { Participant } from '../features/participant/portal'
 import { Registration } from '../features/registration/registration'
 import { Recovery } from '../features/recovery/recovery'
+import { formatUtcActivity } from '../shared/time'
 import { prefetchOn } from '../shared/ui/prefetch'
+import { StatusPill } from '../shared/ui/status-pill'
 import { useApi } from './providers'
 import { checkInByPath, linkRouteRequiresToken, routes } from './router'
 import { Snowfall } from './snowfall'
+
+const timelineTone = {
+  completed: 'good',
+  active: 'warm',
+  upcoming: 'slate',
+  skipped: 'slate',
+  blocked: 'rose',
+  failed: 'rose',
+}
+
+function timelineStateLabel(state) {
+  return state.charAt(0).toUpperCase() + state.slice(1)
+}
+
 export function App({ path, token, revision, navigate }) {
   const api = useApi()
   const [portal, setPortal] = useState()
@@ -139,13 +155,41 @@ export function App({ path, token, revision, navigate }) {
             </li>
             <li>
               <Truck />
-              Ship by <strong>{event.dispatch_date_label}</strong>
+              Dispatch by <strong>{event.dispatch_date_label}</strong>
+            </li>
+            <li>
+              <PackageCheck />
+              Arrive by <strong>{event.arrival_date_label}</strong>
             </li>
             <li>
               <CalendarDays />
-              Reveal <strong>{event.reveal_date_label}</strong>
+              Reveal day <strong>{event.reveal_date_label}</strong>
             </li>
           </ul>
+        )}
+        {portal?.registration_closes_label && (
+          <p className="public-registration-cutoff">
+            Registration closes {portal.registration_closes_label}
+          </p>
+        )}
+        {portal?.timeline?.length > 0 && (
+          <section className="public-timeline" aria-labelledby="public-timeline-title">
+            <h2 id="public-timeline-title">Event timeline</h2>
+            <ol>
+              {portal.timeline.map((step) => (
+                <li key={step.milestone} data-state={step.state}>
+                  <span className="public-timeline-marker" aria-hidden="true" />
+                  <div>
+                    <strong>{step.label}</strong>
+                    <span>{formatUtcActivity(step.scheduled_at_utc)}</span>
+                  </div>
+                  <StatusPill tone={timelineTone[step.state] ?? 'slate'}>
+                    {timelineStateLabel(step.state)}
+                  </StatusPill>
+                </li>
+              ))}
+            </ol>
+          </section>
         )}
       </header>
       <div

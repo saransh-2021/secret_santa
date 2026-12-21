@@ -932,9 +932,35 @@
     background: #e2ecfb;
     color: #1e468a;
   }
+  .status-pill-slate {
+    background: #ece8e1;
+    color: #554c43;
+  }
   .status-pill-rose {
     background: #fae4e4;
     color: #941f2d;
+  }
+  .reveal-countdown {
+    display: grid;
+    place-items: center;
+    gap: 1rem;
+    min-height: 18rem;
+    padding: 2rem;
+    text-align: center;
+  }
+  .reveal-countdown h2 {
+    color: #5d3316;
+  }
+  .reveal-countdown p {
+    margin-top: 0.35rem;
+    color: var(--organizer-muted);
+  }
+  .reveal-countdown time {
+    font-family: var(--sans);
+    font-size: clamp(1.5rem, 4vw, 2.5rem);
+    font-variant-numeric: tabular-nums;
+    font-weight: 750;
+    color: var(--wine);
   }
   .reveal-banner {
     background: #fffbeb;
@@ -999,6 +1025,78 @@
   .dates strong {
     display: block;
     font-size: 1.1rem;
+  }
+  .public-registration-cutoff {
+    margin: -0.75rem auto 1.5rem;
+    color: #fff2ce;
+    font-size: 0.85rem;
+  }
+  .public-timeline {
+    max-width: 48rem;
+    margin: 0 auto 2rem;
+    padding: 1rem 1.1rem;
+    border-block: 1px solid #fffcdf45;
+    text-align: left;
+  }
+  .public-timeline h2 {
+    margin-bottom: 0.65rem;
+    color: #ffe1a0;
+    font-family: var(--sans);
+    font-size: 0.75rem;
+    font-weight: 750;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .public-timeline ol {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.75rem;
+  }
+  .public-timeline li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0.65rem;
+    align-items: center;
+    min-width: 0;
+    padding: 0.65rem;
+    border-left: 2px solid #a9c9b0;
+    background: #230f1345;
+  }
+  .public-timeline li[data-state='active'] {
+    border-left-color: var(--gold);
+  }
+  .public-timeline li[data-state='blocked'],
+  .public-timeline li[data-state='failed'] {
+    border-left-color: #ffb4b8;
+  }
+  .public-timeline-marker {
+    width: 0.55rem;
+    height: 0.55rem;
+    border-radius: 50%;
+    background: #d8e5d9;
+  }
+  .public-timeline li div {
+    min-width: 0;
+  }
+  .public-timeline li strong,
+  .public-timeline li div > span {
+    display: block;
+  }
+  .public-timeline li strong {
+    overflow: hidden;
+    color: #fffdf4;
+    font-size: 0.8rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .public-timeline li div > span {
+    margin-top: 0.18rem;
+    color: #f3dfc1;
+    font-size: 0.68rem;
+  }
+  .public-timeline li > .status-pill {
+    grid-column: 2;
+    justify-self: start;
   }
   .sheet {
     border: 2px solid #e7d4b5;
@@ -1273,6 +1371,9 @@
     .dates svg {
       display: block;
       margin: 0 auto 0.25rem;
+    }
+    .public-timeline ol {
+      grid-template-columns: 1fr;
     }
     .sheet nav {
       gap: 0.5rem;
