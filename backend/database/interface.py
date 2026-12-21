@@ -155,7 +155,7 @@ class CommittedManifestStore(_ChangeBroadcasterMixin, abc.ABC):
         draw_id: str,
         giver_id: str,
         *,
-        dispatched: bool,
+        dispatched: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
         """Atomically record one participant dispatch answer and return the entry."""
@@ -166,7 +166,7 @@ class CommittedManifestStore(_ChangeBroadcasterMixin, abc.ABC):
         draw_id: str,
         giver_id: str,
         *,
-        received: bool,
+        received: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
         """Atomically record one participant receipt answer and return the entry."""
@@ -369,9 +369,10 @@ class ManifestRepository(abc.ABC):
         self,
         giver_id: str,
         *,
-        dispatched: bool,
+        dispatched: bool | None,
         updated_at_iso: str,
         email_draw_id: str | None = None,
+        expected_draw_id: str | None = None,
     ) -> EncryptedEntry:
         """Persist a participant's gift dispatch answer."""
 
@@ -380,9 +381,10 @@ class ManifestRepository(abc.ABC):
         self,
         giver_id: str,
         *,
-        received: bool,
+        received: bool | None,
         updated_at_iso: str,
         email_draw_id: str | None = None,
+        expected_draw_id: str | None = None,
     ) -> EncryptedEntry:
         """Stage a participant's gift-receipt answer."""
 
@@ -405,10 +407,11 @@ class ManifestRepository(abc.ABC):
         self,
         giver_id: str,
         *,
-        answer: bool,
+        answer: bool | None,
         updated_at_iso: str,
         purpose: CheckInPurpose,
         email_draw_id: str | None = None,
+        expected_draw_id: str | None = None,
     ) -> EncryptedEntry:
         """Route one purpose through its backward-compatible repository status method."""
         if purpose == CheckInPurpose.DISPATCH:
@@ -417,6 +420,7 @@ class ManifestRepository(abc.ABC):
                     giver_id,
                     dispatched=answer,
                     updated_at_iso=updated_at_iso,
+                    expected_draw_id=expected_draw_id,
                 )
             return await self.record_dispatch_status(
                 giver_id,
@@ -430,6 +434,7 @@ class ManifestRepository(abc.ABC):
                     giver_id,
                     received=answer,
                     updated_at_iso=updated_at_iso,
+                    expected_draw_id=expected_draw_id,
                 )
             return await self.record_receipt_status(
                 giver_id,

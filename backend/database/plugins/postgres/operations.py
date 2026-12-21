@@ -379,8 +379,8 @@ async def record_participant_dispatch(
     draw_id: str,
     giver_id: str,
     *,
-    dispatched: bool,
-    updated_at: datetime,
+    dispatched: bool | None,
+    updated_at: datetime | None,
 ) -> bool:
     """Atomically update only one participant's dispatch answer columns."""
     result = await conn.execute(
@@ -397,8 +397,8 @@ async def record_participant_receipt(
     draw_id: str,
     giver_id: str,
     *,
-    received: bool,
-    updated_at: datetime,
+    received: bool | None,
+    updated_at: datetime | None,
 ) -> bool:
     """Atomically update only one participant's receipt answer columns."""
     result = await conn.execute(

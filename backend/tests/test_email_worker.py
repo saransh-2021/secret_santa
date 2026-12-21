@@ -112,6 +112,49 @@ async def test_worker_skips_campaigns_when_live_eligibility_changed(
 
 
 @pytest.mark.parametrize(
+    ("kind", "purpose"),
+    [
+        (EmailCampaignKind.DISPATCH_REQUEST, "dispatch"),
+        (EmailCampaignKind.DISPATCH_REMINDERS, "dispatch"),
+        (EmailCampaignKind.RECEIPT_REQUEST, "receipt"),
+        (EmailCampaignKind.RECEIPT_REMINDERS, "receipt"),
+    ],
+)
+async def test_worker_skips_check_in_job_after_organizer_confirmation(
+    tmp_path: Path, kind: EmailCampaignKind, purpose: str
+) -> None:
+    """A queued check-in is settled as skipped when the organizer marks it Yes."""
+    settings, driver, repository, manifest = await _draw(tmp_path)
+    giver_id = manifest.entries[0].giver_id
+    await driver.queue.enqueue_campaign(manifest, giver_ids=(giver_id,), kind=kind)
+    if purpose == "dispatch":
+        await repository.record_dispatch_status(
+            giver_id,
+            dispatched=True,
+            updated_at_iso="2026-12-18T10:00:00+00:00",
+        )
+    else:
+        await repository.record_receipt_status(
+            giver_id,
+            received=True,
+            updated_at_iso="2026-12-18T10:00:00+00:00",
+        )
+    email = InMemoryEmailPlugin()
+    worker = EmailQueueWorker(
+        settings,
+        database=InMemoryDatabasePlugin(driver=driver, manifests=repository),
+        email=email,
+        pbkdf2_iterations=ITERATIONS,
+    )
+
+    counts = await worker.process()
+
+    assert counts.skipped == 1
+    assert counts.sent == 0
+    assert email.sent_batches == []
+
+
+@pytest.mark.parametrize(
     ("kind", "request_attr"),
     [
         (EmailCampaignKind.DISPATCH_REQUEST, "dispatch_request"),

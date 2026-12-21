@@ -82,7 +82,7 @@ def apply_check_in_status_mutation(
     manifest: DrawManifest,
     giver_id: str,
     *,
-    answer: bool,
+    answer: bool | None,
     updated_at_iso: str,
     email_draw_id: str | None = None,
     purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
@@ -101,7 +101,7 @@ def apply_check_in_status_mutation(
         updated = manifest.model_copy(deep=True)
         entry = updated.entries[index]
         setattr(entry, spec.status_attr, answer)
-        setattr(entry, spec.status_at_attr, updated_at_iso)
+        setattr(entry, spec.status_at_attr, None if answer is None else updated_at_iso)
         validate_update_preserves_immutability(manifest, updated)
         return updated, entry.model_copy(deep=True)
 
@@ -112,7 +112,7 @@ def apply_dispatch_status_mutation(
     manifest: DrawManifest,
     giver_id: str,
     *,
-    dispatched: bool,
+    dispatched: bool | None,
     updated_at_iso: str,
     email_draw_id: str | None = None,
 ) -> tuple[DrawManifest, EncryptedEntry]:

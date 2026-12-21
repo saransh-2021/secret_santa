@@ -49,6 +49,7 @@ from backend.database.exceptions import (
     ManifestStorageError,
     QueueUnavailableError,
     TargetedWriteUnavailableError,
+    ThankYouAlreadySubmittedError,
     translate_queue_errors,
     translate_storage_errors,
 )
@@ -292,7 +293,7 @@ class MongoCommittedStore(CommittedManifestStore):
         draw_id: str,
         giver_id: str,
         *,
-        dispatched: bool,
+        dispatched: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
         """Atomically persist one participant dispatch answer."""
@@ -305,7 +306,7 @@ class MongoCommittedStore(CommittedManifestStore):
                 draw_id,
                 giver_id,
                 dispatched=dispatched,
-                updated_at=datetime.fromisoformat(updated_at_iso),
+                updated_at=(None if dispatched is None else datetime.fromisoformat(updated_at_iso)),
             )
         if not written:
             raise TargetedWriteUnavailableError("Relational participant document is unavailable.")
@@ -321,7 +322,7 @@ class MongoCommittedStore(CommittedManifestStore):
         draw_id: str,
         giver_id: str,
         *,
-        received: bool,
+        received: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
         """Atomically persist one participant receipt answer."""
@@ -330,11 +331,13 @@ class MongoCommittedStore(CommittedManifestStore):
                 raise TargetedWriteUnavailableError(
                     "Relational participant document is unavailable."
                 )
+            if received is not True and await operations.read_thank_you_record(draw_id, giver_id):
+                raise ThankYouAlreadySubmittedError()
             written = await operations.record_participant_receipt(
                 draw_id,
                 giver_id,
                 received=received,
-                updated_at=datetime.fromisoformat(updated_at_iso),
+                updated_at=(None if received is None else datetime.fromisoformat(updated_at_iso)),
             )
         if not written:
             raise TargetedWriteUnavailableError("Relational participant document is unavailable.")

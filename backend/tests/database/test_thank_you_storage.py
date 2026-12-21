@@ -20,6 +20,7 @@ from backend.database import (
     DatabaseDriver,
     ManifestStorageError,
     RelationalDatabase,
+    ThankYouAlreadySubmittedError,
 )
 from backend.database.plugins.mongodb.models import ThankYouDocument
 from backend.database.plugins.postgres import operations as postgres_operations
@@ -122,6 +123,28 @@ def test_thank_you_binary_columns_are_not_text() -> None:
     assert fields["image_1_ciphertext"].annotation == bytes | None
 
 
+async def test_manual_positive_receipt_does_not_create_thank_you(
+    driver: DatabaseDriver,
+) -> None:
+    """A plain organizer receipt confirmation creates no encrypted note or email intent."""
+    database = RelationalDatabase(driver, make_relational_repository(driver.committed_store))
+    manifest = sample_manifest("draw-manual-receipt")
+    await database.manifests.initialize_manifest(manifest)
+
+    receipt = await database.manifests.record_receipt_status(
+        "p_001",
+        received=True,
+        updated_at_iso="2026-12-20T10:00:00+00:00",
+        expected_draw_id=manifest.draw_id,
+    )
+
+    assert receipt.received is True
+    assert await driver.committed_store.read_thank_you(manifest.draw_id, "p_001") is None
+    saved = await database.manifests.fetch_manifest()
+    assert saved is not None
+    assert await driver.recovery_queue.pending(saved, retry_failed=False) == []
+
+
 async def test_provider_atomically_persists_receipt_record_and_queue_intent(
     driver: DatabaseDriver,
 ) -> None:
@@ -180,6 +203,37 @@ async def test_provider_duplicate_submission_preserves_first_record(
     if not isinstance(driver, InMemoryDriver):
         jobs = await driver.recovery_queue.pending(manifest, retry_failed=False)
         assert [job.kind for job in jobs].count(RecoveryKind.THANK_YOU) == 1
+
+
+@pytest.mark.parametrize("answer", [False, None])
+async def test_provider_refuses_to_clear_submitted_receipt_thank_you(
+    driver: DatabaseDriver, answer: bool | None
+) -> None:
+    """A submitted thank-you locks its receipt status at Yes across providers."""
+    database = RelationalDatabase(driver, make_relational_repository(driver.committed_store))
+    manifest = sample_manifest("draw-thank-you-lock")
+    await database.manifests.initialize_manifest(manifest)
+    await database.manifests.record_positive_receipt_thank_you(
+        "p_001",
+        thank_you=_record(manifest.draw_id),
+        updated_at_iso="2026-12-20T10:00:00+00:00",
+        email_draw_id=manifest.draw_id,
+    )
+
+    with pytest.raises(ThankYouAlreadySubmittedError):
+        await database.manifests.record_receipt_status(
+            "p_001",
+            received=answer,
+            updated_at_iso="2026-12-20T11:00:00+00:00",
+            expected_draw_id=manifest.draw_id,
+        )
+
+    saved = await database.manifests.fetch_manifest()
+    assert saved is not None
+    assert saved.entries[0].received is True
+    assert await driver.committed_store.read_thank_you(manifest.draw_id, "p_001") == _record(
+        manifest.draw_id
+    )
 
 
 async def test_provider_accepts_generic_empty_content(driver: DatabaseDriver) -> None:

@@ -44,6 +44,7 @@ from backend.database.exceptions import (
     ManifestStorageError,
     QueueUnavailableError,
     TargetedWriteUnavailableError,
+    ThankYouAlreadySubmittedError,
     translate_queue_errors,
     translate_storage_errors,
 )
@@ -290,7 +291,7 @@ class PostgresCommittedStore(CommittedManifestStore):
         draw_id: str,
         giver_id: str,
         *,
-        dispatched: bool,
+        dispatched: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
         """Atomically persist one participant dispatch answer."""
@@ -302,7 +303,7 @@ class PostgresCommittedStore(CommittedManifestStore):
                 draw_id,
                 giver_id,
                 dispatched=dispatched,
-                updated_at=datetime.fromisoformat(updated_at_iso),
+                updated_at=(None if dispatched is None else datetime.fromisoformat(updated_at_iso)),
             )
             if written:
                 await operations.notify_change(
@@ -322,19 +323,23 @@ class PostgresCommittedStore(CommittedManifestStore):
         draw_id: str,
         giver_id: str,
         *,
-        received: bool,
+        received: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
         """Atomically persist one participant receipt answer."""
         async with _transaction(self._engine, _storage_errors) as conn:
             if not await operations.participant_ids_exist(conn, draw_id, [giver_id]):
                 raise TargetedWriteUnavailableError("Relational participant row is unavailable.")
+            if received is not True and await operations.read_thank_you_record(
+                conn, draw_id, giver_id
+            ):
+                raise ThankYouAlreadySubmittedError()
             written = await operations.record_participant_receipt(
                 conn,
                 draw_id,
                 giver_id,
                 received=received,
-                updated_at=datetime.fromisoformat(updated_at_iso),
+                updated_at=(None if received is None else datetime.fromisoformat(updated_at_iso)),
             )
             if written:
                 await operations.notify_change(

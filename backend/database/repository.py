@@ -322,12 +322,15 @@ class RelationalManifestRepository(ManifestRepository):
         self,
         giver_id: str,
         *,
-        dispatched: bool,
+        dispatched: bool | None,
         updated_at_iso: str,
         email_draw_id: str | None = None,
+        expected_draw_id: str | None = None,
     ) -> EncryptedEntry:
         """Validate and persist one dispatch answer directly."""
         current = await self._required_manifest()
+        if expected_draw_id is not None and current.draw_id != expected_draw_id:
+            raise ManifestOverwriteError("The active draw changed before the dispatch write.")
         updated, matched = apply_dispatch_status_mutation(
             current,
             giver_id,
@@ -348,12 +351,15 @@ class RelationalManifestRepository(ManifestRepository):
         self,
         giver_id: str,
         *,
-        received: bool,
+        received: bool | None,
         updated_at_iso: str,
         email_draw_id: str | None = None,
+        expected_draw_id: str | None = None,
     ) -> EncryptedEntry:
         """Validate and persist one receipt answer directly."""
         current = await self._required_manifest()
+        if expected_draw_id is not None and current.draw_id != expected_draw_id:
+            raise ManifestOverwriteError("The active draw changed before the receipt write.")
         updated, matched = apply_check_in_status_mutation(
             current,
             giver_id,

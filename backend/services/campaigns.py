@@ -88,6 +88,30 @@ class CampaignTargetSelection:
     skipped_count: int = 0
 
 
+def is_campaign_target_eligible(
+    entry: EncryptedEntry,
+    *,
+    kind: EmailCampaignKind,
+    include_revealed: bool = False,
+) -> bool:
+    """Return whether a participant remains eligible for one campaign kind."""
+    if kind == EmailCampaignKind.INVITES:
+        if entry.pin_encrypted_blob is None:
+            raise MissingPinVaultError("Manifest does not contain encrypted PIN vault blobs.")
+        return True
+    if kind == EmailCampaignKind.REMINDERS:
+        return entry.status == ParticipantStatus.PENDING or (
+            include_revealed and entry.status == ParticipantStatus.REVEALED
+        )
+    if kind in (EmailCampaignKind.DISPATCH_REQUEST, EmailCampaignKind.DISPATCH_REMINDERS):
+        return entry.dispatched is not True
+    if kind in (EmailCampaignKind.RECEIPT_REQUEST, EmailCampaignKind.RECEIPT_REMINDERS):
+        return entry.received is not True
+    if kind == EmailCampaignKind.UNREVEALED_FALLBACK:
+        return entry.status == ParticipantStatus.PENDING
+    raise ValueError(f"Unsupported email campaign kind: '{kind}'.")
+
+
 def select_campaign_targets(
     manifest: DrawManifest,
     *,
@@ -113,28 +137,7 @@ def select_campaign_targets(
         if candidate_giver_ids is not None and giver_id not in candidate_giver_ids:
             continue
         entry = entry_by_id[giver_id]
-        eligible: bool
-        if kind == EmailCampaignKind.INVITES:
-            if entry.pin_encrypted_blob is None:
-                raise MissingPinVaultError("Manifest does not contain encrypted PIN vault blobs.")
-            eligible = True
-        elif kind == EmailCampaignKind.REMINDERS:
-            eligible = entry.status == ParticipantStatus.PENDING or (
-                include_revealed and entry.status == ParticipantStatus.REVEALED
-            )
-        elif kind == EmailCampaignKind.DISPATCH_REQUEST:
-            eligible = True
-        elif kind == EmailCampaignKind.DISPATCH_REMINDERS:
-            eligible = entry.dispatched is not True
-        elif kind == EmailCampaignKind.RECEIPT_REQUEST:
-            eligible = True
-        elif kind == EmailCampaignKind.RECEIPT_REMINDERS:
-            eligible = entry.received is not True
-        elif kind == EmailCampaignKind.UNREVEALED_FALLBACK:
-            eligible = entry.status == ParticipantStatus.PENDING
-        else:
-            raise ValueError(f"Unsupported email campaign kind: '{kind}'.")
-        if eligible:
+        if is_campaign_target_eligible(entry, kind=kind, include_revealed=include_revealed):
             selected.append(giver_id)
         else:
             skipped += 1

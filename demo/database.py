@@ -29,6 +29,7 @@ from backend.database.exceptions import (
     ManifestOverwriteError,
     ManifestStorageError,
     QueueUnavailableError,
+    ThankYouAlreadySubmittedError,
 )
 from backend.database.interface import (
     CommittedManifestStore,
@@ -147,7 +148,7 @@ class DemoCommittedStore(CommittedManifestStore):
         draw_id: str,
         giver_id: str,
         *,
-        dispatched: bool,
+        dispatched: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
         """Apply and commit one dispatch answer."""
@@ -169,12 +170,14 @@ class DemoCommittedStore(CommittedManifestStore):
         draw_id: str,
         giver_id: str,
         *,
-        received: bool,
+        received: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
         """Apply and commit one receipt answer."""
         async with self._lock:
             current = self._required_manifest(draw_id)
+            if received is not True and (draw_id, giver_id) in self._thank_you_records:
+                raise ThankYouAlreadySubmittedError()
             updated, entry = apply_check_in_status_mutation(
                 current,
                 giver_id,

@@ -138,6 +138,31 @@ def test_purpose_status_mutation_preserves_dispatch_behavior() -> None:
     assert generic_duplicate[1].dispatched is True
 
 
+def test_purpose_status_mutation_clears_unanswered_timestamp_only() -> None:
+    """Clearing one check-in returns it to unanswered without changing unrelated state."""
+    manifest = sample_manifest()
+    manifest.entries[2].dispatched = True
+    manifest.entries[2].dispatched_at = "2026-12-10T10:00:00+00:00"
+    manifest.entries[2].received = False
+    manifest.entries[2].received_at = "2026-12-10T10:30:00+00:00"
+    original = manifest.model_copy(deep=True)
+
+    updated, entry = apply_check_in_status_mutation(
+        manifest,
+        "p_003",
+        answer=None,
+        updated_at_iso="2026-12-10T11:00:00+00:00",
+        purpose=CheckInPurpose.DISPATCH,
+    )
+
+    assert entry.dispatched is None
+    assert entry.dispatched_at is None
+    assert entry.received is False
+    assert entry.received_at == original.entries[2].received_at
+    assert entry.immutable_fingerprint() == original.entries[2].immutable_fingerprint()
+    assert updated.entries[2] == entry
+
+
 async def test_repository_routes_check_in_status_by_purpose(plugin: RelationalDatabase) -> None:
     """The generic repository method selects the matching legacy status writer."""
     await plugin.manifests.initialize_manifest(sample_manifest())
@@ -164,7 +189,57 @@ async def test_repository_routes_check_in_status_by_purpose(plugin: RelationalDa
     assert receipt.dispatched is True
 
 
-async def test_dispatch_and_receipt_statuses_are_independent_and_reset_safe(
+@pytest.mark.parametrize("answer", [True, False, None])
+async def test_repository_persists_all_check_in_states(
+    plugin: RelationalDatabase, answer: bool | None
+) -> None:
+    """Every provider persists and reloads Yes, No, and Unanswered check-ins."""
+    manifest = sample_manifest("draw-tri-state")
+    await plugin.manifests.initialize_manifest(manifest)
+    updated_at = "2026-12-10T10:00:00+00:00"
+
+    dispatch = await plugin.manifests.record_dispatch_status(
+        "p_001",
+        dispatched=answer,
+        updated_at_iso=updated_at,
+        expected_draw_id=manifest.draw_id,
+    )
+    receipt = await plugin.manifests.record_receipt_status(
+        "p_001",
+        received=answer,
+        updated_at_iso=updated_at,
+        expected_draw_id=manifest.draw_id,
+    )
+
+    saved = await plugin.manifests.fetch_manifest()
+    assert saved is not None
+    assert dispatch.dispatched is answer
+    assert dispatch.dispatched_at == (None if answer is None else updated_at)
+    assert receipt.received is answer
+    assert receipt.received_at == (None if answer is None else updated_at)
+    assert saved.entries[0].dispatched is answer
+    assert saved.entries[0].received is answer
+
+
+@pytest.mark.parametrize("purpose", [CheckInPurpose.DISPATCH, CheckInPurpose.RECEIPT])
+async def test_repository_rejects_stale_manual_check_in_draw(
+    plugin: RelationalDatabase, purpose: CheckInPurpose
+) -> None:
+    """Manual check-in writes refuse a draw that changed after the organizer read it."""
+    manifest = sample_manifest("draw-current")
+    await plugin.manifests.initialize_manifest(manifest)
+
+    with pytest.raises(ManifestOverwriteError):
+        await plugin.manifests.record_check_in_status(
+            "p_001",
+            answer=True,
+            updated_at_iso="2026-12-10T10:00:00+00:00",
+            purpose=purpose,
+            expected_draw_id="draw-stale",
+        )
+
+
+async def test_repository_dispatch_and_receipt_statuses_are_independent_and_reset_safe(
     plugin: RelationalDatabase,
 ) -> None:
     """Dispatch reset cannot clear a recipient's independent receipt confirmation."""

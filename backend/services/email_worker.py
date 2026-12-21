@@ -18,7 +18,6 @@ from backend.constants import (
     RECEIPT_KINDS,
     EmailCampaignKind,
     EmailReviewAction,
-    ParticipantStatus,
     RecoveryKind,
     RecoveryState,
 )
@@ -38,7 +37,11 @@ from backend.email import (
 )
 from backend.models.domain import DrawManifest, EncryptedEntry
 from backend.security.crypto import CryptoDecryptionError
-from backend.services.campaigns import MissingPinVaultError, build_campaign_batch
+from backend.services.campaigns import (
+    MissingPinVaultError,
+    build_campaign_batch,
+    is_campaign_target_eligible,
+)
 from backend.services.mailer import PreparedEmail
 from backend.services.matcher import ZeroKnowledgeProofError
 from backend.services.progress import report
@@ -417,24 +420,13 @@ class EmailQueueWorker:
     @staticmethod
     def _campaign_eligible(entry: EncryptedEntry, job: EmailRequest) -> bool:
         """Apply the fresh, send-time eligibility rule for each campaign kind."""
-        kind = job.kind
-        if not isinstance(kind, EmailCampaignKind):
+        if not isinstance(job.kind, EmailCampaignKind):
             return False
-        if kind == EmailCampaignKind.INVITES:
-            return entry.pin_encrypted_blob is not None
-        if kind == EmailCampaignKind.REMINDERS:
-            return entry.status == ParticipantStatus.PENDING or (
-                job.include_revealed and entry.status == ParticipantStatus.REVEALED
-            )
-        if kind == EmailCampaignKind.DISPATCH_REQUEST:
-            return True
-        if kind == EmailCampaignKind.DISPATCH_REMINDERS:
-            return entry.dispatched is not True
-        if kind == EmailCampaignKind.RECEIPT_REQUEST:
-            return True
-        if kind == EmailCampaignKind.RECEIPT_REMINDERS:
-            return entry.received is not True
-        return entry.status == ParticipantStatus.PENDING
+        return is_campaign_target_eligible(
+            entry,
+            kind=job.kind,
+            include_revealed=job.include_revealed,
+        )
 
     async def _record_campaign_success(self, manifest: DrawManifest, job: EmailRequest) -> None:
         """Apply acknowledged campaign side effects before releasing the queue claim."""
