@@ -4,7 +4,10 @@ import { formatUtcActivity } from '../../../shared/time'
 import { StatusPill } from '../../../shared/ui/status-pill'
 import {
   CheckInStateSelect,
-  checkInPurposes,
+  checkInPurpose,
+  checkInPurposeOptions,
+  checkInReturnPage,
+  checkInState,
   checkInStates,
   stateForAnswer,
 } from '../check-in-status'
@@ -42,9 +45,9 @@ function ParticipantSelect({ entries }) {
 
 function ManualCheckInForm({ entries, draw, submit }) {
   const [giverId, setGiverId] = useState('')
-  const [purpose, setPurpose] = useState('dispatch')
+  const [purpose, setPurpose] = useState(checkInPurpose.dispatch)
   const entry = entries.find((candidate) => candidate.giver_id === giverId)
-  const current = entry?.[purpose === 'dispatch' ? 'dispatched' : 'received'] ?? null
+  const current = entry?.[checkInPurposeOptions[purpose].field] ?? null
   const currentState = stateForAnswer(current)
   return (
     <form
@@ -61,7 +64,7 @@ function ManualCheckInForm({ entries, draw, submit }) {
         </p>
       </div>
       <input type="hidden" name="draw_id" value={draw} />
-      <input type="hidden" name="return_to" value="actions" />
+      <input type="hidden" name="return_to" value={checkInReturnPage.actions} />
       <label>
         Participant for check-in status
         <select
@@ -83,9 +86,9 @@ function ManualCheckInForm({ entries, draw, submit }) {
       <label>
         Check-in purpose
         <select name="purpose" value={purpose} onChange={(event) => setPurpose(event.target.value)}>
-          {Object.entries(checkInPurposes).map(([value, title]) => (
+          {Object.entries(checkInPurposeOptions).map(([value, option]) => (
             <option key={value} value={value}>
-              {title}
+              {option.label}
             </option>
           ))}
         </select>
@@ -94,7 +97,7 @@ function ManualCheckInForm({ entries, draw, submit }) {
         key={`${giverId}:${purpose}`}
         label="New check-in status"
         name="status_value"
-        defaultValue={entry ? currentState : 'unanswered'}
+        defaultValue={entry ? currentState : checkInState.unanswered}
       />
       <p className="text-xs text-(--organizer-muted)">
         Current: {entry ? checkInStates[currentState] : 'Choose a participant'}

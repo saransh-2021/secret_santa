@@ -420,12 +420,14 @@ async def record_first_positive_receipt(
     """Conditionally finalize only the first positive receipt on this participant row."""
     result = await conn.execute(
         update(ParticipantRecord)
-        .where(
-            ParticipantRecord.draw_id == draw_id,
-            ParticipantRecord.giver_id == giver_id,
-            ParticipantRecord.received.is_not(True),
+        .where(ParticipantRecord.draw_id == draw_id, ParticipantRecord.giver_id == giver_id)
+        .values(
+            received=True,
+            received_at=case(
+                (ParticipantRecord.received.is_(True), ParticipantRecord.received_at),
+                else_=updated_at,
+            ),
         )
-        .values(received=True, received_at=updated_at)
         .returning(ParticipantRecord.giver_id)
     )
     return result.scalar_one_or_none() is not None

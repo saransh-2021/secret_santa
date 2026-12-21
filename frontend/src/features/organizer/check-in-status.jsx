@@ -1,18 +1,34 @@
-export const checkInPurposes = {
-  dispatch: 'Dispatch',
-  receipt: 'Receipt',
+export const checkInPurpose = {
+  dispatch: 'dispatch',
+  receipt: 'receipt',
+}
+
+export const checkInState = {
+  yes: 'yes',
+  no: 'no',
+  unanswered: 'unanswered',
+}
+
+export const checkInReturnPage = {
+  activity: 'activity',
+  actions: 'actions',
+}
+
+export const checkInPurposeOptions = {
+  [checkInPurpose.dispatch]: { label: 'Dispatch', field: 'dispatched', column: 'Dispatched' },
+  [checkInPurpose.receipt]: { label: 'Receipt', field: 'received', column: 'Received' },
 }
 
 export const checkInStates = {
-  yes: 'Yes',
-  no: 'No',
-  unanswered: 'Unanswered',
+  [checkInState.yes]: 'Yes',
+  [checkInState.no]: 'No',
+  [checkInState.unanswered]: 'Unanswered',
 }
 
 export function stateForAnswer(answer) {
-  if (answer === true) return 'yes'
-  if (answer === false) return 'no'
-  return 'unanswered'
+  if (answer === true) return checkInState.yes
+  if (answer === false) return checkInState.no
+  return checkInState.unanswered
 }
 
 export function CheckInStateSelect({ label, ariaLabel, ...props }) {

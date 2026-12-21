@@ -457,12 +457,15 @@ async def _apply_positive_receipt_thank_you(
     session: AsyncClientSession | None,
 ) -> bool:
     """Apply all three writes in one session, or one non-transactional fake-test pass."""
+    if await read_thank_you_record(draw_id, giver_id) is not None:
+        return False
+    row = await read_participant_document(draw_id, giver_id)
+    if row is None:
+        return False
+    receipt_at = row.get("received_at") if row.get("received") is True else updated_at
     result = await _collection(ParticipantDocument).update_one(
-        {
-            _ID: _participant_id(draw_id, giver_id),
-            "$or": [{"received": None}, {"received": False}],
-        },
-        {"$set": {"received": True, "received_at": updated_at}},
+        {_ID: _participant_id(draw_id, giver_id)},
+        {"$set": {"received": True, "received_at": receipt_at}},
         session=session,
     )
     if result.matched_count != 1:

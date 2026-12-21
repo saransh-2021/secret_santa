@@ -2,7 +2,14 @@ import { memo, useState } from 'react'
 import { Check, Mail, X } from 'lucide-react'
 import { formatUtcActivity, formatUtcVerifiedAt, latestIsoTimestamp } from '../../shared/time'
 import { StatusPill } from '../../shared/ui/status-pill'
-import { CheckInStateSelect, checkInStates, stateForAnswer } from './check-in-status'
+import {
+  CheckInStateSelect,
+  checkInPurpose,
+  checkInPurposeOptions,
+  checkInReturnPage,
+  checkInStates,
+  stateForAnswer,
+} from './check-in-status'
 import { ExportMenu } from './export-menu'
 import { actions } from './routes'
 import { participantStatus } from './status'
@@ -47,7 +54,7 @@ function QueueDetails({ queue }) {
 }
 
 function CheckInCell({ entry, purpose, value, draw, submit, editing, setEditing }) {
-  const label = checkInPurposesFor(purpose)
+  const label = checkInPurposeOptions[purpose].column
   const statusName = label.toLowerCase()
   if (!submit || !draw) {
     return <CheckInPill value={value} />
@@ -64,7 +71,7 @@ function CheckInCell({ entry, purpose, value, draw, submit, editing, setEditing 
         <input type="hidden" name="draw_id" value={draw} />
         <input type="hidden" name="giver_id" value={entry.giver_id} />
         <input type="hidden" name="purpose" value={purpose} />
-        <input type="hidden" name="return_to" value="activity" />
+        <input type="hidden" name="return_to" value={checkInReturnPage.activity} />
         <CheckInStateSelect
           name="status_value"
           ariaLabel={`${label} status for ${entry.giver_id}`}
@@ -104,10 +111,6 @@ function CheckInCell({ entry, purpose, value, draw, submit, editing, setEditing 
   )
 }
 
-function checkInPurposesFor(purpose) {
-  return purpose === 'dispatch' ? 'Dispatched' : 'Received'
-}
-
 function CheckInPill({ value }) {
   const state = stateForAnswer(value)
   const tone = value === null ? 'warm' : value ? 'good' : 'rose'
@@ -140,7 +143,7 @@ export const ActivityParticipantRow = memo(function ActivityParticipantRow({
       <td>
         <CheckInCell
           entry={entry}
-          purpose="dispatch"
+          purpose={checkInPurpose.dispatch}
           value={entry.dispatched}
           draw={draw}
           submit={submit}
@@ -151,7 +154,7 @@ export const ActivityParticipantRow = memo(function ActivityParticipantRow({
       <td>
         <CheckInCell
           entry={entry}
-          purpose="receipt"
+          purpose={checkInPurpose.receipt}
           value={entry.received}
           draw={draw}
           submit={submit}

@@ -590,10 +590,11 @@ class InMemoryCommittedStore(CommittedManifestStore):
                 email_draw_id=draw_id,
                 purpose=CheckInPurpose.RECEIPT,
             )
-            if updated is current:
+            if giver_id in self.thank_you_records:
                 return ThankYouSubmissionResult(receipt=entry, created=False)
-            self.relational_draws[draw_id] = updated.model_copy(deep=True)
-            self.manifest = updated.model_copy(deep=True)
+            if updated is not current:
+                self.relational_draws[draw_id] = updated.model_copy(deep=True)
+                self.manifest = updated.model_copy(deep=True)
             self.thank_you_records[giver_id] = thank_you.model_copy(deep=True)
             self.thank_you_queue_intents.add(giver_id)
             self.thank_you_queue_scopes[giver_id] = queue_scope

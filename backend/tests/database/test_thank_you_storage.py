@@ -145,6 +145,34 @@ async def test_manual_positive_receipt_does_not_create_thank_you(
     assert await driver.recovery_queue.pending(saved, retry_failed=False) == []
 
 
+async def test_participant_thank_you_follows_manual_positive_receipt(
+    driver: DatabaseDriver,
+) -> None:
+    """A participant can add real thank-you content after an organizer marked receipt Yes."""
+    database = RelationalDatabase(driver, make_relational_repository(driver.committed_store))
+    manifest = sample_manifest("draw-manual-receipt-then-thank-you")
+    await database.manifests.initialize_manifest(manifest)
+    await database.manifests.record_receipt_status(
+        "p_001",
+        received=True,
+        updated_at_iso="2026-12-20T09:00:00+00:00",
+    )
+
+    result = await database.manifests.record_positive_receipt_thank_you(
+        "p_001",
+        thank_you=_record(manifest.draw_id),
+        updated_at_iso="2026-12-20T10:00:00+00:00",
+        email_draw_id=manifest.draw_id,
+    )
+
+    assert result.created is True
+    assert result.receipt.received is True
+    assert result.receipt.received_at == "2026-12-20T09:00:00+00:00"
+    assert await driver.committed_store.read_thank_you(manifest.draw_id, "p_001") == _record(
+        manifest.draw_id
+    )
+
+
 async def test_provider_atomically_persists_receipt_record_and_queue_intent(
     driver: DatabaseDriver,
 ) -> None:

@@ -201,6 +201,35 @@ async def test_demo_store_commits_positive_receipt_thank_you_and_queue_atomicall
     assert changes.count(DatabaseChangeDomain.QUEUE) == 1
 
 
+async def test_demo_participant_thank_you_follows_manual_positive_receipt() -> None:
+    """Demo content submission remains possible after a plain organizer receipt Yes."""
+    settings = build_demo_settings(port=54321)
+    database = build_demo_database(settings, pbkdf2_iterations=1_000)
+    manifest = _manifest("draw-demo-manual-then-thank-you")
+    thank_you = EncryptedThankYouRecord(
+        draw_id=manifest.draw_id,
+        recipient_giver_id="p_001",
+        message_ciphertext=b"encrypted-note",
+        created_at="2026-12-20T10:00:00+00:00",
+    )
+    await database.manifests.initialize_manifest(manifest)
+    await database.manifests.record_receipt_status(
+        "p_001",
+        received=True,
+        updated_at_iso="2026-12-20T09:00:00+00:00",
+    )
+
+    result = await database.manifests.record_positive_receipt_thank_you(
+        "p_001",
+        thank_you=thank_you,
+        updated_at_iso=thank_you.created_at,
+    )
+
+    assert result.created is True
+    assert result.receipt.received_at == "2026-12-20T09:00:00+00:00"
+    assert await database.manifests.fetch_thank_you("p_001") == thank_you
+
+
 @pytest.mark.parametrize("answer", [False, None])
 async def test_demo_store_refuses_to_clear_submitted_thank_you(answer: bool | None) -> None:
     """Demo storage keeps a submitted receipt at Yes just like durable providers."""

@@ -394,7 +394,7 @@ class RelationalManifestRepository(ManifestRepository):
                 "The thank-you content does not belong to this participant and draw.",
                 retryable=False,
             )
-        updated, matched = apply_check_in_status_mutation(
+        _, matched = apply_check_in_status_mutation(
             current,
             giver_id,
             answer=True,
@@ -402,7 +402,7 @@ class RelationalManifestRepository(ManifestRepository):
             email_draw_id=current.draw_id,
             purpose=CheckInPurpose.RECEIPT,
         )
-        if updated is current:
+        if await self._store.read_thank_you(current.draw_id, giver_id) is not None:
             return ThankYouSubmissionResult(receipt=matched, created=False)
         return await self._store.record_positive_receipt_thank_you(
             current.draw_id,

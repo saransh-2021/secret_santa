@@ -215,12 +215,13 @@ class DemoCommittedStore(CommittedManifestStore):
                 email_draw_id=draw_id,
                 purpose=CheckInPurpose.RECEIPT,
             )
-            if updated is current:
+            if (draw_id, giver_id) in self._thank_you_records:
                 return ThankYouSubmissionResult(receipt=entry, created=False)
             if self._thank_you_queue_sink is None:
                 raise QueueUnavailableError("The demo thank-you queue is unavailable.")
             queue_sink = cast(Callable[..., None], self._thank_you_queue_sink)
-            self._manifest = updated
+            if updated is not current:
+                self._manifest = updated
             self._thank_you_records[(draw_id, giver_id)] = thank_you.model_copy(deep=True)
             queue_sink(scope=queue_scope, giver_id=giver_id, draw_id=draw_id)
         self._notify_change(DatabaseChangeDomain.MANIFEST)

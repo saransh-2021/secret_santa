@@ -416,6 +416,12 @@ class ManifestRepository(abc.ABC):
         """Route one purpose through its backward-compatible repository status method."""
         if purpose == CheckInPurpose.DISPATCH:
             if email_draw_id is None:
+                if expected_draw_id is None:
+                    return await self.record_dispatch_status(
+                        giver_id,
+                        dispatched=answer,
+                        updated_at_iso=updated_at_iso,
+                    )
                 return await self.record_dispatch_status(
                     giver_id,
                     dispatched=answer,
@@ -430,6 +436,12 @@ class ManifestRepository(abc.ABC):
             )
         if purpose == CheckInPurpose.RECEIPT:
             if email_draw_id is None:
+                if expected_draw_id is None:
+                    return await self.record_receipt_status(
+                        giver_id,
+                        received=answer,
+                        updated_at_iso=updated_at_iso,
+                    )
                 return await self.record_receipt_status(
                     giver_id,
                     received=answer,

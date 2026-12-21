@@ -368,12 +368,16 @@ class PostgresCommittedStore(CommittedManifestStore):
         queued_at = int(time.time())
         expires_at = queued_at + RECOVERY_QUEUE_TTL_SECONDS
         async with _transaction(self._engine, _storage_errors) as conn:
-            created = await operations.record_first_positive_receipt(
+            written = await operations.record_first_positive_receipt(
                 conn, draw_id, giver_id, updated_at=updated_at
             )
-            row = await operations.read_participant_row(conn, draw_id, giver_id)
-            if row is None or (not created and row.get("received") is not True):
+            if not written:
                 raise TargetedWriteUnavailableError("Relational participant row is unavailable.")
+            existing = await operations.read_thank_you_record(conn, draw_id, giver_id)
+            row = await operations.read_participant_row(conn, draw_id, giver_id)
+            if row is None:
+                raise TargetedWriteUnavailableError("Relational participant row is unavailable.")
+            created = existing is None
             if created:
                 await operations.insert_thank_you_record(conn, thank_you_row(thank_you))
                 await operations.insert_thank_you_queue_intent(
