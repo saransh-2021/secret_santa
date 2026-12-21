@@ -12,7 +12,12 @@ import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
-from backend.constants import ADMIN_SESSION_COOKIE_NAME, EmailCampaignKind, EmailDeliveryMode
+from backend.constants import (
+    ADMIN_SESSION_COOKIE_NAME,
+    ADMIN_SUBROUTE_CHECK_IN_STATUS,
+    EmailCampaignKind,
+    EmailDeliveryMode,
+)
 from demo.scenarios import ScenarioCatalog, get_scenario, register_scenario, unregister_scenario
 from demo.scenarios.contract import ScenarioAction, ScenarioSpec, SeedContext
 from demo.server import create_demo_app
@@ -291,6 +296,42 @@ def test_demo_passes_appear_after_organizer_creates_draw(tmp_path: Path) -> None
         assert created.status_code == HTTPStatus.OK
         after = client.get("/__demo/api/session").json()
     assert len(after["participant_passes"]) == 6
+
+
+def test_demo_admin_manual_check_in_accepts_all_status_values(tmp_path: Path) -> None:
+    """The demo organizer route supports offline Yes, No, and Unanswered updates."""
+    app = _demo_app(tmp_path, scenario_id="draw-ready")
+    base = "http://127.0.0.1:54321"
+    with TestClient(app, base_url=base) as client:
+        helper = client.get("/__demo/api/session").json()
+        organizer_path = app.state.demo_session.settings.admin_secret_path
+        login = client.post(
+            f"{organizer_path}/api/",
+            headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
+            data={
+                "admin_pin": helper["organizer"]["pin"],
+                "totp_code": helper["organizer"]["totp"],
+            },
+        )
+        assert login.status_code == HTTPStatus.OK
+        for index, status in enumerate(("yes", "no", "unanswered")):
+            actions = client.get(f"{organizer_path}/api/actions").json()
+            updated = client.post(
+                f"{organizer_path}/api{ADMIN_SUBROUTE_CHECK_IN_STATUS}",
+                headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
+                data={
+                    "draw_id": actions["draw_id"],
+                    "giver_id": "p_001",
+                    "purpose": "dispatch" if index < 2 else "receipt",
+                    "status_value": status,
+                    "return_to": "activity",
+                    "submission_id": actions["submissions"][ADMIN_SUBROUTE_CHECK_IN_STATUS],
+                },
+            )
+            assert updated.status_code == HTTPStatus.OK
+        activity = client.get(f"{organizer_path}/api/activity").json()
+        assert activity["entries"][0]["dispatched"] is False
+        assert activity["entries"][0]["received"] is None
 
 
 def test_demo_admin_campaign_sends_to_local_inbox(tmp_path: Path) -> None:

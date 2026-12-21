@@ -178,7 +178,8 @@ SCENARIOS = (
         "Receipt follow-up in progress",
         _GROUP,
         "Six receipt emails are preloaded: 2 received, 1 not received, and 3 unanswered.",
-        "Open an unanswered email and compare the Activity counts after confirming.",
+        "Compare a manual offline confirmation in Activity with the participant email flow; "
+        "a submitted thank-you keeps the receipt status locked at Yes.",
         ScenarioAction("Open demo inbox", "/__demo/inbox"),
         _receipt_progress,
         inbox_mode=DemoInboxMode.PRELOADED,
