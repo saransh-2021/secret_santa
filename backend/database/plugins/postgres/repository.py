@@ -524,7 +524,11 @@ class PostgresCommittedStore(CommittedManifestStore):
         return metadata, is_open
 
     async def write_registrations(
-        self, participants: Sequence[ParticipantInput], *, registration_open: bool
+        self,
+        participants: Sequence[ParticipantInput],
+        *,
+        registration_open: bool,
+        expected_updated_at: datetime | None = None,
     ) -> None:
         """Replace relational signup rows and persist the open flag in one transaction."""
         blobs = await asyncio.gather(
@@ -565,10 +569,17 @@ class PostgresCommittedStore(CommittedManifestStore):
             desired = EnvironmentSettings.model_validate(
                 current.model_dump() | {"registration_open": registration_open, "updated_at": now}
             )
+            expected_version = (
+                canonical_storage_datetime(expected_updated_at)
+                if expected_updated_at is not None
+                else current.updated_at
+                if current_rows
+                else None
+            )
             prepared = prepare_settings_write(
                 desired,
                 current_rows,
-                expected_updated_at=current.updated_at if current_rows else None,
+                expected_updated_at=expected_version,
             )
             written = await operations.write_environment_settings(
                 conn,
@@ -789,6 +800,18 @@ class PostgresRecoveryQueue(RecoveryQueueRepository):
         """Return the latest row update token for an explicit campaign retry."""
         async with self._transaction() as conn:
             return await operations.campaign_retry_timestamp(conn, manifest.draw_id, kind.value)
+
+    async def campaign_targets_since(
+        self,
+        manifest: DrawManifest,
+        kind: EmailCampaignKind,
+        started_at: datetime,
+    ) -> tuple[str, ...]:
+        """Return exact campaign targets queued after one scheduler claim started."""
+        async with self._transaction() as conn:
+            return await operations.campaign_targets_since(
+                conn, manifest.draw_id, kind.value, started_at
+            )
 
     async def failed_campaign_targets(
         self, manifest: DrawManifest, kind: EmailCampaignKind

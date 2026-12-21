@@ -125,6 +125,36 @@ async def test_self_ping_service_disabled_when_app_url_unset(
         await service.stop()
 
 
+async def test_app_lifespan_starts_and_stops_automation_service() -> None:
+    """Automation uses the application lifespan and is always stopped on shutdown."""
+
+    class _Automation:
+        def __init__(self) -> None:
+            self.started = 0
+            self.stopped = 0
+
+        async def start(self) -> None:
+            self.started += 1
+
+        async def stop(self) -> None:
+            self.stopped += 1
+
+        def wake(self) -> None:
+            return None
+
+    automation = _Automation()
+    app = create_app(
+        settings=AppSettings(app_env=AppEnv.TEST),
+        database=InMemoryDatabasePlugin(),
+        automation_service=automation,
+    )
+
+    async with app.router.lifespan_context(app):
+        assert automation.started == 1
+        assert automation.stopped == 0
+    assert automation.stopped == 1
+
+
 async def test_self_ping_periodic_loop_render_fallback_and_fault_tolerance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

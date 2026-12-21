@@ -45,6 +45,41 @@ class CheckInPurpose(StrEnum):
     RECEIPT = "receipt"
 
 
+class AutomationMilestone(StrEnum):
+    """Ordered lifecycle milestones scheduled by the organizer."""
+
+    DRAW = "draw_at"
+    REVEAL_REMINDER = "reveal_reminder_at"
+    DIRECT_REVEAL = "direct_reveal_at"
+    DISPATCH_REQUEST = "dispatch_request_at"
+    DISPATCH_REMINDER = "dispatch_reminder_at"
+    RECEIPT_REQUEST = "receipt_request_at"
+    RECEIPT_REMINDER = "receipt_reminder_at"
+    REVEAL_DAY = "reveal_day_at"
+    THANK_YOU = "thank_you_at"
+
+
+class AutomationStepStatus(StrEnum):
+    """Durable scheduler progress for one lifecycle milestone."""
+
+    ENQUEUING = "enqueuing"
+    COMPLETED = "completed"
+    SKIPPED = "skipped"
+    BLOCKED = "blocked"
+    FAILED = "failed"
+
+
+class TimelineStepState(StrEnum):
+    """Public progress state for one lifecycle milestone."""
+
+    UPCOMING = "upcoming"
+    ACTIVE = "active"
+    COMPLETED = "completed"
+    SKIPPED = "skipped"
+    BLOCKED = "blocked"
+    FAILED = "failed"
+
+
 class RecoveryKind(StrEnum):
     """Participant requests supported by both delivery methods."""
 
@@ -157,7 +192,19 @@ class EnvironmentSettingName(StrEnum):
     EVENT_BUDGET = "event_budget"
     EVENT_CURRENCY = "event_currency"
     DISPATCH_DATE = "dispatch_date"
+    ARRIVAL_DATE = "arrival_date"
     REVEAL_DATE = "reveal_date"
+    AUTOMATION_ENABLED = "automation_enabled"
+    EVENT_TIMEZONE = "event_timezone"
+    DRAW_AT = AutomationMilestone.DRAW.value
+    REVEAL_REMINDER_AT = AutomationMilestone.REVEAL_REMINDER.value
+    DIRECT_REVEAL_AT = AutomationMilestone.DIRECT_REVEAL.value
+    DISPATCH_REQUEST_AT = AutomationMilestone.DISPATCH_REQUEST.value
+    DISPATCH_REMINDER_AT = AutomationMilestone.DISPATCH_REMINDER.value
+    RECEIPT_REQUEST_AT = AutomationMilestone.RECEIPT_REQUEST.value
+    RECEIPT_REMINDER_AT = AutomationMilestone.RECEIPT_REMINDER.value
+    REVEAL_DAY_AT = AutomationMilestone.REVEAL_DAY.value
+    THANK_YOU_AT = AutomationMilestone.THANK_YOU.value
     DISPATCH_EMAIL_MAX_AGE_SECONDS = "dispatch_email_max_age_seconds"
     RECEIPT_EMAIL_MAX_AGE_SECONDS = "receipt_email_max_age_seconds"
     RECEIPT_MIN_DISPATCHED_PERCENT = "receipt_min_dispatched_percent"
@@ -201,6 +248,57 @@ class EmailCampaignKind(StrEnum):
     RECEIPT_REQUEST = "receipt_request"
     RECEIPT_REMINDERS = "receipt_reminders"
     UNREVEALED_FALLBACK = "unrevealed_fallback"
+    REVEAL_DAY = "reveal_day"
+    EVENT_THANK_YOU = "event_thank_you"
+
+
+AUTOMATION_CAMPAIGN_KIND_BY_MILESTONE: dict[AutomationMilestone, EmailCampaignKind] = {
+    AutomationMilestone.DRAW: EmailCampaignKind.INVITES,
+    AutomationMilestone.REVEAL_REMINDER: EmailCampaignKind.REMINDERS,
+    AutomationMilestone.DIRECT_REVEAL: EmailCampaignKind.UNREVEALED_FALLBACK,
+    AutomationMilestone.DISPATCH_REQUEST: EmailCampaignKind.DISPATCH_REQUEST,
+    AutomationMilestone.DISPATCH_REMINDER: EmailCampaignKind.DISPATCH_REMINDERS,
+    AutomationMilestone.RECEIPT_REQUEST: EmailCampaignKind.RECEIPT_REQUEST,
+    AutomationMilestone.RECEIPT_REMINDER: EmailCampaignKind.RECEIPT_REMINDERS,
+    AutomationMilestone.REVEAL_DAY: EmailCampaignKind.REVEAL_DAY,
+    AutomationMilestone.THANK_YOU: EmailCampaignKind.EVENT_THANK_YOU,
+}
+AUTOMATION_SUPERSEDED_BY: dict[AutomationMilestone, AutomationMilestone] = {
+    AutomationMilestone.REVEAL_REMINDER: AutomationMilestone.DIRECT_REVEAL,
+    AutomationMilestone.DISPATCH_REMINDER: AutomationMilestone.DISPATCH_REQUEST,
+    AutomationMilestone.RECEIPT_REMINDER: AutomationMilestone.RECEIPT_REQUEST,
+}
+AUTOMATION_MILESTONE_LABELS: dict[AutomationMilestone, str] = {
+    AutomationMilestone.DRAW: "Draw and invitations",
+    AutomationMilestone.REVEAL_REMINDER: "Reveal reminder",
+    AutomationMilestone.DIRECT_REVEAL: "Direct reveal fallback",
+    AutomationMilestone.DISPATCH_REQUEST: "Dispatch request",
+    AutomationMilestone.DISPATCH_REMINDER: "Dispatch reminder",
+    AutomationMilestone.RECEIPT_REQUEST: "Receipt request",
+    AutomationMilestone.RECEIPT_REMINDER: "Receipt reminder",
+    AutomationMilestone.REVEAL_DAY: "Reveal Day announcement",
+    AutomationMilestone.THANK_YOU: "Closing thank-you",
+}
+EMAIL_CAMPAIGN_LABELS: dict[EmailCampaignKind, str] = {
+    EmailCampaignKind.INVITES: "Invitations",
+    EmailCampaignKind.REMINDERS: "Pending reminders",
+    EmailCampaignKind.DISPATCH_REQUEST: "Dispatch requests",
+    EmailCampaignKind.DISPATCH_REMINDERS: "Dispatch reminders",
+    EmailCampaignKind.RECEIPT_REQUEST: "Receipt requests",
+    EmailCampaignKind.RECEIPT_REMINDERS: "Receipt reminders",
+    EmailCampaignKind.UNREVEALED_FALLBACK: "Direct reveals",
+    EmailCampaignKind.REVEAL_DAY: "Reveal Day announcement",
+    EmailCampaignKind.EVENT_THANK_YOU: "Closing thank-you",
+}
+ARRIVAL_CAMPAIGN_KINDS = frozenset(
+    {
+        EmailCampaignKind.REMINDERS,
+        EmailCampaignKind.DISPATCH_REQUEST,
+        EmailCampaignKind.DISPATCH_REMINDERS,
+        EmailCampaignKind.RECEIPT_REQUEST,
+        EmailCampaignKind.RECEIPT_REMINDERS,
+    }
+)
 
 
 class OrganizerCommand(StrEnum):
@@ -209,6 +307,7 @@ class OrganizerCommand(StrEnum):
     INIT_DRAW = "init-draw"
     SEND_REMINDERS = "send-reminders"
     SEND_UNREVEALED = "send-unrevealed"
+    SEND_CAMPAIGN = "send-campaign"
     SETUP_MFA = "setup-mfa"
     GENERATE_TEMPLATE = "generate-template"
     PROCESS_EMAIL_REQUESTS = "process-email-requests"
@@ -224,6 +323,8 @@ INVITE_DIR = DRAFTS_DIR / EmailCampaignKind.INVITES.value
 REMINDER_DIR = DRAFTS_DIR / EmailCampaignKind.REMINDERS.value
 UNREVEALED_DIR = DRAFTS_DIR / "unrevealed"
 PARTICIPANT_TEMPLATE_PATH = DRAFTS_DIR / "sample_participants.xlsx"
+MAX_GROUPED_EMAIL_RECIPIENTS = 50
+
 DRAFT_STEMS = {
     EmailCampaignKind.INVITES: "invite",
     EmailCampaignKind.REMINDERS: "reminder",
@@ -232,6 +333,8 @@ DRAFT_STEMS = {
     EmailCampaignKind.DISPATCH_REMINDERS: "dispatch_reminder",
     EmailCampaignKind.RECEIPT_REQUEST: EmailCampaignKind.RECEIPT_REQUEST.value,
     EmailCampaignKind.RECEIPT_REMINDERS: "receipt_reminder",
+    EmailCampaignKind.REVEAL_DAY: "reveal_day",
+    EmailCampaignKind.EVENT_THANK_YOU: "event_thank_you",
 }
 
 
@@ -440,6 +543,7 @@ FORMULA_DANGEROUS_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
 DEFAULT_EVENT_NAME = "Secret Santa"
 DEFAULT_EVENT_BUDGET = 500
 DEFAULT_EVENT_CURRENCY = "INR"
+DEFAULT_EVENT_TIMEZONE = "UTC"
 DEFAULT_DISPATCH_MONTH_DAY = (12, 15)
 DEFAULT_REVEAL_MONTH_DAY = (12, 22)
 TEST_PORTAL_BASE_URL = "http://127.0.0.1:8000"
@@ -652,6 +756,7 @@ RECOVERY_QUEUE_TTL_SECONDS = int(
 )
 RECOVERY_CLAIM_SECONDS = 300
 RECOVERY_POLL_SECONDS = 60
+AUTOMATION_MAX_SLEEP_SECONDS = 60.0
 MIN_EMAIL_WORKER_POLL_SECONDS = 5
 WATCHED_MONGO_COLLECTIONS: tuple[str, ...] = (
     DRAWS_TABLE,

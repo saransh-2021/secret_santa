@@ -4,7 +4,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.api.participant import Event, Page
+from backend.api.participant import Event, Page, TimelineStep
 from backend.constants import (
     ADMIN_SUBROUTE_CONFIRM_FALLBACK,
     ADMIN_SUBROUTE_EMAIL_ACTION,
@@ -14,7 +14,10 @@ from backend.constants import (
     ADMIN_SUBROUTE_RESET_STATUS,
     ADMIN_SUBROUTE_SETTINGS,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+    AUTOMATION_MILESTONE_LABELS,
+    EMAIL_CAMPAIGN_LABELS,
     AppEnv,
+    AutomationMilestone,
     EmailCampaignKind,
     EmailDeliveryMode,
     EnvironmentSettingName,
@@ -25,6 +28,7 @@ from backend.constants import (
 from backend.database import QueueSummary
 from backend.models.domain import DrawManifest, ParticipantInput, ProofReport
 from backend.security.mfa import AdminSession
+from backend.services.automation import automation_timeline
 from backend.services.campaigns import required_receipt_dispatched_count
 from backend.services.environment_settings import (
     EnvironmentSettingValue,
@@ -95,6 +99,7 @@ class OrganizerSettings(Page):
     environment: AppEnv
     settings: dict[EnvironmentSettingName, RuntimeSetting]
     expected_updated_at: datetime | None
+    automation_milestone_labels: dict[AutomationMilestone, str]
     submissions: dict[str, str]
 
 
@@ -120,6 +125,10 @@ class Dashboard(Page):
     provider_note: str | None
     worker_checked_at: str | None
     worker_stale: bool
+    automation_enabled: bool
+    event_timezone: str
+    automation_timeline: list[TimelineStep]
+    campaign_labels: dict[EmailCampaignKind, str]
     queue_enabled: bool
     queue: Backlog | None
     receipt_min_dispatched_percent: int
@@ -150,6 +159,7 @@ def organizer_settings(
             for name in EnvironmentSettingName
         },
         expected_updated_at=snapshot.version,
+        automation_milestone_labels=AUTOMATION_MILESTONE_LABELS,
         submissions={
             ADMIN_SUBROUTE_SETTINGS: session.issue(
                 settings.admin_secret_path + ADMIN_SUBROUTE_SETTINGS
@@ -244,6 +254,10 @@ def dashboard(
         provider_note=provider_note,
         worker_checked_at=worker_checked_at,
         worker_stale=worker_stale,
+        automation_enabled=settings.automation_enabled,
+        event_timezone=settings.event_timezone,
+        automation_timeline=automation_timeline(settings),
+        campaign_labels=EMAIL_CAMPAIGN_LABELS,
         queue=Backlog(
             counts=summary.counts,
             checked_at=summary.checked_at,

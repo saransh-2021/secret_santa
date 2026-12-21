@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import { ArrowRight, Mail, ShieldCheck } from 'lucide-react'
+import { ArrowRight, Clock3, Mail, ShieldCheck } from 'lucide-react'
 import { StatusPill } from '../../shared/ui/status-pill'
 import { useUpdateHighlight } from './update-highlight'
 
@@ -81,6 +81,13 @@ export const EmailAttentionBand = memo(function EmailAttentionBand({
 export function Dashboard({ data, onOpenEmail }) {
   const total = data.counts.total_count
   const attention = data.queue_enabled ? queueAttention(data.queue) : null
+  const automationAttention = data.automation_timeline?.find(
+    (step) => step.state === 'failed' || step.state === 'blocked',
+  )
+  const automationStep =
+    automationAttention ??
+    data.automation_timeline?.find((step) => step.state === 'active' || step.state === 'upcoming')
+  const automationTone = automationAttention ? 'rose' : 'warm'
   const stats = [
     {
       label: 'Participants',
@@ -131,6 +138,28 @@ export function Dashboard({ data, onOpenEmail }) {
       </dl>
 
       <IntegrityBand drawId={data.draw_id} integrityOk={data.integrity_ok} />
+
+      <section className="organizer-overview-band">
+        <div className="flex min-w-0 items-start gap-3">
+          <Clock3 className="mt-0.5 size-5 shrink-0 text-[#9a5b13]" aria-hidden="true" />
+          <div className="min-w-0">
+            <h3>Automation · {data.automation_enabled ? 'On' : 'Off'}</h3>
+            <p className="mt-1 flex flex-wrap gap-x-1.5 text-sm text-(--organizer-muted)">
+              {data.automation_enabled ? (
+                <>
+                  <span>{automationStep?.label ?? 'All configured steps complete'}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{data.event_timezone}</span>
+                </>
+              ) : (
+                'Manual campaign controls remain available.'
+              )}
+            </p>
+          </div>
+        </div>
+        {automationStep && <StatusPill tone={automationTone}>{automationStep.state}</StatusPill>}
+      </section>
+
       {attention && (
         <EmailAttentionBand
           providerLabel={data.provider_label}

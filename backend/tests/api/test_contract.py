@@ -1,6 +1,7 @@
 """Exercise the JSON interface against the same synthetic draw as the HTML routes."""
 
 from collections.abc import AsyncIterator
+from datetime import date
 from http import HTTPMethod, HTTPStatus
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from pydantic import ValidationError
 
 from backend.constants import ADMIN_SUBROUTE_EMAIL_PAGE, API_PREFIX, DispatchAnswer
 from backend.main import create_app
+from backend.models.domain import EnvironmentSettings
 from backend.settings import AppSettings
 from backend.tests import (
     API_CLIENT_JS,
@@ -77,6 +79,10 @@ async def test_portal(browser: tuple[httpx.AsyncClient, str]) -> None:
         "registration_open": False,
         "draw_ready": True,
         "registered_count": 3,
+        "event_timezone": "UTC",
+        "registration_closes_at_utc": None,
+        "registration_closes_label": None,
+        "timeline": [],
     }
 
 
@@ -139,7 +145,12 @@ async def test_link_preview(tmp_path: Path) -> None:
 async def test_private_views(tmp_path: Path) -> None:
     """Admin pairing views expose emails, not delivery data, and preview before writing."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
-    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    settings.reveal_date = date(2000, 1, 1)
+    database = _database(repo)
+    await database.environment_settings.write_environment_settings(
+        EnvironmentSettings.from_app_settings(settings)
+    )
+    app = create_app(settings=settings, database=database, pbkdf2_iterations=1_000)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=HEADERS
     ) as client:

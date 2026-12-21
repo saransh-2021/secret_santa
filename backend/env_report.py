@@ -13,7 +13,7 @@ from typing import NamedTuple, get_args
 from dotenv import dotenv_values
 from pydantic import ValidationError
 
-from backend.constants import AppEnv, EnvironmentSettingName
+from backend.constants import AppEnv, AutomationMilestone, EnvironmentSettingName
 from backend.database import DatabaseConfigurationError, validate_plugin_settings
 from backend.models.domain import EnvironmentSettings
 from backend.settings import AppSettings
@@ -22,8 +22,9 @@ ENV_FILE = Path(str(AppSettings.model_config.get("env_file")))
 # Only these kinds are safe to print; every other field (secrets, URLs, paths, emails) is hidden.
 _SHOWN_KINDS = (bool, int, float, Decimal, date, Enum)
 _SHOWN_TEXT_FIELDS = frozenset(
-    {"event_name", "event_currency", "event_title", "budget_label"}
-    | {"dispatch_date_label", "reveal_date_label"}
+    {"event_name", "event_currency", "event_timezone", "event_title", "budget_label"}
+    | {"dispatch_date_label", "arrival_date_label", "reveal_date_label"}
+    | {milestone.value for milestone in AutomationMilestone}
 )
 _SOURCE_ENVIRONMENT = "environment"
 _SOURCE_DEFAULT = "default"
@@ -103,7 +104,11 @@ SETTING_SECTIONS: dict[str, tuple[Setting, ...]] = {
         Setting("event_budget", Need.OPTIONAL, UsedBy.ALL),
         Setting("event_currency", Need.OPTIONAL, UsedBy.ALL),
         Setting("dispatch_date", Need.OPTIONAL, UsedBy.ALL),
+        Setting("arrival_date", Need.OPTIONAL, UsedBy.ALL),
         Setting("reveal_date", Need.OPTIONAL, UsedBy.ALL),
+        Setting("automation_enabled", Need.OPTIONAL, UsedBy.ALL),
+        Setting("event_timezone", Need.OPTIONAL, UsedBy.ALL),
+        *(Setting(milestone.value, Need.OPTIONAL, UsedBy.ALL) for milestone in AutomationMilestone),
     ),
     "Email links and recovery limits": (
         Setting("dispatch_email_max_age_seconds", Need.OPTIONAL, UsedBy.ALL),

@@ -250,7 +250,6 @@ async def replace_relational_registrations_transactional(
     """Replace signups and the registration setting in one MongoDB transaction."""
 
     async def commit(session: AsyncClientSession | None) -> None:
-        await replace_relational_registrations(documents, giver_ids, session=session)
         try:
             await _apply_environment_settings(
                 settings_documents,
@@ -259,6 +258,7 @@ async def replace_relational_registrations_transactional(
             )
         except DuplicateKeyError as exc:
             raise _SettingsOverwriteError from exc
+        await replace_relational_registrations(documents, giver_ids, session=session)
 
     try:
         await _run_transaction(
@@ -971,6 +971,17 @@ async def campaign_retry_timestamp(draw_id: str, kind: str) -> Any | None:
     cursor = _collection(EmailDocument).find({"draw_id": draw_id, "kind": kind})
     updates = [raw["updated_at"] async for raw in cursor]
     return max(updates) if updates else None
+
+
+async def campaign_targets_since(draw_id: str, kind: str, started_at: datetime) -> tuple[str, ...]:
+    """Return exact campaign targets queued after one scheduler claim started."""
+    cursor = (
+        _collection(EmailDocument)
+        .find({"draw_id": draw_id, "kind": kind, "queued_at": {"$gt": started_at}})
+        .sort([("giver_id", ASCENDING)])
+    )
+    targets = [str(raw["giver_id"]) async for raw in cursor]
+    return tuple(targets)
 
 
 async def campaign_progress_documents(draw_id: str, now: Any) -> list[EmailDocument]:

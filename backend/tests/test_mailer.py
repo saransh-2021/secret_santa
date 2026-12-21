@@ -225,6 +225,80 @@ def _extract_html_body(eml_bytes: bytes) -> str:
     return content
 
 
+def test_prepared_email_validates_multiple_recipients_and_formats_transports() -> None:
+    """Grouped mail validates every address and exposes canonical transport separators."""
+    prepared = mailer.PreparedEmail(
+        to="ignored@example.com",
+        recipients=("alpha@example.com", "beta@example.com"),
+        subject="Team update",
+        plain_body="Hello",
+        html_body="<p>Hello</p>",
+    )
+
+    assert prepared.recipients == ("alpha@example.com", "beta@example.com")
+    assert prepared.to == "alpha@example.com, beta@example.com"
+    assert prepared.outlook_to == "alpha@example.com; beta@example.com"
+    assert str(prepared.to_email_message()["To"]) == prepared.to
+
+    with pytest.raises(ValueError, match="forbidden control"):
+        mailer.PreparedEmail(
+            to="ignored@example.com",
+            recipients=("safe@example.com\r\nBcc: victim@example.com",),
+            subject="Unsafe",
+            plain_body="No",
+            html_body="<p>No</p>",
+        )
+
+
+async def test_reveal_day_and_grouped_event_thank_you_campaigns_are_safe() -> None:
+    """Announcement mail is individual, while closing mail chunks all participants in To."""
+    manifest = sample_manifest("event-campaigns", count=51)
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        portal_base_url="https://santa.example.com",
+        event_title="Secret Santa 2026",
+        dispatch_date_label="Dec 15th",
+        arrival_date_label="Dec 19th",
+        reveal_date_label="Dec 22nd",
+    )
+
+    announcement = await build_campaign_batch(
+        manifest=manifest,
+        kind=EmailCampaignKind.REVEAL_DAY,
+        settings=settings,
+    )
+    assert len(announcement.named_emails) == 51
+    announcement_content = announcement.named_emails[0][1].plain_body
+    assert "Secret Santas will be revealed on Dec 22nd" in announcement_content
+    assert "Dec 15th" not in announcement_content
+    assert "Dec 19th" not in announcement_content
+    assert all(entry.giver_email not in announcement_content for entry in manifest.entries)
+
+    grouped = await build_campaign_batch(
+        manifest=manifest,
+        kind=EmailCampaignKind.EVENT_THANK_YOU,
+        settings=settings,
+    )
+    assert grouped.giver_ids == ("p_001", "p_051")
+    assert [len(message.recipients) for _, message in grouped.named_emails] == [50, 1]
+    assert grouped.named_emails[0][1].to == ", ".join(
+        entry.giver_email for entry in manifest.entries[:50]
+    )
+    closing_content = grouped.named_emails[0][1].plain_body
+    assert all(label not in closing_content for label in ("Dec 15th", "Dec 19th", "Dec 22nd"))
+    assert all(entry.giver_name not in closing_content for entry in manifest.entries)
+
+    safe_settings = settings.model_copy(update={"test_safe_recipient_override": "safe@example.com"})
+    safe_grouped = await build_campaign_batch(
+        manifest=manifest,
+        kind=EmailCampaignKind.EVENT_THANK_YOU,
+        settings=safe_settings,
+    )
+    assert all(
+        message.recipients == ("safe@example.com",) for _, message in safe_grouped.named_emails
+    )
+
+
 def _write_team_excel(path: Path) -> Path:
     """Write a four person sample participant sheet and return its path."""
     wb = openpyxl.Workbook()
@@ -497,6 +571,35 @@ async def test_dispatch_campaign_writes_drafts_then_sends_via_smtp(
     assert all(entry.dispatch_request is not None for entry in saved.entries)
 
 
+@pytest.mark.parametrize(
+    ("kind", "expected_count"),
+    [
+        (EmailCampaignKind.REVEAL_DAY, 4),
+        (EmailCampaignKind.EVENT_THANK_YOU, 1),
+    ],
+)
+async def test_cli_send_campaign_supports_new_manual_campaigns(
+    tmp_path: Path, kind: EmailCampaignKind, expected_count: int
+) -> None:
+    """Reveal Day and grouped thank-you mails retain draft-only CLI sending."""
+    settings, repo, _ = await _dispatch_draw(tmp_path)
+    args = cli._build_parser().parse_args(
+        ["send-campaign", "--kind", kind, "--draft-only", "--output-dir", str(tmp_path / kind)]
+    )
+    assert args.kind == kind
+
+    result = await cli.run_send_campaign(
+        output_dir=args.output_dir,
+        kind=kind,
+        settings=settings,
+        draft_only=True,
+        repository=repo,
+    )
+
+    assert result.drafted_count == expected_count
+    assert len(list(args.output_dir.rglob("*.eml"))) == expected_count
+
+
 def test_organizer_commands_preserve_existing_defaults() -> None:
     """Organizer commands keep their default folders and account name."""
     parser = cli._build_parser()
@@ -745,6 +848,46 @@ async def test_dispatch_reminders_only_include_no_and_unanswered(tmp_path: Path)
         assert claim is not None
         assert claim.purposes == (CheckInPurpose.DISPATCH,)
         assert f"_{claim.giver_id}_" in path.name
+
+
+def test_giver_and_shipping_emails_show_all_three_dates() -> None:
+    """Ordering and shipping mail includes Dispatch by, Arrive by, and Reveal day."""
+    manifest = sample_manifest()
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        portal_base_url="https://santa.example.com",
+        dispatch_date_label="Dec 15th",
+        arrival_date_label="Dec 19th",
+        reveal_date_label="Dec 22nd",
+    )
+    messages = [
+        mailer.prepare_invite_pin_email(
+            giver_name="johndoe",
+            giver_email="johndoe@example.com",
+            pin="Ab3Def9Z",
+            settings=settings,
+        ),
+        mailer.prepare_reminder_email(
+            giver_name="johndoe",
+            giver_email="johndoe@example.com",
+            pin="Ab3Def9Z",
+            has_revealed=False,
+            settings=settings,
+        ),
+        prepare_check_in_email(
+            entry=manifest.entries[0],
+            draw_id=manifest.draw_id,
+            settings=settings,
+            initial=True,
+            purpose=CheckInPurpose.DISPATCH,
+        ),
+    ]
+
+    for message in messages:
+        content = message.plain_body + message.html_body
+        assert "Dec 15th" in content
+        assert "Dec 19th" in content
+        assert "Dec 22nd" in content
 
 
 def test_invite_email_theme_content_and_xss_autoescaping() -> None:

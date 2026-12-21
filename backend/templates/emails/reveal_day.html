@@ -1,0 +1,11 @@
+{% extends "emails/base_email.html" %}
+{% block email_title %}{{ event_title }} — Reveal Day is coming{% endblock %}
+{% block email_header %}
+  <div style="font-size:32px;line-height:1;">&#127873; &#10024; &#127876;</div>
+  <h1 style="margin:10px 0 4px;font-size:24px;color:#fff;">Reveal Day is coming</h1>
+{% endblock %}
+{% block email_body %}
+  <p style="font-size:16px;line-height:1.6;">Secret Santas will be revealed on <strong>{{ reveal_date_label }}</strong>.</p>
+  <p style="font-size:15px;line-height:1.6;">Open the Secret Santa portal on Reveal Day and celebrate with the team.</p>
+{% endblock %}
+{% block email_footer %}{% endblock %}

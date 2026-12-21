@@ -32,6 +32,33 @@ const base = {
   provider_note: null,
   worker_checked_at: '2026-12-18T12:00:00+00:00',
   worker_stale: false,
+  automation_enabled: true,
+  event_timezone: 'Asia/Kolkata',
+  campaign_labels: {
+    invites: 'Invitations',
+    reminders: 'Pending reminders',
+    dispatch_request: 'Dispatch requests',
+    dispatch_reminders: 'Dispatch reminders',
+    receipt_request: 'Receipt requests',
+    receipt_reminders: 'Receipt reminders',
+    unrevealed_fallback: 'Direct reveals',
+    reveal_day: 'Reveal Day announcement',
+    event_thank_you: 'Closing thank-you',
+  },
+  automation_timeline: [
+    {
+      milestone: 'draw_at',
+      label: 'Draw and invitations',
+      scheduled_at_utc: '2026-12-10T12:30:00Z',
+      state: 'completed',
+    },
+    {
+      milestone: 'reveal_reminder_at',
+      label: 'Reveal reminder',
+      scheduled_at_utc: '2026-12-21T12:30:00Z',
+      state: 'active',
+    },
+  ],
 }
 
 describe('dynamic organizer email UI', () => {
@@ -60,6 +87,10 @@ describe('dynamic organizer email UI', () => {
       target: { value: 'queue' },
     })
     expect(screen.getByRole('button', { name: /Queue campaign/ })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Campaigns' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'Receipt requests' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'Reveal Day announcement' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'Closing thank-you' })).toBeTruthy()
   })
 
   test('offline registered provider stays enabled with its queue note', () => {
@@ -217,7 +248,31 @@ describe('dynamic organizer email UI', () => {
     expect(screen.queryByText(/Email requests ·/)).toBeNull()
   })
 
-  test('overview uses dynamic queue label and opens Email', () => {
+  test('overview surfaces failed automation before active work', () => {
+    render(
+      <Dashboard
+        data={{
+          ...base,
+          automation_timeline: [
+            ...base.automation_timeline,
+            {
+              milestone: 'direct_reveal_at',
+              label: 'Direct reveal fallback',
+              scheduled_at_utc: '2026-12-21T12:30:00Z',
+              state: 'failed',
+            },
+          ],
+        }}
+        download={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText('Direct reveal fallback')).toBeTruthy()
+    expect(screen.getByText('failed')).toBeTruthy()
+    expect(screen.queryByText('All configured steps complete')).toBeNull()
+  })
+
+  test('overview uses dynamic queue label, stale alert, and Email navigation', () => {
     const onOpenEmail = vi.fn()
     render(
       <Dashboard
@@ -232,6 +287,9 @@ describe('dynamic organizer email UI', () => {
 
     expect(screen.getByText('Email requests · Queue for active worker (Outlook)')).toBeTruthy()
     expect(screen.getByRole('alert').textContent).toContain('waiting for an active consumer')
+    expect(screen.getByText('Automation · On')).toBeTruthy()
+    expect(screen.getByText('Asia/Kolkata')).toBeTruthy()
+    expect(screen.getByText('Reveal reminder')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Open email' }))
     expect(onOpenEmail).toHaveBeenCalledOnce()
   })

@@ -7,6 +7,8 @@ export const emailCampaignKind = Object.freeze({
   receiptRequest: 'receipt_request',
   receiptReminders: 'receipt_reminders',
   unrevealedFallback: 'unrevealed_fallback',
+  revealDay: 'reveal_day',
+  eventThankYou: 'event_thank_you',
 })
 
 export const campaignTitles = Object.freeze({
@@ -17,6 +19,8 @@ export const campaignTitles = Object.freeze({
   [emailCampaignKind.receiptRequest]: 'Receipt requests',
   [emailCampaignKind.receiptReminders]: 'Receipt reminders',
   [emailCampaignKind.unrevealedFallback]: 'Direct reveals',
+  [emailCampaignKind.revealDay]: 'Reveal Day announcement',
+  [emailCampaignKind.eventThankYou]: 'Closing thank-you',
 })
 
 export const emailDeliveryMode = Object.freeze({

@@ -44,7 +44,7 @@ export function CampaignForm({ data, submit, download }) {
           <select name="email_kind" value={kind} onChange={(event) => setKind(event.target.value)}>
             {Object.entries(campaignTitles).map(([key, title]) => (
               <option key={key} value={key}>
-                {title}
+                {data.campaign_labels?.[key] ?? title}
               </option>
             ))}
           </select>

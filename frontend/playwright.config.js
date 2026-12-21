@@ -1,7 +1,8 @@
 import { defineConfig } from '@playwright/test'
 const deploymentTest = '**/deployment.spec.js'
 const smokeUrl = process.env.PORTAL_SMOKE_URL
-const baseURL = 'http://127.0.0.1:4175'
+const port = Number(process.env.PLAYWRIGHT_PORT ?? 4175)
+const baseURL = `http://127.0.0.1:${port}`
 export default defineConfig({
   testDir: './tests/e2e',
   testMatch: smokeUrl ? deploymentTest : '**/*.spec.js',
@@ -10,7 +11,7 @@ export default defineConfig({
   webServer: smokeUrl
     ? undefined
     : {
-        command: 'npm run dev -- --port 4175 --strictPort',
+        command: `npm run dev -- --port ${port} --strictPort`,
         url: baseURL,
         env: { ADMIN_SECRET_PATH: '/test-organizer' },
       },

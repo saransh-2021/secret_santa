@@ -850,6 +850,22 @@ async def campaign_retry_timestamp(conn: AsyncConnection, draw_id: str, kind: st
     )
 
 
+async def campaign_targets_since(
+    conn: AsyncConnection, draw_id: str, kind: str, started_at: datetime
+) -> tuple[str, ...]:
+    """Return exact campaign targets queued after one scheduler claim started."""
+    result = await conn.execute(
+        select(_CAMPAIGNS.giver_id)
+        .where(
+            _CAMPAIGNS.draw_id == draw_id,
+            _CAMPAIGNS.kind == kind,
+            _CAMPAIGNS.queued_at > started_at,
+        )
+        .order_by(_CAMPAIGNS.giver_id)
+    )
+    return tuple(str(value) for value in result.scalars())
+
+
 async def has_active_campaign(conn: AsyncConnection, draw_id: str, kind: str, now: Any) -> bool:
     """Return whether one campaign has pending or active leased rows."""
     value = await conn.scalar(

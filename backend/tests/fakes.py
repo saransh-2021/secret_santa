@@ -422,8 +422,9 @@ def sample_manifest(draw_id: str = "draw-direct-001", count: int = 5) -> DrawMan
 class InMemoryCommittedStore(CommittedManifestStore):
     """Committed storage double with focused relational operations."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, environment: AppEnv = AppEnv.TEST) -> None:
         """Start with no persisted rows and zero write counts."""
+        self.environment = environment
         self.manifest: DrawManifest | None = None
         self.registrations: list[ParticipantInput] = []
         self.registration_timestamps: dict[str, str] = {}
@@ -462,6 +463,14 @@ class InMemoryCommittedStore(CommittedManifestStore):
         """Conditionally publish one inactive draw as active."""
         if self.active_draw_id != expected_active_draw_id:
             raise ManifestOverwriteError("The active draw changed before activation.")
+        settings = self.environment_settings or EnvironmentSettings.defaults(self.environment)
+        self.environment_settings = settings.model_copy(
+            update={
+                "active_draw_id": draw_id,
+                "registration_open": False,
+                "updated_at": utc_now_milliseconds(),
+            }
+        )
         self.active_draw_id = draw_id
         self._notify_change(DatabaseChangeDomain.MANIFEST)
 
@@ -688,17 +697,45 @@ class InMemoryCommittedStore(CommittedManifestStore):
         return rows, self.registration_open
 
     async def write_registrations(
-        self, participants: Sequence[ParticipantInput], *, registration_open: bool
+        self,
+        participants: Sequence[ParticipantInput],
+        *,
+        registration_open: bool,
+        expected_updated_at: datetime | None = None,
     ) -> None:
-        """Replace signup rows and the open flag."""
-        now_iso = utc_now_milliseconds().isoformat()
-        self.registration_timestamps = {
-            participant.giver_id: self.registration_timestamps.get(participant.giver_id, now_iso)
-            for participant in participants
-        }
-        self.registrations = list(participants)
-        self.registration_open = registration_open
-        self.registration_writes += 1
+        """Replace signup rows and the open flag against the environment version."""
+        async with self._row_lock:
+            expected = (
+                canonical_storage_datetime(expected_updated_at)
+                if expected_updated_at is not None
+                else None
+            )
+            current = self.environment_settings
+            if current is not None and expected is not None and current.updated_at != expected:
+                raise ManifestOverwriteError("Environment settings changed concurrently.")
+            if current is None and expected is not None:
+                raise ManifestOverwriteError("Environment settings changed concurrently.")
+            if current is not None:
+                desired = current.model_copy(
+                    update={
+                        "registration_open": registration_open,
+                        "updated_at": datetime.now(UTC),
+                    }
+                )
+                self.environment_settings = canonical_settings_write(
+                    desired,
+                    expected or current.updated_at,
+                )
+            now_iso = utc_now_milliseconds().isoformat()
+            self.registration_timestamps = {
+                participant.giver_id: self.registration_timestamps.get(
+                    participant.giver_id, now_iso
+                )
+                for participant in participants
+            }
+            self.registrations = list(participants)
+            self.registration_open = registration_open
+            self.registration_writes += 1
         self._notify_change(DatabaseChangeDomain.REGISTRATIONS)
 
     async def read_environment_settings(self) -> EnvironmentSettings | None:
@@ -987,6 +1024,25 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
         ]
         return datetime.fromtimestamp(max(updates), UTC) if updates else None
 
+    async def campaign_targets_since(
+        self,
+        manifest: DrawManifest,
+        kind: EmailCampaignKind,
+        started_at: datetime,
+    ) -> tuple[str, ...]:
+        """Return exact giver targets whose existing rows were queued after a claim."""
+        self._require_available()
+        scope = self.scope(manifest)
+        return tuple(
+            sorted(
+                giver_id
+                for (row_scope, giver_id, row_kind), row in self.requests.items()
+                if row_scope == scope
+                and row_kind == kind
+                and datetime.fromtimestamp(row.queued_at, UTC) > started_at
+            )
+        )
+
     async def failed_campaign_targets(
         self, manifest: DrawManifest, kind: EmailCampaignKind
     ) -> tuple[str, ...]:
@@ -1249,7 +1305,7 @@ class InMemoryDriver(DatabaseDriver):
         queue: RecoveryQueueRepository | None = None,
     ) -> None:
         """Use the given store and queue, or build in-memory ones, and zero the counters."""
-        self.store = store or InMemoryCommittedStore()
+        self.store = store or InMemoryCommittedStore(environment=environment)
         self.queue = queue or InMemoryRecoveryQueue(
             environment=environment,
             cooldown_seconds=TEST_COOLDOWN_SECONDS,

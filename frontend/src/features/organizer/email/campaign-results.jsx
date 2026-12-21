@@ -79,7 +79,7 @@ export function CampaignResults({ data, submit }) {
           <CampaignResultRow
             key={key}
             campaignKind={key}
-            title={title}
+            title={data.campaign_labels?.[key] ?? title}
             record={data.deliveries[key]}
             providerReady={data.provider_ready}
             deliveryMode={data.delivery_mode}

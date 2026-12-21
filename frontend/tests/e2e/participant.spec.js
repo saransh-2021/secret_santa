@@ -7,6 +7,7 @@ const event = {
   event_title: 'Secret Santa',
   budget_label: 'INR 500',
   dispatch_date_label: 'Dec 15',
+  arrival_date_label: 'Dec 19',
   reveal_date_label: 'Dec 22',
 }
 const portal = {
@@ -15,6 +16,17 @@ const portal = {
   draw_ready: true,
   registration_open: true,
   registered_count: 1,
+  event_timezone: 'Asia/Kolkata',
+  registration_closes_at_utc: '2026-12-10T12:30:00Z',
+  registration_closes_label: 'Dec 10th at 18:00 Asia/Kolkata',
+  timeline: [
+    {
+      milestone: 'draw_at',
+      label: 'Draw and invitations',
+      scheduled_at_utc: '2026-12-10T12:30:00Z',
+      state: 'completed',
+    },
+  ],
 }
 test.beforeEach(async ({ page }) => {
   await page.route(
@@ -22,6 +34,15 @@ test.beforeEach(async ({ page }) => {
     (route) => route.fulfill({ json: portal }),
   )
 })
+test('participant login shows event dates and the configured timeline', async ({ page }) => {
+  await page.goto(routes.home)
+  await expect(page.getByText('Arrive by')).toBeVisible()
+  await expect(page.getByText('Dec 19')).toBeVisible()
+  await expect(page.getByText(/Dec 10th at 18:00 Asia\/Kolkata/)).toBeVisible()
+  await expect(page.getByText('Draw and invitations')).toBeVisible()
+  await expect(page.getByText('Completed')).toBeVisible()
+})
+
 test('participant login offers one phase-aware resend action', async ({ page }) => {
   await page.goto(routes.home)
   await expect(page.getByRole('button', { name: 'Resend check-in email' })).toBeVisible()

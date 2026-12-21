@@ -6,7 +6,7 @@ import asyncio
 import logging
 import secrets
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -1629,16 +1629,21 @@ async def test_index_immediately_opens_after_external_cli_init_draw() -> None:
     ) as client:
         before_resp = await client.get("/api/")
         assert before_resp.status_code == HTTPStatus.OK
-        home_fields = {
+        home_fields: dict[str, object] = {
             "event": {
                 "event_title": settings.event_title,
                 "budget_label": settings.budget_label,
                 "dispatch_date_label": settings.dispatch_date_label,
+                "arrival_date_label": settings.arrival_date_label,
                 "reveal_date_label": settings.reveal_date_label,
             },
             "message": None,
             "registration_open": True,
             "registered_count": 0,
+            "event_timezone": "UTC",
+            "registration_closes_at_utc": None,
+            "registration_closes_label": None,
+            "timeline": [],
         }
         assert before_resp.json() == {**home_fields, "draw_ready": False, "participants": []}
 
@@ -1661,6 +1666,101 @@ async def test_index_immediately_opens_after_external_cli_init_draw() -> None:
                 {"giver_id": "p_003", "name": "alexroe"},
             ],
         }
+
+
+async def test_public_portal_exposes_timeline_and_registration_cutoff() -> None:
+    """Participant pages expose the three dates and exact configured automation timeline."""
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        automation_enabled=True,
+        event_timezone="Asia/Kolkata",
+        reveal_date=date(2027, 12, 22),
+        arrival_date=date(2027, 12, 19),
+        dispatch_date=date(2027, 12, 15),
+        draw_at="2027-12-10T18:00",
+        reveal_reminder_at="2027-12-11T18:00",
+        direct_reveal_at="2027-12-12T18:00",
+        dispatch_request_at="2027-12-13T18:00",
+        dispatch_reminder_at="2027-12-14T18:00",
+        receipt_request_at="2027-12-15T18:00",
+        receipt_reminder_at="2027-12-16T18:00",
+        reveal_day_at="2027-12-17T18:00",
+        thank_you_at="2027-12-23T18:00",
+    )
+    app = create_app(
+        settings=settings,
+        database=InMemoryDatabasePlugin(),
+        pbkdf2_iterations=1_000,
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        home = await client.get("/api/")
+        register = await client.get("/api/register")
+
+    assert home.status_code == HTTPStatus.OK
+    assert register.status_code == HTTPStatus.OK
+    for payload in (home.json(), register.json()):
+        assert payload["event"]["arrival_date_label"] == "Dec 19th"
+        assert payload["event_timezone"] == "Asia/Kolkata"
+        assert payload["registration_closes_at_utc"] == "2027-12-10T12:30:00Z"
+        assert payload["registration_closes_label"] == ("Dec 10th at 18:00 Asia/Kolkata")
+        assert [step["milestone"] for step in payload["timeline"]] == [
+            "draw_at",
+            "reveal_reminder_at",
+            "direct_reveal_at",
+            "dispatch_request_at",
+            "dispatch_reminder_at",
+            "receipt_request_at",
+            "receipt_reminder_at",
+            "reveal_day_at",
+            "thank_you_at",
+        ]
+        assert all(step["state"] == "upcoming" for step in payload["timeline"])
+
+
+async def test_registration_wakes_automation_scheduler() -> None:
+    """A successful signup wakes the scheduler without exposing scheduler state."""
+
+    class _Automation:
+        def __init__(self) -> None:
+            self.wakes = 0
+
+        async def start(self) -> None:
+            return None
+
+        async def stop(self) -> None:
+            return None
+
+        def wake(self) -> None:
+            self.wakes += 1
+
+    automation = _Automation()
+    app = create_app(
+        settings=AppSettings(app_env=AppEnv.TEST),
+        database=InMemoryDatabasePlugin(),
+        automation_service=automation,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        response = await client.post(
+            "/api/register",
+            data={
+                "name": "John Doe",
+                "email": "johndoe@example.com",
+                "address": "101 Evergreen Terrace",
+                "phone": "+91 98765 43210",
+            },
+        )
+
+    assert response.status_code == HTTPStatus.OK
+    assert automation.wakes == 1
 
 
 async def test_self_service_participant_registration_form() -> None:
@@ -1695,14 +1795,16 @@ async def test_self_service_participant_registration_form() -> None:
             },
         )
         assert r1.status_code == HTTPStatus.OK
-        assert r1.json() == {
-            "event": get_resp.json()["event"],
-            "message": "You are registered, John Doe! (1 participant(s) in the encrypted vault).",
-            "participants": [],
-            "draw_ready": False,
-            "registration_open": True,
-            "registered_count": 1,
-        }
+        expected = get_resp.json()
+        expected.update(
+            {
+                "message": (
+                    "You are registered, John Doe! (1 participant(s) in the encrypted vault)."
+                ),
+                "registered_count": 1,
+            }
+        )
+        assert r1.json() == expected
 
         r2 = await client.post(
             "/api/register",

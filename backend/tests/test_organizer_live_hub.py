@@ -203,10 +203,13 @@ async def test_tab_digests_isolate_registrations_reveals_receipt_gate_worker_and
         _make_participants(4), settings, pbkdf2_iterations=FAST_ITERATIONS
     )
     await database.manifests.initialize_manifest(bundle.manifest, force_reinitialize=True)
+    current_environment = await database.environment_settings.read_environment_settings()
+    assert current_environment is not None
     await database.environment_settings.write_environment_settings(
-        EnvironmentSettings.from_app_settings(settings).model_copy(
+        current_environment.model_copy(
             update={"active_draw_id": bundle.manifest.draw_id, "registration_open": False}
-        )
+        ),
+        expected_updated_at=current_environment.updated_at,
     )
     base = await hub.read_organizer_digest()
 

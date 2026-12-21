@@ -46,13 +46,14 @@ from backend.constants import (
     SHA256_HEX_LENGTH,
     TEST_PORTAL_BASE_URL,
     AppEnv,
+    AutomationMilestone,
     DatabasePluginName,
     EmailWorkerPlugin,
     EnvironmentSettingName,
     OutlookMode,
 )
 from backend.event import arrival_label, budget_label, event_date_label
-from backend.models.domain import DrawManifest, EnvironmentSettings
+from backend.models.domain import AutomationStepRecord, DrawManifest, EnvironmentSettings
 from backend.security.sanitize import (
     validate_and_normalize_email,
     validate_https_webhook_url,
@@ -129,6 +130,7 @@ class AppSettings(BaseSettings):
     _event_title_override: str = PrivateAttr(default="")
     _budget_label_override: str = PrivateAttr(default="")
     _dispatch_date_label_override: str = PrivateAttr(default="")
+    _arrival_date_label_override: str = PrivateAttr(default="")
     _reveal_date_label_override: str = PrivateAttr(default="")
 
     def __init__(self, **values: object) -> None:
@@ -154,6 +156,7 @@ class AppSettings(BaseSettings):
             "event_title",
             "budget_label",
             "dispatch_date_label",
+            "arrival_date_label",
             "reveal_date_label",
         ):
             key = name.upper()
@@ -171,6 +174,9 @@ class AppSettings(BaseSettings):
         self._budget_label_override = str(label_values.get("budget_label", ""))
         self._dispatch_date_label_override = str(label_values.get("dispatch_date_label", ""))
         self._reveal_date_label_override = str(label_values.get("reveal_date_label", ""))
+        self._arrival_date_label_override = str(
+            label_values.get("arrival_date_label", self._reveal_date_label_override)
+        )
 
     def _has_database(self) -> bool:
         """Report whether both a database plugin and a database URL are set."""
@@ -211,131 +217,300 @@ class AppSettings(BaseSettings):
 
     @property
     def event_name(self) -> str:
+        """Return the configured event name."""
         return self._runtime_environment.event_name
 
     @event_name.setter
     def event_name(self, value: str) -> None:
+        """Validate and update the configured event name."""
         self._set_runtime_value(EnvironmentSettingName.EVENT_NAME, value)
 
     @property
     def event_budget(self) -> Decimal:
+        """Return the configured gift budget."""
         return self._runtime_environment.event_budget
 
     @event_budget.setter
     def event_budget(self, value: Decimal) -> None:
+        """Validate and update the configured gift budget."""
         self._set_runtime_value(EnvironmentSettingName.EVENT_BUDGET, value)
 
     @property
     def event_currency(self) -> str:
+        """Return the normalized event currency code."""
         return self._runtime_environment.event_currency
 
     @event_currency.setter
     def event_currency(self, value: str) -> None:
+        """Validate and update the event currency code."""
         self._set_runtime_value(EnvironmentSettingName.EVENT_CURRENCY, value)
 
     @property
     def dispatch_date(self) -> date:
+        """Return the configured dispatch date or the typed seasonal default."""
         if self._runtime_environment.dispatch_date is not None:
             return self._runtime_environment.dispatch_date
         return date(self._event_year, *DEFAULT_DISPATCH_MONTH_DAY)
 
     @dispatch_date.setter
     def dispatch_date(self, value: date | None) -> None:
+        """Validate and update the optional dispatch date."""
         self._set_runtime_value(EnvironmentSettingName.DISPATCH_DATE, value)
 
     @property
+    def arrival_date(self) -> date:
+        """Return the arrival deadline, falling back to Reveal Day."""
+        return self._runtime_environment.arrival_date or self.reveal_date
+
+    @arrival_date.setter
+    def arrival_date(self, value: date | None) -> None:
+        """Validate and update the optional arrival deadline."""
+        self._set_runtime_value(EnvironmentSettingName.ARRIVAL_DATE, value)
+
+    @property
     def reveal_date(self) -> date:
+        """Return the configured Reveal Day or the typed seasonal default."""
         if self._runtime_environment.reveal_date is not None:
             return self._runtime_environment.reveal_date
         return date(self._event_year, *DEFAULT_REVEAL_MONTH_DAY)
 
     @reveal_date.setter
     def reveal_date(self, value: date | None) -> None:
+        """Validate and update the optional Reveal Day."""
         self._set_runtime_value(EnvironmentSettingName.REVEAL_DATE, value)
 
     @property
+    def automation_enabled(self) -> bool:
+        """Return whether the autonomous lifecycle is enabled."""
+        return self._runtime_environment.automation_enabled
+
+    @automation_enabled.setter
+    def automation_enabled(self, value: bool) -> None:
+        """Validate and update the autonomous lifecycle flag."""
+        self._set_runtime_value(EnvironmentSettingName.AUTOMATION_ENABLED, value)
+
+    @property
+    def event_timezone(self) -> str:
+        """Return the IANA timezone for all local lifecycle schedules."""
+        return self._runtime_environment.event_timezone
+
+    @event_timezone.setter
+    def event_timezone(self, value: str) -> None:
+        """Validate and update the event IANA timezone."""
+        self._set_runtime_value(EnvironmentSettingName.EVENT_TIMEZONE, value)
+
+    @property
+    def draw_at(self) -> str | None:
+        """Return the local auto-draw schedule, if configured."""
+        return self._runtime_environment.draw_at
+
+    @draw_at.setter
+    def draw_at(self, value: str | None) -> None:
+        """Validate and update the local auto-draw schedule."""
+        self._set_runtime_value(EnvironmentSettingName.DRAW_AT, value)
+
+    @property
+    def reveal_reminder_at(self) -> str | None:
+        """Return the local reveal-reminder schedule, if configured."""
+        return self._runtime_environment.reveal_reminder_at
+
+    @reveal_reminder_at.setter
+    def reveal_reminder_at(self, value: str | None) -> None:
+        """Validate and update the reveal-reminder schedule."""
+        self._set_runtime_value(EnvironmentSettingName.REVEAL_REMINDER_AT, value)
+
+    @property
+    def direct_reveal_at(self) -> str | None:
+        """Return the local direct-reveal schedule, if configured."""
+        return self._runtime_environment.direct_reveal_at
+
+    @direct_reveal_at.setter
+    def direct_reveal_at(self, value: str | None) -> None:
+        """Validate and update the direct-reveal schedule."""
+        self._set_runtime_value(EnvironmentSettingName.DIRECT_REVEAL_AT, value)
+
+    @property
+    def dispatch_request_at(self) -> str | None:
+        """Return the local dispatch-request schedule, if configured."""
+        return self._runtime_environment.dispatch_request_at
+
+    @dispatch_request_at.setter
+    def dispatch_request_at(self, value: str | None) -> None:
+        """Validate and update the dispatch-request schedule."""
+        self._set_runtime_value(EnvironmentSettingName.DISPATCH_REQUEST_AT, value)
+
+    @property
+    def dispatch_reminder_at(self) -> str | None:
+        """Return the local dispatch-reminder schedule, if configured."""
+        return self._runtime_environment.dispatch_reminder_at
+
+    @dispatch_reminder_at.setter
+    def dispatch_reminder_at(self, value: str | None) -> None:
+        """Validate and update the dispatch-reminder schedule."""
+        self._set_runtime_value(EnvironmentSettingName.DISPATCH_REMINDER_AT, value)
+
+    @property
+    def receipt_request_at(self) -> str | None:
+        """Return the local receipt-request schedule, if configured."""
+        return self._runtime_environment.receipt_request_at
+
+    @receipt_request_at.setter
+    def receipt_request_at(self, value: str | None) -> None:
+        """Validate and update the receipt-request schedule."""
+        self._set_runtime_value(EnvironmentSettingName.RECEIPT_REQUEST_AT, value)
+
+    @property
+    def receipt_reminder_at(self) -> str | None:
+        """Return the local receipt-reminder schedule, if configured."""
+        return self._runtime_environment.receipt_reminder_at
+
+    @receipt_reminder_at.setter
+    def receipt_reminder_at(self, value: str | None) -> None:
+        """Validate and update the receipt-reminder schedule."""
+        self._set_runtime_value(EnvironmentSettingName.RECEIPT_REMINDER_AT, value)
+
+    @property
+    def reveal_day_at(self) -> str | None:
+        """Return the local Reveal Day announcement schedule."""
+        return self._runtime_environment.reveal_day_at
+
+    @reveal_day_at.setter
+    def reveal_day_at(self, value: str | None) -> None:
+        """Validate and update the Reveal Day announcement schedule."""
+        self._set_runtime_value(EnvironmentSettingName.REVEAL_DAY_AT, value)
+
+    @property
+    def thank_you_at(self) -> str | None:
+        """Return the local closing thank-you schedule."""
+        return self._runtime_environment.thank_you_at
+
+    @thank_you_at.setter
+    def thank_you_at(self, value: str | None) -> None:
+        """Validate and update the closing thank-you schedule."""
+        self._set_runtime_value(EnvironmentSettingName.THANK_YOU_AT, value)
+
+    @property
+    def automation_state(self) -> dict[AutomationMilestone, AutomationStepRecord]:
+        """Return an independent copy of the scheduler milestone ledger."""
+        return dict(self._runtime_environment.automation_state)
+
+    @property
     def _event_year(self) -> int:
-        stored = self._runtime_environment.reveal_date or self._runtime_environment.dispatch_date
+        stored = (
+            self._runtime_environment.reveal_date
+            or self._runtime_environment.arrival_date
+            or self._runtime_environment.dispatch_date
+        )
         return (stored or datetime.now(UTC).date()).year
 
     @property
     def dispatch_email_max_age_seconds(self) -> int:
+        """Return the dispatch-link maximum age in seconds."""
         return self._runtime_environment.dispatch_email_max_age_seconds
 
     @dispatch_email_max_age_seconds.setter
     def dispatch_email_max_age_seconds(self, value: int) -> None:
+        """Validate and update the dispatch-link maximum age."""
         self._set_runtime_value(EnvironmentSettingName.DISPATCH_EMAIL_MAX_AGE_SECONDS, value)
 
     @property
     def receipt_email_max_age_seconds(self) -> int:
+        """Return the receipt-link maximum age in seconds."""
         return self._runtime_environment.receipt_email_max_age_seconds
 
     @receipt_email_max_age_seconds.setter
     def receipt_email_max_age_seconds(self, value: int) -> None:
+        """Validate and update the receipt-link maximum age."""
         self._set_runtime_value(EnvironmentSettingName.RECEIPT_EMAIL_MAX_AGE_SECONDS, value)
 
     @property
     def receipt_min_dispatched_percent(self) -> int:
+        """Return the dispatched percentage required to open receipt campaigns."""
         return self._runtime_environment.receipt_min_dispatched_percent
 
     @receipt_min_dispatched_percent.setter
     def receipt_min_dispatched_percent(self, value: int) -> None:
+        """Validate and update the dispatched percentage required for receipt mail."""
         self._set_runtime_value(EnvironmentSettingName.RECEIPT_MIN_DISPATCHED_PERCENT, value)
 
     @property
     def pin_recovery_minutes(self) -> int:
+        """Return PIN recovery link lifetime in minutes."""
         return self._runtime_environment.pin_recovery_minutes
 
     @pin_recovery_minutes.setter
     def pin_recovery_minutes(self, value: int) -> None:
+        """Validate and update PIN recovery link lifetime."""
         self._set_runtime_value(EnvironmentSettingName.PIN_RECOVERY_MINUTES, value)
 
     @property
     def recovery_email_cooldown_seconds(self) -> int:
+        """Return the recovery email cooldown in seconds."""
         return self._runtime_environment.recovery_email_cooldown_seconds
 
     @recovery_email_cooldown_seconds.setter
     def recovery_email_cooldown_seconds(self, value: int) -> None:
+        """Validate and update the recovery email cooldown."""
         self._set_runtime_value(EnvironmentSettingName.RECOVERY_EMAIL_COOLDOWN_SECONDS, value)
 
     @property
     def recovery_ip_max_requests(self) -> int:
+        """Return the maximum recovery requests per client window."""
         return self._runtime_environment.recovery_ip_max_requests
 
     @recovery_ip_max_requests.setter
     def recovery_ip_max_requests(self, value: int) -> None:
+        """Validate and update the per-client recovery request limit."""
         self._set_runtime_value(EnvironmentSettingName.RECOVERY_IP_MAX_REQUESTS, value)
 
     @property
     def event_title(self) -> str:
+        """Return the current or snapped event title."""
         return self._event_title_override or f"{self.event_name.strip()} {self._event_year}"
 
     @event_title.setter
     def event_title(self, value: str) -> None:
+        """Set a temporary snapped event title for an active draw."""
         self._event_title_override = value
 
     @property
     def budget_label(self) -> str:
+        """Return the current or snapped localized budget label."""
         return self._budget_label_override or budget_label(self.event_budget, self.event_currency)
 
     @budget_label.setter
     def budget_label(self, value: str) -> None:
+        """Set a temporary snapped budget label for an active draw."""
         self._budget_label_override = value
 
     @property
     def dispatch_date_label(self) -> str:
+        """Return the current or snapped dispatch-date label."""
         return self._dispatch_date_label_override or event_date_label(self.dispatch_date)
 
     @dispatch_date_label.setter
     def dispatch_date_label(self, value: str) -> None:
+        """Set a temporary snapped dispatch-date label."""
         self._dispatch_date_label_override = value
 
     @property
+    def arrival_date_label(self) -> str:
+        """Return the current or snapped arrival-date label."""
+        return self._arrival_date_label_override or event_date_label(self.arrival_date)
+
+    @arrival_date_label.setter
+    def arrival_date_label(self, value: str) -> None:
+        """Set a temporary snapped arrival-date label."""
+        self._arrival_date_label_override = value
+
+    @property
     def reveal_date_label(self) -> str:
+        """Return the current or snapped Reveal Day label."""
         return self._reveal_date_label_override or event_date_label(self.reveal_date)
 
     @reveal_date_label.setter
     def reveal_date_label(self, value: str) -> None:
+        """Set a temporary snapped Reveal Day label."""
         self._reveal_date_label_override = value
 
     def apply_environment_settings(self, environment: EnvironmentSettings) -> AppSettings:
@@ -346,6 +521,7 @@ class AppSettings(BaseSettings):
         self._event_title_override = ""
         self._budget_label_override = ""
         self._dispatch_date_label_override = ""
+        self._arrival_date_label_override = ""
         self._reveal_date_label_override = ""
         return self
 
@@ -368,6 +544,7 @@ class AppSettings(BaseSettings):
                 "event_title",
                 "budget_label",
                 "dispatch_date_label",
+                "arrival_date_label",
                 "reveal_date_label",
             )
             if name in incoming
@@ -390,6 +567,7 @@ class AppSettings(BaseSettings):
         result.event_title = manifest.event_title
         result.budget_label = manifest.budget_label
         result.dispatch_date_label = manifest.dispatch_date_label
+        result.arrival_date_label = manifest.arrival_date_label
         result.reveal_date_label = manifest.reveal_date_label
         return result
 
@@ -433,7 +611,7 @@ class AppSettings(BaseSettings):
         """Default the delivery deadline to reveal day, not the shipping deadline."""
         cleaned = (override or "").strip()
         if not cleaned:
-            return self.reveal_date_label
+            return self.arrival_date_label
         assert self.reveal_date is not None
         return arrival_label(cleaned, year=self.reveal_date.year)
 

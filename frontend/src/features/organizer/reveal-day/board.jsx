@@ -1,7 +1,16 @@
-import { memo, useCallback, useState } from 'react'
-import { Download, Eye, EyeOff, Gift } from 'lucide-react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { Clock3, Download, Eye, EyeOff, Gift } from 'lucide-react'
 import { exportsByKind } from '../routes'
 import { useUpdateHighlight } from '../update-highlight'
+
+function countdownParts(milliseconds) {
+  const seconds = Math.max(0, Math.ceil(milliseconds / 1000))
+  const days = Math.floor(seconds / 86400)
+  const hours = Math.floor((seconds % 86400) / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  const remainingSeconds = seconds % 60
+  return `${days}d ${String(hours).padStart(2, '0')}h ${String(minutes).padStart(2, '0')}m ${String(remainingSeconds).padStart(2, '0')}s`
+}
 
 export const PairingRow = memo(function PairingRow({
   giver,
@@ -38,8 +47,31 @@ export const PairingRow = memo(function PairingRow({
   )
 })
 
-export function Board({ data, download }) {
+export function Board({ data, download, reload }) {
   const [visible, setVisible] = useState(new Set())
+  const reloadRef = useRef(reload)
+  reloadRef.current = reload
+  const revealAt = Date.parse(data.reveal_at_utc ?? '')
+  const serverNow = Date.parse(data.server_now_utc ?? '')
+  const initialRemaining = Math.max(
+    0,
+    Number.isFinite(revealAt) && Number.isFinite(serverNow) ? revealAt - serverNow : 0,
+  )
+  const [remaining, setRemaining] = useState(initialRemaining)
+  useEffect(() => {
+    if (!data.locked || !data.reveal_at_utc || !data.server_now_utc) return undefined
+    const deadline = Date.now() + initialRemaining
+    const interval = window.setInterval(() => {
+      const next = Math.max(0, deadline - Date.now())
+      setRemaining(next)
+      if (next === 0) {
+        window.clearInterval(interval)
+        reloadRef.current?.()
+      }
+    }, 1000)
+    return () => window.clearInterval(interval)
+  }, [data.locked, data.reveal_at_utc, data.server_now_utc, initialRemaining])
+
   const rows = [...data.pairs].sort(
     (left, right) =>
       left.recipient.localeCompare(right.recipient) || left.giver.localeCompare(right.giver),
@@ -53,6 +85,21 @@ export function Board({ data, download }) {
       return next
     })
   }, [])
+
+  if (data.locked)
+    return (
+      <section className="reveal-countdown organizer-card" aria-live="polite">
+        <Clock3 className="size-9 text-[#b45309]" aria-hidden="true" />
+        <div>
+          <h2>Reveal Day is still locked</h2>
+          <p>Pairings unlock {data.reveal_at_label}.</p>
+        </div>
+        <time role="timer" dateTime={data.reveal_at_utc}>
+          {countdownParts(remaining)}
+        </time>
+      </section>
+    )
+
   return (
     <section className="space-y-5">
       <div className="reveal-banner flex flex-wrap items-center justify-between gap-4">

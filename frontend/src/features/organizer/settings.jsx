@@ -7,7 +7,64 @@ const fields = {
   event_budget: { group: 'Event', label: 'Gift budget', type: 'number' },
   event_currency: { group: 'Event', label: 'Currency code', type: 'text' },
   dispatch_date: { group: 'Event', label: 'Dispatch date', type: 'date' },
+  arrival_date: { group: 'Event', label: 'Arrive-by date', type: 'date' },
   reveal_date: { group: 'Event', label: 'Reveal date', type: 'date' },
+  automation_enabled: {
+    group: 'Automation & Timeline',
+    label: 'Automated lifecycle',
+    type: 'checkbox',
+  },
+  event_timezone: {
+    group: 'Automation & Timeline',
+    label: 'Event timezone',
+    type: 'text',
+    required: true,
+  },
+  draw_at: {
+    group: 'Automation & Timeline',
+    label: null,
+    type: 'datetime-local',
+  },
+  reveal_reminder_at: {
+    group: 'Automation & Timeline',
+    label: null,
+    type: 'datetime-local',
+  },
+  direct_reveal_at: {
+    group: 'Automation & Timeline',
+    label: null,
+    type: 'datetime-local',
+  },
+  dispatch_request_at: {
+    group: 'Automation & Timeline',
+    label: null,
+    type: 'datetime-local',
+  },
+  dispatch_reminder_at: {
+    group: 'Automation & Timeline',
+    label: null,
+    type: 'datetime-local',
+  },
+  receipt_request_at: {
+    group: 'Automation & Timeline',
+    label: null,
+    type: 'datetime-local',
+  },
+  receipt_reminder_at: {
+    group: 'Automation & Timeline',
+    label: null,
+    type: 'datetime-local',
+  },
+  reveal_day_at: {
+    group: 'Automation & Timeline',
+    label: null,
+    type: 'datetime-local',
+  },
+  thank_you_at: {
+    group: 'Automation & Timeline',
+    label: null,
+    type: 'datetime-local',
+  },
   email_worker_poll_seconds: {
     group: 'Email timing',
     label: 'Worker poll interval',
@@ -51,10 +108,12 @@ const fields = {
   },
 }
 
-const groups = ['Event', 'Email timing', 'Recovery limits'].map((title) => ({
-  title,
-  fields: Object.keys(fields).filter((name) => fields[name].group === title),
-}))
+const groups = ['Event', 'Automation & Timeline', 'Email timing', 'Recovery limits'].map(
+  (title) => ({
+    title,
+    fields: Object.keys(fields).filter((name) => fields[name].group === title),
+  }),
+)
 
 function editableValue(setting, field) {
   if (field.type === 'checkbox') return Boolean(setting.value)
@@ -81,7 +140,7 @@ function displaySettingValue(value, type) {
   return String(value)
 }
 
-function SettingRow({ name, setting, value, onChange, resetting }) {
+function SettingRow({ name, label, setting, value, onChange, resetting }) {
   const field = fields[name]
   const defaultValue = editableDefault(setting, field)
   const isCustom = !resetting && (!setting.is_default || value !== defaultValue)
@@ -90,13 +149,13 @@ function SettingRow({ name, setting, value, onChange, resetting }) {
       <div className="organizer-setting-row organizer-setting-toggle-row">
         <div>
           <label className="organizer-setting-label" htmlFor={`setting-${name}`}>
-            {field.label}
+            {label}
           </label>
           <span className="organizer-setting-state">{isCustom ? 'Custom' : 'Using default'}</span>
         </div>
         <div className="flex items-center gap-2.5">
           <input
-            aria-label={field.label}
+            aria-label={label}
             checked={Boolean(value)}
             id={`setting-${name}`}
             type="checkbox"
@@ -109,16 +168,16 @@ function SettingRow({ name, setting, value, onChange, resetting }) {
   return (
     <div className="organizer-setting-row">
       <label className="organizer-setting-label" htmlFor={`setting-${name}`}>
-        <span>{field.label}</span>
+        <span>{label}</span>
         <span className="organizer-setting-state">{isCustom ? 'Custom' : 'Using default'}</span>
       </label>
       <div className="organizer-setting-control">
         <input
-          aria-label={field.label}
+          aria-label={label}
           id={`setting-${name}`}
           type={field.type}
           value={value}
-          required={field.type !== 'date'}
+          required={field.required ?? ['text', 'number'].includes(field.type)}
           step={field.type === 'number' ? 'any' : undefined}
           onChange={(event) =>
             onChange(
@@ -158,6 +217,7 @@ export function Settings({ data, submit, busy, onDraftChange }) {
   const customGroups = groups.filter((group) =>
     group.fields.some((name) => customNames.includes(name)),
   )
+  const labelFor = (name) => fields[name].label ?? data.automation_milestone_labels?.[name] ?? name
 
   function update(name, value) {
     if (
@@ -228,6 +288,7 @@ export function Settings({ data, submit, busy, onDraftChange }) {
                   <SettingRow
                     key={name}
                     name={name}
+                    label={labelFor(name)}
                     setting={data.settings[name]}
                     value={values[name]}
                     resetting={resetNames.has(name)}
@@ -320,12 +381,12 @@ export function Settings({ data, submit, busy, onDraftChange }) {
                         return (
                           <label className="organizer-reset-choice" key={name}>
                             <input
-                              aria-label={`Restore ${field.label}`}
+                              aria-label={`Restore ${labelFor(name)}`}
                               checked={selectedNames.has(name)}
                               type="checkbox"
                               onChange={(event) => toggleNames([name], event.target.checked)}
                             />
-                            <span className="organizer-reset-name">{field.label}</span>
+                            <span className="organizer-reset-name">{labelFor(name)}</span>
                             <span className="organizer-reset-values">
                               <span className="organizer-reset-current">
                                 {displaySettingValue(values[name], field.type)}

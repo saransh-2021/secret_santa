@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import zipfile
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from email import policy
 from email.parser import BytesParser
 from http import HTTPStatus
@@ -57,6 +57,7 @@ from backend.constants import (
     ROUTE_REGISTER,
     ROUTE_REVEAL,
     AppEnv,
+    AutomationMilestone,
     CheckInPurpose,
     DispatchAnswer,
     DispatchExportLabel,
@@ -251,6 +252,9 @@ async def test_admin_settings_page_requires_session_and_exposes_only_runtime_set
     assert set(payload["settings"]) == {name.value for name in EnvironmentSettingName}
     assert payload["environment"] == AppEnv.TEST
     assert payload["expected_updated_at"] is None
+    assert payload["automation_milestone_labels"][AutomationMilestone.DRAW] == (
+        "Draw and invitations"
+    )
     assert ADMIN_SUBROUTE_SETTINGS in payload["submissions"]
     assert "database_url" not in response.text
     assert "admin_mfa_secret" not in response.text
@@ -435,6 +439,7 @@ async def test_admin_settings_save_keeps_active_draw_labels_and_updates_runtime_
         "event_title": bundle.manifest.event_title,
         "budget_label": bundle.manifest.budget_label,
         "dispatch_date_label": bundle.manifest.dispatch_date_label,
+        "arrival_date_label": bundle.manifest.arrival_date_label,
         "reveal_date_label": bundle.manifest.reveal_date_label,
     }
     assert settings.event_name == "Winter Exchange"
@@ -550,6 +555,7 @@ async def test_active_draw_keeps_its_event_details_after_settings_change(tmp_pat
                 "event_title": draw.event_title,
                 "budget_label": draw.budget_label,
                 "dispatch_date_label": draw.dispatch_date_label,
+                "arrival_date_label": draw.arrival_date_label,
                 "reveal_date_label": draw.reveal_date_label,
             }
             assert changed.event_title not in page.text
@@ -718,6 +724,12 @@ async def test_dashboard_exposes_dynamic_worker_provider_contract(tmp_path: Path
             assert payload["provider_note"] is None
             assert payload["worker_checked_at"] is not None
             assert payload["worker_stale"] is False
+            assert payload["automation_enabled"] is False
+            assert payload["event_timezone"] == "UTC"
+            assert payload["automation_timeline"] == []
+            assert payload["campaign_labels"][EmailCampaignKind.EVENT_THANK_YOU] == (
+                "Closing thank-you"
+            )
             progress = payload["deliveries"][EmailCampaignKind.INVITES]["queued_count"]
             assert progress == 1
             assert payload["deliveries"][EmailCampaignKind.INVITES]["sending_count"] == 0
@@ -764,6 +776,50 @@ async def test_admin_campaign_queues_intent_without_decryption_when_worker_activ
     jobs = await database.recovery_queue.ready_jobs(bundle.manifest, retry_failed=False)
     assert {(job.giver_id, job.kind) for job in jobs} == {
         (entry.giver_id, EmailCampaignKind.INVITES) for entry in bundle.manifest.entries
+    }
+
+
+async def test_admin_queues_grouped_thank_you_on_participant_anchor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One grouped closing-email queue row uses an existing participant anchor."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings.google_script_webhook_url = ""
+    settings.google_script_secret = SecretStr("")
+    settings.apply_environment_settings(
+        EnvironmentSettings.from_app_settings(settings).model_copy(
+            update={
+                "email_worker_plugin": EmailWorkerPlugin.SMTP,
+                "email_worker_checked_at": datetime.now(UTC),
+            }
+        )
+    )
+    database = _database(repo)
+    auth = AdminAuthenticator(settings=settings)
+    prepare = AsyncMock(side_effect=AssertionError("queued mail must not be rendered"))
+    monkeypatch.setattr("backend.routes.admin.build_campaign_batch", prepare)
+    app = create_app(
+        settings=settings,
+        database=database,
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        response = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
+            data={
+                "email_kind": EmailCampaignKind.EVENT_THANK_YOU,
+                "delivery_mode": EmailDeliveryMode.QUEUE,
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION),
+            },
+        )
+
+    assert response.status_code == HTTPStatus.OK
+    prepare.assert_not_awaited()
+    jobs = await database.recovery_queue.ready_jobs(bundle.manifest, retry_failed=False)
+    assert {(job.giver_id, job.kind) for job in jobs} == {
+        (bundle.manifest.entries[0].giver_id, EmailCampaignKind.EVENT_THANK_YOU)
     }
 
 
@@ -1986,19 +2042,31 @@ async def test_lifespan_and_admin_routes_keep_targeted_reveals_committed(tmp_pat
     assert repository.is_dirty is False
 
 
-async def test_reveal_day_pairings_are_always_available_after_login(tmp_path: Path) -> None:
-    """Authenticated organizers can always view and export pairings."""
+async def test_reveal_day_pairings_are_gated_after_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pairings stay encrypted until Reveal Day and relock after a future schedule save."""
+    from backend.services.campaigns import decrypt_pairings_map as real_decrypt
+
     settings, repo, _ = await _build_admin_env(tmp_path)
+    settings.reveal_date = date(2099, 1, 2)
+    settings.event_timezone = "Asia/Kolkata"
+    database = _database(repo)
+    await database.environment_settings.write_environment_settings(
+        EnvironmentSettings.from_app_settings(settings)
+    )
     fixed_ts = 1_765_450_000.0
     auth = AdminAuthenticator(settings=settings, clock=lambda: fixed_ts)
     app = create_app(
         settings=settings,
-        database=_database(repo),
+        database=database,
         admin_authenticator=auth,
         pbkdf2_iterations=1_000,
     )
     pairings_page_url = f"{ADMIN_API}{ADMIN_SUBROUTE_PAIRINGS_PAGE}"
     pairings_dl_url = f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS}"
+    decrypt = AsyncMock(side_effect=AssertionError("locked pairings must not decrypt"))
+    monkeypatch.setattr("backend.routes.admin.decrypt_pairings_map", decrypt)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -2020,9 +2088,36 @@ async def test_reveal_day_pairings_are_always_available_after_login(tmp_path: Pa
         assert "editor" not in dashboard.json()
         assert all("recipient" not in entry for entry in dashboard.json()["entries"])
 
+        locked_page = await client.get(pairings_page_url)
+        assert locked_page.status_code == HTTPStatus.OK
+        locked = locked_page.json()
+        assert locked["locked"] is True
+        assert locked["pairs"] == []
+        assert locked["draw_ready"] is True
+        assert locked["participant_count"] == 3
+        assert locked["reveal_at_utc"].endswith(("Z", "+00:00"))
+        assert locked["server_now_utc"].endswith(("Z", "+00:00"))
+        assert "Jan 2nd" in locked["reveal_at_label"]
+        assert (await client.get(pairings_dl_url)).status_code == HTTPStatus.FORBIDDEN
+        decrypt.assert_not_awaited()
+
+        current = await database.environment_settings.read_environment_settings()
+        assert current is not None
+        unlocked_settings = current.model_copy(
+            update={"reveal_date": date(2000, 1, 1), "updated_at": datetime.now(UTC)}
+        )
+        await database.environment_settings.write_environment_settings(
+            unlocked_settings, expected_updated_at=current.updated_at
+        )
+        monkeypatch.setattr(
+            "backend.routes.admin.decrypt_pairings_map", AsyncMock(wraps=real_decrypt)
+        )
+
         pairings_page = await client.get(pairings_page_url)
         assert pairings_page.status_code == HTTPStatus.OK
-        pairs = pairings_page.json()["pairs"]
+        unlocked = pairings_page.json()
+        assert unlocked["locked"] is False
+        pairs = unlocked["pairs"]
         assert len(pairs) == 3
         assert {pair["giver"] for pair in pairs} == {"johndoe", "janedoe", "alexroe"}
         assert {pair["recipient"] for pair in pairs} == {"johndoe", "janedoe", "alexroe"}
@@ -2055,6 +2150,18 @@ async def test_reveal_day_pairings_are_always_available_after_login(tmp_path: Pa
         assert no_mutual is True
         assert single_cycle is True
         assert cycle_len == 3
+
+        relocked_settings = unlocked_settings.model_copy(
+            update={"reveal_date": date(2099, 1, 3), "updated_at": datetime.now(UTC)}
+        )
+        await database.environment_settings.write_environment_settings(
+            relocked_settings, expected_updated_at=unlocked_settings.updated_at
+        )
+        relocked = await client.get(pairings_page_url)
+        assert relocked.status_code == HTTPStatus.OK
+        assert relocked.json()["locked"] is True
+        assert relocked.json()["pairs"] == []
+        assert (await client.get(pairings_dl_url)).status_code == HTTPStatus.FORBIDDEN
 
 
 async def test_online_admin_init_draw_email_center_and_status_reset() -> None:

@@ -39,13 +39,36 @@ const settings = {
   event: { event_title: 'Secret Santa' },
   expected_updated_at: '2026-12-20T12:00:00+00:00',
   submissions: { [actions.settings]: 'settings-token' },
+  automation_milestone_labels: {
+    draw_at: 'Draw and invitations',
+    reveal_reminder_at: 'Reveal reminder',
+    direct_reveal_at: 'Direct reveal fallback',
+    dispatch_request_at: 'Dispatch request',
+    dispatch_reminder_at: 'Dispatch reminder',
+    receipt_request_at: 'Receipt request',
+    receipt_reminder_at: 'Receipt reminder',
+    reveal_day_at: 'Reveal Day announcement',
+    thank_you_at: 'Closing thank-you',
+  },
   settings: {
     email_worker_poll_seconds: { value: 60, default: 60, is_default: true },
     event_name: { value: 'Secret Santa', default: 'Secret Santa', is_default: true },
     event_budget: { value: '500', default: '500', is_default: true },
     event_currency: { value: 'INR', default: 'INR', is_default: true },
     dispatch_date: { value: null, default: null, is_default: true },
+    arrival_date: { value: null, default: null, is_default: true },
     reveal_date: { value: null, default: null, is_default: true },
+    automation_enabled: { value: false, default: false, is_default: true },
+    event_timezone: { value: 'UTC', default: 'UTC', is_default: true },
+    draw_at: { value: null, default: null, is_default: true },
+    reveal_reminder_at: { value: null, default: null, is_default: true },
+    direct_reveal_at: { value: null, default: null, is_default: true },
+    dispatch_request_at: { value: null, default: null, is_default: true },
+    dispatch_reminder_at: { value: null, default: null, is_default: true },
+    receipt_request_at: { value: null, default: null, is_default: true },
+    receipt_reminder_at: { value: null, default: null, is_default: true },
+    reveal_day_at: { value: null, default: null, is_default: true },
+    thank_you_at: { value: null, default: null, is_default: true },
     dispatch_email_max_age_seconds: {
       value: 604800,
       default: 604800,
@@ -77,6 +100,33 @@ const overview = {
   provider_note: null,
   worker_checked_at: null,
   worker_stale: false,
+  automation_enabled: true,
+  event_timezone: 'Asia/Kolkata',
+  campaign_labels: {
+    invites: 'Invitations',
+    reminders: 'Pending reminders',
+    dispatch_request: 'Dispatch requests',
+    dispatch_reminders: 'Dispatch reminders',
+    receipt_request: 'Receipt requests',
+    receipt_reminders: 'Receipt reminders',
+    unrevealed_fallback: 'Direct reveals',
+    reveal_day: 'Reveal Day announcement',
+    event_thank_you: 'Closing thank-you',
+  },
+  automation_timeline: [
+    {
+      milestone: 'draw_at',
+      label: 'Draw and invitations',
+      scheduled_at_utc: '2026-12-10T12:30:00Z',
+      state: 'completed',
+    },
+    {
+      milestone: 'reveal_reminder_at',
+      label: 'Reveal reminder',
+      scheduled_at_utc: '2026-12-21T12:30:00Z',
+      state: 'active',
+    },
+  ],
   queue_enabled: false,
   queue: null,
   counts: {
@@ -150,7 +200,10 @@ async function setup(page, overrides = {}) {
         })
       }
       if (suffix === pages.editor) return route.fulfill({ json: { rows, changes: [] } })
-      if (suffix === pages.board) return route.fulfill({ json: { pairs: rows } })
+      if (suffix === pages.board)
+        return route.fulfill({
+          json: overrides.board ?? { locked: false, pairs: rows, draw_ready: true },
+        })
       if (suffix === pages.settings) return route.fulfill({ json: settingsSnapshot })
       return route.fulfill({ json: { ...overview, ...overrides, registration_open: open } })
     },
@@ -162,6 +215,9 @@ test('settings tab saves changed values and restores selected defaults', async (
   await page.goto(root)
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await expect(page.getByRole('form', { name: 'Settings configuration' })).toBeVisible()
+  await expect(page.getByLabel('Arrive-by date')).toBeVisible()
+  await expect(page.getByLabel('Automated lifecycle')).toBeVisible()
+  await expect(page.getByLabel('Draw and invitations')).toHaveAttribute('type', 'datetime-local')
   await page.getByRole('textbox', { name: 'Event name', exact: true }).fill('Winter Exchange')
   const save = page.waitForRequest('**' + api + actions.settings)
   await page.getByRole('button', { name: 'Save settings' }).click()
@@ -385,6 +441,27 @@ test('loading keeps its space until a lazily loaded tab appears', async ({ page 
   const loading = heights[0]
   expect(Math.min(...heights)).toBeGreaterThanOrEqual(loading)
 })
+test('locked Reveal Day tab shows the server countdown without export controls', async ({
+  page,
+}) => {
+  await setup(page, {
+    board: {
+      locked: true,
+      reveal_at_utc: '2026-12-21T00:00:02Z',
+      reveal_at_label: 'Dec 21st at 00:00 UTC',
+      server_now_utc: '2026-12-21T00:00:00Z',
+      draw_ready: true,
+      participant_count: 3,
+      pairs: [],
+    },
+  })
+  await page.goto(root + pages.board)
+  await expect(page.getByRole('timer')).toBeVisible()
+  await expect(page.getByText(/Dec 21st at 00:00 UTC/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Export pairings' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Reveal all' })).toHaveCount(0)
+})
+
 test('board reveals individually, editor previews, cancels and confirms once', async ({ page }) => {
   const calls = await setup(page)
   await page.goto(root + pages.board)

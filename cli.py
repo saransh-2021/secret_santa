@@ -162,6 +162,17 @@ class SendUnrevealedResult:
     smtp_count: int = 0
 
 
+@dataclass(frozen=True)
+class SendCampaignResult:
+    """Non-sensitive summary for one manual event campaign execution."""
+
+    draw_id: str
+    kind: EmailCampaignKind
+    drafted_count: int
+    outlook_count: int = 0
+    smtp_count: int = 0
+
+
 def _resolve_outlook_mode(
     explicit_mode: OutlookMode | None,
     settings: AppSettings,
@@ -343,6 +354,56 @@ async def run_init_draw(
         draw_id=bundle.manifest.draw_id,
         manifest_hash=bundle.manifest.manifest_hash,
         participant_count=len(participants),
+        drafted_count=drafted_count,
+        outlook_count=outlook_count,
+        smtp_count=smtp_count,
+    )
+
+
+async def run_send_campaign(
+    *,
+    output_dir: Path,
+    kind: EmailCampaignKind,
+    settings: AppSettings,
+    outlook_mode: OutlookMode | None = None,
+    draft_only: bool = False,
+    smtp_send: bool = False,
+    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+    repository: ManifestRepository | None = None,
+    outlook_app_factory: OutlookAppFactory | None = None,
+) -> SendCampaignResult:
+    """Draft or send one Reveal Day announcement or grouped closing campaign."""
+    if kind not in {EmailCampaignKind.REVEAL_DAY, EmailCampaignKind.EVENT_THANK_YOU}:
+        raise ValueError("send-campaign supports only reveal_day and event_thank_you.")
+    async with _managed_repository(settings, repository) as repo:
+        manifest = await _require_manifest(repo)
+        batch = await build_campaign_batch(
+            manifest=manifest,
+            kind=kind,
+            settings=settings,
+            pbkdf2_iterations=pbkdf2_iterations,
+        )
+        effective_outlook = _resolve_cli_outlook_mode(
+            outlook_mode, settings, draft_only=draft_only, smtp_send=smtp_send
+        )
+        drafted_count, outlook_count, smtp_count = await _deliver_cli_batch(
+            batch,
+            draw_id=manifest.draw_id,
+            repository=repo,
+            output_dir=output_dir,
+            settings=settings,
+            effective_outlook=effective_outlook,
+            outlook_app_factory=outlook_app_factory,
+            smtp_send=smtp_send,
+        )
+    announce(
+        f"Processed {kind.value} for draw '{manifest.draw_id}': "
+        f"drafted={drafted_count}, outlook_{effective_outlook.value}={outlook_count}, "
+        f"smtp={smtp_count}."
+    )
+    return SendCampaignResult(
+        draw_id=manifest.draw_id,
+        kind=kind,
         drafted_count=drafted_count,
         outlook_count=outlook_count,
         smtp_count=smtp_count,
@@ -922,6 +983,22 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Write .eml files only without invoking an email transport",
     )
 
+    send_campaign = sub.add_parser(
+        OrganizerCommand.SEND_CAMPAIGN,
+        help="Draft or send a Reveal Day announcement or grouped closing thank-you",
+    )
+    send_campaign.add_argument(
+        "--kind",
+        choices=(EmailCampaignKind.REVEAL_DAY, EmailCampaignKind.EVENT_THANK_YOU),
+        required=True,
+    )
+    send_campaign.add_argument("--output-dir", type=Path, default=DRAFTS_DIR / "campaigns")
+    send_campaign_delivery = send_campaign.add_mutually_exclusive_group()
+    send_campaign_delivery.add_argument("--outlook-drafts", action="store_true")
+    send_campaign_delivery.add_argument("--outlook-send", action="store_true")
+    send_campaign_delivery.add_argument("--smtp-send", action="store_true")
+    send_campaign_delivery.add_argument("--draft-only", action="store_true")
+
     retry = sub.add_parser(OrganizerCommand.RETRY_CAMPAIGN, help="Retry only failed recipients")
     retry.add_argument("--kind", choices=list(EmailCampaignKind), required=True)
     retry_delivery = retry.add_mutually_exclusive_group()
@@ -1179,6 +1256,19 @@ def _run_command(args: argparse.Namespace, settings: AppSettings) -> int:
                 settings=settings,
                 sheet_name=args.sheet,
                 force_reinitialize=bool(args.force_reinitialize),
+                outlook_mode=cli_outlook_mode,
+                draft_only=bool(args.draft_only),
+                smtp_send=bool(args.smtp_send),
+            )
+        )
+        return 0
+
+    if args.command == OrganizerCommand.SEND_CAMPAIGN:
+        asyncio.run(
+            run_send_campaign(
+                output_dir=args.output_dir,
+                kind=EmailCampaignKind(args.kind),
+                settings=settings,
                 outlook_mode=cli_outlook_mode,
                 draft_only=bool(args.draft_only),
                 smtp_send=bool(args.smtp_send),

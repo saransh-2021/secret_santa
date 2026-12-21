@@ -214,7 +214,16 @@ python cli.py retry-campaign --kind dispatch_request --outlook-send
 python cli.py retry-campaign --kind dispatch_request --smtp-send
 ```
 
-Kinds: `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `receipt_request`, `receipt_reminders`, `unrevealed_fallback`. The retry rebuilds messages for failed participants who are still eligible. It never initializes another draw. Use one consumer at a time. A provider acknowledgement means submission, not inbox delivery. If the process stops mid-send or settlement fails, the queue marks the ticket for organizer review after its lease expires. Check sent mail before choosing mark sent or retry.
+Kinds: `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `receipt_request`, `receipt_reminders`, `unrevealed_fallback`, `reveal_day`, `event_thank_you`. The retry rebuilds messages for failed participants who are still eligible. `reveal_day` is one pairing-free announcement per participant; `event_thank_you` is one shared `To:` thread chunked at 50 participants and anchored on existing participant IDs in the email queue.
+
+New manual campaigns are also available without the retry command:
+
+```powershell
+python cli.py send-campaign --kind reveal_day --draft-only
+python cli.py send-campaign --kind event_thank_you --outlook-drafts
+```
+
+Replace `--draft-only` with `--outlook-send` or `--smtp-send` for confirmed local delivery. It never initializes another draw. Use one consumer at a time. A provider acknowledgement means submission, not inbox delivery. If the process stops mid-send or settlement fails, the queue marks the ticket for organizer review after its lease expires. Check sent mail before choosing mark sent or retry.
 
 Sending a new campaign, replaying a queue item and consuming a one-time PIN are not idempotent external actions. Organizer forms, settlement receipts and CAS versions prevent an exact stale request from being replayed silently, but a successful provider send must still be treated as an accepted external effect. If storage conflicts after delivery, read the latest draw, campaign or settings state and reconcile it from provider or Sent Items evidence; do not resend merely to complete persistence.
 
@@ -226,7 +235,7 @@ The email center and CLI share dispatch and receipt request/reminder campaigns. 
 
 The independent receipt and dispatch sections appear above the gift after PIN entry only for people included in a successful acknowledged campaign. ZIP downloads and drafts do not confirm sending. Completed states remain visible without unsafe actions. Receipt `Not yet` only saves `received=false` and does not lock a later thank-you. Positive receipt opens a final dialog with the optional note/photos and the irreversible-submission notice.
 
-**Dispatch by** is the shipping deadline (`DISPATCH_DATE`). **Target arrival** defaults to reveal day (`REVEAL_DATE`), inclusive. An arrival override such as `--arrival-date 2026-12-21` changes only the target arrival for that campaign and its participants' dispatch panel.
+**Dispatch by** is the shipping deadline (`DISPATCH_DATE`). **Arrive by** is the expected delivery deadline (`ARRIVAL_DATE`, falling back to `REVEAL_DATE`). **Reveal day** is the Admin pairing unlock calendar date. A campaign override such as `--arrival-date 2026-12-21` changes only that campaign's effective arrival label and persisted participant check-in request.
 
 Use a synthetic TEST draw. Point `PORTAL_BASE_URL` at the test web server and use the same `ADMIN_SESSION_SECRET` on the CLI and server. Deploy the confirmation page before distributing links.
 
@@ -407,7 +416,11 @@ In Render -> **Service -> Environment**, set these variables. The checked-in `re
 | `EVENT_BUDGET` | Positive amount, e.g. `500`. |
 | `EVENT_CURRENCY` | Currency code, e.g. `INR`. |
 | `DISPATCH_DATE` | Shipping deadline in `YYYY-MM-DD` format, e.g. `2026-12-15`. |
-| `REVEAL_DATE` | Reveal day and default arrival deadline, e.g. `2026-12-22`. |
+| `ARRIVAL_DATE` | Gift arrival deadline in `YYYY-MM-DD`; defaults to `REVEAL_DATE` when unset. |
+| `REVEAL_DATE` | Calendar day when organizer pairings unlock at local midnight, e.g. `2026-12-22`. |
+| `AUTOMATION_ENABLED` | `true` to run the configured lifecycle; defaults fail-safe to `false`. |
+| `EVENT_TIMEZONE` | Valid IANA timezone, e.g. `Asia/Kolkata`; Windows deployments require the pinned `tzdata==2026.5`. |
+| `DRAW_AT` through `THANK_YOU_AT` | Nine chronological local `YYYY-MM-DDTHH:MM` schedules. `REVEAL_DAY_AT` sends only the announcement email and does not unlock pairings. |
 | `EMAIL_QUEUE_RETENTION_HOURS` | Queue lifetime on the portal and each consumer, 1-720 hours (default 168). Use the same value everywhere. |
 | `PIN_RECOVERY_MINUTES` | One-time recovery link validity, 1-240 minutes (default 60). |
 | `RECOVERY_EMAIL_COOLDOWN_SECONDS` | Participant cooldown and client request window, 1-3600 seconds (default 300). |
@@ -423,11 +436,50 @@ In Render -> **Service -> Environment**, set these variables. The checked-in `re
 
 ### Event configuration and migration
 
-Set both event dates before creating a draw. Dispatch may be on reveal day, but not later. The portal and mail render English ordinals automatically. With dates omitted, the default season uses December 15 and 22 of the current UTC year. The older `EVENT_TITLE`, `BUDGET_LABEL`, `DISPATCH_DATE_LABEL` and `REVEAL_DATE_LABEL` are still accepted as display text. Use the typed keys instead of mixing the two formats for a new event.
+Set `DISPATCH_DATE <= ARRIVAL_DATE <= REVEAL_DATE` before creating a draw. When arrival is unset, its effective label defaults to Reveal Day. The portal and giver/shipping mail render all three dates; receipt mail renders Expected by plus Reveal Day. Post-event and security mail contain no past shipping deadlines. The older `EVENT_TITLE`, `BUDGET_LABEL`, `DISPATCH_DATE_LABEL` and `REVEAL_DATE_LABEL` remain display-text compatibility inputs.
 
-An active draw keeps its saved title, budget and deadline labels. Changing the defaults does not change an existing draw or its pairings. No data migration or draw reset is required.
+Automation uses exact `YYYY-MM-DDTHH:MM` local wall-clock values in `EVENT_TIMEZONE`. The application rejects invalid IANA zones, offsets/seconds in local fields, DST gaps/ambiguity, and non-chronological milestones. The nine steps are draw/invites, reveal reminder, direct reveal fallback, dispatch request/reminder, receipt request/reminder, Reveal Day announcement, and grouped closing thank-you. The scheduler survives restarts through its CAS automation ledger, skips obsolete reminder steps after downtime, and never force-reinitializes an existing draw. At `draw_at`, fewer than two registrations blocks the step visibly until signup is reopened and another participant joins.
+
+`reveal_day_at` schedules an announcement stating when Secret Santas will be revealed. It never decrypts or unlocks pairings. Organizer pairings JSON and `.xlsx` remain backend-locked, with an accurate countdown, until `00:00:00` on `reveal_date` in `event_timezone`. Manual Actions, ZIP drafts, retries, and CLI campaign sends remain available at all times; automated delivery does not disable organizer follow-up rounds.
+
+An active draw keeps its saved title, budget and three deadline labels. Changing defaults does not change the active draw or its pairings. No draw reset is required.
 
 Signups stored as `"{env}:reg"` rows by the previous SQL/MongoDB layout are not read. Finish or export an in-progress event before switching, then initialize the draw in the new database.
+
+### Optional non-live PostgreSQL email-kind constraint refresh
+
+Fresh tables created from current metadata include `reveal_day` and `event_thank_you` in `emails.ck_emails_kind`. For an existing non-live PostgreSQL development/test database created before these kinds existed, refresh only the constraint in an approved maintenance window:
+
+```sql
+ALTER TABLE emails DROP CONSTRAINT ck_emails_kind;
+ALTER TABLE emails ADD CONSTRAINT ck_emails_kind CHECK (
+  kind IN (
+    'pin', 'dispatch', 'receipt', 'thank_you', 'check_in',
+    'check_in_dispatch', 'check_in_receipt', 'invites', 'reminders',
+    'dispatch_request', 'dispatch_reminders', 'receipt_request',
+    'receipt_reminders', 'unrevealed_fallback', 'reveal_day', 'event_thank_you'
+  )
+);
+```
+
+Rollback before reusing an older application revision, after confirming no rows use either new kind:
+
+```sql
+SELECT kind, count(*) FROM emails
+WHERE kind IN ('reveal_day', 'event_thank_you') GROUP BY kind;
+
+ALTER TABLE emails DROP CONSTRAINT ck_emails_kind;
+ALTER TABLE emails ADD CONSTRAINT ck_emails_kind CHECK (
+  kind IN (
+    'pin', 'dispatch', 'receipt', 'thank_you', 'check_in',
+    'check_in_dispatch', 'check_in_receipt', 'invites', 'reminders',
+    'dispatch_request', 'dispatch_reminders', 'receipt_request',
+    'receipt_reminders', 'unrevealed_fallback'
+  )
+);
+```
+
+Never run this maintenance against `APP_ENV=live` as part of the automated feature rollout. MongoDB has no equivalent stored check constraint because current document validation is model-backed.
 
 For mail, `PORTAL_BASE_URL` takes precedence over `RENDER_EXTERNAL_URL`. Local TEST runs can fall back to loopback. LIVE mail with participant links requires an HTTPS public URL. `APP_URL` is for keep-alive only.
 
