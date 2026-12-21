@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypedDict
 
 from backend.constants import (
     AES_NONCE_BYTES,
@@ -15,6 +16,7 @@ from backend.constants import (
     ParticipantStatus,
     RecoveryState,
 )
+from backend.database.exceptions import ManifestImmutabilityError
 from backend.models.domain import (
     CampaignDelivery,
     CheckInRequest,
@@ -129,10 +131,28 @@ def canonical_settings_write(
     )
 
 
-def settings_rows(settings: EnvironmentSettings, revision: int) -> list[dict[str, Any]]:
+class SettingsWriteRow(TypedDict):
+    """One provider-neutral serialized runtime setting row."""
+
+    key: str
+    value: object
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedSettingsWrite:
+    """Canonical values and versions for one provider-specific CAS write."""
+
+    canonical: EnvironmentSettings
+    next_revision: int
+    rows: tuple[SettingsWriteRow, ...]
+    expected_updated_at: datetime | None
+
+
+def settings_rows(settings: EnvironmentSettings, revision: int) -> list[SettingsWriteRow]:
     """Map runtime settings to one atomic-save revision plus one row per key."""
     values = settings.model_dump(mode="json", exclude={"environment", "updated_at"})
-    rows = [
+    rows: list[SettingsWriteRow] = [
         {"key": key, "value": value, "updated_at": settings.updated_at}
         for key, value in values.items()
     ]
@@ -144,6 +164,36 @@ def settings_rows(settings: EnvironmentSettings, revision: int) -> list[dict[str
         }
     )
     return rows
+
+
+def prepare_settings_write(
+    settings: EnvironmentSettings,
+    existing_rows: Sequence[Mapping[str, object]],
+    *,
+    expected_updated_at: datetime | None,
+) -> PreparedSettingsWrite:
+    """Canonicalize one settings save and derive its revision, rows and CAS version."""
+    revision_value = next(
+        (
+            row["value"]
+            for row in existing_rows
+            if str(row.get("key", row.get("_id"))) == SETTINGS_REVISION_KEY
+        ),
+        0,
+    )
+    if not isinstance(revision_value, int):
+        raise ValueError("Stored settings revision is invalid.")
+    revision = revision_value
+    canonical = canonical_settings_write(settings, expected_updated_at)
+    expected_version = (
+        canonical_storage_datetime(expected_updated_at) if expected_updated_at is not None else None
+    )
+    return PreparedSettingsWrite(
+        canonical=canonical,
+        next_revision=revision + 1,
+        rows=tuple(settings_rows(canonical, revision + 1)),
+        expected_updated_at=expected_version,
+    )
 
 
 def assemble_settings(
@@ -278,17 +328,14 @@ def assemble_entry(row: Mapping[str, Any]) -> EncryptedEntry:
 def _deliveries(
     email_rows: Sequence[Mapping[str, Any]], participant_ids: Sequence[str]
 ) -> dict[EmailCampaignKind, CampaignDelivery]:
-    """Assemble per-recipient email rows into the legacy campaign result view."""
+    """Assemble valid completed outcomes and fail on invalid persisted rows."""
     grouped: dict[EmailCampaignKind, list[Mapping[str, Any]]] = {}
     for row in email_rows:
         try:
             kind = EmailCampaignKind(str(row["kind"]))
-        except ValueError:
-            continue
-        try:
             state = RecoveryState(str(row["state"]))
         except ValueError:
-            continue
+            raise ManifestImmutabilityError("Stored campaign history is invalid.") from None
         if state not in {RecoveryState.SENT, RecoveryState.FAILED} or row.get("sent_at") is None:
             continue
         grouped.setdefault(kind, []).append(row)

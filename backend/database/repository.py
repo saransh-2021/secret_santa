@@ -63,7 +63,7 @@ class RelationalManifestRepository(ManifestRepository):
 
     @property
     def is_dirty(self) -> bool:
-        """Relational mutations are always committed before returning."""
+        """Compatibility property that remains false after direct writes commit."""
         return False
 
     async def _verified_manifest(self) -> DrawManifest | None:
@@ -142,11 +142,11 @@ class RelationalManifestRepository(ManifestRepository):
             return list(updated)
 
     async def flush(self) -> bool:
-        """There is no pending whole-draw state to flush."""
+        """Compatibility no-op; perform no write and always return false."""
         return False
 
     async def refresh_if_clean(self) -> DrawManifest | None:
-        """Read the current verified draw directly from relational storage."""
+        """Compatibility name for a direct verified read of relational storage."""
         return await self._verified_manifest()
 
     async def fetch_manifest(self) -> DrawManifest | None:
@@ -282,7 +282,7 @@ class RelationalManifestRepository(ManifestRepository):
         previous: CampaignDelivery | None = None,
         manual: bool = False,
     ) -> None:
-        """Validate campaign ownership and persist only targeted campaign rows."""
+        """Persist an acknowledged campaign after validating targeted ownership."""
         async with self._lock:
             current = await self._required_manifest()
             if current.draw_id != draw_id:
@@ -434,10 +434,10 @@ class RelationalManifestRepository(ManifestRepository):
         return updated.model_copy(deep=True)
 
     async def start_background_sync(self) -> None:
-        """No background worker is required because writes are already committed."""
+        """Compatibility no-op because direct writes need no sync process."""
 
     async def stop_background_sync(self) -> None:
-        """No buffered state remains to flush or close."""
+        """Compatibility no-op because direct writes leave no pending sync work."""
 
     async def close(self) -> None:
-        """Release repository resources; none are retained."""
+        """Compatibility resource release; this repository retains no resources."""

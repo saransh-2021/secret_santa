@@ -268,12 +268,12 @@ class CommittedManifestStore(_ChangeBroadcasterMixin, abc.ABC):
 
 
 class ManifestRepository(abc.ABC):
-    """Draw and signup operations the application uses."""
+    """Direct-read, direct-write draw and signup operations used by the application."""
 
     @property
     @abc.abstractmethod
     def is_dirty(self) -> bool:
-        """Return True when any repository changes are not yet committed."""
+        """Compatibility property; direct repositories always return false."""
 
     @abc.abstractmethod
     async def fetch_registration_metadata(
@@ -308,11 +308,11 @@ class ManifestRepository(abc.ABC):
 
     @abc.abstractmethod
     async def flush(self) -> bool:
-        """Commit pending changes if any; return True when a write occurred."""
+        """Compatibility no-op; direct repositories perform no write and return false."""
 
     @abc.abstractmethod
     async def refresh_if_clean(self) -> DrawManifest | None:
-        """Reload committed state when no repository changes are pending."""
+        """Compatibility name for a direct verified read of the active draw."""
 
     @abc.abstractmethod
     async def fetch_manifest(self) -> DrawManifest | None:
@@ -334,11 +334,11 @@ class ManifestRepository(abc.ABC):
     async def record_current_reveal(
         self, opened: EncryptedEntry, revealed_at_iso: str
     ) -> EncryptedEntry:
-        """Record a reveal and commit it, refusing if the match changed meanwhile."""
+        """Persist a reveal before returning, refusing if the match changed meanwhile."""
 
     @abc.abstractmethod
     async def record_reveal(self, giver_id: str, revealed_at_iso: str) -> EncryptedEntry:
-        """Persist a participant reveal and return the updated entry."""
+        """Persist a participant reveal before returning the updated entry."""
 
     @abc.abstractmethod
     async def mark_dispatch_requested(
@@ -362,7 +362,7 @@ class ManifestRepository(abc.ABC):
         previous: CampaignDelivery | None = None,
         manual: bool = False,
     ) -> None:
-        """Persist campaign recipients and the retry set in one draw write."""
+        """Persist an acknowledged campaign result without holding a send transaction."""
 
     @abc.abstractmethod
     async def record_dispatch_status(
@@ -373,7 +373,7 @@ class ManifestRepository(abc.ABC):
         updated_at_iso: str,
         email_draw_id: str | None = None,
     ) -> EncryptedEntry:
-        """Persist a participant's gift dispatch answer."""
+        """Persist a participant's gift dispatch answer before returning."""
 
     @abc.abstractmethod
     async def record_receipt_status(
@@ -384,7 +384,7 @@ class ManifestRepository(abc.ABC):
         updated_at_iso: str,
         email_draw_id: str | None = None,
     ) -> EncryptedEntry:
-        """Stage a participant's gift-receipt answer."""
+        """Persist a participant's gift-receipt answer before returning."""
 
     @abc.abstractmethod
     async def record_positive_receipt_thank_you(
@@ -451,15 +451,15 @@ class ManifestRepository(abc.ABC):
 
     @abc.abstractmethod
     async def start_background_sync(self) -> None:
-        """Start any repository-owned background synchronization."""
+        """Compatibility no-op; direct repositories do not own a sync worker."""
 
     @abc.abstractmethod
     async def stop_background_sync(self) -> None:
-        """Stop and finalize any repository-owned synchronization."""
+        """Compatibility no-op; direct repositories have no pending sync work."""
 
     @abc.abstractmethod
     async def close(self) -> None:
-        """Release repository-owned resources."""
+        """Release repository-owned resources, if any."""
 
 
 class RecoveryQueueRepository(_ChangeBroadcasterMixin, abc.ABC):
@@ -691,7 +691,7 @@ class DatabasePlugin(abc.ABC):
     @property
     @abc.abstractmethod
     def manifests(self) -> ManifestRepository:
-        """Return the draw and signup repository."""
+        """Return the direct draw and signup repository."""
 
     @property
     @abc.abstractmethod
@@ -715,11 +715,11 @@ class DatabasePlugin(abc.ABC):
 
     @abc.abstractmethod
     async def connect(self) -> None:
-        """Open the database connection and initialize storage."""
+        """Open database resources and initialize storage without a commit worker."""
 
     @abc.abstractmethod
     async def disconnect(self) -> None:
-        """Finalize repository work and release every connection."""
+        """Release database resources; no persistence buffer is flushed."""
 
 
 @dataclass(frozen=True)

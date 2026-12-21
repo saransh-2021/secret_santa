@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -12,6 +12,8 @@ from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import DuplicateKeyError
 
 from backend.constants import (
+    DISPATCH_KINDS,
+    RECEIPT_KINDS,
     RECOVERY_BATCH_SIZE,
     SETTINGS_REVISION_KEY,
     EmailCampaignKind,
@@ -19,7 +21,11 @@ from backend.constants import (
     RecoveryKind,
     RecoveryState,
 )
-from backend.database.exceptions import ManifestOverwriteError, ManifestStorageError
+from backend.database.exceptions import (
+    ManifestOverwriteError,
+    ManifestStorageError,
+    TargetedWriteUnavailableError,
+)
 from backend.database.plugins.mongodb.models import (
     DrawDocument,
     EmailDocument,
@@ -42,6 +48,24 @@ def _collection(model: type[Any]) -> Collection:
     """Return the raw PyMongo collection that backs a Beanie document."""
     collection: Collection = model.get_pymongo_collection()
     return collection
+
+
+async def _run_transaction[TransactionResult](
+    collection: Collection,
+    *,
+    callback: Callable[[AsyncClientSession | None], Awaitable[TransactionResult]],
+    unsupported_message: str,
+) -> TransactionResult:
+    """Use a real replica-set or mongos transaction, or the explicit fake fallback."""
+    database = collection.database
+    client = database.client
+    if not hasattr(client, "start_session"):
+        return await callback(None)
+    hello = await database.command({"hello": 1})
+    if not hello.get("setName") and hello.get("msg") != "isdbgrid":
+        raise ManifestStorageError(unsupported_message, retryable=False)
+    async with client.start_session() as session:
+        return await session.with_transaction(callback)
 
 
 # Runtime environment settings
@@ -92,36 +116,22 @@ async def write_environment_settings(
     documents: list[EnvironmentDocument], *, expected_updated_at: datetime | None
 ) -> bool:
     """Atomically replace every setting row, or fail clearly without transaction support."""
-    database = _collection(EnvironmentDocument).database
-    client = database.client
-    if not hasattr(client, "start_session"):
-        try:
-            await _apply_environment_settings(
-                documents,
-                expected_updated_at=expected_updated_at,
-                session=None,
-            )
-        except (_SettingsOverwriteError, DuplicateKeyError):
-            return False
-        return True
-    hello = await database.command({"hello": 1})
-    if not hello.get("setName"):
-        raise ManifestStorageError(
-            "MongoDB multi-row settings updates require replica-set transaction support.",
-            retryable=False,
+
+    async def commit(session: AsyncClientSession | None) -> None:
+        await _apply_environment_settings(
+            documents,
+            expected_updated_at=expected_updated_at,
+            session=session,
         )
+
     try:
-        async with client.start_session() as session:
-
-            async def commit(transaction_session: AsyncClientSession) -> None:
-                """Apply all environment rows inside the MongoDB transaction."""
-                await _apply_environment_settings(
-                    documents,
-                    expected_updated_at=expected_updated_at,
-                    session=transaction_session,
-                )
-
-            await session.with_transaction(commit)
+        await _run_transaction(
+            _collection(EnvironmentDocument),
+            callback=commit,
+            unsupported_message=(
+                "MongoDB multi-row settings updates require replica-set transaction support."
+            ),
+        )
     except (_SettingsOverwriteError, DuplicateKeyError):
         return False
     return True
@@ -211,17 +221,56 @@ async def read_registration_metadata() -> list[tuple[str, datetime]]:
 
 
 async def replace_relational_registrations(
-    documents: list[RelationalRegistrationDocument], giver_ids: set[str]
+    documents: list[RelationalRegistrationDocument],
+    giver_ids: set[str],
+    *,
+    session: AsyncClientSession | None = None,
 ) -> None:
     """Upsert the reviewed signup set and remove rows no longer present."""
     collection = _collection(RelationalRegistrationDocument)
     for document in documents:
         raw = document.model_dump(by_alias=True)
-        await collection.replace_one({_ID: document.id}, raw, upsert=True)
+        await collection.replace_one({_ID: document.id}, raw, upsert=True, session=session)
     if giver_ids:
-        await collection.delete_many({_ID: {"$nin": list(giver_ids)}})
+        await collection.delete_many(
+            {_ID: {"$nin": list(giver_ids)}},
+            session=session,
+        )
     else:
-        await collection.delete_many({})
+        await collection.delete_many({}, session=session)
+
+
+async def replace_relational_registrations_transactional(
+    *,
+    documents: list[RelationalRegistrationDocument],
+    giver_ids: set[str],
+    settings_documents: list[EnvironmentDocument],
+    expected_updated_at: datetime | None,
+) -> bool:
+    """Replace signups and the registration setting in one MongoDB transaction."""
+
+    async def commit(session: AsyncClientSession | None) -> None:
+        await replace_relational_registrations(documents, giver_ids, session=session)
+        try:
+            await _apply_environment_settings(
+                settings_documents,
+                expected_updated_at=expected_updated_at,
+                session=session,
+            )
+        except DuplicateKeyError as exc:
+            raise _SettingsOverwriteError from exc
+
+    try:
+        await _run_transaction(
+            _collection(RelationalRegistrationDocument),
+            callback=commit,
+            unsupported_message=(
+                "MongoDB registration updates require replica-set transaction support."
+            ),
+        )
+    except _SettingsOverwriteError:
+        return False
+    return True
 
 
 async def read_participant_document(draw_id: str, giver_id: str) -> dict[str, Any] | None:
@@ -279,35 +328,21 @@ async def swap_pairings_transactional(
     draw_updates: dict[str, Any],
 ) -> None:
     """Run the four-write swap in one Mongo transaction, or fail clearly if unavailable."""
-    database = _collection(DrawDocument).database
-    client = database.client
-    if not hasattr(client, "start_session"):
+
+    async def commit(session: AsyncClientSession | None) -> None:
         await _apply_pairing_swap(
             draw_id=draw_id,
             expected_manifest_hash=expected_manifest_hash,
             selected=selected,
             draw_updates=draw_updates,
-            session=None,
+            session=session,
         )
-        return
-    hello = await database.command({"hello": 1})
-    if not hello.get("setName"):
-        raise ManifestStorageError(
-            "MongoDB pairing swaps require replica-set transaction support.", retryable=False
-        )
-    async with client.start_session() as session:
 
-        async def commit(transaction_session: AsyncClientSession) -> None:
-            """Apply the four pairing-swap writes inside one MongoDB transaction."""
-            await _apply_pairing_swap(
-                draw_id=draw_id,
-                expected_manifest_hash=expected_manifest_hash,
-                selected=selected,
-                draw_updates=draw_updates,
-                session=transaction_session,
-            )
-
-        await session.with_transaction(commit)
+    await _run_transaction(
+        _collection(DrawDocument),
+        callback=commit,
+        unsupported_message="MongoDB pairing swaps require replica-set transaction support.",
+    )
 
 
 # Targeted participant and campaign writes
@@ -318,12 +353,18 @@ def _participant_id(draw_id: str, giver_id: str) -> dict[str, str]:
     return {"draw_id": draw_id, "giver_id": giver_id}
 
 
-async def participant_ids_exist(draw_id: str, giver_ids: list[str]) -> bool:
+async def participant_ids_exist(
+    draw_id: str,
+    giver_ids: list[str],
+    *,
+    session: AsyncClientSession | None = None,
+) -> bool:
     """Return True only when every requested participant document exists."""
     for giver_id in set(giver_ids):
         if (
             await _collection(ParticipantDocument).find_one(
-                {_ID: _participant_id(draw_id, giver_id)}
+                {_ID: _participant_id(draw_id, giver_id)},
+                session=session,
             )
             is None
         ):
@@ -497,10 +538,11 @@ async def record_positive_receipt_thank_you(
     expires_at: int,
 ) -> bool:
     """Commit positive receipt, content and queue intent with replica-set transactions."""
-    database = _collection(ParticipantDocument).database
-    client = database.client
-    if not hasattr(client, "start_session"):
-        return await _apply_positive_receipt_thank_you(
+    created = False
+
+    async def commit(session: AsyncClientSession | None) -> None:
+        nonlocal created
+        created = await _apply_positive_receipt_thank_you(
             draw_id=draw_id,
             giver_id=giver_id,
             thank_you_document=thank_you_document,
@@ -508,31 +550,16 @@ async def record_positive_receipt_thank_you(
             queued_at=queued_at,
             scope=scope,
             expires_at=expires_at,
-            session=None,
+            session=session,
         )
-    hello = await database.command({"hello": 1})
-    if not hello.get("setName"):
-        raise ManifestStorageError(
-            "MongoDB thank-you submissions require replica-set transaction support.",
-            retryable=False,
-        )
-    created = False
-    async with client.start_session() as session:
 
-        async def commit(transaction_session: AsyncClientSession) -> None:
-            nonlocal created
-            created = await _apply_positive_receipt_thank_you(
-                draw_id=draw_id,
-                giver_id=giver_id,
-                thank_you_document=thank_you_document,
-                updated_at=updated_at,
-                queued_at=queued_at,
-                scope=scope,
-                expires_at=expires_at,
-                session=transaction_session,
-            )
-
-        await session.with_transaction(commit)
+    await _run_transaction(
+        _collection(ParticipantDocument),
+        callback=commit,
+        unsupported_message=(
+            "MongoDB thank-you submissions require replica-set transaction support."
+        ),
+    )
     return created
 
 
@@ -542,14 +569,20 @@ def bson_datetime(value: datetime) -> datetime:
 
 
 async def campaign_result_matches_previous(
-    draw_id: str, kind: EmailCampaignKind, previous: CampaignDelivery
+    draw_id: str,
+    kind: EmailCampaignKind,
+    previous: CampaignDelivery,
+    *,
+    session: AsyncClientSession | None = None,
 ) -> bool:
     """Check that all previously recorded participant outcomes still match."""
     expected = dict.fromkeys(previous.sent, RecoveryState.SENT)
     expected.update(dict.fromkeys(previous.failed, RecoveryState.FAILED))
     for giver_id, state in expected.items():
+        document_id = EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind.value)
         raw = await _collection(EmailDocument).find_one(
-            {_ID: EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind.value).model_dump()}
+            {_ID: document_id.model_dump()},
+            session=session,
         )
         if (
             raw is None
@@ -570,6 +603,7 @@ async def upsert_campaign_result(
     arrival_date_label: str,
     expected_state: RecoveryState | None = None,
     expected_sent_at: datetime | None = None,
+    session: AsyncClientSession | None = None,
 ) -> bool:
     """Insert or replace one participant campaign outcome document."""
     document_id = EmailDocumentId(draw_id=draw_id, giver_id=giver_id, kind=kind.value)
@@ -600,6 +634,7 @@ async def upsert_campaign_result(
             },
         },
         upsert=expected_state is None,
+        session=session,
     )
     return result.matched_count == 1
 
@@ -610,6 +645,7 @@ async def mark_campaign_dispatch_requested(
     *,
     sent_at: datetime,
     arrival_date_label: str,
+    session: AsyncClientSession | None = None,
 ) -> None:
     """Set only dispatch request fields for acknowledged recipients."""
     for giver_id in giver_ids:
@@ -621,6 +657,7 @@ async def mark_campaign_dispatch_requested(
                     "dispatch_arrival_label": arrival_date_label,
                 }
             },
+            session=session,
         )
 
 
@@ -630,6 +667,7 @@ async def mark_campaign_receipt_requested(
     *,
     sent_at: datetime,
     arrival_date_label: str,
+    session: AsyncClientSession | None = None,
 ) -> None:
     """Set only receipt request fields for acknowledged recipients."""
     for giver_id in giver_ids:
@@ -641,11 +679,16 @@ async def mark_campaign_receipt_requested(
                     "receipt_arrival_label": arrival_date_label,
                 }
             },
+            session=session,
         )
 
 
 async def mark_campaign_fallback_sent(
-    draw_id: str, giver_ids: list[str], sent_at: datetime
+    draw_id: str,
+    giver_ids: list[str],
+    sent_at: datetime,
+    *,
+    session: AsyncClientSession | None = None,
 ) -> None:
     """Mark only still-pending fallback participants."""
     for giver_id in giver_ids:
@@ -660,7 +703,116 @@ async def mark_campaign_fallback_sent(
                     "last_revealed_at": sent_at,
                 }
             },
+            session=session,
         )
+
+
+async def record_campaign_result_transactional(
+    draw_id: str,
+    kind: EmailCampaignKind,
+    delivery: CampaignDelivery,
+    *,
+    previous: CampaignDelivery | None = None,
+) -> None:
+    """Atomically store one acknowledged campaign result after delivery completes."""
+    giver_ids = list(dict.fromkeys((*delivery.sent, *delivery.failed)))
+    recorded_at = datetime.fromisoformat(delivery.recorded_at)
+
+    async def commit(session: AsyncClientSession | None) -> None:
+        if not await participant_ids_exist(draw_id, giver_ids, session=session):
+            raise TargetedWriteUnavailableError("Relational participant documents are unavailable.")
+        if previous is not None and not await campaign_result_matches_previous(
+            draw_id,
+            kind,
+            previous,
+            session=session,
+        ):
+            raise ManifestOverwriteError("The campaign changed before the result write.")
+        for giver_id in delivery.sent:
+            expected_state = (
+                RecoveryState.SENT
+                if previous is not None and giver_id in previous.sent
+                else (
+                    RecoveryState.FAILED
+                    if previous is not None and giver_id in previous.failed
+                    else None
+                )
+            )
+            written = await upsert_campaign_result(
+                draw_id=draw_id,
+                kind=kind,
+                giver_id=giver_id,
+                state=RecoveryState.SENT,
+                sent_at=recorded_at,
+                arrival_date_label=delivery.arrival_date_label,
+                expected_state=expected_state,
+                expected_sent_at=(
+                    datetime.fromisoformat(previous.recorded_at)
+                    if expected_state is not None and previous is not None
+                    else None
+                ),
+                session=session,
+            )
+            if expected_state is not None and not written:
+                raise ManifestOverwriteError("The campaign changed before the result write.")
+        for giver_id in delivery.failed:
+            expected_state = (
+                RecoveryState.FAILED
+                if previous is not None and giver_id in previous.failed
+                else (
+                    RecoveryState.SENT
+                    if previous is not None and giver_id in previous.sent
+                    else None
+                )
+            )
+            written = await upsert_campaign_result(
+                draw_id=draw_id,
+                kind=kind,
+                giver_id=giver_id,
+                state=RecoveryState.FAILED,
+                sent_at=recorded_at,
+                arrival_date_label=delivery.arrival_date_label,
+                expected_state=expected_state,
+                expected_sent_at=(
+                    datetime.fromisoformat(previous.recorded_at)
+                    if expected_state is not None and previous is not None
+                    else None
+                ),
+                session=session,
+            )
+            if expected_state is not None and not written:
+                raise ManifestOverwriteError("The campaign changed before the result write.")
+        if kind in DISPATCH_KINDS:
+            await mark_campaign_dispatch_requested(
+                draw_id,
+                list(delivery.sent),
+                sent_at=recorded_at,
+                arrival_date_label=delivery.arrival_date_label,
+                session=session,
+            )
+        if kind in RECEIPT_KINDS:
+            await mark_campaign_receipt_requested(
+                draw_id,
+                list(delivery.sent),
+                sent_at=recorded_at,
+                arrival_date_label=delivery.arrival_date_label,
+                session=session,
+            )
+        if kind == EmailCampaignKind.UNREVEALED_FALLBACK:
+            await mark_campaign_fallback_sent(
+                draw_id,
+                list(delivery.sent),
+                recorded_at,
+                session=session,
+            )
+
+    await _run_transaction(
+        _collection(EmailDocument),
+        callback=commit,
+        unsupported_message=(
+            "MongoDB campaign result updates require replica-set transaction support."
+        ),
+    )
 
 
 # Unified email queue and legacy recovery compatibility

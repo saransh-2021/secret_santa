@@ -32,7 +32,9 @@ from backend.database.mutations import (
     apply_check_in_status_mutation,
     apply_dispatch_status_mutation,
 )
-from backend.models.domain import EnvironmentSettings
+from backend.database.plugins.postgres import operations as postgres_operations
+from backend.database.plugins.postgres.repository import PostgresDriver
+from backend.models.domain import EnvironmentSettings, ParticipantInput
 from backend.services.matcher import generate_verified_draw
 from backend.services.pairing_swaps import plan_reroll, prepare_swap
 from backend.settings import AppSettings
@@ -353,6 +355,39 @@ async def test_registration_defaults_closed_when_draw_exists_without_state(
     """A stored draw with no saved registration state counts as closed."""
     await driver.committed_store.create_draw(sample_manifest())
     assert not await _make_plugin(driver).manifests.is_registration_open()
+
+
+async def test_postgres_registration_cas_failure_rolls_back_signup_rows(
+    driver: DatabaseDriver, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A settings CAS failure cannot commit PostgreSQL signup replacements."""
+    if not isinstance(driver, PostgresDriver):
+        pytest.skip("PostgreSQL-specific transactional rollback contract.")
+    store = driver.committed_store
+    original = ParticipantInput(
+        giver_id="p_original",
+        name="Original Signup",
+        email="original@example.invalid",
+        address="Original address",
+        phone="+91 99999 00000",
+    )
+    await store.write_registrations([original], registration_open=True)
+    before_registrations = await store.read_registrations()
+    before_settings = await store.read_environment_settings()
+
+    async def refuse_settings_write(*_: object, **__: object) -> bool:
+        return False
+
+    monkeypatch.setattr(postgres_operations, "write_environment_settings", refuse_settings_write)
+    replacement = original.model_copy(
+        update={"giver_id": "p_replacement", "email": "replacement@example.invalid"}
+    )
+
+    with pytest.raises(ManifestOverwriteError, match="changed concurrently"):
+        await store.write_registrations([replacement], registration_open=False)
+
+    assert await store.read_registrations() == before_registrations
+    assert await store.read_environment_settings() == before_settings
 
 
 async def test_pairing_rotation_is_conditional(driver: DatabaseDriver) -> None:

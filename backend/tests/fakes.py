@@ -202,7 +202,9 @@ class FakeAsyncMongoCollection:
         """Return the stored documents (not copies) that match the query."""
         return [doc for doc in self.documents.values() if _mongo_matches(doc, query)]
 
-    async def find_one(self, query: dict[str, Any]) -> dict[str, Any] | None:
+    async def find_one(
+        self, query: dict[str, Any], *, session: object | None = None
+    ) -> dict[str, Any] | None:
         """Imitate find_one: return a copy of the first match, or None."""
         found = self._matching(query)
         return copy.deepcopy(found[0]) if found else None
@@ -318,7 +320,7 @@ class FakeAsyncMongoCollection:
         found[0].update(copy.deepcopy(update["$set"]))
         return copy.deepcopy(found[0]) if return_document else before
 
-    async def delete_many(self, query: dict[str, Any]) -> None:
+    async def delete_many(self, query: dict[str, Any], *, session: object | None = None) -> None:
         """Imitate delete_many: remove every document that matches the query."""
         for document in self._matching(query):
             del self.documents[self._document_key(document[_MONGO_ID])]
@@ -1296,7 +1298,7 @@ class InMemoryDatabasePlugin(RelationalDatabase):
         driver: InMemoryDriver | None = None,
         manifests: ManifestRepository | None = None,
     ) -> None:
-        """Build the driver and a staged repository over its store unless one is given."""
+        """Build the driver and a direct repository over its store unless one is given."""
         self.driver = driver or InMemoryDriver()
         super().__init__(
             self.driver,

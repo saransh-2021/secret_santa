@@ -19,18 +19,15 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import ConfigurationError, DuplicateKeyError, OperationFailure, PyMongoError
 
 from backend.constants import (
-    DISPATCH_KINDS,
     MONGO_CHANGE_STREAM_MAX_AWAIT_MS,
     MONGO_CHANGE_STREAM_RECONNECT_SECONDS,
     MONGO_CHANGE_STREAM_UNSUPPORTED_CODES,
-    RECEIPT_KINDS,
     RECOVERY_BATCH_SIZE,
     RECOVERY_CLAIM_SECONDS,
     RECOVERY_QUEUE_TABLE,
     RECOVERY_QUEUE_TTL_SECONDS,
     RECOVERY_WORKER_TABLE,
     RELATIONAL_REGISTRATIONS_TABLE,
-    SETTINGS_REVISION_KEY,
     SETTINGS_TABLE,
     WATCHED_MONGO_COLLECTIONS,
     AppEnv,
@@ -82,9 +79,9 @@ from backend.database.relational import (
     assemble_manifest,
     assemble_settings,
     assemble_thank_you_record,
-    canonical_settings_write,
     draw_row,
     participant_row,
+    prepare_settings_write,
     require_open_blob,
     settings_rows,
     thank_you_row,
@@ -397,89 +394,15 @@ class MongoCommittedStore(CommittedManifestStore):
         previous: CampaignDelivery | None = None,
         manual: bool = False,
     ) -> None:
-        """Upsert campaign documents and targeted participant fields."""
+        """Atomically store acknowledged delivery results and targeted fields."""
         del manual
-        giver_ids = list(dict.fromkeys((*delivery.sent, *delivery.failed)))
-        recorded_at = datetime.fromisoformat(delivery.recorded_at)
         async with _storage_errors():
-            if not await operations.participant_ids_exist(draw_id, giver_ids):
-                raise TargetedWriteUnavailableError(
-                    "Relational participant documents are unavailable."
-                )
-            if previous is not None and not await operations.campaign_result_matches_previous(
-                draw_id, kind, previous
-            ):
-                raise ManifestOverwriteError("The campaign changed before the result write.")
-            for giver_id in delivery.sent:
-                expected_state = (
-                    RecoveryState.SENT
-                    if previous is not None and giver_id in previous.sent
-                    else (
-                        RecoveryState.FAILED
-                        if previous is not None and giver_id in previous.failed
-                        else None
-                    )
-                )
-                written = await operations.upsert_campaign_result(
-                    draw_id=draw_id,
-                    kind=kind,
-                    giver_id=giver_id,
-                    state=RecoveryState.SENT,
-                    sent_at=recorded_at,
-                    arrival_date_label=delivery.arrival_date_label,
-                    expected_state=expected_state,
-                    expected_sent_at=(
-                        datetime.fromisoformat(previous.recorded_at)
-                        if expected_state is not None and previous is not None
-                        else None
-                    ),
-                )
-                if expected_state is not None and not written:
-                    raise ManifestOverwriteError("The campaign changed before the result write.")
-            for giver_id in delivery.failed:
-                expected_state = (
-                    RecoveryState.FAILED
-                    if previous is not None and giver_id in previous.failed
-                    else (
-                        RecoveryState.SENT
-                        if previous is not None and giver_id in previous.sent
-                        else None
-                    )
-                )
-                written = await operations.upsert_campaign_result(
-                    draw_id=draw_id,
-                    kind=kind,
-                    giver_id=giver_id,
-                    state=RecoveryState.FAILED,
-                    sent_at=recorded_at,
-                    arrival_date_label=delivery.arrival_date_label,
-                    expected_state=expected_state,
-                    expected_sent_at=(
-                        datetime.fromisoformat(previous.recorded_at)
-                        if expected_state is not None and previous is not None
-                        else None
-                    ),
-                )
-                if expected_state is not None and not written:
-                    raise ManifestOverwriteError("The campaign changed before the result write.")
-            if kind in DISPATCH_KINDS:
-                await operations.mark_campaign_dispatch_requested(
-                    draw_id,
-                    list(delivery.sent),
-                    sent_at=recorded_at,
-                    arrival_date_label=delivery.arrival_date_label,
-                )
-            if kind in RECEIPT_KINDS:
-                await operations.mark_campaign_receipt_requested(
-                    draw_id,
-                    list(delivery.sent),
-                    sent_at=recorded_at,
-                    arrival_date_label=delivery.arrival_date_label,
-                )
-            if kind == EmailCampaignKind.UNREVEALED_FALLBACK:
-                await operations.mark_campaign_fallback_sent(
-                    draw_id, list(delivery.sent), recorded_at
-                )
+            await operations.record_campaign_result_transactional(
+                draw_id,
+                kind,
+                delivery,
+                previous=previous,
+            )
         self._notify_change(DatabaseChangeDomain.MANIFEST)
 
     async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
@@ -565,7 +488,7 @@ class MongoCommittedStore(CommittedManifestStore):
         async with _storage_errors():
             existing = await operations.read_relational_registrations()
             registered_at = {str(row["_id"]): row["registered_at"] for row in existing}
-            documents = [
+            registration_documents = [
                 RelationalRegistrationDocument(
                     id=participant.giver_id,
                     name=participant.name,
@@ -577,9 +500,6 @@ class MongoCommittedStore(CommittedManifestStore):
                 )
                 for participant, blob in zip(participants, blobs, strict=True)
             ]
-            await operations.replace_relational_registrations(
-                documents, {participant.giver_id for participant in participants}
-            )
             current_documents = await operations.read_environment_settings()
             current = (
                 assemble_settings(current_documents, environment=AppEnv(self._environment))
@@ -589,24 +509,20 @@ class MongoCommittedStore(CommittedManifestStore):
             desired = EnvironmentSettings.model_validate(
                 current.model_dump() | {"registration_open": registration_open, "updated_at": now}
             )
-            current_revision = (
-                int(
-                    next(
-                        row["value"]
-                        for row in current_documents
-                        if row["_id"] == SETTINGS_REVISION_KEY
-                    )
-                )
-                if current_documents
-                else 0
-            )
-            documents = [
-                EnvironmentDocument(id=row["key"], value=row["value"], updated_at=row["updated_at"])
-                for row in settings_rows(desired, current_revision + 1)
-            ]
-            written = await operations.write_environment_settings(
-                documents,
+            prepared = prepare_settings_write(
+                desired,
+                current_documents,
                 expected_updated_at=current.updated_at if current_documents else None,
+            )
+            settings_documents = [
+                EnvironmentDocument(id=row["key"], value=row["value"], updated_at=row["updated_at"])
+                for row in prepared.rows
+            ]
+            written = await operations.replace_relational_registrations_transactional(
+                documents=registration_documents,
+                giver_ids={participant.giver_id for participant in participants},
+                settings_documents=settings_documents,
+                expected_updated_at=prepared.expected_updated_at,
             )
             if not written:
                 raise ManifestOverwriteError("Environment settings changed concurrently.")
@@ -627,26 +543,20 @@ class MongoCommittedStore(CommittedManifestStore):
         expected_updated_at: datetime | None = None,
     ) -> None:
         """Insert or conditionally replace runtime settings without racing newer values."""
-        canonical = canonical_settings_write(settings, expected_updated_at)
         async with _storage_errors():
             existing_rows = await operations.read_environment_settings()
-        current_revision = (
-            int(next(row["value"] for row in existing_rows if row["_id"] == SETTINGS_REVISION_KEY))
-            if existing_rows
-            else 0
+        prepared = prepare_settings_write(
+            settings,
+            existing_rows,
+            expected_updated_at=expected_updated_at,
         )
         documents = [
             EnvironmentDocument(id=row["key"], value=row["value"], updated_at=row["updated_at"])
-            for row in settings_rows(canonical, current_revision + 1)
+            for row in prepared.rows
         ]
-        expected_version = (
-            canonical_storage_datetime(expected_updated_at)
-            if expected_updated_at is not None
-            else None
-        )
         async with _storage_errors():
             written = await operations.write_environment_settings(
-                documents, expected_updated_at=expected_version
+                documents, expected_updated_at=prepared.expected_updated_at
             )
         if not written:
             raise ManifestOverwriteError("Environment settings changed concurrently.")
@@ -1198,7 +1108,7 @@ class MongoDriver(DatabaseDriver):
         return self._queue
 
     async def open(self) -> None:
-        """Bind the documents and create missing indexes; never drops an index."""
+        """Bind documents and create missing indexes without starting a worker."""
         try:
             await init_beanie(database=self._database, document_models=DOCUMENT_MODELS)
         except _TRANSIENT_ERRORS as exc:
@@ -1206,6 +1116,6 @@ class MongoDriver(DatabaseDriver):
             raise ManifestStorageError(msg, retryable=False) from None
 
     async def close(self) -> None:
-        """Close the client if this driver owns one."""
+        """Close owned client resources without flushing direct writes."""
         if self._client is not None:
             await self._client.close()

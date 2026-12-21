@@ -91,13 +91,15 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
 <a id="feature-multi-db"></a>
 ### 🗄️ 3. Direct Database Plugins (`PostgreSQL` / `MongoDB`)
 - **One Primary Database per Deployment (`DATABASE_PLUGIN` + `DATABASE_URL`)**:
-  - `postgres`: Stores the encrypted manifest, encrypted signups and the Outlook request queue in **PostgreSQL** (**Neon**, **Supabase**, Render Postgres) via the SQLAlchemy 2.1 async ORM and `asyncpg`.
-  - `mongodb`: Stores the same data in **MongoDB** (for example **MongoDB Atlas**) via Beanie 2.2 documents on the PyMongo async client.
+  - `postgres`: Stores focused `settings`, `draws`, `participants`, `registrations`, `emails` and dedicated recovery/thank-you rows in **PostgreSQL** (**Neon**, **Supabase**, Render Postgres) via the SQLAlchemy 2.1 async ORM and `asyncpg`.
+  - `mongodb`: Stores the same focused units as **MongoDB** documents (for example **MongoDB Atlas**) via Beanie 2.2 and the PyMongo async client.
   - `DATABASE_PLUGIN` has no default. The web app, the organizer CLI and the container entrypoint refuse to start if it is missing or unknown, or if `DATABASE_URL` is empty or not valid for that plugin. Error messages never print the URL.
-  - Draw writes are conditional (compare-and-set). A status commit only succeeds if the stored draw id and manifest hash still match; otherwise the write is refused instead of overwriting newer data.
+  - Pairing ciphertext and private registration contact fields are encrypted. Directly read status, proof, metadata and settings fields remain plaintext application values so targeted operations can validate and update them.
 - **Focused Direct Writes**:
-  - Reveals and dispatch answers update only the affected participant row. Campaign results, pairing rotations and settings use atomic conditional writes with no whole-manifest cache or background flush worker.
-  - Each successful request reads back from the selected primary database, so accepted mutations are durable and process restarts do not replay pending state.
+  - Registration rows and `registration_open`, multi-recipient campaign results and their participant state, and pairing rotations plus the draw seal commit as one provider transaction. Reveal, dispatch, receipt and reset operations use bounded targeted conditional writes.
+  - Settings saves use one revision-guarded compare-and-set operation. A stale pairing or settings write is a conflict, not a reason to overwrite newer state; read the latest version before retrying.
+  - Production MongoDB must be a replica set, Atlas cluster or mongos deployment with multi-document transaction support. Standalone MongoDB can serve reads but fails closed for writes that require atomicity across documents.
+  - Each successful request commits to the selected primary database before returning. No whole-manifest cache or background flush worker replays pending state after a restart.
 
 <a id="feature-online-admin"></a>
 ### 👑 4. Unified Online Admin Portal & Interactive Reveal Day Board
@@ -207,7 +209,7 @@ flowchart LR
 ```
 
 - **Step 1 (Dual-Mode Ingestion & Roster Lock)**:
-  - **Self-Service Registration Form (`/register`)**: Before the draw is initialized, the home page shows **Registration is open** (or **Draw pending** once closed) with the signup count and a **Join the exchange** button. Teammates submit their `Name`, `Email-id`, `Address`, `Phone Number`, `Interests`, and `Please Avoid` notes directly into the encrypted vault in the active database (`PostgreSQL` or `MongoDB`).
+  - **Self-Service Registration Form (`/register`)**: Before the draw is initialized, the home page shows **Registration is open** (or **Draw pending** once closed) with the signup count and a **Join the exchange** button. Teammates submit their `Name`, `Email-id`, `Address`, `Phone Number`, `Interests`, and `Please Avoid` notes into focused registration rows or documents in the active database (`PostgreSQL` or `MongoDB`); private contact fields are encrypted while the organizer-visible identity fields are not.
   - **Close Registration & Lock Roster (`POST <ADMIN_SECRET_PATH>/api/toggle-registration`)**: The organizer can close `/register` in one click (late signups get `HTTP 403`). **Initialize from registrations** runs the draw from the signups. Initializing any draw also closes registration. When an active draw exists without web registrations (for example, one imported by Excel or the CLI), registration defaults to closed and the registration page shows the active draw's participant count.
   - **Spreadsheet Upload (`.xlsx` or `.csv`)**: Or upload an existing Excel/CSV sheet on the organizer **Setup** page (`<ADMIN_SECRET_PATH>/setup`).
 - **Step 2 (Single-Cycle Topology & Triple-Lock Proof)**: Shuffles participants using OS CSPRNG (`secrets.SystemRandom`) into a single closed Hamiltonian loop (`0 -> 1 -> ... -> N-1 -> 0`), encrypts each payload under the giver's Base62 PIN and `MASTER_ENCRYPTION_KEY`, encrypts the PIN into `pin_encrypted_blob`, and runs `run_preflight_zk_self_test()` before saving one focused draw and participant rows.
@@ -429,14 +431,14 @@ In TEST, email links default to `http://127.0.0.1:8000`, which has no pages. Set
 ### 1. Choosing Your Primary Database (`DATABASE_PLUGIN`)
 
 - **PostgreSQL** (`DATABASE_PLUGIN=postgres`): Neon, Supabase, Render Postgres, or a local PostgreSQL server.
-- **MongoDB** (`DATABASE_PLUGIN=mongodb`): MongoDB Atlas or a local MongoDB server.
+- **MongoDB** (`DATABASE_PLUGIN=mongodb`): a production replica set, MongoDB Atlas cluster or mongos deployment. A standalone local server is suitable only for connection/read rehearsal, not complete production writes.
 
 The `DATABASE_URL` format for each plugin is in `.env.example`. Run `python cli.py check-env` to see which settings are required, and whether the web portal, the organizer CLI or both read them.
 
 - `DATABASE_PLUGIN` has no default, and each deployment uses exactly one primary database. The web app, the organizer CLI and the container entrypoint refuse to start if `DATABASE_PLUGIN` is missing or unknown, or if `DATABASE_URL` is empty or not valid for that plugin. Error messages never print the URL.
 - Focused state lives in the selected database: one row/document per draw, participant and registration, key/value settings, campaign state and email intent. Email queue data uses dedicated `emails` and `participant_email_requests` tables/collections; draw-specific worker heartbeats use `participant_email_worker`. Private payloads and signup contact details remain AES-256-GCM encrypted; no whole-manifest envelope is stored.
 - `participant_thank_you_records` is a separate encrypted aggregate. PostgreSQL stores ciphertext as `BYTEA`; MongoDB stores BSON binary in one document. It is never embedded in ordinary participant JSON or the email queue.
-- Positive receipt finalization writes receipt status, one content record and one unique `THANK_YOU` intent atomically. PostgreSQL uses one transaction. Real MongoDB must be a replica set with multi-document transaction support and fails closed on standalone MongoDB.
+- Positive receipt finalization writes receipt status, one content record and one unique `THANK_YOU` intent atomically. Registration, campaign-result groups and pairing rotations use the same provider transaction boundary where a multi-row or multi-document commit is required. PostgreSQL uses short transactions; production MongoDB requires replica-set or mongos multi-document transactions and fails closed on a standalone server.
 - Missing tables or collections and queue indexes are created on startup. Existing ones are never altered or dropped.
 - Every application mutation is written directly through a short transaction or atomic conditional operation.
 
@@ -533,7 +535,7 @@ React pages: `<ADMIN_SECRET_PATH>`, `/activity`, `/setup`, `/actions`, `/pairing
 | `GET` | `/activity`, `/setup`, `/actions` | Detailed activity, setup and campaign/status data |
 | `GET`, `POST` | `/settings` | Read editable runtime values or CAS-save/reset a typed settings batch |
 | `POST` | `/toggle-registration` | Opens or closes self-service signups (`/register`) |
-| `POST` | `/init-draw` | Accepts an uploaded `.xlsx` or `.csv` file, runs the matcher + ZK self-test, saves the encrypted manifest and closes registration |
+| `POST` | `/init-draw` | Accepts an uploaded `.xlsx` or `.csv` file, runs the matcher + ZK self-test, saves focused draw and participant records with encrypted pairing/contact fields, and closes registration |
 | `POST` | `/init-draw-from-registrations` | Generates a verified single-loop draw from the `/register` roster and closes registration |
 | `POST` | `/email-action` | Builds `.zip` drafts or queues invite, reveal reminder, dispatch, receipt, and unrevealed-fallback campaigns for an Apps Script, SMTP, or Outlook consumer. Receipt campaigns require the configured dispatched percentage unless forced. |
 | `POST` | `/confirm-fallback` | Records an externally sent direct reveal for one pending participant without sending another email |

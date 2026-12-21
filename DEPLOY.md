@@ -36,7 +36,7 @@ This guide has two parts:
 5. Create `.env` from `.env.example` and fill in:
    - `APP_ENV=test` (for rehearsal) or `APP_ENV=live` (for the real draw).
    - `DATABASE_PLUGIN=postgres` or `DATABASE_PLUGIN=mongodb` (no default; one primary database per deployment).
-   - `DATABASE_URL=<database URL>`: for `postgres` a `postgres://` or `postgresql://` URL with host and database name, where `ssl` is the only allowed option (see [Preparing a PostgreSQL `DATABASE_URL`](#111-preparing-a-postgresql-database_url)); for `mongodb` a `mongodb://` or `mongodb+srv://` URL with a host (the database name comes from the URL path and defaults to `secret_santa`). Real MongoDB must be a replica set or sharded cluster with multi-document transactions. A standalone server is rejected when the first atomic positive receipt is submitted. The CLI and app refuse to start if either database setting is missing or invalid.
+   - `DATABASE_URL=<database URL>`: for `postgres` a `postgres://` or `postgresql://` URL with host and database name, where `ssl` is the only allowed option (see [Preparing a PostgreSQL `DATABASE_URL`](#111-preparing-a-postgresql-database_url)); for `mongodb` a `mongodb://` or `mongodb+srv://` URL with a host (the database name comes from the URL path and defaults to `secret_santa`). Production MongoDB must be a replica set, Atlas cluster or mongos deployment with multi-document transactions. A standalone server can serve reads, but registration, campaign, pairing, settings and thank-you writes that require grouped atomicity fail closed. The CLI and app refuse to start if either database setting is missing or invalid.
    - `MASTER_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, and `ADMIN_PIN_HASH` from Step 4 (**save `MASTER_ENCRYPTION_KEY` — Render needs the exact same value** to decrypt participant and registration fields; leave `ADMIN_PIN=` blank when using `ADMIN_PIN_HASH`).
    - `ADMIN_SECRET_PATH` and `PORTAL_BASE_URL`.
    - Optional during `APP_ENV=test`: set `TEST_SAFE_RECIPIENT_OVERRIDE=johndoe@example.com` so every test email is routed only to your own inbox.
@@ -81,6 +81,14 @@ Use:    postgresql://postgres.abcdefghijklmnop:PASSWORD@aws-0-eu-central-1.poole
 ```
 
 **Connection poolers:** use a direct connection or a **session** pooler. Do not use a **transaction** pooler (often port `6543`): it breaks the prepared statements the database driver relies on, so the app fails at its first queries. Session poolers can cap clients (for example 15). One app process opens up to 15 connections, so keep the cap at least that high.
+
+For MongoDB, verify transaction topology without embedding credentials in the command:
+
+```powershell
+mongosh $env:DATABASE_URL --quiet --eval 'const h=db.adminCommand({hello:1}); print(JSON.stringify({setName:h.setName ?? null, msg:h.msg ?? null}))'
+```
+
+Production is ready only when `setName` is present or `msg` is `isdbgrid`. A successful single-document read on a standalone server does not prove transaction readiness.
 
 `ssl=verify-ca` and `ssl=verify-full` are not supported, because they need a certificate file on the server's disk. If the URL breaks any rule above, the app, CLI and container refuse to start and name the option to fix. The URL itself is never printed.
 
@@ -196,7 +204,7 @@ Each nonempty CLI campaign writes to `<output-dir>/<draw-id>/<campaign>_<UTC tim
 
 #### Retrying a partial campaign
 
-The encrypted draw stores the latest acknowledged recipient result for each campaign. A normal campaign replaces the previous result for that type; it is **not** a retry. Apps Script, SMTP and Outlook settle failures into the same durable queue.
+Focused `emails` rows store the latest acknowledged recipient result for each campaign. A normal campaign replaces the previous result for that type; it is **not** a retry. Apps Script, SMTP and Outlook settle failures into the same durable queue.
 
 After checking Sent Items and Outbox, use **Retry failed** under **Latest results** on the **Actions** tab, or retry through Classic Outlook or SMTP:
 
@@ -207,6 +215,8 @@ python cli.py retry-campaign --kind dispatch_request --smtp-send
 ```
 
 Kinds: `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `receipt_request`, `receipt_reminders`, `unrevealed_fallback`. The retry rebuilds messages for failed participants who are still eligible. It never initializes another draw. Use one consumer at a time. A provider acknowledgement means submission, not inbox delivery. If the process stops mid-send or settlement fails, the queue marks the ticket for organizer review after its lease expires. Check sent mail before choosing mark sent or retry.
+
+Sending a new campaign, replaying a queue item and consuming a one-time PIN are not idempotent external actions. Organizer forms, settlement receipts and CAS versions prevent an exact stale request from being replayed silently, but a successful provider send must still be treated as an accepted external effect. If storage conflicts after delivery, read the latest draw, campaign or settings state and reconcile it from provider or Sent Items evidence; do not resend merely to complete persistence.
 
 ---
 
@@ -319,7 +329,7 @@ python cli.py pairings --reroll p_001 --recipients p_005 p_009 p_012 --confirm P
 
 Keep the giver and shortlist the same when using a preview code. `--again` prefers a different recipient, then a different helper if only one recipient is possible. `--confirm` uses the exact preview without making a fresh random choice. Do not combine the two actions.
 
-For CLI changes, stop the portal gracefully so pending reveals are flushed. Stop other writers and preview again before confirming. `--exclusive` is your acknowledgement, not a distributed lock. For browser changes use one web worker and no other writers. Draw writes are conditional: a rotation only succeeds if the stored draw is exactly the one that was read, and a status commit only succeeds if the stored draw id and manifest hash still match. If another writer changed the draw, the write is refused and you preview again.
+For CLI changes, stop the portal gracefully and stop other writers, then read and preview again before confirming. Reveals are already committed directly, so there is no pending buffer to flush. `--exclusive` is your acknowledgement, not a distributed lock. For browser changes use one web worker and no other writers. Draw writes are conditional: a rotation only succeeds if the stored draw is exactly the one that was read, and a status commit only succeeds if the stored draw id and manifest hash still match. If another writer changed the draw, the write is refused and you preview again.
 
 Only pending givers with no recorded reveal, fallback disclosure or confirmed dispatch can move. Draws must have encrypted PIN records. A status reset cannot make a previously disclosed assignment eligible again going forward. The application cannot reconstruct disclosures erased by older resets or detect unrecorded manual email sends. Record any external fallback sends before editing. Discard outdated direct-reveal drafts, exports and printed lists for affected participants.
 

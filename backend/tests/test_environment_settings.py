@@ -9,8 +9,18 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError
 
-from backend.constants import AppEnv, EmailWorkerPlugin, EnvironmentSettingName
+from backend.constants import (
+    SETTINGS_REVISION_KEY,
+    AppEnv,
+    EmailWorkerPlugin,
+    EnvironmentSettingName,
+)
 from backend.database import ManifestOverwriteError, ManifestStorageError
+from backend.database.relational import (
+    assemble_settings,
+    prepare_settings_write,
+    settings_rows,
+)
 from backend.models.domain import EnvironmentSettings
 from backend.services.environment_settings import (
     EnvironmentSettingsPermissionError,
@@ -26,6 +36,47 @@ from cli import main
 def _environment_defaults() -> EnvironmentSettings:
     """Build one valid environment row from the current application defaults."""
     return EnvironmentSettings.from_app_settings(AppSettings(app_env=AppEnv.TEST))
+
+
+@pytest.mark.parametrize("identity_key", ["key", "_id"])
+@pytest.mark.parametrize("existing_revision", [None, 7])
+def test_settings_write_preparation_preserves_revision_contract(
+    identity_key: str, existing_revision: int | None
+) -> None:
+    """Characterize provider-neutral settings rows before consolidating preparation."""
+    expected = datetime(2026, 12, 20, 10, 0, tzinfo=UTC)
+    current = _environment_defaults().model_copy(update={"updated_at": expected})
+    desired = current.model_copy(update={"event_name": "Winter Exchange"})
+    existing_rows: list[dict[str, object]] = [
+        dict(row)
+        for row in (
+            settings_rows(current, existing_revision) if existing_revision is not None else []
+        )
+    ]
+    if identity_key == "_id":
+        existing_rows = [
+            {("_id" if key == "key" else key): value for key, value in row.items()}
+            for row in existing_rows
+        ]
+    prepared = prepare_settings_write(
+        desired,
+        existing_rows,
+        expected_updated_at=expected if existing_revision is not None else None,
+    )
+    prepared_rows = list(prepared.rows)
+    expected_timestamp = (
+        expected + timedelta(milliseconds=1) if existing_revision is not None else expected
+    )
+
+    assert prepared.canonical.updated_at == expected_timestamp
+    assert prepared.expected_updated_at == (expected if existing_revision is not None else None)
+    assert prepared.next_revision == (existing_revision or 0) + 1
+    assert {row["updated_at"] for row in prepared_rows} == {expected_timestamp}
+    assert sum(row["key"] == SETTINGS_REVISION_KEY for row in prepared_rows) == 1
+    assert next(row["value"] for row in prepared_rows if row["key"] == SETTINGS_REVISION_KEY) == (
+        (existing_revision or 0) + 1
+    )
+    assert assemble_settings(prepared_rows, environment=AppEnv.TEST) == prepared.canonical
 
 
 def test_environment_setting_names_are_fixed_and_complete() -> None:

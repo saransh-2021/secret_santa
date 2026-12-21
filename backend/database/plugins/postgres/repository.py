@@ -27,7 +27,6 @@ from backend.constants import (
     RECOVERY_BATCH_SIZE,
     RECOVERY_CLAIM_SECONDS,
     RECOVERY_QUEUE_TTL_SECONDS,
-    SETTINGS_REVISION_KEY,
     AppEnv,
     DatabaseChangeDomain,
     EmailCampaignKind,
@@ -65,9 +64,9 @@ from backend.database.relational import (
     assemble_manifest,
     assemble_settings,
     assemble_thank_you_record,
-    canonical_settings_write,
     draw_row,
     participant_row,
+    prepare_settings_write,
     require_open_blob,
     settings_rows,
     thank_you_row,
@@ -160,7 +159,10 @@ class PostgresCommittedStore(CommittedManifestStore):
         """Insert an inactive draw and participants, then activate it in one final update."""
         environment = EnvironmentSettings.defaults(AppEnv(self._environment))
         async with _transaction(self._engine, _storage_errors) as conn:
-            await operations.ensure_environment_rows(conn, settings_rows(environment, 1))
+            await operations.ensure_environment_rows(
+                conn,
+                [dict(row) for row in settings_rows(environment, 1)],
+            )
             expected_active_draw_id = await operations.read_active_draw_id(conn)
         if expected_active_draw_id is not None and not force_reinitialize:
             raise ManifestOverwriteError("Active DrawManifest already exists.")
@@ -563,26 +565,21 @@ class PostgresCommittedStore(CommittedManifestStore):
             desired = EnvironmentSettings.model_validate(
                 current.model_dump() | {"registration_open": registration_open, "updated_at": now}
             )
-            current_revision = (
-                int(
-                    next(
-                        row["value"] for row in current_rows if row["key"] == SETTINGS_REVISION_KEY
-                    )
-                )
-                if current_rows
-                else 0
+            prepared = prepare_settings_write(
+                desired,
+                current_rows,
+                expected_updated_at=current.updated_at if current_rows else None,
             )
             written = await operations.write_environment_settings(
                 conn,
-                settings_rows(desired, current_revision + 1),
-                expected_updated_at=current.updated_at if current_rows else None,
+                [dict(row) for row in prepared.rows],
+                expected_updated_at=prepared.expected_updated_at,
             )
-            if written:
-                await operations.notify_change(
-                    conn, self._channel, DatabaseChangeDomain.REGISTRATIONS.value
-                )
-        if not written:
-            raise ManifestOverwriteError("Environment settings changed concurrently.")
+            if not written:
+                raise ManifestOverwriteError("Environment settings changed concurrently.")
+            await operations.notify_change(
+                conn, self._channel, DatabaseChangeDomain.REGISTRATIONS.value
+            )
         self._notify_change(DatabaseChangeDomain.REGISTRATIONS)
 
     async def read_environment_settings(self) -> EnvironmentSettings | None:
@@ -598,25 +595,18 @@ class PostgresCommittedStore(CommittedManifestStore):
         expected_updated_at: datetime | None = None,
     ) -> None:
         """Insert or conditionally replace runtime settings without racing newer values."""
-        canonical = canonical_settings_write(settings, expected_updated_at)
         async with _transaction(self._engine, _storage_errors) as read_conn:
             existing_rows = await operations.read_environment_settings(read_conn)
-        current_revision = (
-            int(next(row["value"] for row in existing_rows if row["key"] == SETTINGS_REVISION_KEY))
-            if existing_rows
-            else 0
-        )
-        rows = settings_rows(canonical, current_revision + 1)
-        expected_version = (
-            canonical_storage_datetime(expected_updated_at)
-            if expected_updated_at is not None
-            else None
+        prepared = prepare_settings_write(
+            settings,
+            existing_rows,
+            expected_updated_at=expected_updated_at,
         )
         async with _transaction(self._engine, _storage_errors) as conn:
             written = await operations.write_environment_settings(
                 conn,
-                rows,
-                expected_updated_at=expected_version,
+                [dict(row) for row in prepared.rows],
+                expected_updated_at=prepared.expected_updated_at,
             )
             if written:
                 await operations.notify_change(
@@ -1208,7 +1198,7 @@ class PostgresDriver(DatabaseDriver):
                 await task
 
     async def open(self) -> None:
-        """Create missing tables; never alters or drops existing ones."""
+        """Create missing tables without starting a persistence worker."""
         async with self._schema_lock:
             try:
                 async with self._engine.begin() as conn:
@@ -1218,5 +1208,5 @@ class PostgresDriver(DatabaseDriver):
                 raise ManifestStorageError(msg, retryable=False) from None
 
     async def close(self) -> None:
-        """Release the engine and its pooled connections."""
+        """Release pooled connections without flushing direct writes."""
         await self._engine.dispose()
