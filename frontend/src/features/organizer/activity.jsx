@@ -1,8 +1,10 @@
-import { memo } from 'react'
-import { Mail } from 'lucide-react'
+import { memo, useState } from 'react'
+import { Check, Mail, X } from 'lucide-react'
 import { formatUtcActivity, formatUtcVerifiedAt, latestIsoTimestamp } from '../../shared/time'
 import { StatusPill } from '../../shared/ui/status-pill'
+import { CheckInStateSelect, checkInStates, stateForAnswer } from './check-in-status'
 import { ExportMenu } from './export-menu'
+import { actions } from './routes'
 import { participantStatus } from './status'
 import { useUpdateHighlight } from './update-highlight'
 
@@ -44,8 +46,81 @@ function QueueDetails({ queue }) {
   )
 }
 
-export const ActivityParticipantRow = memo(function ActivityParticipantRow({ entry }) {
+function CheckInCell({ entry, purpose, value, draw, submit, editing, setEditing }) {
+  const label = checkInPurposesFor(purpose)
+  const statusName = label.toLowerCase()
+  if (!submit || !draw) {
+    return <CheckInPill value={value} />
+  }
+  if (editing === purpose) {
+    return (
+      <form
+        className="flex min-w-32 flex-col gap-1.5"
+        onSubmit={(event) => {
+          event.preventDefault()
+          submit(actions.checkInStatus, new FormData(event.currentTarget))
+        }}
+      >
+        <input type="hidden" name="draw_id" value={draw} />
+        <input type="hidden" name="giver_id" value={entry.giver_id} />
+        <input type="hidden" name="purpose" value={purpose} />
+        <input type="hidden" name="return_to" value="activity" />
+        <CheckInStateSelect
+          name="status_value"
+          ariaLabel={`${label} status for ${entry.giver_id}`}
+          defaultValue={stateForAnswer(value)}
+          autoFocus
+        />
+        <div className="flex gap-1">
+          <button
+            className="secondary min-h-8 px-2 py-1 text-xs"
+            aria-label={`Save ${statusName} status for ${entry.giver_id}`}
+          >
+            <Check />
+            Save
+          </button>
+          <button
+            type="button"
+            className="secondary min-h-8 px-2 py-1 text-xs"
+            aria-label={`Cancel ${statusName} status for ${entry.giver_id}`}
+            onClick={() => setEditing(null)}
+          >
+            <X />
+            Cancel
+          </button>
+        </div>
+      </form>
+    )
+  }
+  return (
+    <button
+      type="button"
+      className="border-0 bg-transparent p-0"
+      aria-label={`Edit ${statusName} status for ${entry.giver_id}`}
+      onClick={() => setEditing(purpose)}
+    >
+      <CheckInPill value={value} />
+    </button>
+  )
+}
+
+function checkInPurposesFor(purpose) {
+  return purpose === 'dispatch' ? 'Dispatched' : 'Received'
+}
+
+function CheckInPill({ value }) {
+  const state = stateForAnswer(value)
+  const tone = value === null ? 'warm' : value ? 'good' : 'rose'
+  return <StatusPill tone={tone}>{checkInStates[state]}</StatusPill>
+}
+
+export const ActivityParticipantRow = memo(function ActivityParticipantRow({
+  entry,
+  draw,
+  submit,
+}) {
   const highlightRef = useUpdateHighlight(entry)
+  const [editing, setEditing] = useState(null)
   return (
     <tr ref={highlightRef}>
       <td>
@@ -63,14 +138,26 @@ export const ActivityParticipantRow = memo(function ActivityParticipantRow({ ent
         <StatusPill tone={statusTone(entry.status)}>{entry.status}</StatusPill>
       </td>
       <td>
-        <StatusPill tone={entry.dispatched === null ? 'warm' : entry.dispatched ? 'good' : 'rose'}>
-          {entry.dispatched === null ? 'Unanswered' : entry.dispatched ? 'Yes' : 'No'}
-        </StatusPill>
+        <CheckInCell
+          entry={entry}
+          purpose="dispatch"
+          value={entry.dispatched}
+          draw={draw}
+          submit={submit}
+          editing={editing}
+          setEditing={setEditing}
+        />
       </td>
       <td>
-        <StatusPill tone={entry.received === null ? 'warm' : entry.received ? 'good' : 'rose'}>
-          {entry.received === null ? 'Unanswered' : entry.received ? 'Yes' : 'No'}
-        </StatusPill>
+        <CheckInCell
+          entry={entry}
+          purpose="receipt"
+          value={entry.received}
+          draw={draw}
+          submit={submit}
+          editing={editing}
+          setEditing={setEditing}
+        />
       </td>
       <td className="font-medium">{entry.reveal_count}</td>
       <td className="text-xs text-(--organizer-muted)">
@@ -82,7 +169,7 @@ export const ActivityParticipantRow = memo(function ActivityParticipantRow({ ent
   )
 })
 
-export function Activity({ data, download }) {
+export function Activity({ data, download, submit }) {
   return (
     <div className="organizer-detail-page">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -107,7 +194,7 @@ export function Activity({ data, download }) {
               Dispatch and receipt answers remain independent.
             </p>
           </div>
-          <ExportMenu deliveries={data.deliveries} download={download} />
+          <ExportMenu deliveries={data.deliveries} entries={data.entries} download={download} />
         </div>
         <div className="organizer-table-wrap mt-4">
           <table className="min-w-3xl">
@@ -128,7 +215,12 @@ export function Activity({ data, download }) {
             </thead>
             <tbody>
               {data.entries.map((entry) => (
-                <ActivityParticipantRow key={entry.giver_id} entry={entry} />
+                <ActivityParticipantRow
+                  key={entry.giver_id}
+                  entry={entry}
+                  draw={data.draw_id}
+                  submit={submit}
+                />
               ))}
             </tbody>
           </table>

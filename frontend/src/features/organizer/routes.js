@@ -39,11 +39,19 @@ function hasDelivered(deliveries, kinds) {
   return kinds.some((kind) => deliveries?.[kind]?.sent.length > 0)
 }
 
-export function reportOptions(deliveries) {
+export function reportOptions(deliveries, entries = []) {
   const unrevealed = { label: 'Unrevealed', path: exportsByKind.pending }
   const undispatched = { label: 'Undispatched', path: exportsByKind.dispatch }
   const unreceived = { label: 'Unreceived', path: exportsByKind.receipt }
-  if (hasDelivered(deliveries, receiptCampaigns)) return [unreceived, undispatched, unrevealed]
-  if (hasDelivered(deliveries, dispatchCampaigns)) return [undispatched, unrevealed]
+  const hasDispatchData =
+    hasDelivered(deliveries, dispatchCampaigns) ||
+    entries.some((entry) => entry.dispatched !== null && entry.dispatched !== undefined)
+  const hasReceiptData =
+    hasDelivered(deliveries, receiptCampaigns) ||
+    entries.some((entry) => entry.received !== null && entry.received !== undefined)
+  if (hasReceiptData) {
+    return hasDispatchData ? [unreceived, undispatched, unrevealed] : [unreceived, unrevealed]
+  }
+  if (hasDispatchData) return [undispatched, unrevealed]
   return [unrevealed]
 }
