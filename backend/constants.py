@@ -179,7 +179,7 @@ class DatabaseChangeDomain(StrEnum):
 
 
 class OrganizerTabKey(StrEnum):
-    """Organizer workspace views that carry independent live-update revisions."""
+    """Seven organizer workspace views with independent live-update revisions."""
 
     OVERVIEW = "overview"
     ACTIVITY = "activity"

@@ -1,5 +1,6 @@
 import { dispatchCampaignKinds, receiptCampaignKinds } from './email/constants.js'
 
+// One source for organizer page paths, labels, live tabs, and data views.
 export const pages = {
   overview: '',
   activity: '/activity',

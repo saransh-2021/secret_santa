@@ -181,7 +181,7 @@ def dashboard(
     redact_email: bool,
     issue_submissions: bool = True,
 ) -> Dashboard:
-    """Build the organizer dashboard and redact participant email on write-oriented pages."""
+    """Build organizer data, redacting participant emails on Setup, Email, and Actions views."""
     submissions = (
         {
             suffix: session.issue(settings.admin_secret_path + suffix)

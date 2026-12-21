@@ -177,7 +177,7 @@ def compute_organizer_tab_digests(
     *,
     settings: AppSettings,
 ) -> dict[OrganizerTabKey, str]:
-    """Compute all organizer tab digests from plaintext metadata only."""
+    """Compute the seven organizer tab digests from plaintext metadata only."""
     effective_settings = _effective_settings(fingerprint, settings)
 
     manifest = fingerprint.manifest

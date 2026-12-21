@@ -1,3 +1,4 @@
+// Shared campaign and delivery values used by the organizer Email workspace.
 export const emailCampaignKind = Object.freeze({
   invites: 'invites',
   reminders: 'reminders',
