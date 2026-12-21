@@ -250,6 +250,7 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
         for admin_get_path in (
             f"{GUARD_SECRET_PATH}/api",
             f"{GUARD_SECRET_PATH}/api/setup",
+            f"{GUARD_SECRET_PATH}/api/email",
             f"{GUARD_SECRET_PATH}/api/actions",
             f"{GUARD_SECRET_PATH}/api/pairings",
             f"{GUARD_SECRET_PATH}/api/events",

@@ -33,6 +33,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_DOWNLOAD_UNRECEIVED,
     ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
     ADMIN_SUBROUTE_EMAIL_ACTION,
+    ADMIN_SUBROUTE_EMAIL_PAGE,
     ADMIN_SUBROUTE_EMAIL_REVIEW,
     ADMIN_SUBROUTE_EVENTS,
     ADMIN_SUBROUTE_INIT_DRAW,
@@ -280,6 +281,7 @@ def _build_admin_urls(base_path: str) -> dict[str, str]:
     return {
         "dashboard_url": base_path,
         "setup_page_url": f"{base_path}{ADMIN_SUBROUTE_SETUP_PAGE}",
+        "email_page_url": f"{base_path}{ADMIN_SUBROUTE_EMAIL_PAGE}",
         "actions_page_url": f"{base_path}{ADMIN_SUBROUTE_ACTIONS_PAGE}",
         "activity_page_url": f"{base_path}{ADMIN_SUBROUTE_ACTIVITY_PAGE}",
         "settings_page_url": f"{base_path}{ADMIN_SUBROUTE_SETTINGS}",
@@ -311,18 +313,14 @@ def build_admin_routers(
     downloads_router = APIRouter()
     api_router = APIRouter()
     nav_urls = _build_admin_urls(settings.admin_secret_path)
-    setup_pages = {
-        nav_urls["setup_page_url"],
-        nav_urls["toggle_registration_url"],
-        nav_urls["init_draw_url"],
-        nav_urls["init_from_reg_url"],
+    queue_read_pages = {
+        nav_urls["dashboard_url"],
+        nav_urls["email_page_url"],
     }
-    action_pages = {
+    redacted_email_pages = {
+        nav_urls["setup_page_url"],
+        nav_urls["email_page_url"],
         nav_urls["actions_page_url"],
-        nav_urls["email_action_url"],
-        nav_urls["email_review_url"],
-        nav_urls["confirm_fallback_url"],
-        nav_urls["reset_status_url"],
     }
     cached_pairings: dict[str, dict[str, str]] = {}
     queue = recovery_queue
@@ -508,11 +506,7 @@ def build_admin_routers(
 
         summary = None
         delivery_progress = None
-        if manifest is not None and path in {
-            nav_urls["dashboard_url"],
-            nav_urls["activity_page_url"],
-            nav_urls["actions_page_url"],
-        }:
+        if manifest is not None and path in queue_read_pages:
             try:
                 delivery_progress = await queue.campaign_progress(manifest)
                 summary = await queue.summary(manifest)
@@ -557,8 +551,7 @@ def build_admin_routers(
             ),
             worker_stale=worker_stale,
             delivery_progress=delivery_progress,
-            setup=path in setup_pages,
-            actions=path in action_pages,
+            redact_email=path in redacted_email_pages,
             issue_submissions=not background_sync,
         ).response()
 
@@ -791,10 +784,11 @@ def build_admin_routers(
         )
 
     @api_router.get(ADMIN_SUBROUTE_SETUP_PAGE)
+    @api_router.get(ADMIN_SUBROUTE_EMAIL_PAGE)
     @api_router.get(ADMIN_SUBROUTE_ACTIONS_PAGE)
     @api_router.get(ADMIN_SUBROUTE_ACTIVITY_PAGE)
     async def admin_section_page(request: Request) -> Response:
-        """Show the organizer setup or actions page."""
+        """Show an authenticated organizer workspace section."""
         if not _is_authenticated(request):
             return _unauthorized_json()
         return await _dashboard_json(request)
@@ -1228,7 +1222,7 @@ def build_admin_routers(
                 return failure(HTTPStatus.SERVICE_UNAVAILABLE, "Email queue is unavailable.")
             return _success(
                 request,
-                nav_urls["actions_page_url"],
+                nav_urls["email_page_url"],
                 f"Queued {queued_count} '{parsed_kind.value}' emails for the mail consumer.",
             )
 
@@ -1303,7 +1297,7 @@ def build_admin_routers(
                 )
             return _success(
                 request,
-                nav_urls["actions_page_url"],
+                nav_urls["email_page_url"],
                 f"Dispatched {sent_count} '{parsed_kind.value}' emails via "
                 f"{email_state.plugin.label}.",
             )
@@ -1374,7 +1368,7 @@ def build_admin_routers(
             return failure(HTTPStatus.CONFLICT, "Email review changed. Refresh and try again.")
         return _success(
             request,
-            nav_urls["actions_page_url"],
+            nav_urls["email_page_url"],
             (
                 f"Marked '{email_kind}' as sent for review."
                 if action == EmailReviewAction.MARK_SENT

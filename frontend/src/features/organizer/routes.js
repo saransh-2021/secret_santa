@@ -1,11 +1,31 @@
+import { dispatchCampaignKinds, receiptCampaignKinds } from './email/constants.js'
+
+// One source for organizer page paths, labels, live tabs, and data views.
 export const pages = {
   overview: '',
   activity: '/activity',
   setup: '/setup',
+  email: '/email',
   actions: '/actions',
   settings: '/settings',
   board: '/pairings',
   editor: '/pairing-editor',
+}
+export const organizerRoutes = Object.freeze({
+  [pages.overview]: { label: 'Overview', tab: 'overview', view: 'overview' },
+  [pages.activity]: { label: 'Activity', tab: 'activity', view: 'overview' },
+  [pages.setup]: { label: 'Setup', tab: 'setup', view: 'overview' },
+  [pages.email]: { label: 'Email', tab: 'email', view: 'overview' },
+  [pages.actions]: { label: 'Reveal tools', tab: 'actions', view: 'overview' },
+  [pages.settings]: { label: 'Settings', tab: 'settings', view: 'settings' },
+  [pages.board]: { label: 'Reveal day', tab: 'pairings', view: 'board' },
+  [pages.editor]: { label: 'Pairing editor', tab: 'pairing-editor', view: 'editor' },
+})
+export const organizerTabs = Object.freeze(
+  Object.entries(organizerRoutes).map(([path, route]) => Object.freeze({ path, ...route })),
+)
+export function organizerRouteFor(path) {
+  return organizerRoutes[path] ?? organizerRoutes[pages.overview]
 }
 export const streams = {
   events: '/events',
@@ -20,7 +40,7 @@ export const actions = {
   review: '/email-review',
   manual: '/confirm-fallback',
   reset: '/reset-status',
-  settings: '/settings',
+  settings: pages.settings,
 }
 export const exportsByKind = {
   template: '/download-template.xlsx',
@@ -31,9 +51,6 @@ export const exportsByKind = {
   board: '/download-pairings.xlsx',
 }
 
-const receiptCampaigns = ['receipt_request', 'receipt_reminders']
-const dispatchCampaigns = ['dispatch_request', 'dispatch_reminders']
-
 function hasDelivered(deliveries, kinds) {
   return kinds.some((kind) => deliveries?.[kind]?.sent.length > 0)
 }
@@ -42,7 +59,7 @@ export function reportOptions(deliveries) {
   const unrevealed = { label: 'Unrevealed', path: exportsByKind.pending }
   const undispatched = { label: 'Undispatched', path: exportsByKind.dispatch }
   const unreceived = { label: 'Unreceived', path: exportsByKind.receipt }
-  if (hasDelivered(deliveries, receiptCampaigns)) return [unreceived, undispatched, unrevealed]
-  if (hasDelivered(deliveries, dispatchCampaigns)) return [undispatched, unrevealed]
+  if (hasDelivered(deliveries, receiptCampaignKinds)) return [unreceived, undispatched, unrevealed]
+  if (hasDelivered(deliveries, dispatchCampaignKinds)) return [undispatched, unrevealed]
   return [unrevealed]
 }

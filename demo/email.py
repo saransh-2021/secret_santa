@@ -232,7 +232,7 @@ class DemoEmailPlugin(EmailPlugin):
         if self._inbox_mode == DemoInboxMode.PRELOADED:
             return f"This scenario starts with delivered {expected or 'email'} messages."
         if self._inbox_mode == DemoInboxMode.ORGANIZER:
-            return f"Open Organizer Actions to send the expected {expected or 'email'} messages."
+            return f"Open Organizer Email to send the expected {expected or 'email'} messages."
         if self._inbox_mode == DemoInboxMode.PARTICIPANT:
             category = expected or "email"
             return f"Open the participant portal and request the expected {category} message."

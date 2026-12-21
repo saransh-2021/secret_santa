@@ -54,7 +54,7 @@ export const EmailAttentionBand = memo(function EmailAttentionBand({
   providerLabel,
   workerStale,
   message,
-  onOpenActivity,
+  onOpenEmail,
 }) {
   return (
     <section
@@ -70,15 +70,15 @@ export const EmailAttentionBand = memo(function EmailAttentionBand({
           </p>
         </div>
       </div>
-      <button className="secondary min-h-10 shrink-0 px-3.5 py-2 text-sm" onClick={onOpenActivity}>
-        View activity
+      <button className="secondary min-h-10 shrink-0 px-3.5 py-2 text-sm" onClick={onOpenEmail}>
+        Open email
         <ArrowRight className="size-4" />
       </button>
     </section>
   )
 })
 
-export function Dashboard({ data, onOpenActivity }) {
+export function Dashboard({ data, onOpenEmail }) {
   const total = data.counts.total_count
   const attention = data.queue_enabled ? queueAttention(data.queue) : null
   const stats = [
@@ -136,7 +136,7 @@ export function Dashboard({ data, onOpenActivity }) {
           providerLabel={data.provider_label}
           workerStale={data.worker_stale}
           message={attention}
-          onOpenActivity={onOpenActivity}
+          onOpenEmail={onOpenEmail}
         />
       )}
     </div>

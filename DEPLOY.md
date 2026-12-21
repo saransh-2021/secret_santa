@@ -193,7 +193,7 @@ In TEST, email links default to `http://127.0.0.1:8000`, which has no pages; set
    python cli.py send-unrevealed --unrevealed-file "$HOME\Downloads\unrevealed_<draw_id>.xlsx" --outlook-send
    ```
    - If someone revealed online a second before you ran the command, `cli.py` re-checks the live draw state and **skips** them automatically.
-   - Only acknowledged sends mark recipients `FALLBACK_SENT`. A ZIP, `.eml` or Outlook draft leaves them `PENDING`. After sending a direct reveal yourself, use **Actions > Manual direct reveal**, select the participant, tick the confirmation and choose **Record manual send**. This records the send without sending another message.
+   - Only acknowledged sends mark recipients `FALLBACK_SENT`. A ZIP, `.eml` or Outlook draft leaves them `PENDING`. After sending a direct reveal yourself, use **Reveal tools > Manual direct reveal**, select the participant, tick the confirmation and choose **Record manual send**. This records the send without sending another message.
    - Unwrap reminders include only `PENDING` participants. `--include-revealed` also sends ordering reminders to `REVEALED` participants. Neither mode targets `FALLBACK_SENT`.
 
 #### CLI progress and draft folders
@@ -206,7 +206,7 @@ Each nonempty CLI campaign writes to `<output-dir>/<draw-id>/<campaign>_<UTC tim
 
 Focused `emails` rows store the latest acknowledged recipient result for each campaign. A normal campaign replaces the previous result for that type; it is **not** a retry. Apps Script, SMTP and Outlook settle failures into the same durable queue.
 
-After checking Sent Items and Outbox, use **Retry failed** under **Latest results** on the **Actions** tab, or retry through Classic Outlook or SMTP:
+After checking Sent Items and Outbox, use **Retry failed** under **Latest results** on the **Email** tab, or retry through Classic Outlook or SMTP:
 
 ```powershell
 python cli.py retry-campaign --kind dispatch_request --outlook-send
@@ -289,9 +289,9 @@ docker compose --profile email-worker up
 
 Requests remain queued while every consumer is offline and are processed after one starts. Recovery jobs, including `THANK_YOU`, run before campaigns, with at most 50 ready jobs per pass. A thank-you queue row stores only draw scope, recipient giver ID, kind and timing; the note, images, Santa identity and mailbox are loaded privately when the worker prepares the message. Queue rows default to seven days and use `EMAIL_QUEUE_RETENTION_HOURS` for a configurable 1–720-hour window on newly queued or settled rows. A successful count means the selected transport accepted the message, not that it reached the inbox.
 
-The organizer **Overview** shows concise progress and actionable email state. Open **Activity** for the resolved provider, queue heartbeat, counts by request type, oldest pending age, participant dispatch/receipt state and phase-aware exports. Before confirmed sends, the export is **Unrevealed**; after dispatch it promotes **Undispatched**; after receipt it promotes **Unreceived**. Draft ZIPs do not advance that phase.
+The organizer **Overview** shows concise progress and actionable email state. Open **Email** for the resolved provider, queue heartbeat, counts by request type, oldest pending age, campaign results and uncertain outcomes. Open **Activity** for participant dispatch/receipt state, proof and phase-aware exports. Before confirmed sends, the export is **Unrevealed**; after dispatch it promotes **Undispatched**; after receipt it promotes **Unreceived**. Draft ZIPs do not advance that phase.
 
-Confirmed failed sends are not retried automatically. Check Sent Items or provider logs before using an explicit retry. For recovery rows, use `--retry-failed`; for organizer campaigns, use **Retry failed** on Actions. A five-minute lease that expires without a confirmed finish appears as **Needs review** and is never silently resent. The organizer chooses **Mark sent** after checking the provider, or **Retry** after confirming no mail was accepted.
+Confirmed failed sends are not retried automatically. Check Sent Items or provider logs before using an explicit retry. For recovery rows, use `--retry-failed`; for organizer campaigns, use **Retry failed** on Email. A five-minute lease that expires without a confirmed finish appears as **Needs review** and is never silently resent. The organizer chooses **Mark sent** after checking the provider, or **Retry** after confirming no mail was accepted.
 
 Use one web process and one active consumer at a time for predictable operations. Atomic claims prevent simultaneous consumers from claiming the same row. Stopping every consumer does not stop new queue requests. One-time PIN links issued by any queue consumer remain consumable from persistent queue state.
 

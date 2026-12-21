@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiProvider } from '../../src/app/providers'
 import { pages } from '../../src/features/organizer/routes'
-import { createOrganizerLiveStore } from '../../src/features/organizer/live-store'
+import { createOrganizerLiveStore, tabFor } from '../../src/features/organizer/live-store'
 import { LiveStatusBar } from '../../src/features/organizer/live-status'
 import { Organizer, OrganizerTabButton } from '../../src/features/organizer/organizer'
 
@@ -13,6 +13,7 @@ const INITIAL_REVISIONS = {
   overview: 'overview-1',
   activity: 'activity-1',
   setup: 'setup-1',
+  email: 'email-1',
   actions: 'actions-1',
   pairings: 'pairings-1',
   'pairing-editor': 'editor-1',
@@ -214,6 +215,11 @@ function createStore({ signIn = vi.fn(), activeTab = 'overview' } = {}) {
 }
 
 describe('external organizer live store', () => {
+  test('Email has its own organizer route and live tab key', () => {
+    expect(pages.email).toBe('/email')
+    expect(tabFor(pages.email)).toBe('email')
+  })
+
   test('heartbeat updates only the isolated status subscriber', async () => {
     const store = createStore()
     let shellRenders = 0
@@ -283,6 +289,47 @@ describe('external organizer live store', () => {
 })
 
 describe('organizer live synchronization', () => {
+  test('direct Email loads render the dedicated workspace', async () => {
+    const api = {
+      read: vi.fn(async () => changed(makeOverview())),
+      prime: vi.fn(),
+      submit: vi.fn(),
+      download: vi.fn(),
+    }
+    render(<OrganizerHarness api={api} initialPath={pages.email} />)
+
+    await screen.findByRole('heading', { name: 'Campaigns' })
+    expect(api.read).toHaveBeenCalledWith(pages.email, undefined)
+    expect(screen.getByRole('button', { name: 'Email' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Reveal tools' })).toBeTruthy()
+  })
+
+  test('Overview opens Email without navigating to Activity', async () => {
+    const data = makeOverview()
+    data.queue_enabled = true
+    data.queue = {
+      oldest_seconds: 30,
+      checked_at: null,
+      counts: {
+        pin: { pending: 1, sending: 0, sent: 0, failed: 0, needs_review: 0 },
+      },
+      reviews: [],
+    }
+    const api = {
+      read: vi.fn(async () => changed(data)),
+      prime: vi.fn(),
+      submit: vi.fn(),
+      download: vi.fn(),
+    }
+    render(<OrganizerHarness api={api} />)
+    await screen.findByRole('heading', { name: 'Draw overview' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open email' }))
+
+    await screen.findByRole('heading', { name: 'Campaigns' })
+    expect(screen.queryByRole('heading', { name: 'Participant activity' })).toBeNull()
+  })
+
   test('the first snapshot revalidates an initial GET that began before a write', async () => {
     const initialRead = deferred()
     const latest = changed(makeOverview())
@@ -313,6 +360,42 @@ describe('organizer live synchronization', () => {
     await waitFor(() =>
       expect(unwrapped.parentElement.querySelector('dd').textContent).toBe('1 / 2'),
     )
+  })
+
+  test('Email update dots while inactive and reconciles silently while active', async () => {
+    const data = makeOverview()
+    const api = {
+      read: vi.fn(async () => changed(data)),
+      prime: vi.fn(),
+      submit: vi.fn(),
+      download: vi.fn(),
+    }
+    render(<OrganizerHarness api={api} initialPath={pages.activity} />)
+    await screen.findByRole('heading', { name: 'Participant activity' })
+    const source = await waitFor(() => FakeEventSource.instances[0])
+    source.emit('snapshot', {
+      revisions: INITIAL_REVISIONS,
+      server_time: '2026-12-20T10:00:00+00:00',
+      session_seconds: 900,
+    })
+    source.emit('update', {
+      revisions: { email: 'email-2' },
+      server_time: '2026-12-20T10:00:10+00:00',
+      session_seconds: 890,
+    })
+
+    const emailTab = await screen.findByRole('button', { name: 'Email, update available' })
+    fireEvent.click(emailTab)
+    await screen.findByRole('heading', { name: 'Campaigns' })
+    expect(api.read).toHaveBeenCalledWith(pages.email, { fresh: true })
+
+    source.emit('update', {
+      revisions: { email: 'email-3' },
+      server_time: '2026-12-20T10:00:20+00:00',
+      session_seconds: 880,
+    })
+    await waitFor(() => expect(api.read).toHaveBeenCalledWith(pages.email, { background: true }))
+    expect(screen.getByRole('button', { name: 'Email' })).toBeTruthy()
   })
 
   test('history navigation performs a fresh read for an unread tab', async () => {
@@ -397,7 +480,8 @@ describe('organizer live synchronization', () => {
     expect(api.read).toHaveBeenCalledWith('', { background: true })
     expect(screen.getByRole('button', { name: 'Overview' }).disabled).toBe(false)
     expect(screen.getByRole('button', { name: 'Activity, update available' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Actions, update available' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Reveal tools, update available' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Email' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Setup' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Reveal day' })).toBeTruthy()
 

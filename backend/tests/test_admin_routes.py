@@ -32,6 +32,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_DOWNLOAD_UNRECEIVED,
     ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
     ADMIN_SUBROUTE_EMAIL_ACTION,
+    ADMIN_SUBROUTE_EMAIL_PAGE,
     ADMIN_SUBROUTE_EMAIL_REVIEW,
     ADMIN_SUBROUTE_INIT_DRAW,
     ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
@@ -183,12 +184,51 @@ async def _submission_id(client: httpx.AsyncClient, action: str) -> str:
                 ADMIN_SUBROUTE_INIT_DRAW,
                 ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
             }
-            else ADMIN_SUBROUTE_ACTIONS_PAGE
+            else (
+                ADMIN_SUBROUTE_EMAIL_PAGE
+                if subroute in {ADMIN_SUBROUTE_EMAIL_ACTION, ADMIN_SUBROUTE_EMAIL_REVIEW}
+                else ADMIN_SUBROUTE_ACTIONS_PAGE
+            )
         )
     response = await client.get(f"{ADMIN_API}{page}")
     assert response.status_code == HTTPStatus.OK
     submissions: dict[str, str] = response.json()["submissions"]
     return submissions[subroute]
+
+
+async def test_admin_email_page_requires_session_and_returns_private_mail_state(
+    tmp_path: Path,
+) -> None:
+    """The organizer Email page returns delivery and queue state without participant emails."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=_database(repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    async with _admin_client(app) as client:
+        email_url = f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_PAGE}"
+        assert (await client.get(email_url)).status_code == HTTPStatus.UNAUTHORIZED
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        response = await client.get(email_url)
+        assert response.status_code == HTTPStatus.OK
+        payload = response.json()
+        assert payload["draw_id"] == bundle.manifest.draw_id
+        assert "deliveries" in payload
+        assert "queue" in payload
+        assert "provider_label" in payload
+        assert "worker_stale" in payload
+        assert set(payload["queue"]) == {
+            "counts",
+            "oldest_seconds",
+            "checked_at",
+            "reviews",
+        }
+        assert ADMIN_SUBROUTE_EMAIL_ACTION in payload["submissions"]
+        assert ADMIN_SUBROUTE_EMAIL_REVIEW in payload["submissions"]
+        assert all(entry["giver_email"] is None for entry in payload["entries"])
 
 
 async def test_admin_settings_page_requires_session_and_exposes_only_runtime_settings(
@@ -640,7 +680,7 @@ async def test_admin_campaign_uses_injected_email_plugin(tmp_path: Path) -> None
 
 
 async def test_dashboard_exposes_dynamic_worker_provider_contract(tmp_path: Path) -> None:
-    """Overview and Actions expose provider routing plus per-campaign queue progress."""
+    """Overview and Email expose provider routing plus per-campaign queue progress."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     settings.google_script_webhook_url = ""
     settings.google_script_secret = SecretStr("")
@@ -667,7 +707,7 @@ async def test_dashboard_exposes_dynamic_worker_provider_contract(tmp_path: Path
     )
     async with _admin_client(app) as client:
         client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
-        for route in (ADMIN_API, f"{ADMIN_API}{ADMIN_SUBROUTE_ACTIONS_PAGE}"):
+        for route in (ADMIN_API, f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_PAGE}"):
             response = await client.get(route)
             assert response.status_code == HTTPStatus.OK
             payload = response.json()
@@ -940,10 +980,13 @@ async def test_apps_script_consumer_persists_one_time_pin_link(tmp_path: Path) -
     assert replay.status_code == HTTPStatus.FORBIDDEN
 
 
-async def test_admin_resolves_uncertain_campaign_as_sent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("review_action", [EmailReviewAction.MARK_SENT, EmailReviewAction.RETRY])
+async def test_admin_resolves_uncertain_campaign(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    review_action: EmailReviewAction,
 ) -> None:
-    """Organizer mark-sent applies the campaign side effect and removes review work."""
+    """Organizer review decisions settle uncertain mail and return to the Email page."""
     settings, repo, bundle = await _build_admin_env(tmp_path)
     now = 100
     monkeypatch.setattr("backend.tests.fakes.time.time", lambda: now)
@@ -969,9 +1012,9 @@ async def test_admin_resolves_uncertain_campaign_as_sent(
     )
     async with _admin_client(app) as client:
         client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
-        actions_page = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_ACTIONS_PAGE}")
-        assert actions_page.status_code == HTTPStatus.OK
-        assert actions_page.json()["queue"]["reviews"] == [
+        email_page = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_PAGE}")
+        assert email_page.status_code == HTTPStatus.OK
+        assert email_page.json()["queue"]["reviews"] == [
             {
                 "giver_id": giver.giver_id,
                 "kind": EmailCampaignKind.DISPATCH_REQUEST,
@@ -984,15 +1027,24 @@ async def test_admin_resolves_uncertain_campaign_as_sent(
                 "giver_id": giver.giver_id,
                 "email_kind": EmailCampaignKind.DISPATCH_REQUEST,
                 "draw_id": bundle.manifest.draw_id,
-                "review_action": EmailReviewAction.MARK_SENT,
+                "review_action": review_action,
                 "submission_id": await _submission_id(client, ADMIN_SUBROUTE_EMAIL_REVIEW),
             },
         )
-    assert reviewed.status_code == HTTPStatus.OK
+        assert reviewed.status_code == HTTPStatus.OK
+        assert reviewed.json() == {"destination": f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_EMAIL_PAGE}"}
+        email_page = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_PAGE}")
+        assert email_page.status_code == HTTPStatus.OK
+        assert email_page.json()["message"]
     assert await database.recovery_queue.review_jobs(bundle.manifest) == []
     stored = await repo.fetch_manifest()
     assert stored is not None
-    assert stored.entries[0].dispatch_request is not None
+    if review_action == EmailReviewAction.MARK_SENT:
+        assert stored.entries[0].dispatch_request is not None
+    else:
+        assert stored.entries[0].dispatch_request is None
+        ready = await database.recovery_queue.ready_jobs(stored, retry_failed=False)
+        assert any(item.giver_id == giver.giver_id for item in ready)
 
 
 async def test_admin_partial_campaign_and_manual_fallback(
@@ -1024,8 +1076,8 @@ async def test_admin_partial_campaign_and_manual_fallback(
         partial = await client.post(url, data=data)
         assert partial.status_code == HTTPStatus.BAD_GATEWAY
         assert "Sent 2. Failed 1." in partial.json()["detail"]
-        actions_state = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_ACTIONS_PAGE}")
-        assert actions_state.json()["deliveries"][kind.value]["failed"] == ["p_002"]
+        email_state = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_PAGE}")
+        assert email_state.json()["deliveries"][kind.value]["failed"] == ["p_002"]
         draw = await repo.refresh_if_clean()
         assert draw is not None
         assert draw.deliveries[kind].failed == ("p_002",)
@@ -1038,9 +1090,7 @@ async def test_admin_partial_campaign_and_manual_fallback(
         }
         retry_ok = await client.post(url, data=retry)
         assert retry_ok.status_code == HTTPStatus.OK
-        assert retry_ok.json() == {
-            "destination": f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_ACTIONS_PAGE}"
-        }
+        assert retry_ok.json() == {"destination": f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_EMAIL_PAGE}"}
         retry["submission_id"] = await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION)
         assert (await client.post(url, data=retry)).status_code == HTTPStatus.CONFLICT
         assert len(email.sent_batches) == 2
@@ -1124,7 +1174,7 @@ async def test_dispatch_aside_opens_only_after_confirmed_admin_delivery(
         data["submission_id"] = await _submission_id(client, ADMIN_SUBROUTE_EMAIL_ACTION)
         sent = await client.post(url, data=data)
         assert sent.status_code == HTTPStatus.OK
-        assert sent.json() == {"destination": f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_ACTIONS_PAGE}"}
+        assert sent.json() == {"destination": f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_EMAIL_PAGE}"}
 
         after = await participant()
         assert after["dispatch_visible"] is True
@@ -1259,9 +1309,9 @@ async def test_dispatch_dashboard_and_undispatched_export(tmp_path: Path, from_e
             client.cookies.set(
                 ADMIN_SESSION_COOKIE_NAME, authenticator.sessions.create_session_token()
             )
-            actions = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_ACTIONS_PAGE}")
-            assert actions.status_code == HTTPStatus.OK
-            assert ADMIN_SUBROUTE_EMAIL_ACTION in actions.json()["submissions"]
+            email = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_PAGE}")
+            assert email.status_code == HTTPStatus.OK
+            assert ADMIN_SUBROUTE_EMAIL_ACTION in email.json()["submissions"]
             archive = await client.post(
                 f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_ACTION}",
                 data={
@@ -1482,7 +1532,7 @@ async def test_failed_admin_actions_keep_the_originating_page(tmp_path: Path) ->
             HTTPStatus.CONFLICT,
         ),
         (
-            ADMIN_SUBROUTE_ACTIONS_PAGE,
+            ADMIN_SUBROUTE_EMAIL_PAGE,
             ADMIN_SUBROUTE_EMAIL_ACTION,
             {
                 "email_kind": EmailCampaignKind.DISPATCH_REQUEST,
@@ -1562,12 +1612,12 @@ async def test_campaign_queue_redirect_and_repeated_submission(tmp_path: Path) -
         }
         result = await client.post(url, data=data)
         assert result.status_code == HTTPStatus.OK
-        assert result.json() == {"destination": f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_ACTIONS_PAGE}"}
-        actions_url = f"{ADMIN_API}{ADMIN_SUBROUTE_ACTIONS_PAGE}"
-        page = await client.get(actions_url)
+        assert result.json() == {"destination": f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_EMAIL_PAGE}"}
+        email_url = f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_PAGE}"
+        page = await client.get(email_url)
         assert page.status_code == HTTPStatus.OK
         assert "Queued 3" in (page.json()["message"] or "")
-        assert (await client.get(actions_url)).json()["message"] is None
+        assert (await client.get(email_url)).json()["message"] is None
         assert (await client.post(url, data=data)).status_code == HTTPStatus.CONFLICT
 
 
@@ -2084,9 +2134,9 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
         assert TEST_SECRET_PATH not in public_form.text
         assert not await repo.fetch_registrations()
 
-        actions_resp = await client.get(actions_api)
-        assert actions_resp.status_code == HTTPStatus.OK
-        assert ADMIN_SUBROUTE_EMAIL_ACTION in actions_resp.json()["submissions"]
+        email_resp = await client.get(f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_PAGE}")
+        assert email_resp.status_code == HTTPStatus.OK
+        assert ADMIN_SUBROUTE_EMAIL_ACTION in email_resp.json()["submissions"]
 
         tpl_resp = await client.get(f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE}")
         assert tpl_resp.status_code == HTTPStatus.OK
@@ -2572,6 +2622,7 @@ async def test_admin_reads_fail_closed_without_leaking_storage_details(
             f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS}",
             ADMIN_API,
             f"{ADMIN_API}{ADMIN_SUBROUTE_SETUP_PAGE}",
+            f"{ADMIN_API}{ADMIN_SUBROUTE_EMAIL_PAGE}",
             f"{ADMIN_API}{ADMIN_SUBROUTE_ACTIONS_PAGE}",
             f"{ADMIN_API}{ADMIN_SUBROUTE_PAIRINGS_PAGE}",
         ]

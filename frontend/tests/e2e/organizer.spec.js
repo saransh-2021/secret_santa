@@ -139,11 +139,13 @@ async function setup(page, overrides = {}) {
               root +
               (suffix === actions.toggle
                 ? pages.setup
-                : suffix === actions.email
-                  ? pages.actions
-                  : suffix === actions.settings
-                    ? pages.settings
-                    : pages.overview),
+                : [actions.email, actions.review].includes(suffix)
+                  ? pages.email
+                  : [actions.manual, actions.reset].includes(suffix)
+                    ? pages.actions
+                    : suffix === actions.settings
+                      ? pages.settings
+                      : pages.overview),
           },
         })
       }
@@ -268,7 +270,7 @@ test('overview stays concise and Activity exposes detailed receipt exports', asy
 
 test('receipt campaigns show the dispatch gate and submit the force override', async ({ page }) => {
   await setup(page)
-  await page.goto(root + pages.actions)
+  await page.goto(root + pages.email)
   await page.getByLabel('Campaign').selectOption('receipt_request')
   await expect(page.getByText('0 of 1 (30%) marked Dispatched')).toBeVisible()
   await page.getByRole('checkbox', { name: 'Send early anyway' }).check()
@@ -278,25 +280,33 @@ test('receipt campaigns show the dispatch gate and submit the force override', a
   expect((await request).postData()).toContain('name="force_early"')
 })
 
-test('campaign failure stays on Actions and duplicate clicks send once', async ({ page }) => {
-  await setup(page)
-  let attempts = 0
-  await page.route('**' + api + actions.email, (route) => {
-    attempts++
-    expect(route.request().postData()).toContain('retry_at')
-    return route.fulfill({ status: 502, json: { detail: 'Check delivery before retrying.' } })
+for (const status of [409, 502]) {
+  test(`campaign ${status} failure stays on Email and duplicate clicks send once`, async ({
+    page,
+  }) => {
+    await setup(page)
+    let attempts = 0
+    await page.route('**' + api + actions.email, (route) => {
+      attempts++
+      expect(route.request().postData()).toContain('retry_at')
+      return route.fulfill({
+        status,
+        json: { detail: 'Check delivery before retrying.' },
+      })
+    })
+    await page.goto(root + pages.email)
+    await page.getByRole('button', { name: /retry failed/i }).evaluate((button) => {
+      button.click()
+      button.click()
+    })
+    await expect(page.getByRole('alert')).toContainText('Check delivery')
+    expect(page.url()).toContain(pages.email)
+    expect(attempts).toBe(1)
+    await page.reload()
+    expect(attempts).toBe(1)
   })
-  await page.goto(root + pages.actions)
-  await page.getByRole('button', { name: /retry failed/i }).evaluate((button) => {
-    button.click()
-    button.click()
-  })
-  await expect(page.getByRole('alert')).toContainText('Check delivery')
-  expect(page.url()).toContain(pages.actions)
-  expect(attempts).toBe(1)
-  await page.reload()
-  expect(attempts).toBe(1)
-})
+}
+
 test('active worker queue and stale warning use server-provided state', async ({ page }) => {
   await page.route(
     (url) => url.pathname.startsWith(api),
@@ -323,7 +333,7 @@ test('active worker queue and stale warning use server-provided state', async ({
         },
       }),
   )
-  await page.goto(root + pages.actions)
+  await page.goto(root + pages.email)
   await page.getByLabel('Delivery').selectOption('queue')
   await expect(page.getByRole('button', { name: 'Queue campaign' })).toBeVisible()
   await expect(page.getByText(/Sending · 1 sending · 2 pending/)).toBeVisible()
@@ -333,8 +343,9 @@ test('active worker queue and stale warning use server-provided state', async ({
     'Queued mail is waiting for an active consumer',
   )
   await expect(page.getByText('Email requests · Queue for active worker (SMTP)')).toBeVisible()
-  await page.getByRole('button', { name: 'View activity' }).click()
+  await page.getByRole('button', { name: 'Open email' }).click()
   await expect(page.getByText('Email requests · Queue for active worker (SMTP)')).toBeVisible()
+  expect(page.url()).toContain(pages.email)
 })
 
 test('download expiry clears the view and login never repeats it', async ({ page }) => {
@@ -436,17 +447,19 @@ test('workbook and draft downloads preserve names; manual and reset forms stay s
         body: 'fixture',
       }),
     )
-    await page.goto(root + (filename.endsWith('zip') ? pages.actions : pages.setup))
+    await page.goto(root + (filename.endsWith('zip') ? pages.email : pages.setup))
     const download = page.waitForEvent('download')
     await page.getByRole('button', { name: label }).click()
     expect((await download).suggestedFilename()).toBe(filename)
   }
+  await page.goto(root + pages.actions)
   await page.getByRole('combobox', { name: 'Participant', exact: true }).selectOption('id1')
   await page.getByRole('checkbox', { name: /outside the app/ }).check()
   const manual = page.waitForRequest('**' + api + actions.manual)
   await page.getByRole('button', { name: 'Record manual send' }).click()
   expect((await manual).postData()).toContain('confirmed')
-  await expect(page.getByText('Draw integrity')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Manual direct reveal' })).toBeVisible()
+  expect(page.url()).toContain(pages.actions)
   await page.goto(root + pages.actions)
   await page.getByLabel('Reset scope').selectOption('all')
   const reset = page.waitForRequest('**' + api + actions.reset)
@@ -466,6 +479,18 @@ test('stale pairing confirmation requires another preview', async ({ page }) => 
   await expect(page.getByRole('alert')).toHaveText(/Preview again/)
   await expect(page.getByRole('button', { name: 'Confirm swap' })).toHaveCount(0)
 })
+test('Email supports direct loads and browser history navigation', async ({ page }) => {
+  await setup(page)
+  await page.goto(root + pages.email)
+  await expect(page.getByRole('heading', { name: 'Campaigns' })).toBeVisible()
+  await page.getByRole('button', { name: 'Activity', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Participant activity' })).toBeVisible()
+  await page.goBack()
+  await expect(page.getByRole('heading', { name: 'Campaigns' })).toBeVisible()
+  await page.goForward()
+  await expect(page.getByRole('heading', { name: 'Participant activity' })).toBeVisible()
+})
+
 test('switching tabs is instant without remounting, loading flashes or width shifts', async ({
   page,
 }) => {
@@ -473,7 +498,9 @@ test('switching tabs is instant without remounting, loading flashes or width shi
   await setup(page)
   await page.route(
     (url) =>
-      [pages.overview, pages.setup, pages.actions].some((suffix) => url.pathname === api + suffix),
+      [pages.overview, pages.setup, pages.email, pages.actions].some(
+        (suffix) => url.pathname === api + suffix,
+      ),
     (route) => {
       if (route.request().method() === 'GET') overviewReads++
       return route.fallback()
@@ -492,8 +519,11 @@ test('switching tabs is instant without remounting, loading flashes or width shi
   await page.getByRole('button', { name: 'Setup' }).click()
   await expect(page.getByRole('heading', { name: 'Participant setup' })).toBeVisible()
   await expect(page.getByText('Loading...', { exact: true })).toHaveCount(0)
-  await page.getByRole('button', { name: 'Actions' }).click()
+  await page.getByRole('button', { name: 'Email' }).click()
   await expect(page.getByRole('heading', { name: 'Campaigns' })).toBeVisible()
+  await expect(page.getByText('Loading...', { exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Reveal tools' }).click()
+  await expect(page.getByRole('heading', { name: 'Manual direct reveal' })).toBeVisible()
   await expect(page.getByText('Loading...', { exact: true })).toHaveCount(0)
   expect(await page.locator('main').evaluate((node) => node.dataset.mountedShell)).toBe('1')
   expect(overviewReads).toBe(1)

@@ -299,7 +299,15 @@ def _write_portal(root: Path) -> None:
     write_portal(
         root,
         public_routes=("/", "/register", "/forgot-pin"),
-        organizer_routes=("", "/activity", "/setup", "/actions", "/pairings", "/pairing-editor"),
+        organizer_routes=(
+            "",
+            "/activity",
+            "/setup",
+            "/email",
+            "/actions",
+            "/pairings",
+            "/pairing-editor",
+        ),
     )
 
 
@@ -328,6 +336,7 @@ async def test_scenario_seed_contract_and_first_interaction(scenario_id: str) ->
         "/",
         "/register",
         "/setup",
+        "/email",
         "/actions",
         "/activity",
         "/pairings",
@@ -679,9 +688,23 @@ def test_expired_check_in_link_can_be_renewed_once(tmp_path: Path) -> None:
 
 def test_existing_scenario_copy_matches_current_workflow() -> None:
     """High-risk preset labels and actions name their true first interaction."""
-    assert get_scenario("draw-ready").action.path == "/activity"
+    assert get_scenario("draw-ready").action.path == "/email"
     assert get_scenario("return-visit").highlighted_giver_ids == ("p_001",)
-    assert get_scenario("first-dispatch-request").action.path == "/actions"
+    for scenario_id in (
+        "unwrap-reminders",
+        "manual-direct-reveal",
+        "deadline-fallback",
+        "first-dispatch-request",
+        "dispatch-progress",
+        "receipt-gate-locked",
+        "receipt-request-ready",
+        "receipt-reminders-ready",
+        "queue-worker-offline",
+        "campaign-partial-failure-retry",
+        "email-outcome-needs-review",
+    ):
+        assert get_scenario(scenario_id).action.path == "/email"
+    assert get_scenario("correct-a-status").action.path == "/actions"
     assert get_scenario("receipt-progress").action.path == "/__demo/inbox"
     assert get_scenario("pin-recovery-email-ready").title == "PIN recovery ready to request"
     for scenario_id in (

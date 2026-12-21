@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, test, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+import { Activity } from '../../src/features/organizer/activity'
 import { Actions } from '../../src/features/organizer/campaigns/actions'
 import { Dashboard } from '../../src/features/organizer/dashboard'
+import { Email } from '../../src/features/organizer/email'
+
+afterEach(cleanup)
 
 const base = {
   draw_id: 'draw-1',
@@ -45,7 +49,7 @@ describe('dynamic organizer email UI', () => {
         },
       },
     }
-    render(<Actions data={data} submit={vi.fn()} download={vi.fn()} />)
+    render(<Email data={data} submit={vi.fn()} download={vi.fn()} />)
 
     expect(screen.getByRole('option', { name: 'Queue for active worker (SMTP)' }).disabled).toBe(
       false,
@@ -61,7 +65,7 @@ describe('dynamic organizer email UI', () => {
   test('offline registered provider stays enabled with its queue note', () => {
     const note = 'Email requests will remain queued until the worker comes online.'
     render(
-      <Actions
+      <Email
         data={{
           ...base,
           provider_label: 'Queue for SMTP worker (offline)',
@@ -81,7 +85,7 @@ describe('dynamic organizer email UI', () => {
 
   test('inactive provider stays visible but disabled with its note', () => {
     render(
-      <Actions
+      <Email
         data={{
           ...base,
           provider_label: 'Queue for CLI worker (inactive)',
@@ -102,7 +106,7 @@ describe('dynamic organizer email UI', () => {
   test('uncertain email can be marked sent or queued for retry', () => {
     const submit = vi.fn()
     render(
-      <Actions
+      <Email
         data={{
           ...base,
           queue: {
@@ -129,7 +133,92 @@ describe('dynamic organizer email UI', () => {
     expect(submit.mock.calls[0][1].get('giver_id')).toBe('p_001')
   })
 
-  test('overview uses dynamic queue label and stale alert', () => {
+  test('Email owns queue health and stale consumer alerts', () => {
+    render(
+      <Email
+        data={{
+          ...base,
+          worker_stale: true,
+          queue: {
+            oldest_seconds: 120,
+            checked_at: '2026-12-18T12:00:00+00:00',
+            counts: {
+              pin: {
+                pending: 2,
+                sending: 1,
+                sent: 3,
+                failed: 4,
+                needs_review: 1,
+              },
+            },
+            reviews: [],
+          },
+        }}
+        submit={vi.fn()}
+        download={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText('Email requests · Queue for active worker (SMTP)')).toBeTruthy()
+    expect(screen.getByText(/Oldest pending: 2 min/)).toBeTruthy()
+    expect(screen.getByText(/Worker check-in:/)).toBeTruthy()
+    expect(screen.getByText('2 pending')).toBeTruthy()
+    expect(screen.getByText('1 need review')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toContain('waiting for an active consumer')
+  })
+
+  test('Actions contains only manual reveal and reset tools', () => {
+    render(
+      <Actions
+        data={{
+          ...base,
+          worker_stale: true,
+          queue: { counts: {}, reviews: [{ giver_id: 'p_001', kind: 'invites' }] },
+          deliveries: {
+            invites: {
+              recorded_at: '2026-12-18T12:00:00+00:00',
+              queued_count: 0,
+              sending_count: 0,
+              sent: [],
+              failed: ['p_001'],
+              skipped_count: 0,
+            },
+          },
+        }}
+        submit={vi.fn()}
+        download={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText('Manual direct reveal')).toBeTruthy()
+    expect(screen.getByText('Reset reveal status')).toBeTruthy()
+    expect(screen.queryByText('Campaigns')).toBeNull()
+    expect(screen.queryByText('Email outcomes need review')).toBeNull()
+    expect(screen.queryByText(/Email requests ·/)).toBeNull()
+    expect(screen.queryByText(/Retry failed/)).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  test('Activity keeps participant exports and proof without queue health', () => {
+    render(
+      <Activity
+        data={{
+          ...base,
+          proof: { single_cycle: true },
+          counts: { revealed_count: 0 },
+        }}
+        download={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText('Participant activity')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Unrevealed' })).toBeTruthy()
+    expect(screen.getByText('Verification details')).toBeTruthy()
+    expect(screen.queryByText(/Email requests ·/)).toBeNull()
+  })
+
+  test('overview uses dynamic queue label and opens Email', () => {
+    const onOpenEmail = vi.fn()
     render(
       <Dashboard
         data={{
@@ -137,11 +226,13 @@ describe('dynamic organizer email UI', () => {
           provider_label: 'Queue for active worker (Outlook)',
           worker_stale: true,
         }}
-        download={vi.fn()}
+        onOpenEmail={onOpenEmail}
       />,
     )
 
     expect(screen.getByText('Email requests · Queue for active worker (Outlook)')).toBeTruthy()
     expect(screen.getByRole('alert').textContent).toContain('waiting for an active consumer')
+    fireEvent.click(screen.getByRole('button', { name: 'Open email' }))
+    expect(onOpenEmail).toHaveBeenCalledOnce()
   })
 })

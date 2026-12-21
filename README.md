@@ -524,7 +524,7 @@ Receipt reminders target only recipients whose `received` answer is `No` or unan
 | `GET` | `/ping` | Returns `pong`. When `APP_URL` or `RENDER_EXTERNAL_URL` is set, the app pings itself here every 10 minutes |
 
 ### Stealth Organizer API (prefix `<ADMIN_SECRET_PATH>/api`)
-React pages: `<ADMIN_SECRET_PATH>`, `/activity`, `/setup`, `/actions`, `/pairings`, `/pairing-editor`. Overview keeps four progress summaries plus integrity and urgent queue state. Activity holds participant rows, exports, queue details and verification evidence. An authenticated event stream (`/events`) pushes opaque tab revisions with no browser or database polling. A compact status pill and Refresh control stay independent of tab rendering; changed inactive tabs gain a dot, while the active tab reconciles only changed rows. An in-progress Pairing Editor swap waits for explicit Refresh.
+React pages: `<ADMIN_SECRET_PATH>`, `/activity`, `/setup`, `/email`, `/actions`, `/pairings`, `/pairing-editor`. Overview keeps four progress summaries plus integrity and urgent email state. **Email** owns campaigns, latest results, retries, queue health and uncertain outcomes. **Reveal tools** keeps manual direct reveal and reset controls at the compatible `/actions` URL. **Activity** holds participant rows, exports and verification evidence only. An authenticated event stream (`/events`) pushes opaque revisions for all seven organizer tabs with no browser or database polling. A compact status pill and Refresh control stay independent of tab rendering; changed inactive tabs gain a dot, while the active tab reconciles only changed rows. An in-progress Pairing Editor swap waits for explicit Refresh.
 
 | Method | Endpoint (after the prefix) | Description |
 |---|---|---|
@@ -532,7 +532,10 @@ React pages: `<ADMIN_SECRET_PATH>`, `/activity`, `/setup`, `/actions`, `/pairing
 | `POST` | *(empty)* | Verifies Admin PIN + 6-digit TOTP with anti-replay and sets the signed session cookie |
 | `GET` | `/events` | Streams authenticated tab revisions, wire-only heartbeats, storage-unavailable state, and session expiry without polling or exposing participant data |
 | `POST` | `/logout` | Ends the session and clears the cookie |
-| `GET` | `/activity`, `/setup`, `/actions` | Detailed activity, setup and campaign/status data |
+| `GET` | `/activity` | Participant status, exports and verification data |
+| `GET` | `/setup` | Registration and draw setup data |
+| `GET` | `/email` | Campaign, delivery, queue, provider, worker and review data |
+| `GET` | `/actions` | Manual direct reveal and reveal-status reset data under **Reveal tools** |
 | `GET`, `POST` | `/settings` | Read editable runtime values or CAS-save/reset a typed settings batch |
 | `POST` | `/toggle-registration` | Opens or closes self-service signups (`/register`) |
 | `POST` | `/init-draw` | Accepts an uploaded `.xlsx` or `.csv` file, runs the matcher + ZK self-test, saves focused draw and participant records with encrypted pairing/contact fields, and closes registration |

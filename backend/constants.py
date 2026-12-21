@@ -179,11 +179,12 @@ class DatabaseChangeDomain(StrEnum):
 
 
 class OrganizerTabKey(StrEnum):
-    """Organizer workspace views that carry independent live-update revisions."""
+    """Seven organizer workspace views with independent live-update revisions."""
 
     OVERVIEW = "overview"
     ACTIVITY = "activity"
     SETUP = "setup"
+    EMAIL = "email"
     ACTIONS = "actions"
     SETTINGS = "settings"
     PAIRINGS = "pairings"
@@ -559,6 +560,7 @@ PING_RESPONSE_TEXT = "pong"
 DEFAULT_ADMIN_SECRET_PATH = "/reveal_yourself/admin/superuser"  # noqa: S105
 ADMIN_SUBROUTE_LOGOUT = "/logout"
 ADMIN_SUBROUTE_SETUP_PAGE = "/setup"
+ADMIN_SUBROUTE_EMAIL_PAGE = "/email"
 ADMIN_SUBROUTE_ACTIONS_PAGE = "/actions"
 ADMIN_SUBROUTE_ACTIVITY_PAGE = "/activity"
 ADMIN_SUBROUTE_SETTINGS = "/settings"
