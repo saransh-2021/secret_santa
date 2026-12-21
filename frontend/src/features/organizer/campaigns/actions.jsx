@@ -2,7 +2,16 @@ import { useState } from 'react'
 import { actions } from '../routes'
 import { participantStatus } from '../status'
 
-const scopes = { single: 'One participant', fallback_only: 'Fallback only', all: 'Everyone' }
+const resetScope = Object.freeze({
+  single: 'single',
+  fallbackOnly: 'fallback_only',
+  all: 'all',
+})
+const scopes = {
+  [resetScope.single]: 'One participant',
+  [resetScope.fallbackOnly]: 'Fallback only',
+  [resetScope.all]: 'Everyone',
+}
 
 function ParticipantSelect({ entries }) {
   return (
@@ -84,7 +93,7 @@ export function Actions({ data, submit }) {
             ))}
           </select>
         </label>
-        {scope === 'single' && <ParticipantSelect entries={data.entries} />}
+        {scope === resetScope.single && <ParticipantSelect entries={data.entries} />}
         <button className="secondary">Reset status</button>
       </form>
     </div>

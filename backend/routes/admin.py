@@ -313,16 +313,14 @@ def build_admin_routers(
     downloads_router = APIRouter()
     api_router = APIRouter()
     nav_urls = _build_admin_urls(settings.admin_secret_path)
-    setup_pages = {
-        nav_urls["setup_page_url"],
-        nav_urls["toggle_registration_url"],
-        nav_urls["init_draw_url"],
-        nav_urls["init_from_reg_url"],
-    }
-    actions_page = nav_urls["actions_page_url"]
-    email_pages = {
+    queue_read_pages = {
         nav_urls["dashboard_url"],
         nav_urls["email_page_url"],
+    }
+    redacted_email_pages = {
+        nav_urls["setup_page_url"],
+        nav_urls["email_page_url"],
+        nav_urls["actions_page_url"],
     }
     cached_pairings: dict[str, dict[str, str]] = {}
     queue = recovery_queue
@@ -508,7 +506,7 @@ def build_admin_routers(
 
         summary = None
         delivery_progress = None
-        if manifest is not None and path in email_pages:
+        if manifest is not None and path in queue_read_pages:
             try:
                 delivery_progress = await queue.campaign_progress(manifest)
                 summary = await queue.summary(manifest)
@@ -553,9 +551,7 @@ def build_admin_routers(
             ),
             worker_stale=worker_stale,
             delivery_progress=delivery_progress,
-            setup=path in setup_pages,
-            email=path == nav_urls["email_page_url"],
-            actions=path == actions_page,
+            redact_email=path in redacted_email_pages,
             issue_submissions=not background_sync,
         ).response()
 

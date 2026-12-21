@@ -16,6 +16,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
     AppEnv,
     EmailCampaignKind,
+    EmailDeliveryMode,
     EnvironmentSettingName,
     ParticipantStatus,
     RecoveryKind,
@@ -177,9 +178,7 @@ def dashboard(
     worker_checked_at: str | None,
     worker_stale: bool,
     delivery_progress: dict[EmailCampaignKind, dict[str, object]] | None = None,
-    setup: bool,
-    email: bool,
-    actions: bool,
+    redact_email: bool,
     issue_submissions: bool = True,
 ) -> Dashboard:
     """Build the organizer dashboard and redact participant email on write-oriented pages."""
@@ -201,7 +200,7 @@ def dashboard(
     )
     event_settings = settings.for_draw(manifest)
     entries = [StatusRow.model_validate(entry) for entry in manifest.entries] if manifest else []
-    if setup or email or actions:
+    if redact_email:
         for row in entries:
             row.giver_email = None
     historical = manifest.deliveries if manifest is not None else {}
@@ -262,5 +261,5 @@ def dashboard(
         )
         if summary
         else None,
-        relay=delivery_mode == "webhook" and provider_ready,
+        relay=delivery_mode == EmailDeliveryMode.WEBHOOK and provider_ready,
     )

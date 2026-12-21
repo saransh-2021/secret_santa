@@ -168,12 +168,35 @@ describe('dynamic organizer email UI', () => {
   })
 
   test('Actions contains only manual reveal and reset tools', () => {
-    render(<Actions data={base} submit={vi.fn()} download={vi.fn()} />)
+    render(
+      <Actions
+        data={{
+          ...base,
+          worker_stale: true,
+          queue: { counts: {}, reviews: [{ giver_id: 'p_001', kind: 'invites' }] },
+          deliveries: {
+            invites: {
+              recorded_at: '2026-12-18T12:00:00+00:00',
+              queued_count: 0,
+              sending_count: 0,
+              sent: [],
+              failed: ['p_001'],
+              skipped_count: 0,
+            },
+          },
+        }}
+        submit={vi.fn()}
+        download={vi.fn()}
+      />,
+    )
 
     expect(screen.getByText('Manual direct reveal')).toBeTruthy()
     expect(screen.getByText('Reset reveal status')).toBeTruthy()
     expect(screen.queryByText('Campaigns')).toBeNull()
     expect(screen.queryByText('Email outcomes need review')).toBeNull()
+    expect(screen.queryByText(/Email requests ·/)).toBeNull()
+    expect(screen.queryByText(/Retry failed/)).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   test('Activity keeps participant exports and proof without queue health', () => {

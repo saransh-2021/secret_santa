@@ -138,11 +138,13 @@ async function setup(page, overrides = {}) {
               root +
               (suffix === actions.toggle
                 ? pages.setup
-                : suffix === actions.email
+                : [actions.email, actions.review].includes(suffix)
                   ? pages.email
-                  : suffix === actions.settings
-                    ? pages.settings
-                    : pages.overview),
+                  : [actions.manual, actions.reset].includes(suffix)
+                    ? pages.actions
+                    : suffix === actions.settings
+                      ? pages.settings
+                      : pages.overview),
           },
         })
       }
@@ -455,7 +457,8 @@ test('workbook and draft downloads preserve names; manual and reset forms stay s
   const manual = page.waitForRequest('**' + api + actions.manual)
   await page.getByRole('button', { name: 'Record manual send' }).click()
   expect((await manual).postData()).toContain('confirmed')
-  await expect(page.getByText('Draw integrity')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Manual direct reveal' })).toBeVisible()
+  expect(page.url()).toContain(pages.actions)
   await page.goto(root + pages.actions)
   await page.getByLabel('Reset scope').selectOption('all')
   const reset = page.waitForRequest('**' + api + actions.reset)

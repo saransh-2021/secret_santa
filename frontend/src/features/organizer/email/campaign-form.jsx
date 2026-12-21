@@ -1,14 +1,20 @@
 import { useState } from 'react'
 import { Download, Send } from 'lucide-react'
 import { actions } from '../routes'
-import { campaignTitles, emailDeliveryMode } from './constants'
+import {
+  campaignTitles,
+  dispatchCampaignKinds,
+  emailCampaignKind,
+  emailDeliveryMode,
+  receiptCampaignKinds,
+} from './constants'
 
 export function CampaignForm({ data, submit, download }) {
-  const [kind, setKind] = useState('invites')
+  const [kind, setKind] = useState(emailCampaignKind.invites)
   const [mode, setMode] = useState(emailDeliveryMode.zip)
   const draft = mode === emailDeliveryMode.zip
-  const receipt = kind.startsWith('receipt_')
-  const receiptOpened = ['receipt_request', 'receipt_reminders'].some(
+  const receipt = receiptCampaignKinds.includes(kind)
+  const receiptOpened = receiptCampaignKinds.some(
     (receiptKind) => data.deliveries[receiptKind]?.sent.length > 0,
   )
   const gateBlocked =
@@ -62,7 +68,7 @@ export function CampaignForm({ data, submit, download }) {
           {data.provider_note}
         </p>
       )}
-      {(kind.startsWith('dispatch_') || receipt) && (
+      {(dispatchCampaignKinds.includes(kind) || receipt) && (
         <label>
           {receipt ? 'Expected arrival (optional)' : 'Target arrival (optional)'}
           <input name="arrival_date" placeholder={data.arrival_label} />
@@ -80,7 +86,7 @@ export function CampaignForm({ data, submit, download }) {
           </label>
         </div>
       )}
-      {kind === 'reminders' && (
+      {kind === emailCampaignKind.reminders && (
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" name="include_revealed" />
           Include revealed participants
@@ -95,7 +101,7 @@ export function CampaignForm({ data, submit, download }) {
         ) : (
           <>
             <Send />
-            {mode === 'queue' ? 'Queue campaign' : 'Send campaign'}
+            {mode === emailDeliveryMode.queue ? 'Queue campaign' : 'Send campaign'}
           </>
         )}
       </button>

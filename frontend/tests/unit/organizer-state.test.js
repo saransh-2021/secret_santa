@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest'
+import { tabFor } from '../../src/features/organizer/live-store'
 import { pages, reportOptions } from '../../src/features/organizer/routes'
 import { mergeOverview, viewFor } from '../../src/features/organizer/use-organizer'
 
@@ -23,9 +24,17 @@ test('report exports follow the newest delivered organizer phase', () => {
   ).toEqual(['Unreceived', 'Undispatched', 'Unrevealed'])
 })
 
-test('settings use an independent organizer view', () => {
-  expect(viewFor(pages.settings)).toBe('settings')
-  expect(viewFor(pages.overview)).toBe('overview')
+test('organizer pages keep their live tab and view ownership', () => {
+  expect(Object.values(pages).map((path) => [path, tabFor(path), viewFor(path)])).toEqual([
+    ['', 'overview', 'overview'],
+    ['/activity', 'activity', 'overview'],
+    ['/setup', 'setup', 'overview'],
+    ['/email', 'email', 'overview'],
+    ['/actions', 'actions', 'overview'],
+    ['/settings', 'settings', 'settings'],
+    ['/pairings', 'pairings', 'board'],
+    ['/pairing-editor', 'pairing-editor', 'editor'],
+  ])
 })
 
 test('emails loaded by the overview carry over only within the same draw', () => {

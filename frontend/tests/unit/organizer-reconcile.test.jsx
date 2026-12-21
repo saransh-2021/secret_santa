@@ -366,6 +366,37 @@ describe('memoized organizer leaves', () => {
     expect(renderCounts.CampaignResultRow).toBe(1)
   })
 
+  test('renders only the changed queue or review row during Email reconciliation', () => {
+    const previous = makeDashboard()
+    previous.queue.reviews = [
+      { giver_id: 'p_001', kind: 'invites', draw_id: 'draw-1' },
+      { giver_id: 'p_002', kind: 'invites', draw_id: 'draw-1' },
+    ]
+    const download = vi.fn()
+    const submit = vi.fn()
+    const view = render(<Email data={previous} download={download} submit={submit} />)
+    resetCounts()
+    const queueUpdate = changed(previous)
+    queueUpdate.queue.counts.pin.pending = 2
+    const reconciledQueue = reconcileOverview(previous, queueUpdate)
+    view.rerender(<Email data={reconciledQueue} download={download} submit={submit} />)
+    expect(renderCounts.QueueKindRow).toBe(1)
+    expect(renderCounts.ReviewRow).toBeUndefined()
+
+    resetCounts()
+    const reviewUpdate = changed(queueUpdate)
+    reviewUpdate.queue.reviews[1].kind = 'receipt_request'
+    view.rerender(
+      <Email
+        data={reconcileOverview(reconciledQueue, reviewUpdate)}
+        download={download}
+        submit={submit}
+      />,
+    )
+    expect(renderCounts.QueueKindRow).toBeUndefined()
+    expect(renderCounts.ReviewRow).toBe(1)
+  })
+
   test('preserves reveal tool controls during data reconciliation', () => {
     const previous = makeDashboard()
     const submit = vi.fn()

@@ -6,7 +6,7 @@ import { SecretInput } from '../../shared/ui/secret-input'
 import { API_PREFIX } from '../../shared/api/client'
 import { createOrganizerLiveStore, tabFor, useLiveTabUnread } from './live-store'
 import { LiveStatusBar } from './live-status'
-import { pages, actions, streams } from './routes'
+import { organizerTabs, pages, actions, streams } from './routes'
 import { loadBoard, loadEditor, loadSettings, useOrganizer, viewFor } from './use-organizer'
 import { Activity } from './activity'
 import { Dashboard } from './dashboard'
@@ -124,16 +124,6 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
   const { overview } = views
   const activeView = views[viewFor(path)]
   const title = (activeView?.event ?? overview?.event)?.event_title ?? 'Organizer'
-  const links = [
-    [pages.overview, 'Overview'],
-    [pages.activity, 'Activity'],
-    [pages.setup, 'Setup'],
-    [pages.email, 'Email'],
-    [pages.actions, 'Reveal tools'],
-    [pages.board, 'Reveal day'],
-    [pages.editor, 'Pairing editor'],
-    [pages.settings, 'Settings'],
-  ]
   return (
     <main className="organizer min-h-dvh px-3 py-6 sm:px-6 sm:py-9">
       <Snowfall />
@@ -152,10 +142,10 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
       >
         <div className="organizer-toolbar flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 sm:px-6">
           <nav aria-label="Organizer" className="organizer-nav gap-2">
-            {links.map(([url, label]) => (
+            {organizerTabs.map(({ path: url, tab, label }) => (
               <OrganizerTabButton
                 store={liveStore}
-                tab={tabFor(url)}
+                tab={tab}
                 label={label}
                 active={path === url}
                 disabled={busy}
@@ -163,7 +153,7 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
                 onPrefetch={() => prefetchTab(url)}
                 onActivate={() => {
                   if (path === url) return
-                  liveStore.activateTab(tabFor(url))
+                  liveStore.activateTab(tab)
                   navigate(root + url)
                 }}
               />

@@ -3,7 +3,7 @@ import { useApi, useTask } from '../../app/providers'
 import { ApiError, UNAUTHORIZED } from '../../shared/api/client'
 import { tabFor } from './live-store'
 import { reconcileBoard, reconcileEditor, reconcileOverview } from './live-reconcile'
-import { actions, pages, SAVED_SWAP_QUERY } from './routes'
+import { actions, organizerRouteFor, pages, SAVED_SWAP_QUERY } from './routes'
 
 export const loadBoard = () => import('./reveal-day/board')
 export const loadEditor = () => import('./pairing-editor/editor')
@@ -15,10 +15,7 @@ const loaders = {
 }
 
 export function viewFor(path) {
-  if (path === pages.board) return 'board'
-  if (path === pages.editor) return 'editor'
-  if (path === pages.settings) return 'settings'
-  return 'overview'
+  return organizerRouteFor(path).view
 }
 
 export function mergeOverview(previous, incoming) {

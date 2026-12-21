@@ -23,6 +23,7 @@ from backend.constants import (
     AppEnv,
     DatabaseChangeDomain,
     EmailCampaignKind,
+    EmailReviewAction,
     EmailWorkerPlugin,
     OrganizerTabKey,
     RecoveryKind,
@@ -41,6 +42,7 @@ from backend.database.repository import RelationalManifestRepository
 from backend.models.domain import EnvironmentSettings
 from backend.security import crypto
 from backend.security.mfa import AdminSessionManager
+from backend.services.email_worker import resolve_email_review
 from backend.services.matcher import generate_verified_draw
 from backend.services.organizer_live import (
     OrganizerLiveHub,
@@ -290,6 +292,20 @@ async def test_tab_digests_isolate_registrations_reveals_receipt_gate_worker_and
         OrganizerTabKey.ACTIVITY,
     }
 
+    third_giver = current_manifest.entries[2].giver_id
+    await database.manifests.record_reveal(third_giver, "2026-12-14T10:05:00+00:00")
+    after_post_gate_reveal = await hub.read_organizer_digest()
+    await database.manifests.record_dispatch_status(
+        third_giver,
+        dispatched=True,
+        updated_at_iso="2026-12-14T10:10:00+00:00",
+    )
+    after_dispatch_after_gate = await hub.read_organizer_digest()
+    assert _changed(after_post_gate_reveal, after_dispatch_after_gate) == {
+        OrganizerTabKey.OVERVIEW,
+        OrganizerTabKey.ACTIVITY,
+    }
+
     # 5. Routine worker check_in while worker_stale stays False changes zero tab digests.
     await database.environment_settings.check_in(EmailWorkerPlugin.SMTP)
     manifest_now = await database.manifests.fetch_manifest()
@@ -338,6 +354,54 @@ async def test_tab_digests_isolate_registrations_reveals_receipt_gate_worker_and
     )
     stale_digest = await hub.read_organizer_digest()
     assert _changed(queued_digest, stale_digest) == {
+        OrganizerTabKey.OVERVIEW,
+        OrganizerTabKey.EMAIL,
+    }
+
+
+@pytest.mark.parametrize("review_action", [EmailReviewAction.MARK_SENT, EmailReviewAction.RETRY])
+async def test_tab_digests_isolate_uncertain_email_review(
+    monkeypatch: pytest.MonkeyPatch,
+    review_action: EmailReviewAction,
+) -> None:
+    """Expired claims and organizer review decisions notify only the mail workspace."""
+    now = 100
+    monkeypatch.setattr("backend.tests.fakes.time.time", lambda: now)
+    settings = _live_settings()
+    database = InMemoryDatabasePlugin()
+    manifest = sample_manifest("draw-email-review-digest", count=2)
+    await database.manifests.initialize_manifest(manifest)
+    await database.recovery_queue.enqueue_campaign(
+        manifest,
+        giver_ids=("p_001",),
+        kind=EmailCampaignKind.INVITES,
+    )
+    job = (await database.recovery_queue.ready_jobs(manifest, retry_failed=False))[0]
+    claim = await database.recovery_queue.claim(job, retry_failed=False)
+    assert claim is not None
+    hub = OrganizerLiveHub(database=database, settings=settings)
+    before_expiry = await hub.read_organizer_digest()
+    now += 301
+    expired = await hub.read_organizer_digest()
+    changed = {key for key in OrganizerTabKey if before_expiry[key] != expired[key]}
+    assert changed == {
+        OrganizerTabKey.OVERVIEW,
+        OrganizerTabKey.EMAIL,
+    }
+    reviews = await database.recovery_queue.review_jobs(manifest)
+    assert len(reviews) == 1
+    before_review = expired
+    resolved = await resolve_email_review(
+        settings,
+        database.manifests,
+        database.recovery_queue,
+        manifest,
+        reviews[0],
+        review_action,
+    )
+    assert resolved is True
+    after_review = await hub.read_organizer_digest()
+    assert {key for key in OrganizerTabKey if before_review[key] != after_review[key]} == {
         OrganizerTabKey.OVERVIEW,
         OrganizerTabKey.EMAIL,
     }
