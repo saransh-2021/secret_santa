@@ -32,7 +32,15 @@ def _write_portal(root: Path) -> None:
             "/dispatch-confirm",
             "/recover-pin",
         ),
-        organizer_routes=("", "/activity", "/setup", "/actions", "/pairings", "/pairing-editor"),
+        organizer_routes=(
+            "",
+            "/activity",
+            "/setup",
+            "/email",
+            "/actions",
+            "/pairings",
+            "/pairing-editor",
+        ),
     )
 
 
@@ -155,7 +163,7 @@ def test_scenario_primary_action_resolves_public_organizer_and_demo_paths(tmp_pa
     """Resolve each scenario action to its public, organizer or demo route."""
     cases = (
         ("registration-open", "/register"),
-        ("draw-ready", "{organizer}/activity"),
+        ("draw-ready", "{organizer}/email"),
         ("invitation-emails-delivered", "/__demo/inbox"),
         ("all-gifts-sent", "{organizer}"),
     )
@@ -244,16 +252,16 @@ def test_demo_admin_campaign_sends_to_local_inbox(tmp_path: Path) -> None:
             },
         )
         assert login.status_code == HTTPStatus.OK
-        actions = client.get(f"{organizer_path}/api/actions").json()
-        assert actions["email_provider"] == "email_queue"
-        assert actions["delivery_mode"] == EmailDeliveryMode.QUEUE
+        email_page = client.get(f"{organizer_path}/api/email").json()
+        assert email_page["email_provider"] == "email_queue"
+        assert email_page["delivery_mode"] == EmailDeliveryMode.QUEUE
         sent = client.post(
             f"{organizer_path}/api/email-action",
             headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
             data={
                 "email_kind": EmailCampaignKind.INVITES,
                 "delivery_mode": EmailDeliveryMode.QUEUE,
-                "submission_id": actions["submissions"]["/email-action"],
+                "submission_id": email_page["submissions"]["/email-action"],
             },
         )
         assert sent.status_code == HTTPStatus.OK
@@ -328,7 +336,7 @@ def test_demo_email_scenarios_use_production_recovery_routes(tmp_path: Path) -> 
         assert helper["email_count"] == 0
         assert helper["scenario"]["inbox_mode"] == "organizer"
         inbox_page = client.get("/__demo/inbox")
-        assert "Open Organizer Actions to send" in inbox_page.text
+        assert "Open Organizer Email to send" in inbox_page.text
 
     request_app = _demo_app(
         tmp_path / "participant-request", scenario_id="pin-recovery-email-ready"

@@ -37,13 +37,16 @@ A positive receipt is first-write-wins. A later positive submission cannot repla
 | empty | POST admin_pin, totp_code; GET | login or authenticated event, roster progress, integrity and queue summary by kind/state, oldest age and worker heartbeat (unavailable is not zero) |
 | `/events` | GET `text/event-stream` | authenticated, zero-polling tab revision snapshots and updates plus 25-second `heartbeat`, `unavailable`, and `session-expired` frames; no participant data |
 | `/logout` | POST | clear cookie and private state |
-| `/activity`, `/setup`, `/actions` | GET | registration state, draw, delivery history, `email_provider`, `delivery_mode`, `provider_label`, `provider_ready`, `provider_note`, worker heartbeat/stale state, feature permissions and `submissions: Record<suffix,string>` |
+| `/activity` | GET | participant status plus draw and verification state |
+| `/setup` | GET | registration and draw setup state |
+| `/email` | GET | campaign delivery history, `email_provider`, `delivery_mode`, `provider_label`, `provider_ready`, `provider_note`, queue counts, worker heartbeat/stale state, review jobs and `submissions: Record<suffix,string>` |
+| `/actions` | GET | manual direct reveal and reveal-status reset state under **Reveal tools** plus scoped submission IDs |
 | `/toggle-registration` | POST action=open/close | refreshed setup |
 | `/init-draw-from-registrations`, `/init-draw` | POST optional force_reinitialize; latter requires excel_file and optional sheet_name | verified draw; CSV/XLSX at most 5 MiB, 500 participants, XLSX 128 entries and 25 MiB expanded |
 | `/email-action` | POST email_kind, delivery_mode=zip/queue, optional arrival_date, include_revealed, force_early, draw_id, retry_at | ZIP of drafts or zero-decryption intent enqueue. Receipt requests/reminders are gated by confirmed dispatch percentage until the first delivered receipt campaign; `force_early` bypasses the gate. Queue retries require the latest campaign retry token. |
 | `/email-review` | POST giver_id, email_kind, draw_id, review_action=mark_sent/retry | atomically resolve an uncertain claim. Mark sent applies post-send side effects; retry returns it to pending. |
 | `/confirm-fallback` | POST draw_id, giver_id, confirmed | record external delivery without sending |
-| `/reset-status` | POST reset_scope=single/all/fallback_only; giver_id only for single | refreshed actions |
+| `/reset-status` | POST reset_scope=single/all/fallback_only; giver_id only for single | refreshed Reveal tools page |
 | `/settings` | GET or POST supported runtime fields, `expected_updated_at`, repeated optional `reset_name`, and `confirmed_environment=live` for LIVE | safe settings projection with current/default state and a fresh submission ID; POST conditionally saves selected values or restores named defaults |
 | `/pairings` | GET | independently gated, read-only verified giver/recipient names |
 | `/pairing-editor` | GET or POST giver_id, preference=any/shortlist, repeated recipients, optional previous or confirmation | eligible options, exact three-row preview and opaque confirmation; cancel locally, stale requires new preview |

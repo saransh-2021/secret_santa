@@ -24,7 +24,7 @@ def _write_portal(root: Path) -> None:
             "/dispatch-confirm",
             "/recover-pin",
         ),
-        organizer_routes=("", "/setup", "/actions"),
+        organizer_routes=("", "/setup", "/email", "/actions"),
     )
 
 
