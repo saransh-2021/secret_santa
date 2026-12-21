@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 from datetime import UTC, datetime
 
 from backend.api.participant import TimelineStep
 from backend.constants import (
-    AUTOMATION_ARRIVAL_CAMPAIGN_KINDS,
+    ARRIVAL_CAMPAIGN_KINDS,
     AUTOMATION_CAMPAIGN_KIND_BY_MILESTONE,
     AUTOMATION_MAX_SLEEP_SECONDS,
     AUTOMATION_MILESTONE_LABELS,
@@ -19,10 +20,16 @@ from backend.constants import (
     EmailCampaignKind,
     TimelineStepState,
 )
-from backend.database import CampaignConflictError, DatabasePlugin, ManifestOverwriteError
-from backend.event import event_date_label, parse_local_schedule
+from backend.database import (
+    CampaignConflictError,
+    DatabasePlugin,
+    ManifestOverwriteError,
+    ManifestStorageError,
+    QueueUnavailableError,
+)
+from backend.event import local_schedule_label, parse_local_schedule
 from backend.models.domain import AutomationStepRecord, DrawManifest, EnvironmentSettings
-from backend.services.campaigns import event_thank_you_queue_targets, select_campaign_targets
+from backend.services.campaigns import campaign_queue_targets, select_campaign_targets
 from backend.services.environment_settings import (
     load_runtime_environment_settings,
     record_automation_step,
@@ -38,6 +45,7 @@ _TERMINAL_STEP_STATUSES = frozenset(
     }
 )
 _MINIMUM_DRAW_REGISTRATIONS = 2
+logger = logging.getLogger(__name__)
 
 
 def automation_timeline(
@@ -55,9 +63,11 @@ def automation_timeline(
         scheduled_for = parse_local_schedule(raw, settings.event_timezone)
         record = settings.automation_state.get(milestone)
         if record is not None and record.scheduled_for == scheduled_for:
-            state = TimelineStepState(record.status.value)
-            if record.status == AutomationStepStatus.ENQUEUING:
-                state = TimelineStepState.ACTIVE
+            state = (
+                TimelineStepState.ACTIVE
+                if record.status == AutomationStepStatus.ENQUEUING
+                else TimelineStepState(record.status.value)
+            )
         elif current_now >= scheduled_for:
             state = TimelineStepState.ACTIVE
         else:
@@ -77,8 +87,7 @@ def registration_closes_label(settings: AppSettings) -> str | None:
     """Format the configured draw wall clock and timezone for participant display."""
     if settings.draw_at is None:
         return None
-    local = datetime.strptime(settings.draw_at, "%Y-%m-%dT%H:%M")
-    return f"{event_date_label(local.date())} at {local:%H:%M} {settings.event_timezone}"
+    return local_schedule_label(settings.draw_at, settings.event_timezone)
 
 
 class AutomationSchedulerService:
@@ -185,7 +194,7 @@ class AutomationSchedulerService:
         if (
             claim.status == AutomationStepStatus.ENQUEUING
             and manifest is not None
-            and await self._campaign_was_enqueued(manifest, kind)
+            and await self._campaign_was_enqueued(manifest, kind, claim)
         ):
             await self._complete_campaign(settings, manifest, milestone, claim, now)
             return
@@ -293,7 +302,7 @@ class AutomationSchedulerService:
         kind = AUTOMATION_CAMPAIGN_KIND_BY_MILESTONE[milestone]
         if existing is not None and existing.scheduled_for == scheduled_for:
             claim = existing
-            if await self._campaign_was_enqueued(manifest, kind):
+            if await self._campaign_was_enqueued(manifest, kind, claim):
                 await self._complete_campaign(settings, manifest, milestone, claim, now)
                 return
         else:
@@ -334,16 +343,9 @@ class AutomationSchedulerService:
     ) -> None:
         """Select fresh targets, enqueue one campaign, then complete its ledger entry."""
         kind = AUTOMATION_CAMPAIGN_KIND_BY_MILESTONE[milestone]
-        selection = select_campaign_targets(manifest, kind=kind)
-        giver_ids = (
-            event_thank_you_queue_targets(manifest)
-            if kind == EmailCampaignKind.EVENT_THANK_YOU
-            else selection.giver_ids
-        )
+        giver_ids, selection_skipped_count = self._campaign_targets(manifest, kind)
         arrival_date_label = (
-            settings.for_draw(manifest).target_arrival()
-            if kind in AUTOMATION_ARRIVAL_CAMPAIGN_KINDS
-            else ""
+            settings.for_draw(manifest).target_arrival() if kind in ARRIVAL_CAMPAIGN_KINDS else ""
         )
         try:
             queued_count = await self._database.recovery_queue.enqueue_campaign(
@@ -353,7 +355,7 @@ class AutomationSchedulerService:
                 arrival_date_label=arrival_date_label,
             )
         except CampaignConflictError:
-            if not await self._database.recovery_queue.has_active_campaign(manifest, kind):
+            if not await self._campaign_was_enqueued(manifest, kind, claim):
                 raise
             queued_count = len(giver_ids)
         await self._finish_step(
@@ -365,7 +367,7 @@ class AutomationSchedulerService:
                     "status": AutomationStepStatus.COMPLETED,
                     "executed_at": now,
                     "queued_count": queued_count,
-                    "skipped_count": selection.skipped_count,
+                    "skipped_count": selection_skipped_count,
                 }
             ),
         )
@@ -380,12 +382,7 @@ class AutomationSchedulerService:
     ) -> None:
         """Complete a recovered claim whose queue intent is already durable."""
         kind = AUTOMATION_CAMPAIGN_KIND_BY_MILESTONE[milestone]
-        selection = select_campaign_targets(manifest, kind=kind)
-        giver_ids = (
-            event_thank_you_queue_targets(manifest)
-            if kind == EmailCampaignKind.EVENT_THANK_YOU
-            else selection.giver_ids
-        )
+        giver_ids, selection_skipped_count = self._campaign_targets(manifest, kind)
         await self._finish_step(
             settings,
             milestone=milestone,
@@ -395,23 +392,62 @@ class AutomationSchedulerService:
                     "status": AutomationStepStatus.COMPLETED,
                     "executed_at": now,
                     "queued_count": len(giver_ids),
-                    "skipped_count": selection.skipped_count,
+                    "skipped_count": selection_skipped_count,
                 }
             ),
         )
 
-    async def _campaign_was_enqueued(self, manifest: DrawManifest, kind: EmailCampaignKind) -> bool:
-        """Return whether a claimed campaign has durable active or retained queue work."""
-        if await self._database.recovery_queue.has_active_campaign(manifest, kind):
-            return True
-        return await self._database.recovery_queue.campaign_retry_at(manifest, kind) is not None
+    async def _campaign_was_enqueued(
+        self,
+        manifest: DrawManifest,
+        kind: EmailCampaignKind,
+        claim: AutomationStepRecord,
+    ) -> bool:
+        """Prove a claim's exact selected targets were enqueued after it started."""
+        if claim.started_at is None:
+            return False
+        expected, _ = self._campaign_targets(manifest, kind)
+        actual = await self._database.recovery_queue.campaign_targets_since(
+            manifest, kind, claim.started_at
+        )
+        return set(actual) == set(expected) and len(actual) == len(expected) and bool(expected)
+
+    @staticmethod
+    def _campaign_targets(
+        manifest: DrawManifest, kind: EmailCampaignKind
+    ) -> tuple[tuple[str, ...], int]:
+        """Resolve the exact campaign audience and skipped count for this draw snapshot."""
+        selection = select_campaign_targets(manifest, kind=kind)
+        return campaign_queue_targets(manifest, kind, selection.giver_ids), selection.skipped_count
 
     async def _worker(self) -> None:
         """Run scheduler passes, sleeping to the next deadline or a bounded wakeable cap."""
         while True:
             self._wake_event.clear()
-            await self.run_once()
-            delay = await self._next_sleep_seconds()
+            try:
+                await self.run_once()
+                delay = await self._next_sleep_seconds()
+            except asyncio.CancelledError:
+                raise
+            except ManifestOverwriteError:
+                logger.warning(
+                    "Scheduler pass skipped after a concurrent settings write.", exc_info=True
+                )
+                delay = AUTOMATION_MAX_SLEEP_SECONDS
+            except QueueUnavailableError:
+                logger.warning(
+                    "Scheduler pass deferred because the email queue is unavailable.",
+                    exc_info=True,
+                )
+                delay = AUTOMATION_MAX_SLEEP_SECONDS
+            except ManifestStorageError as exc:
+                if not exc.retryable:
+                    raise
+                logger.warning(
+                    "Scheduler pass deferred because storage is temporarily unavailable.",
+                    exc_info=True,
+                )
+                delay = AUTOMATION_MAX_SLEEP_SECONDS
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._wake_event.wait(), timeout=delay)
 

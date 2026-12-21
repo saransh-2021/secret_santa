@@ -40,6 +40,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_SETTINGS,
     ADMIN_SUBROUTE_SETUP_PAGE,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+    ARRIVAL_CAMPAIGN_KINDS,
     MAX_CREDENTIAL_INPUT_LENGTH,
     MAX_EXCEL_FILE_BYTES,
     MAX_PAIRINGS_CACHE_ENTRIES,
@@ -75,7 +76,7 @@ from backend.email import (
     email_worker_active,
     resolve_portal_email_state,
 )
-from backend.event import event_date_label, reveal_unlock_at_utc
+from backend.event import local_schedule_label, reveal_unlock_at_utc
 from backend.models.domain import CampaignDelivery, DrawManifest, ParticipantInput
 from backend.routes.pairing_editor import build_pairing_editor
 from backend.security.crypto import CryptoDecryptionError
@@ -86,9 +87,9 @@ from backend.services.campaigns import (
     ReceiptCampaignGateError,
     build_campaign_batch,
     build_retry_batch,
+    campaign_queue_targets,
     decrypt_pairings_map,
     enforce_receipt_campaign_gate,
-    event_thank_you_queue_targets,
     select_campaign_targets,
 )
 from backend.services.email_worker import resolve_email_review
@@ -394,8 +395,8 @@ def build_admin_routers(
         server_now = datetime.now(UTC)
         reveal_at = reveal_unlock_at_utc(settings)
         locked = reveal_at is not None and server_now < reveal_at
-        reveal_label = (
-            f"{event_date_label(settings.reveal_date)} at 00:00 {settings.event_timezone}"
+        reveal_label = local_schedule_label(
+            f"{settings.reveal_date.isoformat()}T00:00", settings.event_timezone
         )
         return locked, reveal_at, reveal_label, server_now
 
@@ -415,21 +416,10 @@ def build_admin_routers(
                 kind=kind,
                 include_revealed=include_revealed,
             )
-            queue_targets = (
-                event_thank_you_queue_targets(manifest)
-                if kind == EmailCampaignKind.EVENT_THANK_YOU
-                else targets.giver_ids
-            )
+            queue_targets = campaign_queue_targets(manifest, kind, targets.giver_ids)
             arrival_label = (
                 settings.for_draw(manifest).target_arrival(arrival_date)
-                if kind
-                in {
-                    EmailCampaignKind.REMINDERS,
-                    EmailCampaignKind.DISPATCH_REQUEST,
-                    EmailCampaignKind.DISPATCH_REMINDERS,
-                    EmailCampaignKind.RECEIPT_REQUEST,
-                    EmailCampaignKind.RECEIPT_REMINDERS,
-                }
+                if kind in ARRIVAL_CAMPAIGN_KINDS
                 else ""
             )
             return await queue.enqueue_campaign(

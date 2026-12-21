@@ -18,7 +18,6 @@ from backend.constants import (
     RECEIPT_KINDS,
     EmailCampaignKind,
     EmailReviewAction,
-    ParticipantStatus,
     RecoveryKind,
     RecoveryState,
 )
@@ -38,7 +37,11 @@ from backend.email import (
 )
 from backend.models.domain import DrawManifest, EncryptedEntry
 from backend.security.crypto import CryptoDecryptionError
-from backend.services.campaigns import MissingPinVaultError, build_campaign_batch
+from backend.services.campaigns import (
+    MissingPinVaultError,
+    build_campaign_batch,
+    campaign_entry_eligible,
+)
 from backend.services.mailer import PreparedEmail
 from backend.services.matcher import ZeroKnowledgeProofError
 from backend.services.progress import report
@@ -47,6 +50,15 @@ from backend.services.thank_you_delivery import prepare_thank_you_delivery
 from backend.settings import AppSettings
 
 logger = logging.getLogger(__name__)
+
+
+def _job_matches_manifest(
+    queue: RecoveryQueueRepository, manifest: DrawManifest, job: EmailRequest
+) -> bool:
+    """Return whether one queue intent still belongs to the active draw identity."""
+    return queue.scope(manifest) == job.scope and (
+        job.draw_id is None or job.draw_id == manifest.draw_id
+    )
 
 
 async def record_campaign_success(
@@ -89,7 +101,11 @@ async def resolve_email_review(
     if claim is None:
         return False
     if action == EmailReviewAction.MARK_SENT:
-        await record_campaign_success(settings, manifests, manifest, job)
+        current = await manifests.refresh_if_clean()
+        if current is None or not _job_matches_manifest(queue, current, job):
+            await queue.finish_review(claim, action)
+            return False
+        await record_campaign_success(settings, manifests, current, job)
     await queue.finish_review(claim, action)
     return True
 
@@ -177,8 +193,10 @@ class EmailQueueWorker:
     async def _prepare_job(self, job: EmailRequest) -> PreparedWorkerJob | RecoveryState:
         """Re-read state and render one fresh job without sending it."""
         manifest = await self._database.manifests.refresh_if_clean()
-        if manifest is None:
-            return RecoveryState.FAILED
+        if manifest is None or not _job_matches_manifest(
+            self._database.recovery_queue, manifest, job
+        ):
+            return RecoveryState.SKIPPED
         entry = next(
             (candidate for candidate in manifest.entries if candidate.giver_id == job.giver_id),
             None,
@@ -357,8 +375,11 @@ class EmailQueueWorker:
         try:
             if sent:
                 manifest = await self._database.manifests.refresh_if_clean()
-                if manifest is None:
-                    raise ManifestStorageError("Active manifest is unavailable.")
+                if manifest is None or not _job_matches_manifest(
+                    self._database.recovery_queue, manifest, job
+                ):
+                    state = RecoveryState.SKIPPED
+                    return state
                 await self._record_campaign_success(manifest, job)
                 state = RecoveryState.SENT
             return state
@@ -386,6 +407,12 @@ class EmailQueueWorker:
             prepared = await self.prepare_claim(job)
             if isinstance(prepared, RecoveryState):
                 state = prepared
+                return state
+            current = await self._database.manifests.refresh_if_clean()
+            if current is None or not _job_matches_manifest(
+                self._database.recovery_queue, current, job
+            ):
+                state = RecoveryState.SKIPPED
                 return state
             manifest = prepared.manifest
             token = prepared.recovery_token
@@ -425,23 +452,7 @@ class EmailQueueWorker:
         kind = job.kind
         if not isinstance(kind, EmailCampaignKind):
             return False
-        if kind == EmailCampaignKind.INVITES:
-            return entry.pin_encrypted_blob is not None
-        if kind == EmailCampaignKind.REMINDERS:
-            return entry.status == ParticipantStatus.PENDING or (
-                job.include_revealed and entry.status == ParticipantStatus.REVEALED
-            )
-        if kind == EmailCampaignKind.DISPATCH_REQUEST:
-            return True
-        if kind == EmailCampaignKind.DISPATCH_REMINDERS:
-            return entry.dispatched is not True
-        if kind == EmailCampaignKind.RECEIPT_REQUEST:
-            return True
-        if kind == EmailCampaignKind.RECEIPT_REMINDERS:
-            return entry.received is not True
-        if kind in {EmailCampaignKind.REVEAL_DAY, EmailCampaignKind.EVENT_THANK_YOU}:
-            return True
-        return entry.status == ParticipantStatus.PENDING
+        return campaign_entry_eligible(entry, kind, include_revealed=job.include_revealed)
 
     async def _record_campaign_success(self, manifest: DrawManifest, job: EmailRequest) -> None:
         """Apply acknowledged campaign side effects before releasing the queue claim."""

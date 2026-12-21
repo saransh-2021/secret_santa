@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, test, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { Actions } from '../../src/features/organizer/campaigns/actions'
 import { Dashboard } from '../../src/features/organizer/dashboard'
+
+afterEach(cleanup)
 
 const base = {
   draw_id: 'draw-1',
@@ -30,6 +32,17 @@ const base = {
   worker_stale: false,
   automation_enabled: true,
   event_timezone: 'Asia/Kolkata',
+  campaign_labels: {
+    invites: 'Invitations',
+    reminders: 'Pending reminders',
+    dispatch_request: 'Dispatch requests',
+    dispatch_reminders: 'Dispatch reminders',
+    receipt_request: 'Receipt requests',
+    receipt_reminders: 'Receipt reminders',
+    unrevealed_fallback: 'Direct reveals',
+    reveal_day: 'Reveal Day announcement',
+    event_thank_you: 'Closing thank-you',
+  },
   automation_timeline: [
     {
       milestone: 'draw_at',
@@ -145,6 +158,30 @@ describe('dynamic organizer email UI', () => {
     expect(submit.mock.calls[0][0]).toBe('/email-review')
     expect(submit.mock.calls[0][1].get('review_action')).toBe('mark_sent')
     expect(submit.mock.calls[0][1].get('giver_id')).toBe('p_001')
+  })
+
+  test('overview surfaces failed automation before active work', () => {
+    render(
+      <Dashboard
+        data={{
+          ...base,
+          automation_timeline: [
+            ...base.automation_timeline,
+            {
+              milestone: 'direct_reveal_at',
+              label: 'Direct reveal fallback',
+              scheduled_at_utc: '2026-12-21T12:30:00Z',
+              state: 'failed',
+            },
+          ],
+        }}
+        download={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText('Direct reveal fallback')).toBeTruthy()
+    expect(screen.getByText('failed')).toBeTruthy()
+    expect(screen.queryByText('All configured steps complete')).toBeNull()
   })
 
   test('overview uses dynamic queue label and stale alert', () => {

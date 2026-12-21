@@ -61,6 +61,13 @@ def parse_local_schedule(value: str, event_timezone: str) -> datetime:
     return unique_candidates[0]
 
 
+def local_schedule_label(value: str, event_timezone: str) -> str:
+    """Format one validated local wall-clock schedule for display."""
+    parse_local_schedule(value, event_timezone)
+    local = datetime.strptime(value, "%Y-%m-%dT%H:%M")
+    return f"{event_date_label(local.date())} at {local:%H:%M} {event_timezone}"
+
+
 def reveal_unlock_at_utc(settings: RevealSchedule) -> datetime | None:
     """Resolve local Reveal Day midnight without coupling it to the announcement email."""
     if settings.reveal_date is None:

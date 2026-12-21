@@ -449,7 +449,11 @@ class EnvironmentSettings(BaseModel):
         ):
             raise ValueError("dispatch_date must be on or before reveal_date.")
 
-        from backend.event import parse_local_schedule, validate_event_timezone
+        from backend.event import (
+            parse_local_schedule,
+            reveal_unlock_at_utc,
+            validate_event_timezone,
+        )
 
         scheduled = []
         for milestone in AutomationMilestone:
@@ -460,7 +464,7 @@ class EnvironmentSettings(BaseModel):
         if any(current[1] >= following[1] for current, following in pairwise(scheduled)):
             raise ValueError("Configured automation milestones must be chronological.")
         if self.reveal_date is not None:
-            parse_local_schedule(f"{self.reveal_date.isoformat()}T00:00", self.event_timezone)
+            reveal_unlock_at_utc(self)
         if self.automation_enabled:
             if self.reveal_date is None:
                 raise ValueError("automation_enabled requires reveal_date.")

@@ -5,15 +5,15 @@ import { StatusPill } from '../../../shared/ui/status-pill'
 import { actions } from '../routes'
 import { participantStatus } from '../status'
 const campaigns = {
-  invites: 'Invitations',
-  reminders: 'Pending reminders',
-  dispatch_request: 'Dispatch requests',
-  dispatch_reminders: 'Dispatch reminders',
-  receipt_request: 'Receipt requests',
-  receipt_reminders: 'Receipt reminders',
-  unrevealed_fallback: 'Direct reveals',
-  reveal_day: 'Reveal Day announcement',
-  event_thank_you: 'Closing thank-you',
+  invites: {},
+  reminders: { usesArrival: true, includeRevealed: true },
+  dispatch_request: { usesArrival: true },
+  dispatch_reminders: { usesArrival: true },
+  receipt_request: { usesArrival: true, receipt: true },
+  receipt_reminders: { usesArrival: true, receipt: true },
+  unrevealed_fallback: {},
+  reveal_day: {},
+  event_thank_you: {},
 }
 const delivery = { zip: 'zip' }
 const scopes = { single: 'One participant', fallback_only: 'Fallback only', all: 'Everyone' }
@@ -42,7 +42,9 @@ export function Actions({ data, submit, download }) {
   const pending = data.entries.filter((entry) => entry.status === participantStatus.pending)
   const draw = data.draw_id
   const draft = mode === delivery.zip
-  const receipt = kind.startsWith('receipt_')
+  const campaign = campaigns[kind]
+  const campaignTitle = (key) => data.campaign_labels?.[key] ?? key
+  const receipt = campaign.receipt
   const receiptOpened = ['receipt_request', 'receipt_reminders'].some(
     (receiptKind) => data.deliveries[receiptKind]?.sent.length > 0,
   )
@@ -76,9 +78,9 @@ export function Actions({ data, submit, download }) {
                 value={kind}
                 onChange={(event) => setKind(event.target.value)}
               >
-                {Object.entries(campaigns).map(([key, title]) => (
+                {Object.keys(campaigns).map((key) => (
                   <option key={key} value={key}>
-                    {title}
+                    {campaignTitle(key)}
                   </option>
                 ))}
               </select>
@@ -102,7 +104,7 @@ export function Actions({ data, submit, download }) {
               {data.provider_note}
             </p>
           )}
-          {(kind.startsWith('dispatch_') || receipt) && (
+          {campaign.usesArrival && (
             <label>
               {receipt ? 'Expected arrival (optional)' : 'Target arrival (optional)'}
               <input name="arrival_date" placeholder={data.arrival_label} />
@@ -120,7 +122,7 @@ export function Actions({ data, submit, download }) {
               </label>
             </div>
           )}
-          {kind === 'reminders' && (
+          {campaign.includeRevealed && (
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" name="include_revealed" />
               Include revealed participants
@@ -143,7 +145,7 @@ export function Actions({ data, submit, download }) {
         <div className="space-y-3 border-t border-rule pt-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6">
           <h3>Latest results</h3>
           <ul className="divide-y divide-rule rounded-lg border border-rule bg-cream/45 px-3.5">
-            {Object.entries(campaigns).map(([key, title]) => {
+            {Object.keys(campaigns).map((key) => {
               const record = data.deliveries[key]
               const queued = record?.queued_count ?? 0
               const sending = record?.sending_count ?? 0
@@ -151,7 +153,7 @@ export function Actions({ data, submit, download }) {
               return (
                 <li key={key} className="py-2.5 text-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-[#3b261f]">{title}</span>
+                    <span className="font-semibold text-[#3b261f]">{campaignTitle(key)}</span>
                     {!record ? (
                       <span className="text-xs text-(--organizer-muted)">Not sent yet</span>
                     ) : (
@@ -194,7 +196,7 @@ export function Actions({ data, submit, download }) {
                             }}
                           >
                             <RefreshCw />
-                            Retry failed · {title}
+                            Retry failed · {campaignTitle(key)}
                           </button>
                         </div>
                       )}

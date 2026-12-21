@@ -37,6 +37,17 @@ function data(environment = 'test') {
   return {
     environment,
     expected_updated_at: null,
+    automation_milestone_labels: {
+      draw_at: 'Draw and invitations',
+      reveal_reminder_at: 'Reveal reminder',
+      direct_reveal_at: 'Direct reveal fallback',
+      dispatch_request_at: 'Dispatch request',
+      dispatch_reminder_at: 'Dispatch reminder',
+      receipt_request_at: 'Receipt request',
+      receipt_reminder_at: 'Receipt reminder',
+      reveal_day_at: 'Reveal Day announcement',
+      thank_you_at: 'Closing thank-you',
+    },
     settings: Object.fromEntries(
       Object.entries(values).map(([name, value]) => [
         name,

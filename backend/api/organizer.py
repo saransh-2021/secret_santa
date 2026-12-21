@@ -14,7 +14,10 @@ from backend.constants import (
     ADMIN_SUBROUTE_RESET_STATUS,
     ADMIN_SUBROUTE_SETTINGS,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+    AUTOMATION_MILESTONE_LABELS,
+    EMAIL_CAMPAIGN_LABELS,
     AppEnv,
+    AutomationMilestone,
     EmailCampaignKind,
     EnvironmentSettingName,
     ParticipantStatus,
@@ -95,6 +98,7 @@ class OrganizerSettings(Page):
     environment: AppEnv
     settings: dict[EnvironmentSettingName, RuntimeSetting]
     expected_updated_at: datetime | None
+    automation_milestone_labels: dict[AutomationMilestone, str]
     submissions: dict[str, str]
 
 
@@ -122,6 +126,7 @@ class Dashboard(Page):
     automation_enabled: bool
     event_timezone: str
     automation_timeline: list[TimelineStep]
+    campaign_labels: dict[EmailCampaignKind, str]
     queue_enabled: bool
     queue: Backlog | None
     receipt_min_dispatched_percent: int
@@ -150,6 +155,7 @@ def organizer_settings(
             for name in EnvironmentSettingName
         },
         expected_updated_at=snapshot.version,
+        automation_milestone_labels=AUTOMATION_MILESTONE_LABELS,
         submissions={
             ADMIN_SUBROUTE_SETTINGS: session.issue(
                 settings.admin_secret_path + ADMIN_SUBROUTE_SETTINGS
@@ -240,6 +246,7 @@ def dashboard(
         automation_enabled=settings.automation_enabled,
         event_timezone=settings.event_timezone,
         automation_timeline=automation_timeline(settings),
+        campaign_labels=EMAIL_CAMPAIGN_LABELS,
         queue=Backlog(
             counts=summary.counts,
             checked_at=summary.checked_at,

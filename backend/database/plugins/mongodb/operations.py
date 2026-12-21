@@ -200,17 +200,59 @@ async def read_relational_registrations() -> list[dict[str, Any]]:
 
 
 async def replace_relational_registrations(
-    documents: list[RelationalRegistrationDocument], giver_ids: set[str]
+    documents: list[RelationalRegistrationDocument],
+    giver_ids: set[str],
+    *,
+    session: AsyncClientSession | None = None,
 ) -> None:
     """Upsert the reviewed signup set and remove rows no longer present."""
     collection = _collection(RelationalRegistrationDocument)
     for document in documents:
         raw = document.model_dump(by_alias=True)
-        await collection.replace_one({_ID: document.id}, raw, upsert=True)
+        await collection.replace_one({_ID: document.id}, raw, upsert=True, session=session)
     if giver_ids:
-        await collection.delete_many({_ID: {"$nin": list(giver_ids)}})
+        await collection.delete_many({_ID: {"$nin": list(giver_ids)}}, session=session)
     else:
-        await collection.delete_many({})
+        await collection.delete_many({}, session=session)
+
+
+async def write_registration_snapshot(
+    documents: list[RelationalRegistrationDocument],
+    giver_ids: set[str],
+    settings_documents: list[EnvironmentDocument],
+    *,
+    expected_updated_at: datetime | None,
+) -> bool:
+    """Commit roster rows with their settings version, using a transaction when available."""
+    database = _collection(EnvironmentDocument).database
+    client = database.client
+
+    async def commit(session: AsyncClientSession | None) -> None:
+        await _apply_environment_settings(
+            settings_documents,
+            expected_updated_at=expected_updated_at,
+            session=session,
+        )
+        await replace_relational_registrations(documents, giver_ids, session=session)
+
+    if not hasattr(client, "start_session"):
+        try:
+            await commit(None)
+        except (_SettingsOverwriteError, DuplicateKeyError):
+            return False
+        return True
+    hello = await database.command({"hello": 1})
+    if not hello.get("setName"):
+        raise ManifestStorageError(
+            "MongoDB multi-row settings updates require replica-set transaction support.",
+            retryable=False,
+        )
+    try:
+        async with client.start_session() as session:
+            await session.with_transaction(commit)
+    except (_SettingsOverwriteError, DuplicateKeyError):
+        return False
+    return True
 
 
 async def read_participant_document(draw_id: str, giver_id: str) -> dict[str, Any] | None:
@@ -807,6 +849,17 @@ async def campaign_retry_timestamp(draw_id: str, kind: str) -> Any | None:
     cursor = _collection(EmailDocument).find({"draw_id": draw_id, "kind": kind})
     updates = [raw["updated_at"] async for raw in cursor]
     return max(updates) if updates else None
+
+
+async def campaign_targets_since(draw_id: str, kind: str, started_at: datetime) -> tuple[str, ...]:
+    """Return exact campaign targets queued after one scheduler claim started."""
+    cursor = (
+        _collection(EmailDocument)
+        .find({"draw_id": draw_id, "kind": kind, "queued_at": {"$gt": started_at}})
+        .sort([("giver_id", ASCENDING)])
+    )
+    targets = [str(raw["giver_id"]) async for raw in cursor]
+    return tuple(targets)
 
 
 async def campaign_progress_documents(draw_id: str, now: Any) -> list[EmailDocument]:

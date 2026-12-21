@@ -20,9 +20,13 @@ export function Dashboard({ data, onOpenActivity }) {
   const failedIntegrity = Boolean(data.draw_id && !data.integrity_ok)
   const total = data.counts.total_count
   const attention = data.queue_enabled ? queueAttention(data.queue) : null
-  const automationStep = data.automation_timeline?.find(
-    (step) => step.state === 'active' || step.state === 'upcoming',
+  const automationAttention = data.automation_timeline?.find(
+    (step) => step.state === 'failed' || step.state === 'blocked',
   )
+  const automationStep =
+    automationAttention ??
+    data.automation_timeline?.find((step) => step.state === 'active' || step.state === 'upcoming')
+  const automationTone = automationAttention ? 'rose' : 'warm'
   const stats = [
     {
       label: 'Revealed',
@@ -119,7 +123,7 @@ export function Dashboard({ data, onOpenActivity }) {
             </p>
           </div>
         </div>
-        {automationStep && <StatusPill tone="warm">{automationStep.state}</StatusPill>}
+        {automationStep && <StatusPill tone={automationTone}>{automationStep.state}</StatusPill>}
       </section>
 
       {attention && (

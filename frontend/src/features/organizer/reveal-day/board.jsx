@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Clock3, Download, Eye, EyeOff, Gift } from 'lucide-react'
 import { exportsByKind } from '../routes'
 function countdownParts(milliseconds) {
@@ -12,9 +12,13 @@ function countdownParts(milliseconds) {
 
 export function Board({ data, download, reload }) {
   const [visible, setVisible] = useState(new Set())
+  const reloadRef = useRef(reload)
+  reloadRef.current = reload
+  const revealAt = Date.parse(data.reveal_at_utc ?? '')
+  const serverNow = Date.parse(data.server_now_utc ?? '')
   const initialRemaining = Math.max(
     0,
-    Date.parse(data.reveal_at_utc ?? '') - Date.parse(data.server_now_utc ?? ''),
+    Number.isFinite(revealAt) && Number.isFinite(serverNow) ? revealAt - serverNow : 0,
   )
   const [remaining, setRemaining] = useState(initialRemaining)
   useEffect(() => {
@@ -25,11 +29,11 @@ export function Board({ data, download, reload }) {
       setRemaining(next)
       if (next === 0) {
         window.clearInterval(interval)
-        reload?.()
+        reloadRef.current?.()
       }
     }, 1000)
     return () => window.clearInterval(interval)
-  }, [data.locked, data.reveal_at_utc, data.server_now_utc, initialRemaining, reload])
+  }, [data.locked, data.reveal_at_utc, data.server_now_utc, initialRemaining])
 
   const rows = data.pairs
     .map((pair, id) => ({ ...pair, id }))

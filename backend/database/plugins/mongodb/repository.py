@@ -494,7 +494,11 @@ class MongoCommittedStore(CommittedManifestStore):
         return participants, is_open
 
     async def write_registrations(
-        self, participants: Sequence[ParticipantInput], *, registration_open: bool
+        self,
+        participants: Sequence[ParticipantInput],
+        *,
+        registration_open: bool,
+        expected_updated_at: datetime | None = None,
     ) -> None:
         """Replace relational signup documents and persist the open flag."""
         blobs = await asyncio.gather(
@@ -513,7 +517,7 @@ class MongoCommittedStore(CommittedManifestStore):
         async with _storage_errors():
             existing = await operations.read_relational_registrations()
             registered_at = {str(row["_id"]): row["registered_at"] for row in existing}
-            documents = [
+            registration_documents = [
                 RelationalRegistrationDocument(
                     id=participant.giver_id,
                     name=participant.name,
@@ -525,9 +529,6 @@ class MongoCommittedStore(CommittedManifestStore):
                 )
                 for participant, blob in zip(participants, blobs, strict=True)
             ]
-            await operations.replace_relational_registrations(
-                documents, {participant.giver_id for participant in participants}
-            )
             current_documents = await operations.read_environment_settings()
             current = (
                 assemble_settings(current_documents, environment=AppEnv(self._environment))
@@ -548,13 +549,22 @@ class MongoCommittedStore(CommittedManifestStore):
                 if current_documents
                 else 0
             )
-            documents = [
+            environment_documents = [
                 EnvironmentDocument(id=row["key"], value=row["value"], updated_at=row["updated_at"])
                 for row in settings_rows(desired, current_revision + 1)
             ]
-            written = await operations.write_environment_settings(
-                documents,
-                expected_updated_at=current.updated_at if current_documents else None,
+            expected_version = (
+                canonical_storage_datetime(expected_updated_at)
+                if expected_updated_at is not None
+                else current.updated_at
+                if current_documents
+                else None
+            )
+            written = await operations.write_registration_snapshot(
+                registration_documents,
+                {participant.giver_id for participant in participants},
+                environment_documents,
+                expected_updated_at=expected_version,
             )
             if not written:
                 raise ManifestOverwriteError("Environment settings changed concurrently.")
@@ -774,6 +784,16 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
         """Return the latest campaign row update token."""
         async with _queue_errors():
             return await operations.campaign_retry_timestamp(manifest.draw_id, kind.value)
+
+    async def campaign_targets_since(
+        self,
+        manifest: DrawManifest,
+        kind: EmailCampaignKind,
+        started_at: datetime,
+    ) -> tuple[str, ...]:
+        """Return exact campaign targets queued after one scheduler claim started."""
+        async with _queue_errors():
+            return await operations.campaign_targets_since(manifest.draw_id, kind.value, started_at)
 
     async def failed_campaign_targets(
         self, manifest: DrawManifest, kind: EmailCampaignKind

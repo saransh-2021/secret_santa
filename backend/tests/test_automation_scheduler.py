@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -15,6 +16,13 @@ from backend.constants import (
     AutomationMilestone,
     AutomationStepStatus,
     EmailCampaignKind,
+    TimelineStepState,
+)
+from backend.database import (
+    CampaignConflictError,
+    ManifestOverwriteError,
+    ManifestStorageError,
+    QueueUnavailableError,
 )
 from backend.event import parse_local_schedule
 from backend.models.domain import (
@@ -23,7 +31,7 @@ from backend.models.domain import (
     EnvironmentSettings,
     ParticipantInput,
 )
-from backend.services.automation import AutomationSchedulerService
+from backend.services.automation import AutomationSchedulerService, automation_timeline
 from backend.services.environment_settings import record_automation_step
 from backend.settings import AppSettings
 from backend.tests.fakes import InMemoryDatabasePlugin, sample_manifest
@@ -273,11 +281,6 @@ async def test_crash_with_active_campaign_completes_without_duplicate_queue_rows
     assert manifest is not None
     direct_at = parse_local_schedule(settings.direct_reveal_at or "", settings.event_timezone)
     direct_kind = AUTOMATION_CAMPAIGN_KIND_BY_MILESTONE[AutomationMilestone.DIRECT_REVEAL]
-    await database.recovery_queue.enqueue_campaign(
-        manifest,
-        giver_ids=tuple(entry.giver_id for entry in manifest.entries),
-        kind=direct_kind,
-    )
     current = await database.environment_settings.read_environment_settings()
     assert current is not None
     await record_automation_step(
@@ -287,9 +290,14 @@ async def test_crash_with_active_campaign_completes_without_duplicate_queue_rows
         record=AutomationStepRecord(
             scheduled_for=direct_at,
             status=AutomationStepStatus.ENQUEUING,
-            started_at=direct_at,
+            started_at=datetime.now(UTC) - timedelta(seconds=1),
         ),
         expected_updated_at=current.updated_at,
+    )
+    await database.recovery_queue.enqueue_campaign(
+        manifest,
+        giver_ids=tuple(entry.giver_id for entry in manifest.entries),
+        kind=direct_kind,
     )
 
     await scheduler.run_once(now=direct_at)
@@ -302,6 +310,45 @@ async def test_crash_with_active_campaign_completes_without_duplicate_queue_rows
         == AutomationStepStatus.COMPLETED
     )
     assert [job.kind for job in jobs].count(direct_kind) == 3
+
+
+async def test_recovered_claim_requires_every_target_enqueued_after_claim_start() -> None:
+    """An older partial campaign cannot falsely complete a recovered ENQUEUING claim."""
+    scheduler, database, manifest, direct_at = await _setup_supersession_case(
+        reminder=AutomationMilestone.REVEAL_REMINDER,
+        replacing=AutomationMilestone.DIRECT_REVEAL,
+    )
+    kind = AUTOMATION_CAMPAIGN_KIND_BY_MILESTONE[AutomationMilestone.DIRECT_REVEAL]
+    await database.recovery_queue.enqueue_campaign(
+        manifest,
+        giver_ids=(manifest.entries[0].giver_id,),
+        kind=kind,
+    )
+    current = await database.environment_settings.read_environment_settings()
+    assert current is not None
+    await record_automation_step(
+        scheduler._settings,
+        database,
+        milestone=AutomationMilestone.DIRECT_REVEAL,
+        record=AutomationStepRecord(
+            scheduled_for=parse_local_schedule(
+                scheduler._settings.direct_reveal_at or "", scheduler._settings.event_timezone
+            ),
+            status=AutomationStepStatus.ENQUEUING,
+            started_at=datetime.now(UTC),
+        ),
+        expected_updated_at=current.updated_at,
+    )
+
+    with pytest.raises(CampaignConflictError):
+        await scheduler.run_once(now=direct_at)
+
+    stored = await database.environment_settings.read_environment_settings()
+    assert stored is not None
+    assert (
+        stored.automation_state[AutomationMilestone.DIRECT_REVEAL].status
+        == AutomationStepStatus.ENQUEUING
+    )
 
 
 async def test_downtime_supersedes_reveal_reminder_with_direct_reveal() -> None:
@@ -360,6 +407,77 @@ async def test_downtime_skips_check_in_reminder_when_request_is_also_overdue(
     assert stored.automation_state[reminder].status == AutomationStepStatus.SKIPPED
     assert request_kind in {job.kind for job in jobs}
     assert reminder_kind not in {job.kind for job in jobs}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ManifestStorageError("temporary storage outage", retryable=True),
+        ManifestOverwriteError("stale settings version"),
+        QueueUnavailableError("temporary queue outage"),
+    ],
+)
+async def test_background_scheduler_survives_documented_pass_errors(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """One retryable pass failure does not terminate the durable scheduler task."""
+    database = InMemoryDatabasePlugin()
+    scheduler = AutomationSchedulerService(AppSettings(app_env=AppEnv.TEST), database=database)
+    calls = 0
+    ran = asyncio.Event()
+
+    async def run_pass(*, now: datetime | None = None) -> None:
+        nonlocal calls
+        _ = now
+        calls += 1
+        ran.set()
+        if calls == 1:
+            raise error
+
+    monkeypatch.setattr(scheduler, "run_once", run_pass)
+    monkeypatch.setattr(
+        scheduler,
+        "_next_sleep_seconds",
+        AsyncMock(return_value=AUTOMATION_MAX_SLEEP_SECONDS),
+    )
+    await scheduler.start()
+    try:
+        await asyncio.wait_for(ran.wait(), timeout=1)
+        ran.clear()
+        scheduler.wake()
+        await asyncio.wait_for(ran.wait(), timeout=1)
+        assert scheduler.is_running
+    finally:
+        await scheduler.stop()
+    assert calls == 2
+
+
+def test_enqueuing_timeline_state_is_explicitly_active() -> None:
+    """The internal ENQUEUING status maps to the public ACTIVE state."""
+    scheduled_for = datetime(2027, 12, 10, 18, tzinfo=UTC)
+    environment = EnvironmentSettings.from_app_settings(
+        AppSettings(
+            app_env=AppEnv.TEST,
+            automation_enabled=True,
+            event_timezone="UTC",
+            draw_at="2027-12-10T18:00",
+            reveal_date=date(2027, 12, 22),
+        )
+    ).model_copy(
+        update={
+            "automation_state": {
+                AutomationMilestone.DRAW: AutomationStepRecord(
+                    scheduled_for=scheduled_for,
+                    status=AutomationStepStatus.ENQUEUING,
+                    started_at=scheduled_for,
+                )
+            }
+        }
+    )
+    settings = AppSettings(app_env=AppEnv.TEST)
+    settings.apply_environment_settings(environment)
+
+    assert automation_timeline(settings, now=scheduled_for)[0].state == TimelineStepState.ACTIVE
 
 
 async def test_background_scheduler_wakes_and_stops_and_sleep_is_capped() -> None:

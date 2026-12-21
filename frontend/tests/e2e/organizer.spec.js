@@ -27,6 +27,17 @@ const settings = {
   event: { event_title: 'Secret Santa' },
   expected_updated_at: '2026-12-20T12:00:00+00:00',
   submissions: { [actions.settings]: 'settings-token' },
+  automation_milestone_labels: {
+    draw_at: 'Draw and invitations',
+    reveal_reminder_at: 'Reveal reminder',
+    direct_reveal_at: 'Direct reveal fallback',
+    dispatch_request_at: 'Dispatch request',
+    dispatch_reminder_at: 'Dispatch reminder',
+    receipt_request_at: 'Receipt request',
+    receipt_reminder_at: 'Receipt reminder',
+    reveal_day_at: 'Reveal Day announcement',
+    thank_you_at: 'Closing thank-you',
+  },
   settings: {
     email_worker_poll_seconds: { value: 60, default: 60, is_default: true },
     event_name: { value: 'Secret Santa', default: 'Secret Santa', is_default: true },
@@ -79,6 +90,17 @@ const overview = {
   worker_stale: false,
   automation_enabled: true,
   event_timezone: 'Asia/Kolkata',
+  campaign_labels: {
+    invites: 'Invitations',
+    reminders: 'Pending reminders',
+    dispatch_request: 'Dispatch requests',
+    dispatch_reminders: 'Dispatch reminders',
+    receipt_request: 'Receipt requests',
+    receipt_reminders: 'Receipt reminders',
+    unrevealed_fallback: 'Direct reveals',
+    reveal_day: 'Reveal Day announcement',
+    event_thank_you: 'Closing thank-you',
+  },
   automation_timeline: [
     {
       milestone: 'draw_at',

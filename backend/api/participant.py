@@ -5,7 +5,7 @@ from http import HTTPStatus
 from fastapi import Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.constants import AutomationMilestone, TimelineStepState
+from backend.constants import DEFAULT_EVENT_TIMEZONE, AutomationMilestone, TimelineStepState
 from backend.models.domain import DispatchRequest, RecipientPayload
 
 
@@ -45,7 +45,7 @@ class Portal(Page):
     draw_ready: bool
     registration_open: bool
     registered_count: int | None
-    event_timezone: str = "UTC"
+    event_timezone: str = DEFAULT_EVENT_TIMEZONE
     registration_closes_at_utc: str | None = None
     registration_closes_label: str | None = None
     timeline: list[TimelineStep] = Field(default_factory=list)

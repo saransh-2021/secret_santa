@@ -93,8 +93,13 @@ class RelationalManifestRepository(ManifestRepository):
     async def set_registration_open(self, is_open: bool) -> bool:
         """Open or close registration in the focused settings and registration transaction."""
         async with self._lock:
+            environment = await self._store.read_environment_settings()
             participants, _ = await self._store.read_registrations()
-            await self._store.write_registrations(participants, registration_open=is_open)
+            await self._store.write_registrations(
+                participants,
+                registration_open=is_open,
+                expected_updated_at=environment.updated_at if environment is not None else None,
+            )
             return is_open
 
     async def add_registration(
@@ -109,6 +114,7 @@ class RelationalManifestRepository(ManifestRepository):
     ) -> list[ParticipantInput]:
         """Validate and atomically persist one signup while registration is open."""
         async with self._lock:
+            environment = await self._store.read_environment_settings()
             current, is_open = await self._store.read_registrations()
             if is_open is False:
                 raise RegistrationClosedError(
@@ -123,7 +129,11 @@ class RelationalManifestRepository(ManifestRepository):
                 interests=interests,
                 please_avoid=please_avoid,
             )
-            await self._store.write_registrations(updated, registration_open=True)
+            await self._store.write_registrations(
+                updated,
+                registration_open=True,
+                expected_updated_at=environment.updated_at if environment is not None else None,
+            )
             return list(updated)
 
     async def flush(self) -> bool:

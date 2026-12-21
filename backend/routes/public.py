@@ -9,13 +9,13 @@ import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from http import HTTPStatus
-from typing import cast
+from typing import TypedDict, cast
 
 from fastapi import APIRouter, Form, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from backend.api import failure
-from backend.api.participant import Choice, Event, Match, Portal, SantaThankYou
+from backend.api.participant import Choice, Event, Match, Portal, SantaThankYou, TimelineStep
 from backend.constants import (
     CHECK_IN_SPECS,
     COMMITMENT_DISPLAY_PREFIX_LENGTH,
@@ -67,6 +67,32 @@ from backend.services.recovery import RecoveryMailer
 from backend.settings import AppSettings
 
 logger = logging.getLogger(__name__)
+
+
+class PortalSchedule(TypedDict):
+    """Shared participant timeline projection for every portal response."""
+
+    event_timezone: str
+    registration_closes_at_utc: str | None
+    registration_closes_label: str | None
+    timeline: list[TimelineStep]
+
+
+def _portal_schedule(settings: AppSettings) -> PortalSchedule:
+    """Resolve one authoritative registration cutoff and automation timeline."""
+    draw_at = settings.draw_at
+    return {
+        "event_timezone": settings.event_timezone,
+        "registration_closes_at_utc": (
+            parse_local_schedule(draw_at, settings.event_timezone)
+            .isoformat()
+            .replace("+00:00", "Z")
+            if draw_at is not None
+            else None
+        ),
+        "registration_closes_label": registration_closes_label(settings),
+        "timeline": automation_timeline(settings),
+    }
 
 
 def _participant_options(manifest: DrawManifest | None) -> list[Choice]:
@@ -237,23 +263,13 @@ def build_public_api_router(
             )
 
         effective_settings = settings.for_draw(manifest)
-        draw_at = settings.draw_at
         return Portal(
             event=Event.model_validate(effective_settings),
             registration_open=registration_open,
             registered_count=registered_count,
             draw_ready=manifest is not None,
             participants=_participant_options(manifest),
-            event_timezone=settings.event_timezone,
-            registration_closes_at_utc=(
-                parse_local_schedule(draw_at, settings.event_timezone)
-                .isoformat()
-                .replace("+00:00", "Z")
-                if draw_at is not None
-                else None
-            ),
-            registration_closes_label=registration_closes_label(settings),
-            timeline=automation_timeline(settings),
+            **_portal_schedule(settings),
         ).response()
 
     @router.get(ROUTE_REGISTER)
@@ -275,23 +291,13 @@ def build_public_api_router(
             if registrations
             else (len(manifest.entries) if manifest is not None else 0)
         )
-        draw_at = settings.draw_at
         return Portal(
             event=Event.model_validate(settings.for_draw(manifest)),
             registration_open=registration_open,
             registered_count=effective_count,
             draw_ready=manifest is not None,
             participants=[],
-            event_timezone=settings.event_timezone,
-            registration_closes_at_utc=(
-                parse_local_schedule(draw_at, settings.event_timezone)
-                .isoformat()
-                .replace("+00:00", "Z")
-                if draw_at is not None
-                else None
-            ),
-            registration_closes_label=registration_closes_label(settings),
-            timeline=automation_timeline(settings),
+            **_portal_schedule(settings),
         ).response()
 
     @router.get(ROUTE_POSTAL_CODE)
@@ -348,7 +354,6 @@ def build_public_api_router(
                 "Registration vault is temporarily unreachable. Try again.",
             )
 
-        draw_at = settings.draw_at
         if automation_wake is not None:
             automation_wake()
         return Portal(
@@ -361,16 +366,7 @@ def build_public_api_router(
             registered_count=len(updated_roster),
             draw_ready=False,
             participants=[],
-            event_timezone=settings.event_timezone,
-            registration_closes_at_utc=(
-                parse_local_schedule(draw_at, settings.event_timezone)
-                .isoformat()
-                .replace("+00:00", "Z")
-                if draw_at is not None
-                else None
-            ),
-            registration_closes_label=registration_closes_label(settings),
-            timeline=automation_timeline(settings),
+            **_portal_schedule(settings),
         ).response()
 
     @router.post(ROUTE_REVEAL)

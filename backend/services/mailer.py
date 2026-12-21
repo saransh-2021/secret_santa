@@ -161,12 +161,6 @@ def draft_filename(index: int, giver_id: str, kind: EmailCampaignKind) -> str:
     return f"{index:03d}_{safe_filename_slug(giver_id)}_{DRAFT_STEMS[kind]}.eml"
 
 
-def _resolve_target_recipient(original_email: str, settings: AppSettings) -> str:
-    if settings.is_test and settings.test_safe_recipient_override.strip():
-        return settings.test_safe_recipient_override.strip()
-    return original_email
-
-
 def _resolve_target_recipients(
     original_emails: Sequence[str], settings: AppSettings
 ) -> tuple[str, ...]:

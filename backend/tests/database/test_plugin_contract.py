@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 import pytest
 
@@ -34,7 +36,7 @@ from backend.database.mutations import (
     apply_check_in_status_mutation,
     apply_dispatch_status_mutation,
 )
-from backend.models.domain import AutomationStepRecord, EnvironmentSettings
+from backend.models.domain import AutomationStepRecord, EnvironmentSettings, ParticipantInput
 from backend.services.matcher import generate_verified_draw
 from backend.services.pairing_swaps import plan_reroll, prepare_swap
 from backend.settings import AppSettings
@@ -256,6 +258,55 @@ async def test_environment_settings_persist_and_reject_stale_write(
     assert stored.event_name == "Secret Santa Updated"
 
 
+async def test_registration_writes_require_the_expected_settings_version(
+    driver: DatabaseDriver, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Close and add both propagate the settings revision that guards their roster write."""
+    store = driver.committed_store
+    initial = EnvironmentSettings.from_app_settings(AppSettings(app_env=AppEnv.TEST))
+    await store.write_environment_settings(initial)
+    current = await store.read_environment_settings()
+    assert current is not None
+    observed_versions: list[datetime | None] = []
+    original_write = store.write_registrations
+
+    async def tracked_write(
+        participants: Sequence[object],
+        *,
+        registration_open: bool,
+        expected_updated_at: datetime | None = None,
+    ) -> None:
+        observed_versions.append(expected_updated_at)
+        await original_write(
+            cast(list[ParticipantInput], participants),
+            registration_open=registration_open,
+            expected_updated_at=expected_updated_at,
+        )
+
+    monkeypatch.setattr(store, "write_registrations", tracked_write)
+    repository = make_relational_repository(store)
+    await repository.add_registration(
+        name="John Doe",
+        email="johndoe@example.com",
+        address="1 Test Street",
+        phone="+91 98765 43210",
+    )
+    await repository.set_registration_open(False)
+    assert observed_versions
+    assert all(version is not None for version in observed_versions)
+
+    stale = current.updated_at
+    with pytest.raises(ManifestOverwriteError):
+        await store.write_registrations(
+            [],
+            registration_open=False,
+            expected_updated_at=stale,
+        )
+    participants, is_open = await store.read_registrations()
+    assert len(participants) == 1
+    assert is_open is False
+
+
 async def test_email_worker_heartbeat_uses_versioned_environment_settings(
     plugin: RelationalDatabase, driver: DatabaseDriver
 ) -> None:
@@ -405,6 +456,31 @@ async def test_receipt_recovery_queue_lifecycle(plugin: DatabasePlugin) -> None:
     claim = await queue.claim(receipt_jobs[0], retry_failed=False)
     assert claim is not None
     await queue.finish(claim, sent=True)
+
+
+async def test_campaign_targets_since_uses_existing_queue_timestamps(
+    plugin: DatabasePlugin,
+) -> None:
+    """Recovery queries return exact targets enqueued after the supplied claim boundary."""
+    manifest = sample_manifest()
+    cutoff = datetime.now(UTC) - timedelta(seconds=1)
+    await plugin.recovery_queue.enqueue_campaign(
+        manifest,
+        giver_ids=("p_001", "p_003"),
+        kind=EmailCampaignKind.INVITES,
+    )
+
+    assert await plugin.recovery_queue.campaign_targets_since(
+        manifest, EmailCampaignKind.INVITES, cutoff
+    ) == ("p_001", "p_003")
+    assert (
+        await plugin.recovery_queue.campaign_targets_since(
+            manifest,
+            EmailCampaignKind.INVITES,
+            datetime.now(UTC) + timedelta(seconds=1),
+        )
+        == ()
+    )
 
 
 async def test_queue_claim_cooldown_and_single_use_consume(plugin: DatabasePlugin) -> None:

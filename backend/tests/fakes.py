@@ -308,7 +308,7 @@ class FakeAsyncMongoCollection:
         found[0].update(copy.deepcopy(update["$set"]))
         return copy.deepcopy(found[0]) if return_document else before
 
-    async def delete_many(self, query: dict[str, Any]) -> None:
+    async def delete_many(self, query: dict[str, Any], *, session: object | None = None) -> None:
         """Imitate delete_many: remove every document that matches the query."""
         for document in self._matching(query):
             del self.documents[self._document_key(document[_MONGO_ID])]
@@ -656,12 +656,36 @@ class InMemoryCommittedStore(CommittedManifestStore):
         return list(self.registrations), self.registration_open
 
     async def write_registrations(
-        self, participants: Sequence[ParticipantInput], *, registration_open: bool
+        self,
+        participants: Sequence[ParticipantInput],
+        *,
+        registration_open: bool,
+        expected_updated_at: datetime | None = None,
     ) -> None:
-        """Replace signup rows and the open flag."""
-        self.registrations = list(participants)
-        self.registration_open = registration_open
-        self.registration_writes += 1
+        """Replace signup rows and the open flag against the environment version."""
+        async with self._row_lock:
+            expected = (
+                canonical_storage_datetime(expected_updated_at)
+                if expected_updated_at is not None
+                else None
+            )
+            current = self.environment_settings
+            if current is not None and expected is not None and current.updated_at != expected:
+                raise ManifestOverwriteError("Environment settings changed concurrently.")
+            if current is not None:
+                desired = current.model_copy(
+                    update={
+                        "registration_open": registration_open,
+                        "updated_at": datetime.now(UTC),
+                    }
+                )
+                self.environment_settings = canonical_settings_write(
+                    desired,
+                    expected or current.updated_at,
+                )
+            self.registrations = list(participants)
+            self.registration_open = registration_open
+            self.registration_writes += 1
 
     async def read_environment_settings(self) -> EnvironmentSettings | None:
         """Return an independent environment-settings value, if one exists."""
@@ -943,6 +967,25 @@ class InMemoryRecoveryQueue(RecoveryQueueRepository):
             if row_scope == scope and row_kind == kind
         ]
         return datetime.fromtimestamp(max(updates), UTC) if updates else None
+
+    async def campaign_targets_since(
+        self,
+        manifest: DrawManifest,
+        kind: EmailCampaignKind,
+        started_at: datetime,
+    ) -> tuple[str, ...]:
+        """Return exact giver targets whose existing rows were queued after a claim."""
+        self._require_available()
+        scope = self.scope(manifest)
+        return tuple(
+            sorted(
+                giver_id
+                for (row_scope, giver_id, row_kind), row in self.requests.items()
+                if row_scope == scope
+                and row_kind == kind
+                and datetime.fromtimestamp(row.queued_at, UTC) > started_at
+            )
+        )
 
     async def failed_campaign_targets(
         self, manifest: DrawManifest, kind: EmailCampaignKind

@@ -292,10 +292,33 @@ class DemoCommittedStore(CommittedManifestStore):
             return participants, self._registration_open
 
     async def write_registrations(
-        self, participants: Sequence[ParticipantInput], *, registration_open: bool
+        self,
+        participants: Sequence[ParticipantInput],
+        *,
+        registration_open: bool,
+        expected_updated_at: datetime | None = None,
     ) -> None:
-        """Replace signup rows and the registration-open flag."""
+        """Replace signup rows and registration state against the environment version."""
         async with self._lock:
+            expected = (
+                canonical_storage_datetime(expected_updated_at)
+                if expected_updated_at is not None
+                else None
+            )
+            current = self._environment_settings
+            if current is not None and expected is not None and current.updated_at != expected:
+                raise ManifestOverwriteError("Environment settings changed concurrently.")
+            if current is not None:
+                desired = current.model_copy(
+                    update={
+                        "registration_open": registration_open,
+                        "updated_at": datetime.now(UTC),
+                    }
+                )
+                self._environment_settings = canonical_settings_write(
+                    desired,
+                    expected or current.updated_at,
+                )
             self._registrations = [
                 participant.model_copy(deep=True) for participant in participants
             ]
@@ -661,6 +684,24 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
             if row_scope == self.scope(manifest) and row_kind == kind
         ]
         return datetime.fromtimestamp(max(updates), UTC) if updates else None
+
+    async def campaign_targets_since(
+        self,
+        manifest: DrawManifest,
+        kind: EmailCampaignKind,
+        started_at: datetime,
+    ) -> tuple[str, ...]:
+        """Return exact giver targets queued after one scheduler claim boundary."""
+        scope = self.scope(manifest)
+        return tuple(
+            sorted(
+                giver_id
+                for (row_scope, giver_id, row_kind), row in self._rows.items()
+                if row_scope == scope
+                and row_kind == kind
+                and datetime.fromtimestamp(row.queued_at, UTC) > started_at
+            )
+        )
 
     async def failed_campaign_targets(
         self, manifest: DrawManifest, kind: EmailCampaignKind

@@ -56,6 +56,7 @@ from backend.constants import (
     ROUTE_REGISTER,
     ROUTE_REVEAL,
     AppEnv,
+    AutomationMilestone,
     CheckInPurpose,
     DispatchAnswer,
     DispatchExportLabel,
@@ -211,6 +212,9 @@ async def test_admin_settings_page_requires_session_and_exposes_only_runtime_set
     assert set(payload["settings"]) == {name.value for name in EnvironmentSettingName}
     assert payload["environment"] == AppEnv.TEST
     assert payload["expected_updated_at"] is None
+    assert payload["automation_milestone_labels"][AutomationMilestone.DRAW] == (
+        "Draw and invitations"
+    )
     assert ADMIN_SUBROUTE_SETTINGS in payload["submissions"]
     assert "database_url" not in response.text
     assert "admin_mfa_secret" not in response.text
@@ -683,6 +687,9 @@ async def test_dashboard_exposes_dynamic_worker_provider_contract(tmp_path: Path
             assert payload["automation_enabled"] is False
             assert payload["event_timezone"] == "UTC"
             assert payload["automation_timeline"] == []
+            assert payload["campaign_labels"][EmailCampaignKind.EVENT_THANK_YOU] == (
+                "Closing thank-you"
+            )
             progress = payload["deliveries"][EmailCampaignKind.INVITES]["queued_count"]
             assert progress == 1
             assert payload["deliveries"][EmailCampaignKind.INVITES]["sending_count"] == 0

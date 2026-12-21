@@ -249,15 +249,26 @@ AUTOMATION_SUPERSEDED_BY: dict[AutomationMilestone, AutomationMilestone] = {
 AUTOMATION_MILESTONE_LABELS: dict[AutomationMilestone, str] = {
     AutomationMilestone.DRAW: "Draw and invitations",
     AutomationMilestone.REVEAL_REMINDER: "Reveal reminder",
-    AutomationMilestone.DIRECT_REVEAL: "Direct reveal",
-    AutomationMilestone.DISPATCH_REQUEST: "Dispatch check-in",
+    AutomationMilestone.DIRECT_REVEAL: "Direct reveal fallback",
+    AutomationMilestone.DISPATCH_REQUEST: "Dispatch request",
     AutomationMilestone.DISPATCH_REMINDER: "Dispatch reminder",
-    AutomationMilestone.RECEIPT_REQUEST: "Receipt check-in",
+    AutomationMilestone.RECEIPT_REQUEST: "Receipt request",
     AutomationMilestone.RECEIPT_REMINDER: "Receipt reminder",
     AutomationMilestone.REVEAL_DAY: "Reveal Day announcement",
     AutomationMilestone.THANK_YOU: "Closing thank-you",
 }
-AUTOMATION_ARRIVAL_CAMPAIGN_KINDS = frozenset(
+EMAIL_CAMPAIGN_LABELS: dict[EmailCampaignKind, str] = {
+    EmailCampaignKind.INVITES: "Invitations",
+    EmailCampaignKind.REMINDERS: "Pending reminders",
+    EmailCampaignKind.DISPATCH_REQUEST: "Dispatch requests",
+    EmailCampaignKind.DISPATCH_REMINDERS: "Dispatch reminders",
+    EmailCampaignKind.RECEIPT_REQUEST: "Receipt requests",
+    EmailCampaignKind.RECEIPT_REMINDERS: "Receipt reminders",
+    EmailCampaignKind.UNREVEALED_FALLBACK: "Direct reveals",
+    EmailCampaignKind.REVEAL_DAY: "Reveal Day announcement",
+    EmailCampaignKind.EVENT_THANK_YOU: "Closing thank-you",
+}
+ARRIVAL_CAMPAIGN_KINDS = frozenset(
     {
         EmailCampaignKind.REMINDERS,
         EmailCampaignKind.DISPATCH_REQUEST,

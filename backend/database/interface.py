@@ -204,9 +204,13 @@ class CommittedManifestStore(abc.ABC):
 
     @abc.abstractmethod
     async def write_registrations(
-        self, participants: Sequence[ParticipantInput], *, registration_open: bool
+        self,
+        participants: Sequence[ParticipantInput],
+        *,
+        registration_open: bool,
+        expected_updated_at: datetime | None = None,
     ) -> None:
-        """Persist signup rows and the registration-open flag."""
+        """Persist signup rows and the registration-open flag against a settings version."""
 
     @abc.abstractmethod
     async def read_environment_settings(self) -> EnvironmentSettings | None:
@@ -537,6 +541,15 @@ class RecoveryQueueRepository(abc.ABC):
         self, manifest: DrawManifest, kind: EmailCampaignKind
     ) -> datetime | None:
         """Return the latest campaign row update token for an explicit retry."""
+
+    @abc.abstractmethod
+    async def campaign_targets_since(
+        self,
+        manifest: DrawManifest,
+        kind: EmailCampaignKind,
+        started_at: datetime,
+    ) -> tuple[str, ...]:
+        """Return exact giver targets enqueued after one scheduler claim started."""
 
     @abc.abstractmethod
     async def failed_campaign_targets(
