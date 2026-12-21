@@ -47,7 +47,7 @@ from backend.database import (
     RecoveryQueueRepository,
     RelationalDatabase,
 )
-from backend.database.exceptions import CLAIM_LOST_MESSAGE
+from backend.database.exceptions import CLAIM_LOST_MESSAGE, ThankYouAlreadySubmittedError
 from backend.database.interface import EmailJobKind, pin_digest, utc_now_milliseconds
 from backend.database.mutations import (
     apply_check_in_status_mutation,
@@ -525,7 +525,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
         draw_id: str,
         giver_id: str,
         *,
-        dispatched: bool,
+        dispatched: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
         """Apply and conditionally persist one dispatch answer."""
@@ -553,7 +553,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
         draw_id: str,
         giver_id: str,
         *,
-        received: bool,
+        received: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
         """Apply and conditionally persist one receipt answer."""
@@ -562,6 +562,8 @@ class InMemoryCommittedStore(CommittedManifestStore):
             current = await self.read_active_draw()
             if current is None or current.draw_id != draw_id:
                 raise ManifestOverwriteError("The active draw changed before the receipt write.")
+            if received is not True and giver_id in self.thank_you_records:
+                raise ThankYouAlreadySubmittedError()
             updated, entry = apply_check_in_status_mutation(
                 current,
                 giver_id,
@@ -586,7 +588,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
         updated_at_iso: str,
         queue_scope: str,
     ) -> ThankYouSubmissionResult:
-        """Simulate one atomic positive receipt, content and queue-intent commit."""
+        """Simulate one idempotent thank-you and queue-intent commit with receipt Yes."""
         async with self._row_lock:
             current = await self.read_active_draw()
             if current is None or current.draw_id != draw_id:
@@ -599,10 +601,11 @@ class InMemoryCommittedStore(CommittedManifestStore):
                 email_draw_id=draw_id,
                 purpose=CheckInPurpose.RECEIPT,
             )
-            if updated is current:
+            if giver_id in self.thank_you_records:
                 return ThankYouSubmissionResult(receipt=entry, created=False)
-            self.relational_draws[draw_id] = updated.model_copy(deep=True)
-            self.manifest = updated.model_copy(deep=True)
+            if updated is not current:
+                self.relational_draws[draw_id] = updated.model_copy(deep=True)
+                self.manifest = updated.model_copy(deep=True)
             self.thank_you_records[giver_id] = thank_you.model_copy(deep=True)
             self.thank_you_queue_intents.add(giver_id)
             self.thank_you_queue_scopes[giver_id] = queue_scope

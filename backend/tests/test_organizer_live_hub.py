@@ -39,7 +39,6 @@ from backend.database.plugins.mongodb.repository import MongoDriver
 from backend.database.plugins.postgres import operations as pg_operations
 from backend.database.plugins.postgres.repository import PostgresDriver
 from backend.database.repository import RelationalManifestRepository
-from backend.models.domain import EnvironmentSettings
 from backend.security import crypto
 from backend.security.mfa import AdminSessionManager
 from backend.services.email_worker import resolve_email_review

@@ -91,6 +91,36 @@ class CampaignTargetSelection:
     skipped_count: int = 0
 
 
+def is_campaign_target_eligible(
+    entry: EncryptedEntry,
+    *,
+    kind: EmailCampaignKind,
+    include_revealed: bool = False,
+) -> bool:
+    """Return fresh campaign eligibility without decrypting participant data.
+
+    Dispatch and receipt campaigns skip only confirmed Yes values, so No and Unanswered
+    participants remain eligible. Unsupported campaign kinds raise ``ValueError``.
+    """
+    if kind == EmailCampaignKind.INVITES:
+        if entry.pin_encrypted_blob is None:
+            raise MissingPinVaultError("Manifest does not contain encrypted PIN vault blobs.")
+        return True
+    if kind == EmailCampaignKind.REMINDERS:
+        return entry.status == ParticipantStatus.PENDING or (
+            include_revealed and entry.status == ParticipantStatus.REVEALED
+        )
+    if kind in (EmailCampaignKind.DISPATCH_REQUEST, EmailCampaignKind.DISPATCH_REMINDERS):
+        return entry.dispatched is not True
+    if kind in (EmailCampaignKind.RECEIPT_REQUEST, EmailCampaignKind.RECEIPT_REMINDERS):
+        return entry.received is not True
+    if kind == EmailCampaignKind.UNREVEALED_FALLBACK:
+        return entry.status == ParticipantStatus.PENDING
+    if kind in {EmailCampaignKind.REVEAL_DAY, EmailCampaignKind.EVENT_THANK_YOU}:
+        return True
+    raise ValueError(f"Unsupported email campaign kind: '{kind}'.")
+
+
 def select_campaign_targets(
     manifest: DrawManifest,
     *,
@@ -116,10 +146,7 @@ def select_campaign_targets(
         if candidate_giver_ids is not None and giver_id not in candidate_giver_ids:
             continue
         entry = entry_by_id[giver_id]
-        if kind == EmailCampaignKind.INVITES and entry.pin_encrypted_blob is None:
-            raise MissingPinVaultError("Manifest does not contain encrypted PIN vault blobs.")
-        eligible = campaign_entry_eligible(entry, kind, include_revealed=include_revealed)
-        if eligible:
+        if is_campaign_target_eligible(entry, kind=kind, include_revealed=include_revealed):
             selected.append(giver_id)
         else:
             skipped += 1
@@ -132,24 +159,12 @@ def campaign_entry_eligible(
     *,
     include_revealed: bool = False,
 ) -> bool:
-    """Apply one campaign eligibility rule at selection and send time."""
-    if kind == EmailCampaignKind.INVITES:
-        return entry.pin_encrypted_blob is not None
-    if kind == EmailCampaignKind.REMINDERS:
-        return entry.status == ParticipantStatus.PENDING or (
-            include_revealed and entry.status == ParticipantStatus.REVEALED
-        )
-    if kind in {EmailCampaignKind.DISPATCH_REQUEST, EmailCampaignKind.RECEIPT_REQUEST}:
-        return True
-    if kind == EmailCampaignKind.DISPATCH_REMINDERS:
-        return entry.dispatched is not True
-    if kind == EmailCampaignKind.RECEIPT_REMINDERS:
-        return entry.received is not True
-    if kind == EmailCampaignKind.UNREVEALED_FALLBACK:
-        return entry.status == ParticipantStatus.PENDING
-    if kind in {EmailCampaignKind.REVEAL_DAY, EmailCampaignKind.EVENT_THANK_YOU}:
-        return True
-    raise ValueError(f"Unsupported email campaign kind: '{kind}'.")
+    """Compatibility wrapper for the shared campaign eligibility rule."""
+    return is_campaign_target_eligible(
+        entry,
+        kind=kind,
+        include_revealed=include_revealed,
+    )
 
 
 def event_thank_you_chunks(manifest: DrawManifest) -> tuple[tuple[EncryptedEntry, ...], ...]:

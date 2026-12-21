@@ -311,6 +311,14 @@ def _write_portal(root: Path) -> None:
     )
 
 
+def test_dispatch_and_receipt_guidance_mention_manual_updates() -> None:
+    """Core check-in scenarios teach the offline organizer status workflow."""
+    for scenario_id in ("dispatch-progress", "receipt-progress"):
+        guidance = get_scenario(scenario_id).try_text.lower()
+        assert "manual" in guidance
+        assert "offline" in guidance
+
+
 @pytest.mark.parametrize("scenario_id", _EXPECTED)
 async def test_scenario_seed_contract_and_first_interaction(scenario_id: str) -> None:
     """Each preset starts in its advertised state and supports a real first interaction."""

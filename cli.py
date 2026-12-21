@@ -26,6 +26,7 @@ from backend.constants import (
     REMINDER_DIR,
     TOTP_ISSUER_NAME,
     UNREVEALED_DIR,
+    AdminCheckInState,
     AppEnv,
     CheckInPurpose,
     DispatchCampaign,
@@ -52,7 +53,7 @@ from backend.email import (
     build_email_plugin,
 )
 from backend.env_report import SettingsReport, format_report, settings_report
-from backend.models.domain import DrawManifest, EnvironmentSettings
+from backend.models.domain import DrawManifest, EncryptedEntry, EnvironmentSettings
 from backend.security.crypto import CryptoDecryptionError
 from backend.services.campaigns import (
     CampaignBatch,
@@ -826,6 +827,32 @@ async def _run_pairings(args: argparse.Namespace, settings: AppSettings) -> int:
     return 1
 
 
+async def run_set_check_in(
+    *,
+    settings: AppSettings,
+    repository: ManifestRepository | None = None,
+    giver_id: str,
+    purpose: CheckInPurpose,
+    status: AdminCheckInState,
+) -> EncryptedEntry:
+    """Persist one organizer-confirmed tri-state check-in status.
+
+    Raise ``ManifestStorageError`` for unavailable or stale storage, and ``KeyError`` for an
+    unknown participant. A submitted receipt thank-you is protected by the repository.
+    """
+    async with _managed_repository(settings, repository) as repo:
+        manifest = await repo.refresh_if_clean()
+        if manifest is None:
+            raise ManifestStorageError("No active draw is available.", retryable=False)
+        return await repo.record_check_in_status(
+            giver_id,
+            answer=status.answer,
+            updated_at_iso=datetime.now(UTC).isoformat(),
+            purpose=purpose,
+            expected_draw_id=manifest.draw_id,
+        )
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """Build the organizer command-line parser with all sub-commands."""
     parser = argparse.ArgumentParser(
@@ -1019,6 +1046,14 @@ def _build_parser() -> argparse.ArgumentParser:
                 "--retry-failed", action="store_true", help="Include failed and abandoned sends"
             )
 
+    check_in = sub.add_parser(
+        OrganizerCommand.SET_CHECK_IN,
+        help="Manually set one participant dispatch or receipt check-in status",
+    )
+    check_in.add_argument("--giver-id", required=True)
+    check_in.add_argument("--purpose", choices=list(CheckInPurpose), required=True)
+    check_in.add_argument("--status", choices=list(AdminCheckInState), required=True)
+
     pairings = sub.add_parser(OrganizerCommand.PAIRINGS, help="Review private organizer pairings")
     pairings.add_argument(
         "--reroll", metavar="GIVER_ID", help="Preview a new recipient for one giver"
@@ -1207,6 +1242,24 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run_command(args: argparse.Namespace, settings: AppSettings) -> int:
     """Run the chosen sub-command and return its process exit code."""
+    if args.command == OrganizerCommand.SET_CHECK_IN:
+        try:
+            asyncio.run(
+                run_set_check_in(
+                    settings=settings,
+                    giver_id=args.giver_id,
+                    purpose=CheckInPurpose(args.purpose),
+                    status=AdminCheckInState(args.status),
+                )
+            )
+        except KeyError:
+            announce(f"Participant Giver ID '{args.giver_id}' was not found.")
+            return 1
+        except ManifestStorageError:
+            announce("Could not update participant check-in status. Check storage and retry.")
+            return 1
+        announce(f"Updated {args.purpose} status for '{args.giver_id}' to {args.status}.")
+        return 0
     if args.command == OrganizerCommand.PAIRINGS:
         return asyncio.run(_run_pairings(args, settings))
     if args.command == OrganizerCommand.RETRY_CAMPAIGN:

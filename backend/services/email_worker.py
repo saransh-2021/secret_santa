@@ -40,7 +40,7 @@ from backend.security.crypto import CryptoDecryptionError
 from backend.services.campaigns import (
     MissingPinVaultError,
     build_campaign_batch,
-    campaign_entry_eligible,
+    is_campaign_target_eligible,
 )
 from backend.services.mailer import PreparedEmail
 from backend.services.matcher import ZeroKnowledgeProofError
@@ -449,10 +449,13 @@ class EmailQueueWorker:
     @staticmethod
     def _campaign_eligible(entry: EncryptedEntry, job: EmailRequest) -> bool:
         """Apply the fresh, send-time eligibility rule for each campaign kind."""
-        kind = job.kind
-        if not isinstance(kind, EmailCampaignKind):
+        if not isinstance(job.kind, EmailCampaignKind):
             return False
-        return campaign_entry_eligible(entry, kind, include_revealed=job.include_revealed)
+        return is_campaign_target_eligible(
+            entry,
+            kind=job.kind,
+            include_revealed=job.include_revealed,
+        )
 
     async def _record_campaign_success(self, manifest: DrawManifest, job: EmailRequest) -> None:
         """Apply acknowledged campaign side effects before releasing the queue claim."""

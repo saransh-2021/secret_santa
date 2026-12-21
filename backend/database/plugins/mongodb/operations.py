@@ -448,10 +448,10 @@ async def record_participant_dispatch(
     draw_id: str,
     giver_id: str,
     *,
-    dispatched: bool,
-    updated_at: datetime,
+    dispatched: bool | None,
+    updated_at: datetime | None,
 ) -> bool:
-    """Atomically update only one participant's dispatch answer fields."""
+    """Update one dispatch answer and use ``None`` for both cleared fields."""
     result = await _collection(ParticipantDocument).update_one(
         {_ID: _participant_id(draw_id, giver_id)},
         {"$set": {"dispatched": dispatched, "dispatched_at": updated_at}},
@@ -463,10 +463,10 @@ async def record_participant_receipt(
     draw_id: str,
     giver_id: str,
     *,
-    received: bool,
-    updated_at: datetime,
+    received: bool | None,
+    updated_at: datetime | None,
 ) -> bool:
-    """Atomically update only one participant's receipt answer fields."""
+    """Update one receipt answer and use ``None`` for both cleared fields."""
     result = await _collection(ParticipantDocument).update_one(
         {_ID: _participant_id(draw_id, giver_id)},
         {"$set": {"received": received, "received_at": updated_at}},
@@ -497,13 +497,16 @@ async def _apply_positive_receipt_thank_you(
     expires_at: int,
     session: AsyncClientSession | None,
 ) -> bool:
-    """Apply all three writes in one session, or one non-transactional fake-test pass."""
+    """Idempotently create thank-you content and queue intent with receipt set to Yes."""
+    if await read_thank_you_record(draw_id, giver_id) is not None:
+        return False
+    row = await read_participant_document(draw_id, giver_id)
+    if row is None:
+        return False
+    receipt_at = row.get("received_at") if row.get("received") is True else updated_at
     result = await _collection(ParticipantDocument).update_one(
-        {
-            _ID: _participant_id(draw_id, giver_id),
-            "$or": [{"received": None}, {"received": False}],
-        },
-        {"$set": {"received": True, "received_at": updated_at}},
+        {_ID: _participant_id(draw_id, giver_id)},
+        {"$set": {"received": True, "received_at": receipt_at}},
         session=session,
     )
     if result.matched_count != 1:

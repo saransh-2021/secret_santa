@@ -65,6 +65,7 @@ function makeOverview() {
     },
     submissions: {
       '/toggle-registration': 'toggle',
+      '/check-in-status': 'check-in-status',
     },
     deliveries: {},
     queue_enabled: false,
@@ -172,6 +173,33 @@ test('participant reveal updates the organizer live without reload or overflow',
         },
       })
     }
+    if (url.pathname === `${ADMIN_API}/check-in-status`) {
+      const body = request.postDataBuffer()?.toString() ?? ''
+      expect(body).toContain('name="giver_id"\r\n\r\np_002')
+      expect(body).toContain('name="purpose"\r\n\r\nreceipt')
+      expect(body).toContain('name="status_value"\r\n\r\nyes')
+      overview = structuredClone(overview)
+      overview.entries[1] = {
+        ...overview.entries[1],
+        received: true,
+        received_at: '2026-12-20T10:00:20+00:00',
+      }
+      overview.counts.received_yes_count = 1
+      overview.counts.not_received_count = 1
+      await page.evaluate(() => {
+        window.__organizerSse.emit('update', {
+          revisions: {
+            overview: 'overview-3',
+            activity: 'activity-3',
+            actions: 'actions-3',
+            'pairing-editor': 'editor-3',
+          },
+          server_time: '2026-12-20T10:00:20+00:00',
+          session_seconds: 880,
+        })
+      })
+      return route.fulfill({ json: { destination: `${ROOT}/actions` } })
+    }
     if (url.pathname.startsWith(ADMIN_API)) {
       adminReads.push({
         path: url.pathname.slice(ADMIN_API.length),
@@ -221,6 +249,15 @@ test('participant reveal updates the organizer live without reload or overflow',
   await expect(page.getByRole('button', { name: 'Email', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Setup' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Reveal day' })).toBeVisible()
+
+  const organizer = await context.newPage()
+  await organizer.goto(`${ROOT}/actions`)
+  await organizer.getByLabel('Participant for check-in status').selectOption('p_002')
+  await organizer.getByLabel('Check-in purpose').selectOption('receipt')
+  await organizer.getByLabel('New check-in status').selectOption('yes')
+  await organizer.getByRole('button', { name: 'Save check-in status' }).click()
+  await expect(page.getByRole('button', { name: 'Activity, update available' })).toBeVisible()
+  await organizer.close()
   await expect
     .poll(() => adminReads.some((read) => read.path === '' && read.background === 'background'))
     .toBe(true)
@@ -228,6 +265,9 @@ test('participant reveal updates the organizer live without reload or overflow',
   await page.getByRole('button', { name: 'Activity, update available' }).click()
   await expect(page.getByRole('heading', { name: 'Participant activity' })).toBeVisible()
   await expect(page.getByText('REVEALED', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit received status for p_002' })).toHaveText(
+    'Yes',
+  )
   await expect(page.getByRole('button', { name: 'Activity' })).toBeVisible()
   await expect
     .poll(() =>

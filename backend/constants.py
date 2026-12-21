@@ -80,6 +80,30 @@ class TimelineStepState(StrEnum):
     FAILED = "failed"
 
 
+class AdminCheckInState(StrEnum):
+    """Organizer-visible tri-state value for one participant check-in."""
+
+    YES = "yes"
+    NO = "no"
+    UNANSWERED = "unanswered"
+
+    @property
+    def answer(self) -> bool | None:
+        """Return the persisted representation for this organizer choice."""
+        if self == AdminCheckInState.YES:
+            return True
+        if self == AdminCheckInState.NO:
+            return False
+        return None
+
+
+class OrganizerCheckInReturnPage(StrEnum):
+    """Organizer pages that may receive a manual check-in form submission."""
+
+    ACTIVITY = "activity"
+    ACTIONS = "actions"
+
+
 class RecoveryKind(StrEnum):
     """Participant requests supported by both delivery methods."""
 
@@ -312,6 +336,7 @@ class OrganizerCommand(StrEnum):
     GENERATE_TEMPLATE = "generate-template"
     PROCESS_EMAIL_REQUESTS = "process-email-requests"
     RETRY_CAMPAIGN = "retry-campaign"
+    SET_CHECK_IN = "set-check-in"
     PAIRINGS = "pairings"
     WATCH_EMAIL_REQUESTS = "watch-email-requests"
     CHECK_ENV = "check-env"
@@ -684,6 +709,7 @@ ADMIN_SUBROUTE_EMAIL_ACTION = "/email-action"
 ADMIN_SUBROUTE_EMAIL_REVIEW = "/email-review"
 ADMIN_SUBROUTE_CONFIRM_FALLBACK = "/confirm-fallback"
 ADMIN_SUBROUTE_RESET_STATUS = "/reset-status"
+ADMIN_SUBROUTE_CHECK_IN_STATUS = "/check-in-status"
 
 FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
     {

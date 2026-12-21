@@ -43,6 +43,7 @@ from backend.database.exceptions import (
     ManifestStorageError,
     QueueUnavailableError,
     TargetedWriteUnavailableError,
+    ThankYouAlreadySubmittedError,
     translate_queue_errors,
     translate_storage_errors,
 )
@@ -292,7 +293,7 @@ class PostgresCommittedStore(CommittedManifestStore):
         draw_id: str,
         giver_id: str,
         *,
-        dispatched: bool,
+        dispatched: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
         """Atomically persist one participant dispatch answer."""
@@ -304,7 +305,7 @@ class PostgresCommittedStore(CommittedManifestStore):
                 draw_id,
                 giver_id,
                 dispatched=dispatched,
-                updated_at=datetime.fromisoformat(updated_at_iso),
+                updated_at=(None if dispatched is None else datetime.fromisoformat(updated_at_iso)),
             )
             if written:
                 await operations.notify_change(
@@ -324,19 +325,23 @@ class PostgresCommittedStore(CommittedManifestStore):
         draw_id: str,
         giver_id: str,
         *,
-        received: bool,
+        received: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
-        """Atomically persist one participant receipt answer."""
+        """Persist a receipt answer, rejecting No or Unanswered after thank-you submission."""
         async with _transaction(self._engine, _storage_errors) as conn:
             if not await operations.participant_ids_exist(conn, draw_id, [giver_id]):
                 raise TargetedWriteUnavailableError("Relational participant row is unavailable.")
+            if received is not True and await operations.read_thank_you_record(
+                conn, draw_id, giver_id
+            ):
+                raise ThankYouAlreadySubmittedError()
             written = await operations.record_participant_receipt(
                 conn,
                 draw_id,
                 giver_id,
                 received=received,
-                updated_at=datetime.fromisoformat(updated_at_iso),
+                updated_at=(None if received is None else datetime.fromisoformat(updated_at_iso)),
             )
             if written:
                 await operations.notify_change(
@@ -360,17 +365,21 @@ class PostgresCommittedStore(CommittedManifestStore):
         updated_at_iso: str,
         queue_scope: str,
     ) -> ThankYouSubmissionResult:
-        """Atomically finalize the first positive receipt, encrypted content and queue intent."""
+        """Idempotently commit the first thank-you record and queue intent with receipt Yes."""
         updated_at = datetime.fromisoformat(updated_at_iso)
         queued_at = int(time.time())
         expires_at = queued_at + RECOVERY_QUEUE_TTL_SECONDS
         async with _transaction(self._engine, _storage_errors) as conn:
-            created = await operations.record_first_positive_receipt(
+            written = await operations.record_first_positive_receipt(
                 conn, draw_id, giver_id, updated_at=updated_at
             )
-            row = await operations.read_participant_row(conn, draw_id, giver_id)
-            if row is None or (not created and row.get("received") is not True):
+            if not written:
                 raise TargetedWriteUnavailableError("Relational participant row is unavailable.")
+            existing = await operations.read_thank_you_record(conn, draw_id, giver_id)
+            row = await operations.read_participant_row(conn, draw_id, giver_id)
+            if row is None:
+                raise TargetedWriteUnavailableError("Relational participant row is unavailable.")
+            created = existing is None
             if created:
                 await operations.insert_thank_you_record(conn, thank_you_row(thank_you))
                 await operations.insert_thank_you_queue_intent(

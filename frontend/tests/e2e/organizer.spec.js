@@ -144,6 +144,7 @@ const overview = {
     [actions.email]: 'email',
     [actions.reset]: 'reset',
     [actions.manual]: 'manual',
+    [actions.checkInStatus]: 'check-in-status',
   },
   deliveries: {
     invites: {
@@ -195,7 +196,11 @@ async function setup(page, overrides = {}) {
                     ? pages.actions
                     : suffix === actions.settings
                       ? pages.settings
-                      : pages.overview),
+                      : suffix === actions.checkInStatus
+                        ? request.postData()?.includes('name="return_to"\r\n\r\nactivity')
+                          ? pages.activity
+                          : pages.actions
+                        : pages.overview),
           },
         })
       }
@@ -322,6 +327,58 @@ test('overview stays concise and Activity exposes detailed receipt exports', asy
     'Undispatched',
     'Unrevealed',
   ])
+})
+
+test('manual check-in editors save from Activity and Actions without mobile overflow', async ({
+  page,
+}) => {
+  await setup(page)
+  await page.goto(root + pages.activity)
+
+  await page.getByRole('button', { name: 'Edit dispatched status for id0' }).click()
+  await page.getByRole('combobox', { name: 'Dispatched status for id0' }).selectOption('yes')
+  const activityRequest = page.waitForRequest('**' + api + actions.checkInStatus)
+  await page.getByRole('button', { name: 'Save dispatched status for id0' }).click()
+  const activityPost = (await activityRequest).postData()
+  expect(activityPost).toContain('name="draw_id"')
+  expect(activityPost).toContain('name="giver_id"\r\n\r\nid0')
+  expect(activityPost).toContain('name="purpose"\r\n\r\ndispatch')
+  expect(activityPost).toContain('name="status_value"\r\n\r\nyes')
+  expect(activityPost).toContain('name="return_to"\r\n\r\nactivity')
+
+  await page.goto(root + pages.actions)
+  await page.getByLabel('Participant for check-in status').selectOption('id1')
+  await page.getByLabel('Check-in purpose').selectOption('receipt')
+  await page.getByLabel('New check-in status').selectOption('yes')
+  const actionsRequest = page.waitForRequest('**' + api + actions.checkInStatus)
+  await page.getByRole('button', { name: 'Save check-in status' }).click()
+  const actionsPost = (await actionsRequest).postData()
+  expect(actionsPost).toContain('name="giver_id"\r\n\r\nid1')
+  expect(actionsPost).toContain('name="purpose"\r\n\r\nreceipt')
+  expect(actionsPost).toContain('name="status_value"\r\n\r\nyes')
+  expect(actionsPost).toContain('name="return_to"\r\n\r\nactions')
+
+  await page.setViewportSize({ width: 375, height: 812 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  )
+})
+
+test('manual check-in conflict stays on the current page', async ({ page }) => {
+  await setup(page)
+  await page.route('**' + api + actions.checkInStatus, (route) =>
+    route.fulfill({
+      status: 409,
+      json: { detail: 'A submitted thank-you locks gift receipt at Yes.' },
+    }),
+  )
+  await page.goto(root + pages.actions)
+  await page.getByLabel('Participant for check-in status').selectOption('id0')
+  await page.getByLabel('Check-in purpose').selectOption('receipt')
+  await page.getByLabel('New check-in status').selectOption('no')
+  await page.getByRole('button', { name: 'Save check-in status' }).click()
+  await expect(page.getByRole('alert')).toContainText('submitted thank-you')
+  expect(page.url()).toContain(pages.actions)
 })
 
 test('receipt campaigns show the dispatch gate and submit the force override', async ({ page }) => {

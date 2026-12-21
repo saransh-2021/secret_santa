@@ -155,10 +155,10 @@ class CommittedManifestStore(_ChangeBroadcasterMixin, abc.ABC):
         draw_id: str,
         giver_id: str,
         *,
-        dispatched: bool,
+        dispatched: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
-        """Atomically record one participant dispatch answer and return the entry."""
+        """Persist a tri-state dispatch answer, clearing its timestamp for ``None``."""
 
     @abc.abstractmethod
     async def record_receipt(
@@ -166,10 +166,10 @@ class CommittedManifestStore(_ChangeBroadcasterMixin, abc.ABC):
         draw_id: str,
         giver_id: str,
         *,
-        received: bool,
+        received: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
-        """Atomically record one participant receipt answer and return the entry."""
+        """Persist a tri-state receipt answer unless a thank-you record locks it at Yes."""
 
     async def record_positive_receipt_thank_you(
         self,
@@ -180,7 +180,11 @@ class CommittedManifestStore(_ChangeBroadcasterMixin, abc.ABC):
         updated_at_iso: str,
         queue_scope: str,
     ) -> ThankYouSubmissionResult:
-        """Atomically commit receipt, encrypted thank-you content and one queue intent."""
+        """Commit the first thank-you record and queue intent with a receipt marked Yes.
+
+        Return ``created=False`` when the thank-you already exists. A previously saved
+        manual Yes keeps its original receipt timestamp.
+        """
         raise TargetedWriteUnavailableError(
             "Atomic positive receipt submissions are unavailable for this database plugin.",
             retryable=False,
@@ -373,22 +377,24 @@ class ManifestRepository(abc.ABC):
         self,
         giver_id: str,
         *,
-        dispatched: bool,
+        dispatched: bool | None,
         updated_at_iso: str,
         email_draw_id: str | None = None,
+        expected_draw_id: str | None = None,
     ) -> EncryptedEntry:
-        """Persist a participant's gift dispatch answer before returning."""
+        """Persist a tri-state dispatch answer, optionally guarding the active draw."""
 
     @abc.abstractmethod
     async def record_receipt_status(
         self,
         giver_id: str,
         *,
-        received: bool,
+        received: bool | None,
         updated_at_iso: str,
         email_draw_id: str | None = None,
+        expected_draw_id: str | None = None,
     ) -> EncryptedEntry:
-        """Persist a participant's gift-receipt answer before returning."""
+        """Persist a tri-state receipt answer unless a submitted thank-you locks it."""
 
     @abc.abstractmethod
     async def record_positive_receipt_thank_you(
@@ -399,7 +405,7 @@ class ManifestRepository(abc.ABC):
         updated_at_iso: str,
         email_draw_id: str | None = None,
     ) -> ThankYouSubmissionResult:
-        """Commit positive receipt, encrypted content and queue intent as one operation."""
+        """Commit the first thank-you content and queue intent with receipt set to Yes."""
 
     @abc.abstractmethod
     async def fetch_thank_you(self, recipient_giver_id: str) -> EncryptedThankYouRecord | None:
@@ -409,18 +415,26 @@ class ManifestRepository(abc.ABC):
         self,
         giver_id: str,
         *,
-        answer: bool,
+        answer: bool | None,
         updated_at_iso: str,
         purpose: CheckInPurpose,
         email_draw_id: str | None = None,
+        expected_draw_id: str | None = None,
     ) -> EncryptedEntry:
-        """Route one purpose through its backward-compatible repository status method."""
+        """Route one tri-state answer to dispatch or receipt without widening legacy callers."""
         if purpose == CheckInPurpose.DISPATCH:
             if email_draw_id is None:
+                if expected_draw_id is None:
+                    return await self.record_dispatch_status(
+                        giver_id,
+                        dispatched=answer,
+                        updated_at_iso=updated_at_iso,
+                    )
                 return await self.record_dispatch_status(
                     giver_id,
                     dispatched=answer,
                     updated_at_iso=updated_at_iso,
+                    expected_draw_id=expected_draw_id,
                 )
             return await self.record_dispatch_status(
                 giver_id,
@@ -430,10 +444,17 @@ class ManifestRepository(abc.ABC):
             )
         if purpose == CheckInPurpose.RECEIPT:
             if email_draw_id is None:
+                if expected_draw_id is None:
+                    return await self.record_receipt_status(
+                        giver_id,
+                        received=answer,
+                        updated_at_iso=updated_at_iso,
+                    )
                 return await self.record_receipt_status(
                     giver_id,
                     received=answer,
                     updated_at_iso=updated_at_iso,
+                    expected_draw_id=expected_draw_id,
                 )
             return await self.record_receipt_status(
                 giver_id,

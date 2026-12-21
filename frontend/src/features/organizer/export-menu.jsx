@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, Download } from 'lucide-react'
 import { reportOptions } from './routes'
 
-export function ExportMenu({ deliveries, download }) {
+export function ExportMenu({ deliveries, entries = [], download }) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef()
-  const options = reportOptions(deliveries)
+  const options = reportOptions(deliveries, entries)
   const primary = options[0]
 
   useEffect(() => {

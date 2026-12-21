@@ -515,8 +515,14 @@ python cli.py retry-campaign --kind receipt_request --outlook-send
 
 Replace `--draft-only` with `--outlook-drafts` to populate Classic Outlook drafts or `--outlook-send` to send immediately. Receipt links use `RECEIPT_EMAIL_MAX_AGE_SECONDS` (default seven days). The first receipt request or reminder is gated until `RECEIPT_MIN_DISPATCHED_PERCENT` of participants have confirmed dispatch (default 30% in this branch). Use `--force` or the organizer's **Send early anyway** option only for an explicitly approved early send.
 
+For offline confirmations, click a Dispatched or Received pill in **Activity**, or use **Actions > Manual check-in status**. The organizer can choose **Yes**, **No**, or **Unanswered** without sending a participant email. The same command is available locally:
 
-Receipt reminders target only recipients whose `received` answer is `No` or unanswered. Draft, ZIP and manual sends do not open the portal receipt panel; a confirmed relay or Outlook send records the request. See [DEPLOY.md](DEPLOY.md#15-send-reminders-or-direct-matches-to-unrevealed-participants) for gate and retry details.
+```powershell
+python cli.py set-check-in --giver-id p_001 --purpose dispatch --status yes
+python cli.py set-check-in --giver-id p_001 --purpose receipt --status unanswered
+```
+
+A plain manual receipt `Yes` updates status only: it does not invent thank-you content or queue a thank-you email. Once a participant submits a real thank-you, receipt status remains locked at `Yes`. Initial requests and reminders skip participants already confirmed `Yes` at both selection time and worker send time. Draft, ZIP and manual campaign sends do not open the portal check-in panel; a confirmed relay or Outlook send records the request. See [DEPLOY.md](DEPLOY.md#15-send-reminders-or-direct-matches-to-unrevealed-participants) for gate and retry details.
 
 ### Probes (no prefix)
 | Method | Endpoint | Description |
@@ -543,6 +549,7 @@ React pages: `<ADMIN_SECRET_PATH>`, `/activity`, `/setup`, `/email`, `/actions`,
 | `POST` | `/init-draw-from-registrations` | Generates a verified single-loop draw from the `/register` roster and closes registration |
 | `POST` | `/email-action` | Builds `.zip` drafts or queues any supported manual campaign, including Reveal Day announcement and grouped event thank-you, for Apps Script, SMTP, or Outlook. Receipt campaigns require the configured dispatched percentage unless forced. |
 | `POST` | `/confirm-fallback` | Records an externally sent direct reveal for one pending participant without sending another email |
+| `POST` | `/check-in-status` | Sets or clears one participant's dispatch or receipt status from an authenticated organizer form; an existing thank-you locks receipt at `Yes` |
 | `POST` | `/reset-status` | Resets one participant, everyone, or only `FALLBACK_SENT` participants back to `PENDING` (`reveal_count = 0`) |
 | `GET` | `/pairings` | Reveal Day board data for authenticated organizers |
 | `GET`, `POST` | `/pairing-editor` | Reroll one giver automatically or from a recipient shortlist. Preview all three changes before confirming. See [Pairing editor](DEPLOY.md#pairing-editor). |

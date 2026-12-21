@@ -379,10 +379,10 @@ async def record_participant_dispatch(
     draw_id: str,
     giver_id: str,
     *,
-    dispatched: bool,
-    updated_at: datetime,
+    dispatched: bool | None,
+    updated_at: datetime | None,
 ) -> bool:
-    """Atomically update only one participant's dispatch answer columns."""
+    """Update one dispatch answer and use ``None`` for both cleared columns."""
     result = await conn.execute(
         update(ParticipantRecord)
         .where(ParticipantRecord.draw_id == draw_id, ParticipantRecord.giver_id == giver_id)
@@ -397,10 +397,10 @@ async def record_participant_receipt(
     draw_id: str,
     giver_id: str,
     *,
-    received: bool,
-    updated_at: datetime,
+    received: bool | None,
+    updated_at: datetime | None,
 ) -> bool:
-    """Atomically update only one participant's receipt answer columns."""
+    """Update one receipt answer and use ``None`` for both cleared columns."""
     result = await conn.execute(
         update(ParticipantRecord)
         .where(ParticipantRecord.draw_id == draw_id, ParticipantRecord.giver_id == giver_id)
@@ -417,15 +417,17 @@ async def record_first_positive_receipt(
     *,
     updated_at: datetime,
 ) -> bool:
-    """Conditionally finalize only the first positive receipt on this participant row."""
+    """Set receipt Yes while retaining the timestamp of an existing manual Yes."""
     result = await conn.execute(
         update(ParticipantRecord)
-        .where(
-            ParticipantRecord.draw_id == draw_id,
-            ParticipantRecord.giver_id == giver_id,
-            ParticipantRecord.received.is_not(True),
+        .where(ParticipantRecord.draw_id == draw_id, ParticipantRecord.giver_id == giver_id)
+        .values(
+            received=True,
+            received_at=case(
+                (ParticipantRecord.received.is_(True), ParticipantRecord.received_at),
+                else_=updated_at,
+            ),
         )
-        .values(received=True, received_at=updated_at)
         .returning(ParticipantRecord.giver_id)
     )
     return result.scalar_one_or_none() is not None

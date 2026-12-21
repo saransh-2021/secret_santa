@@ -25,6 +25,7 @@ from backend.constants import (
     ADMIN_SESSION_MAX_AGE_SECONDS,
     ADMIN_SUBROUTE_ACTIONS_PAGE,
     ADMIN_SUBROUTE_ACTIVITY_PAGE,
+    ADMIN_SUBROUTE_CHECK_IN_STATUS,
     ADMIN_SUBROUTE_CONFIRM_FALLBACK,
     ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS,
     ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS,
@@ -60,11 +61,14 @@ from backend.constants import (
     SSE_ACCEL_BUFFERING_VALUE,
     SSE_CACHE_CONTROL_VALUE,
     TRUTHY_FORM_VALUES,
+    AdminCheckInState,
     AppEnv,
+    CheckInPurpose,
     EmailCampaignKind,
     EmailDeliveryMode,
     EmailReviewAction,
     EnvironmentSettingName,
+    OrganizerCheckInReturnPage,
     ParticipantStatus,
     RecoveryKind,
     RegistrationAction,
@@ -80,6 +84,7 @@ from backend.database import (
     ManifestStorageError,
     QueueUnavailableError,
     RecoveryQueueRepository,
+    ThankYouAlreadySubmittedError,
 )
 from backend.email import (
     EmailConfigurationError,
@@ -1413,6 +1418,65 @@ def build_admin_routers(
                 if action == EmailReviewAction.MARK_SENT
                 else f"Queued '{email_kind}' again for retry."
             ),
+        )
+
+    @api_router.post(
+        ADMIN_SUBROUTE_CHECK_IN_STATUS,
+        dependencies=[Depends(serialize_assignments)],
+    )
+    async def admin_check_in_status(
+        request: Request,
+        draw_id: str = Form(default=""),
+        giver_id: str = Form(default=""),
+        purpose: str = Form(default=""),
+        status_value: str = Form(default=""),
+        return_to: str = Form(default=OrganizerCheckInReturnPage.ACTIONS),
+        submission_id: str = Form(default=""),
+    ) -> Response:
+        """Persist a token-validated organizer check-in without trusting a stale draw.
+
+        Invalid values return 400, stale or thank-you-locked writes return 409, and storage
+        failures return a non-leaking 503 response.
+        """
+        if rejected := await _check_submission(request, submission_id):
+            return rejected
+        cleaned_giver = giver_id.strip()
+        if not draw_id or not cleaned_giver or len(cleaned_giver) > MAX_CREDENTIAL_INPUT_LENGTH:
+            return failure(HTTPStatus.BAD_REQUEST, "Select a participant and an active draw.")
+        try:
+            selected_purpose = CheckInPurpose(purpose.strip())
+            selected_status = AdminCheckInState(status_value.strip())
+            selected_page = OrganizerCheckInReturnPage(return_to.strip())
+        except ValueError:
+            return failure(
+                HTTPStatus.BAD_REQUEST, "Choose a valid check-in status and return page."
+            )
+        try:
+            await repository.record_check_in_status(
+                cleaned_giver,
+                answer=selected_status.answer,
+                updated_at_iso=datetime.now(UTC).isoformat(),
+                purpose=selected_purpose,
+                expected_draw_id=draw_id,
+            )
+        except KeyError:
+            return failure(HTTPStatus.BAD_REQUEST, "Unknown participant Giver ID.")
+        except ThankYouAlreadySubmittedError as exc:
+            return failure(HTTPStatus.CONFLICT, str(exc))
+        except ManifestOverwriteError:
+            return failure(HTTPStatus.CONFLICT, "The active draw changed. Refresh and try again.")
+        except ManifestStorageError:
+            logger.exception("Could not persist organizer check-in status")
+            return _storage_unavailable_json()
+        destination = (
+            nav_urls["activity_page_url"]
+            if selected_page == OrganizerCheckInReturnPage.ACTIVITY
+            else nav_urls["actions_page_url"]
+        )
+        return _success(
+            request,
+            destination,
+            f"Updated {selected_purpose.value} status for '{cleaned_giver}'.",
         )
 
     @api_router.post(

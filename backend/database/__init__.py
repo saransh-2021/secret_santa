@@ -12,6 +12,7 @@ from backend.database.exceptions import (
     QueueUnavailableError,
     RegistrationClosedError,
     TargetedWriteUnavailableError,
+    ThankYouAlreadySubmittedError,
 )
 from backend.database.interface import (
     CommittedManifestStore,
@@ -49,6 +50,7 @@ __all__ = [
     "RegistrationClosedError",
     "RelationalDatabase",
     "TargetedWriteUnavailableError",
+    "ThankYouAlreadySubmittedError",
     "UnsubscribeCallback",
     "build_database",
     "validate_plugin_settings",

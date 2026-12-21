@@ -107,7 +107,8 @@ SCENARIOS = (
         "Dispatch answers in progress",
         _GROUP,
         "All six revealed: three answered Yes, one answered No, and two have not answered.",
-        "Queue reminders or download .zip .eml drafts; the .zip does not change any answers.",
+        "Try a manual update in Activity for an offline confirmation, then open Email to queue "
+        "reminders or download .zip drafts; confirmed participants are skipped.",
         ScenarioAction("Open organizer email", "/email"),
         _progress,
         inbox_mode=DemoInboxMode.ORGANIZER,

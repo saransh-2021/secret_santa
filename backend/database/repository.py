@@ -332,12 +332,19 @@ class RelationalManifestRepository(ManifestRepository):
         self,
         giver_id: str,
         *,
-        dispatched: bool,
+        dispatched: bool | None,
         updated_at_iso: str,
         email_draw_id: str | None = None,
+        expected_draw_id: str | None = None,
     ) -> EncryptedEntry:
-        """Validate and persist one dispatch answer directly."""
+        """Validate and persist one tri-state dispatch answer.
+
+        Raise ``ManifestOverwriteError`` when ``expected_draw_id`` is stale and ``KeyError``
+        when the participant is not in the active draw.
+        """
         current = await self._required_manifest()
+        if expected_draw_id is not None and current.draw_id != expected_draw_id:
+            raise ManifestOverwriteError("The active draw changed before the dispatch write.")
         updated, matched = apply_dispatch_status_mutation(
             current,
             giver_id,
@@ -358,12 +365,19 @@ class RelationalManifestRepository(ManifestRepository):
         self,
         giver_id: str,
         *,
-        received: bool,
+        received: bool | None,
         updated_at_iso: str,
         email_draw_id: str | None = None,
+        expected_draw_id: str | None = None,
     ) -> EncryptedEntry:
-        """Validate and persist one receipt answer directly."""
+        """Validate and persist one tri-state receipt answer.
+
+        A submitted thank-you makes any value other than Yes a conflict; stale-draw and
+        unknown-participant writes also raise domain errors before persistence.
+        """
         current = await self._required_manifest()
+        if expected_draw_id is not None and current.draw_id != expected_draw_id:
+            raise ManifestOverwriteError("The active draw changed before the receipt write.")
         updated, matched = apply_check_in_status_mutation(
             current,
             giver_id,
@@ -389,7 +403,11 @@ class RelationalManifestRepository(ManifestRepository):
         updated_at_iso: str,
         email_draw_id: str | None = None,
     ) -> ThankYouSubmissionResult:
-        """Validate identity and atomically finalize a first positive receipt."""
+        """Validate and atomically store the participant's first thank-you submission.
+
+        A prior manual Yes is valid and keeps its timestamp. Repeated content submission is
+        idempotent; invalid draw or participant ownership raises ``ManifestStorageError``.
+        """
         current = await self._required_manifest()
         if email_draw_id is not None and email_draw_id != current.draw_id:
             raise ManifestStorageError("The active draw has changed.", retryable=False)
@@ -398,7 +416,7 @@ class RelationalManifestRepository(ManifestRepository):
                 "The thank-you content does not belong to this participant and draw.",
                 retryable=False,
             )
-        updated, matched = apply_check_in_status_mutation(
+        _, matched = apply_check_in_status_mutation(
             current,
             giver_id,
             answer=True,
@@ -406,7 +424,7 @@ class RelationalManifestRepository(ManifestRepository):
             email_draw_id=current.draw_id,
             purpose=CheckInPurpose.RECEIPT,
         )
-        if updated is current:
+        if await self._store.read_thank_you(current.draw_id, giver_id) is not None:
             return ThankYouSubmissionResult(receipt=matched, created=False)
         return await self._store.record_positive_receipt_thank_you(
             current.draw_id,

@@ -29,6 +29,7 @@ from backend.database.exceptions import (
     ManifestOverwriteError,
     ManifestStorageError,
     QueueUnavailableError,
+    ThankYouAlreadySubmittedError,
 )
 from backend.database.interface import (
     CommittedManifestStore,
@@ -152,7 +153,7 @@ class DemoCommittedStore(CommittedManifestStore):
         draw_id: str,
         giver_id: str,
         *,
-        dispatched: bool,
+        dispatched: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
         """Apply and commit one dispatch answer."""
@@ -174,12 +175,14 @@ class DemoCommittedStore(CommittedManifestStore):
         draw_id: str,
         giver_id: str,
         *,
-        received: bool,
+        received: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
-        """Apply and commit one receipt answer."""
+        """Apply a receipt answer unless submitted thank-you content locks it at Yes."""
         async with self._lock:
             current = self._required_manifest(draw_id)
+            if received is not True and (draw_id, giver_id) in self._thank_you_records:
+                raise ThankYouAlreadySubmittedError()
             updated, entry = apply_check_in_status_mutation(
                 current,
                 giver_id,
@@ -201,7 +204,7 @@ class DemoCommittedStore(CommittedManifestStore):
         updated_at_iso: str,
         queue_scope: str,
     ) -> ThankYouSubmissionResult:
-        """Commit one first positive receipt, encrypted thank-you and queue row together."""
+        """Idempotently commit the first thank-you and queue row with receipt set to Yes."""
         if thank_you.draw_id != draw_id or thank_you.recipient_giver_id != giver_id:
             raise ManifestStorageError(
                 "The thank-you content does not belong to this participant and draw.",
@@ -217,12 +220,13 @@ class DemoCommittedStore(CommittedManifestStore):
                 email_draw_id=draw_id,
                 purpose=CheckInPurpose.RECEIPT,
             )
-            if updated is current:
+            if (draw_id, giver_id) in self._thank_you_records:
                 return ThankYouSubmissionResult(receipt=entry, created=False)
             if self._thank_you_queue_sink is None:
                 raise QueueUnavailableError("The demo thank-you queue is unavailable.")
             queue_sink = cast(Callable[..., None], self._thank_you_queue_sink)
-            self._manifest = updated
+            if updated is not current:
+                self._manifest = updated
             self._thank_you_records[(draw_id, giver_id)] = thank_you.model_copy(deep=True)
             queue_sink(scope=queue_scope, giver_id=giver_id, draw_id=draw_id)
         self._notify_change(DatabaseChangeDomain.MANIFEST)

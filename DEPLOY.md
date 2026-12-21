@@ -178,12 +178,14 @@ In TEST, email links default to `http://127.0.0.1:8000`, which has no pages; set
    ```powershell
    python cli.py send-dispatch-reminders --arrival-date "18th Dec" --outlook-send
    ```
-3. **Gift Receipt Requests and Reminders** *(requests go to everyone; reminders target `No` or unanswered receipts)*:
+3. **Gift Receipt Requests and Reminders** *(requests and reminders skip already-confirmed `Yes`; `No` and unanswered participants remain eligible)*:
    ```powershell
    python cli.py send-receipt-request --arrival-date "24th Dec" --draft-only
    python cli.py send-receipt-reminders --arrival-date "24th Dec" --outlook-send
    ```
    The first receipt request or reminder is blocked until the configured `RECEIPT_MIN_DISPATCHED_PERCENT` has confirmed dispatch. Add `--force` only when the organizer has explicitly approved an early send. Once a receipt campaign has recorded successful delivery, later reminders and retries remain unlocked.
+
+   When a participant confirms by chat or another offline channel, use a status pill in **Activity** or **Actions > Manual check-in status**. Choose `Yes`, `No`, or `Unanswered`; the same trusted command is available as `python cli.py set-check-in --giver-id p_001 --purpose receipt --status yes`. Manual `Yes` does not create a thank-you. After a participant submits a real thank-you, receipt cannot be cleared or set to `No`.
 4. **Deadline Direct Reveal Fallback (`send-unrevealed`)**:
    ```powershell
    # Populate Desktop Outlook Drafts + write .eml files ONLY for still-PENDING participants:
@@ -231,7 +233,7 @@ Sending a new campaign, replaying a queue item and consuming a one-time PIN are 
 
 ### 1.6 Preview check-in emails before sending
 
-The email center and CLI share dispatch and receipt request/reminder campaigns. New mail always uses one `/check-in-confirm#...` link even when only one stage is unresolved. The token contains no Yes/No value, purpose, pairing, note or image. A page preview is side-effect free, and the page renders receipt first and dispatch second from current persisted state. Requests cover the roster; reminders target `False` or unanswered answers. Legacy purpose-specific URLs remain compatible for existing mail but are not generated for new sends. Use the ZIP or local draft option to review the exact unified copy before delivery.
+The email center and CLI share dispatch and receipt request/reminder campaigns. New mail always uses one `/check-in-confirm#...` link even when only one stage is unresolved. The token contains no Yes/No value, purpose, pairing, note or image. A page preview is side-effect free, and the page renders receipt first and dispatch second from current persisted state. Requests and reminders include `False` or unanswered states and skip current `True` confirmations, including confirmations entered manually by the organizer. Legacy purpose-specific URLs remain compatible for existing mail but are not generated for new sends. Use the ZIP or local draft option to review the exact unified copy before delivery.
 
 The independent receipt and dispatch sections appear above the gift after PIN entry only for people included in a successful acknowledged campaign. ZIP downloads and drafts do not confirm sending. Completed states remain visible without unsafe actions. Receipt `Not yet` only saves `received=false` and does not lock a later thank-you. Positive receipt opens a final dialog with the optional note/photos and the irreversible-submission notice.
 

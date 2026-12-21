@@ -531,6 +531,30 @@ async def test_campaign_target_selection_never_decrypts(
     fallback_decrypt.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "kind",
+    [
+        EmailCampaignKind.DISPATCH_REQUEST,
+        EmailCampaignKind.DISPATCH_REMINDERS,
+        EmailCampaignKind.RECEIPT_REQUEST,
+        EmailCampaignKind.RECEIPT_REMINDERS,
+    ],
+)
+def test_check_in_campaigns_skip_organizer_confirmed_participants(kind: EmailCampaignKind) -> None:
+    """Initial requests and reminders use the same confirmed-status skip rule."""
+    manifest = sample_manifest()
+    is_receipt = kind in (EmailCampaignKind.RECEIPT_REQUEST, EmailCampaignKind.RECEIPT_REMINDERS)
+    status_attr = "received" if is_receipt else "dispatched"
+    setattr(manifest.entries[0], status_attr, True)
+    setattr(manifest.entries[1], status_attr, False)
+    setattr(manifest.entries[2], status_attr, None)
+
+    selected = select_campaign_targets(manifest, kind=kind)
+
+    assert selected.giver_ids == ("p_002", "p_003", "p_004", "p_005")
+    assert selected.skipped_count == 1
+
+
 async def test_campaign_builder_uses_shared_target_selector(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -562,13 +586,14 @@ async def test_dispatch_campaign_writes_drafts_then_sends_via_smtp(
         smtp_send=True,
     )
 
-    assert result.smtp_count == len(manifest.entries)
+    assert result.smtp_count == len(manifest.entries) - 1
     assert result.outlook_count == 0
-    assert len(list((tmp_path / "smtp-dispatch").rglob("*.eml"))) == len(manifest.entries)
+    assert len(list((tmp_path / "smtp-dispatch").rglob("*.eml"))) == len(manifest.entries) - 1
     assert len(email.sent_batches) == 1
     saved = await repo.refresh_if_clean()
     assert saved is not None
-    assert all(entry.dispatch_request is not None for entry in saved.entries)
+    assert saved.entries[0].dispatch_request is None
+    assert all(entry.dispatch_request is not None for entry in saved.entries[1:])
 
 
 @pytest.mark.parametrize(
@@ -613,10 +638,10 @@ def test_organizer_commands_preserve_existing_defaults() -> None:
     assert parser.parse_args(["setup-mfa"]).account == "organizer"
 
 
-async def test_initial_dispatch_cli_drafts_for_everyone(
+async def test_initial_dispatch_cli_skips_confirmed_participants(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The first dispatch request writes a draft for every giver and records nothing."""
+    """The first dispatch request skips organizer-confirmed givers and records nothing."""
     settings, repo, manifest = await _dispatch_draw(tmp_path)
     settings.outlook_mode = OutlookMode.SEND
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
@@ -630,15 +655,15 @@ async def test_initial_dispatch_cli_drafts_for_everyone(
     assert await asyncio.to_thread(cli.main, arguments) == 0
     outlook.assert_not_awaited()
     files = list(target.rglob("*_dispatch_request.eml"))
-    assert len(files) == len(manifest.entries)
+    assert len(files) == len(manifest.entries) - 1
     first_run = files[0].parent
     assert first_run != target
     assert manifest.draw_id in first_run.parts
     progress = capsys.readouterr().err
     assert "Writing drafts" in progress
-    assert "4/4" in progress
+    assert "3/3" in progress
     assert "@" not in progress
-    for entry in manifest.entries:
+    for entry in manifest.entries[1:]:
         path = next(path for path in files if entry.giver_id in path.name)
         html = _extract_html_body(path.read_bytes())
         assert html.count(f"Hi <strong>{entry.giver_name}</strong>,") == 1
@@ -674,7 +699,7 @@ async def test_partial_smtp_campaign_retries_only_failures(
         )
     saved = await repo.refresh_if_clean()
     assert saved is not None
-    assert saved.deliveries[EmailCampaignKind.DISPATCH_REQUEST].failed == ("p_002",)
+    assert saved.deliveries[EmailCampaignKind.DISPATCH_REQUEST].failed == ("p_003",)
 
     retry_email = InMemoryEmailPlugin()
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
@@ -706,7 +731,7 @@ async def test_partial_outlook_campaign_retries_only_failures(
     settings, repo, manifest = await _dispatch_draw(tmp_path)
     settings.test_safe_recipient_override = ""
     outlook = Mock()
-    items = [Mock() for _ in manifest.entries]
+    items = [Mock() for _ in manifest.entries[1:]]
     items[1].Send.side_effect = OSError("mail unavailable")
     outlook.CreateItem.side_effect = items
     with pytest.raises(RuntimeError, match="failed=1"):
@@ -722,9 +747,9 @@ async def test_partial_outlook_campaign_retries_only_failures(
     saved = await repo.refresh_if_clean()
     assert saved is not None
     assert [entry.dispatch_request is not None for entry in saved.entries] == [
-        True,
         False,
         True,
+        False,
         True,
     ]
     send = AsyncMock(return_value=1)
@@ -746,11 +771,16 @@ async def test_partial_outlook_campaign_retries_only_failures(
     send.assert_awaited_once()
     assert send.await_args is not None
     (message,) = send.await_args.args[0]
-    assert message.to == manifest.entries[1].giver_email
+    assert message.to == manifest.entries[2].giver_email
     assert "Dec 21st" in message.plain_body
     saved = await repo.refresh_if_clean()
     assert saved is not None
-    assert all(entry.dispatch_request for entry in saved.entries)
+    assert [entry.dispatch_request is not None for entry in saved.entries] == [
+        False,
+        True,
+        True,
+        True,
+    ]
 
 
 async def test_dispatch_outlook_send_records_only_confirmed_targets(

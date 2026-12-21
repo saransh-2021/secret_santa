@@ -49,6 +49,14 @@ class ManifestImmutabilityError(ManifestStorageError):
         super().__init__(message, retryable=False)
 
 
+class ThankYouAlreadySubmittedError(ManifestStorageError):
+    """Raised when an existing thank-you submission locks receipt status at Yes."""
+
+    def __init__(self, message: str = "A submitted thank-you locks gift receipt at Yes.") -> None:
+        """Create a non-retryable error with this message."""
+        super().__init__(message, retryable=False)
+
+
 class RegistrationClosedError(ManifestStorageError):
     """Raised when attempting to submit a participant registration while signups are closed."""
 
