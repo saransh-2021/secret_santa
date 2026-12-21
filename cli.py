@@ -774,7 +774,11 @@ async def run_set_check_in(
     purpose: CheckInPurpose,
     status: AdminCheckInState,
 ) -> EncryptedEntry:
-    """Persist one organizer-confirmed dispatch or receipt status."""
+    """Persist one organizer-confirmed tri-state check-in status.
+
+    Raise ``ManifestStorageError`` for unavailable or stale storage, and ``KeyError`` for an
+    unknown participant. A submitted receipt thank-you is protected by the repository.
+    """
     async with _managed_repository(settings, repository) as repo:
         manifest = await repo.refresh_if_clean()
         if manifest is None:

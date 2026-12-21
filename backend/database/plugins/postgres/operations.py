@@ -382,7 +382,7 @@ async def record_participant_dispatch(
     dispatched: bool | None,
     updated_at: datetime | None,
 ) -> bool:
-    """Atomically update only one participant's dispatch answer columns."""
+    """Update one dispatch answer and use ``None`` for both cleared columns."""
     result = await conn.execute(
         update(ParticipantRecord)
         .where(ParticipantRecord.draw_id == draw_id, ParticipantRecord.giver_id == giver_id)
@@ -400,7 +400,7 @@ async def record_participant_receipt(
     received: bool | None,
     updated_at: datetime | None,
 ) -> bool:
-    """Atomically update only one participant's receipt answer columns."""
+    """Update one receipt answer and use ``None`` for both cleared columns."""
     result = await conn.execute(
         update(ParticipantRecord)
         .where(ParticipantRecord.draw_id == draw_id, ParticipantRecord.giver_id == giver_id)
@@ -417,7 +417,7 @@ async def record_first_positive_receipt(
     *,
     updated_at: datetime,
 ) -> bool:
-    """Conditionally finalize only the first positive receipt on this participant row."""
+    """Set receipt Yes while retaining the timestamp of an existing manual Yes."""
     result = await conn.execute(
         update(ParticipantRecord)
         .where(ParticipantRecord.draw_id == draw_id, ParticipantRecord.giver_id == giver_id)

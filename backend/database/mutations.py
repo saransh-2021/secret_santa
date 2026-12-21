@@ -87,7 +87,11 @@ def apply_check_in_status_mutation(
     email_draw_id: str | None = None,
     purpose: CheckInPurpose = CheckInPurpose.DISPATCH,
 ) -> tuple[DrawManifest, EncryptedEntry]:
-    """Apply one purpose-scoped answer, suppressing duplicate or backward email writes."""
+    """Apply one tri-state check-in answer while suppressing stale email confirmations.
+
+    ``None`` clears the selected status and timestamp. Email-scoped calls reject a changed
+    draw and ignore duplicate or backward answers; organizer calls always apply the choice.
+    """
     if email_draw_id is not None and email_draw_id != manifest.draw_id:
         raise ManifestStorageError("The active draw has changed.", retryable=False)
     spec = CHECK_IN_SPECS[purpose]

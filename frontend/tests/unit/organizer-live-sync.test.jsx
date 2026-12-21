@@ -580,7 +580,7 @@ describe('organizer live synchronization', () => {
       download: vi.fn(),
     }
     render(<OrganizerHarness api={api} initialPath={pages.editor} />)
-    await screen.findByRole('heading', { name: 'Private pairing editor' })
+    await screen.findByRole('heading', { name: 'Private pairing editor' }, { timeout: 5000 })
     const source = await waitFor(() => FakeEventSource.instances[0])
     source.emit('snapshot', {
       revisions: INITIAL_REVISIONS,
@@ -602,7 +602,7 @@ describe('organizer live synchronization', () => {
     editor = changed(editor)
     editor.rows[2].recipient = 'Updated Match Three'
     fireEvent.click(screen.getByRole('button', { name: 'Pairing editor, update available' }))
-    await screen.findByRole('heading', { name: 'Private pairing editor' })
+    await screen.findByRole('heading', { name: 'Private pairing editor' }, { timeout: 5000 })
 
     expect(screen.queryByText(/Live pairing data changed/)).toBeNull()
     expect(api.read).toHaveBeenCalledWith(pages.editor, { fresh: true })

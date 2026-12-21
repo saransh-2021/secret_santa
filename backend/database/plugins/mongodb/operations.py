@@ -410,7 +410,7 @@ async def record_participant_dispatch(
     dispatched: bool | None,
     updated_at: datetime | None,
 ) -> bool:
-    """Atomically update only one participant's dispatch answer fields."""
+    """Update one dispatch answer and use ``None`` for both cleared fields."""
     result = await _collection(ParticipantDocument).update_one(
         {_ID: _participant_id(draw_id, giver_id)},
         {"$set": {"dispatched": dispatched, "dispatched_at": updated_at}},
@@ -425,7 +425,7 @@ async def record_participant_receipt(
     received: bool | None,
     updated_at: datetime | None,
 ) -> bool:
-    """Atomically update only one participant's receipt answer fields."""
+    """Update one receipt answer and use ``None`` for both cleared fields."""
     result = await _collection(ParticipantDocument).update_one(
         {_ID: _participant_id(draw_id, giver_id)},
         {"$set": {"received": received, "received_at": updated_at}},
@@ -456,7 +456,7 @@ async def _apply_positive_receipt_thank_you(
     expires_at: int,
     session: AsyncClientSession | None,
 ) -> bool:
-    """Apply all three writes in one session, or one non-transactional fake-test pass."""
+    """Idempotently create thank-you content and queue intent with receipt set to Yes."""
     if await read_thank_you_record(draw_id, giver_id) is not None:
         return False
     row = await read_participant_document(draw_id, giver_id)

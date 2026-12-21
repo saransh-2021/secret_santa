@@ -326,7 +326,7 @@ class PostgresCommittedStore(CommittedManifestStore):
         received: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
-        """Atomically persist one participant receipt answer."""
+        """Persist a receipt answer, rejecting No or Unanswered after thank-you submission."""
         async with _transaction(self._engine, _storage_errors) as conn:
             if not await operations.participant_ids_exist(conn, draw_id, [giver_id]):
                 raise TargetedWriteUnavailableError("Relational participant row is unavailable.")
@@ -363,7 +363,7 @@ class PostgresCommittedStore(CommittedManifestStore):
         updated_at_iso: str,
         queue_scope: str,
     ) -> ThankYouSubmissionResult:
-        """Atomically finalize the first positive receipt, encrypted content and queue intent."""
+        """Idempotently commit the first thank-you record and queue intent with receipt Yes."""
         updated_at = datetime.fromisoformat(updated_at_iso)
         queued_at = int(time.time())
         expires_at = queued_at + RECOVERY_QUEUE_TTL_SECONDS

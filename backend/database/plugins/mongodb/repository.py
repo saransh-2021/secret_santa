@@ -325,7 +325,7 @@ class MongoCommittedStore(CommittedManifestStore):
         received: bool | None,
         updated_at_iso: str,
     ) -> EncryptedEntry:
-        """Atomically persist one participant receipt answer."""
+        """Persist a receipt answer, rejecting No or Unanswered after thank-you submission."""
         async with _storage_errors():
             if not await operations.participant_ids_exist(draw_id, [giver_id]):
                 raise TargetedWriteUnavailableError(
@@ -357,7 +357,7 @@ class MongoCommittedStore(CommittedManifestStore):
         updated_at_iso: str,
         queue_scope: str,
     ) -> ThankYouSubmissionResult:
-        """Atomically finalize the first positive receipt, content and queue intent."""
+        """Idempotently commit the first thank-you record and queue intent with receipt Yes."""
         updated_at = datetime.fromisoformat(updated_at_iso)
         queued_at = int(time.time())
         values = thank_you_row(thank_you)

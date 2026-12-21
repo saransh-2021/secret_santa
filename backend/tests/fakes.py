@@ -577,7 +577,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
         updated_at_iso: str,
         queue_scope: str,
     ) -> ThankYouSubmissionResult:
-        """Simulate one atomic positive receipt, content and queue-intent commit."""
+        """Simulate one idempotent thank-you and queue-intent commit with receipt Yes."""
         async with self._row_lock:
             current = await self.read_active_draw()
             if current is None or current.draw_id != draw_id:

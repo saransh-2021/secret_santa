@@ -1400,7 +1400,11 @@ def build_admin_routers(
         return_to: str = Form(default=OrganizerCheckInReturnPage.ACTIONS),
         submission_id: str = Form(default=""),
     ) -> Response:
-        """Persist an organizer-confirmed dispatch or receipt check-in status."""
+        """Persist a token-validated organizer check-in without trusting a stale draw.
+
+        Invalid values return 400, stale or thank-you-locked writes return 409, and storage
+        failures return a non-leaking 503 response.
+        """
         if rejected := await _check_submission(request, submission_id):
             return rejected
         cleaned_giver = giver_id.strip()

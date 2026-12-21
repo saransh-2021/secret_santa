@@ -94,7 +94,11 @@ def is_campaign_target_eligible(
     kind: EmailCampaignKind,
     include_revealed: bool = False,
 ) -> bool:
-    """Return whether a participant remains eligible for one campaign kind."""
+    """Return fresh campaign eligibility without decrypting participant data.
+
+    Dispatch and receipt campaigns skip only confirmed Yes values, so No and Unanswered
+    participants remain eligible. Unsupported campaign kinds raise ``ValueError``.
+    """
     if kind == EmailCampaignKind.INVITES:
         if entry.pin_encrypted_blob is None:
             raise MissingPinVaultError("Manifest does not contain encrypted PIN vault blobs.")
