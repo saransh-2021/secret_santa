@@ -33,7 +33,8 @@ def download_section(repository: str, tag: str) -> str:
         "Choose the executable for your operating system. This is a self-contained showcase of "
         "the production experience with fictional in-memory data.\n\n"
         f"{asset_links}\n\n"
-        f"[View every release asset](https://github.com/{repository}/releases/tag/{encoded_tag})\n"
+        f"[View every release asset](https://github.com/{repository}/releases/tag/{encoded_tag})\n\n"
+        '<a href="https://kulhad.co/saransh">Buy me a kulhad</a>\n'
         f"{_DOWNLOADS_END}"
     )
 

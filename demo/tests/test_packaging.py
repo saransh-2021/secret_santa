@@ -63,6 +63,8 @@ def test_merge_download_section_adds_current_links_once() -> None:
     ) in updated
     assert "/secret-santa-demo-macos" in updated
     assert "/secret-santa-demo-linux" in updated
+    assert '<a href="https://kulhad.co/saransh">Buy me a kulhad</a>' in updated
+    assert "## Support the Project" not in updated
 
 
 def test_slim_project_text_removes_only_cloud_and_os_drivers() -> None:

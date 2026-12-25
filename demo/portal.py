@@ -15,11 +15,14 @@ _BUILD_MANIFEST = Path(".vite") / "manifest.json"
 _ORGANIZER_MODULE = "src/features/organizer/organizer.jsx"
 _SAFE_BUNDLE_FILE = re.compile(r"assets/[A-Za-z0-9._-]+\.js")
 _REQUIRED_FILES = (Path("index.html"), _BUILD_MANIFEST, Path("routes.json"))
-KULHAD_ORIGIN = "https://kulhad.co"
-KULHAD_BUTTON_SCRIPT = (
-    f'<script src="{KULHAD_ORIGIN}/button.js" data-user="saransh" '
-    'data-text="Buy me a kulhad" data-color="#8E3414" '
-    'data-position="right"></script>'
+KULHAD_URL = "https://kulhad.co/saransh"
+KULHAD_BUTTON_LINK = (
+    f'<a href="{KULHAD_URL}" target="_blank" rel="noopener noreferrer" '
+    'aria-label="Support this project on Kulhad" '
+    'style="position:fixed;right:20px;bottom:20px;z-index:1000;'
+    "padding:10px 14px;border-radius:8px;background:#8E3414;color:#fff;"
+    "font:600 14px/1.2 sans-serif;text-decoration:none;box-shadow:0 2px 10px "
+    'rgba(0,0,0,.18)">Buy me a kulhad</a>'
 )
 
 
@@ -91,9 +94,11 @@ def _organizer_preload(root: Path) -> str:
 
 
 def inject_kulhad_button(page: str, *, extra_head: str = "") -> str:
-    """Inject the support widget and optional tags into a demo HTML shell."""
-    extra = f"\n    {extra_head}" if extra_head else ""
-    return page.replace("</head>", f"    {KULHAD_BUTTON_SCRIPT}{extra}\n  </head>", 1)
+    """Inject a passive support link and optional tags into a demo HTML shell."""
+    with_head = page
+    if extra_head:
+        with_head = page.replace("</head>", f"    {extra_head}\n  </head>", 1)
+    return with_head.replace("</body>", f"    {KULHAD_BUTTON_LINK}\n  </body>", 1)
 
 
 def load_portal_assets(root: Path, *, admin_root: str) -> PortalAssets:

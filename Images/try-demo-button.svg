@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="328" height="88" viewBox="0 0 328 88" role="img" aria-label="Try the demo">
+  <defs>
+    <linearGradient id="button" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#43A047"/>
+      <stop offset="1" stop-color="#1B5E20"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-20%" width="120%" height="150%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="#000" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+  <rect x="1" y="1" width="326" height="86" rx="25" fill="url(#button)" stroke="#70B874" stroke-width="2" filter="url(#shadow)"/>
+  <text x="164" y="57" fill="#FFFFFF" font-family="Arial, sans-serif" font-size="34" font-weight="600" text-anchor="middle">Try the Demo</text>
+</svg>

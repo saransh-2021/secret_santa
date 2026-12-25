@@ -164,7 +164,8 @@ def test_demo_documentation_replaces_legacy_walkthrough_without_losing_preview()
     demo_readme = (PROJECT_ROOT / "demo" / "README.md").read_text(encoding="utf-8")
 
     assert {path.name for path in (PROJECT_ROOT / "Images").iterdir()} == {
-        "0. Unwrap Animation Demo.gif"
+        "0. Unwrap Animation Demo.gif",
+        "try-demo-button.svg",
     }
     assert "0.%20Unwrap%20Animation%20Demo.gif" in root_readme
     assert "0.%20Unwrap%20Animation%20Demo.gif" in demo_readme

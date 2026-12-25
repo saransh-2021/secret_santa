@@ -34,9 +34,12 @@ def test_organizer_shell_matches_container_injection(tmp_path: Path) -> None:
     admin_root = "/private/organizer"
     original = (root / "index.html").read_text(encoding="utf-8")
     support_button = (
-        '<script src="https://kulhad.co/button.js" data-user="saransh" '
-        'data-text="Buy me a kulhad" data-color="#8E3414" '
-        'data-position="right"></script>'
+        '<a href="https://kulhad.co/saransh" target="_blank" rel="noopener noreferrer" '
+        'aria-label="Support this project on Kulhad" '
+        'style="position:fixed;right:20px;bottom:20px;z-index:1000;'
+        "padding:10px 14px;border-radius:8px;background:#8E3414;color:#fff;"
+        "font:600 14px/1.2 sans-serif;text-decoration:none;box-shadow:0 2px 10px "
+        'rgba(0,0,0,.18)">Buy me a kulhad</a>'
     )
     expected_tags = (
         f'<meta name="organizer-root" content="{quote(admin_root, safe="")}">\n'
@@ -45,10 +48,10 @@ def test_organizer_shell_matches_container_injection(tmp_path: Path) -> None:
 
     portal = load_portal_assets(root, admin_root=admin_root)
 
-    assert portal.public_shell == original.replace("</head>", f"    {support_button}\n  </head>", 1)
+    assert portal.public_shell == original.replace("</body>", f"    {support_button}\n  </body>", 1)
     assert portal.organizer_shell == original.replace(
-        "</head>", f"    {support_button}\n    {expected_tags}\n  </head>", 1
-    )
+        "</head>", f"    {expected_tags}\n  </head>", 1
+    ).replace("</body>", f"    {support_button}\n  </body>", 1)
     assert portal.public_routes == frozenset({"/", "/register", "/reveal"})
     assert portal.organizer_routes == frozenset({"/private/organizer", "/private/organizer/setup"})
 

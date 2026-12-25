@@ -622,10 +622,21 @@ Contributions, issues, and feature requests are welcome!
 5. Push to the Branch (`git push origin feat/AmazingFeature`)
 6. Open a Pull Request
 
+<p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
+
 ---
 
-See the [local demo guide](demo/README.md) to run the current participant and organizer portal without cloud configuration.
-
-<a href="https://kulhad.co/saransh"><img src="https://kulhad.co/api/button.png?text=Buy%20me%20a%20kulhad&amp;color=%238E3414" alt="Buy me a kulhad" height="44"></a>
-
-<p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
+<p align="center">
+  <strong>This project is free to use. Optional support is always appreciated.</strong><br><br>
+  <a href="demo/README.md">
+    <img src="Images/try-demo-button.svg"
+         alt="Try the demo"
+         height="44">
+  </a>
+  &nbsp;&nbsp;
+  <a href="https://kulhad.co/saransh">
+    <img src="https://kulhad.co/api/button.png?text=Buy%20me%20a%20kulhad&amp;color=%238E3414"
+         alt="Buy me a kulhad"
+         height="44">
+  </a>
+</p>
