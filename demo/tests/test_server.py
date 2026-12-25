@@ -7,7 +7,8 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from backend.constants import SECURITY_RESPONSE_HEADERS
+from backend.constants import HEADER_CSP, SECURITY_RESPONSE_HEADERS
+from demo.portal import KULHAD_BUTTON_SCRIPT, KULHAD_ORIGIN
 from demo.server import create_demo_app
 from demo.tests.helpers import write_portal
 
@@ -44,9 +45,11 @@ def test_demo_server_serves_real_portal_and_controls(tmp_path: Path) -> None:
         public = client.get("/")
         assert public.status_code == HTTPStatus.OK
         assert public.text.startswith("<!doctype html>")
+        assert KULHAD_BUTTON_SCRIPT in public.text
         assert client.head("/register").status_code == HTTPStatus.OK
         session = app.state.demo_session
         organizer = client.get(session.settings.admin_secret_path)
+        assert KULHAD_BUTTON_SCRIPT in organizer.text
         assert '<meta name="organizer-root" content=' in organizer.text
         assert 'rel="modulepreload"' in organizer.text
         asset = client.get("/assets/app.js")
@@ -55,10 +58,19 @@ def test_demo_server_serves_real_portal_and_controls(tmp_path: Path) -> None:
         assert asset.headers["X-Content-Type-Options"] == "nosniff"
         assert client.get("/unknown-page").status_code == HTTPStatus.NOT_FOUND
         for header, value in SECURITY_RESPONSE_HEADERS.items():
-            assert public.headers[header] == value
+            if header == HEADER_CSP:
+                assert (
+                    f"script-src 'self' 'unsafe-inline' {KULHAD_ORIGIN};" in public.headers[header]
+                )
+                assert f"img-src 'self' data: {KULHAD_ORIGIN};" in public.headers[header]
+                assert f"frame-src {KULHAD_ORIGIN};" in public.headers[header]
+            else:
+                assert public.headers[header] == value
+        assert KULHAD_ORIGIN not in SECURITY_RESPONSE_HEADERS[HEADER_CSP]
 
         controls = client.get("/__demo", follow_redirects=False)
         assert controls.status_code == HTTPStatus.OK
+        assert KULHAD_BUTTON_SCRIPT in controls.text
         assert client.get("/__demo/", follow_redirects=False).status_code == HTTPStatus.NOT_FOUND
         assert "Participant passes" in controls.text
         assert "Organizer sign-in" in controls.text
