@@ -59,6 +59,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         timer.daemon = True
         timer.start()
     print(f"Secret Santa demo: {url}", flush=True)
+    print("Keep this window open. Press Ctrl+C to stop the demo.", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=port, workers=1, log_level="warning")
 
 

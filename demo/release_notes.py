@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import re
+import tomllib
 from pathlib import Path
 from urllib.parse import quote
 
@@ -17,6 +19,15 @@ _RELEASE_ASSETS = (
 )
 
 
+def _wheel_asset_name() -> str:
+    """Return the universal wheel filename built from the project metadata."""
+    pyproject_path = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    project = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))["project"]
+    distribution = re.sub(r"[-.]+", "_", project["name"])
+    version = project["version"]
+    return f"{distribution}-{version}-py3-none-any.whl"
+
+
 def download_section(repository: str, tag: str) -> str:
     """Build one portable Markdown download section for a release tag."""
     repository_parts = repository.split("/", maxsplit=1)
@@ -26,16 +37,27 @@ def download_section(repository: str, tag: str) -> str:
         raise ValueError("Release tag cannot be empty.")
     encoded_tag = quote(tag, safe="")
     release_url = f"https://github.com/{repository}/releases/download/{encoded_tag}"
+    wheel_name = _wheel_asset_name()
     asset_links = "\n".join(
         f"- [{system}]({release_url}/{asset_name})" for system, asset_name in _RELEASE_ASSETS
     )
+    wheel_url = f"{release_url}/{wheel_name}"
     return (
         f"{_DOWNLOADS_START}\n"
         "## Download the Offline Demo\n\n"
         "Choose the executable for your operating system. This is a self-contained showcase of "
         "the production experience with fictional in-memory data.\n\n"
-        f"{asset_links}\n\n"
+        f"{asset_links}\n"
+        f"- [Python wheel (Windows Smart App Control fallback)]({wheel_url})\n\n"
         f"[View every release asset](https://github.com/{repository}/releases/tag/{encoded_tag})\n\n"
+        "### Windows Smart App Control\n\n"
+        "Smart App Control can block unsigned executables and `uvx` generated launchers. "
+        "Run the wheel through Python directly without disabling the protection:\n\n"
+        "```powershell\n"
+        f'uv run --no-project --isolated --with "{wheel_url}" python -m demo\n'
+        "```\n\n"
+        "The launcher prints the demo URL. Keep the terminal open, and press `Ctrl+C` "
+        "to stop the demo.\n\n"
         f"{KULHAD_RELEASE_LINK}\n"
         f"{_DOWNLOADS_END}"
     )

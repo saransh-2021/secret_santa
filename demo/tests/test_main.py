@@ -32,8 +32,10 @@ class _Timer:
         self.started = True
 
 
-def test_no_browser_launcher_uses_one_loopback_worker(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Headless runs bind one Uvicorn worker and do not schedule a browser."""
+def test_no_browser_launcher_uses_one_loopback_worker(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Headless runs bind one Uvicorn worker and explain how to stop it."""
     created: dict[str, object] = {}
     run: dict[str, object] = {}
     scheduled: list[_Timer] = []
@@ -73,6 +75,9 @@ def test_no_browser_launcher_uses_one_loopback_worker(monkeypatch: pytest.Monkey
     assert run["workers"] == 1
     assert run["log_level"] == "warning"
     assert scheduled == []
+    output = capsys.readouterr().out
+    assert "Secret Santa demo: http://127.0.0.1:54321/__demo" in output
+    assert "Press Ctrl+C to stop the demo." in output
 
 
 def test_default_launcher_opens_demo_controls(monkeypatch: pytest.MonkeyPatch) -> None:

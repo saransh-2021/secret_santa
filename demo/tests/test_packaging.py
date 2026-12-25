@@ -69,6 +69,11 @@ def test_merge_download_section_adds_current_links_once() -> None:
     ) in updated
     assert "/secret-santa-demo-macos" in updated
     assert "/secret-santa-demo-linux" in updated
+    assert "secret_santa_platform-1.0.0-py3-none-any.whl" in updated
+    assert "### Windows Smart App Control" in updated
+    assert 'uv run --no-project --isolated --with "' in updated
+    assert "press `Ctrl+C` to stop" in updated
+    assert 'python -m demo' in updated
     assert KULHAD_RELEASE_LINK in updated
     assert KULHAD_RELEASE_LINK.startswith('<p align="left">')
     assert KULHAD_RELEASE_LINK.endswith("</p>")

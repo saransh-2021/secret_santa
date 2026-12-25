@@ -600,6 +600,8 @@ def build_release_artifacts(
                 wheel_environment = work_root / "wheel-smoke-env"
                 command = _install_wheel_for_smoke(wheel, wheel_environment)
                 smoke_artifact([str(command)], cwd=work_root)
+                python = _venv_python(wheel_environment)
+                smoke_artifact([str(python), "-m", "demo"], cwd=work_root)
         if build_standalone:
             standalone = _build_standalone(staging, output, work_root)
             if smoke:

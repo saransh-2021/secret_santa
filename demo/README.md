@@ -12,12 +12,20 @@ Download the release asset for your operating system and run it:
 
 Use the asset built for the same operating system. The browser opens `/__demo` automatically. The executable is self-contained, uses the compact client catalog, and keeps every secret, draw, reveal count, PIN and organizer session in process memory only.
 
+Windows Smart App Control can block the standalone executable because it is unsigned. Do not disable the protection or bypass the warning for this file. Use the direct-Python fallback below instead.
+
 ## Visitor: 1 command
 
 With Python and `uv` already installed:
 
 ```console
 uvx --from <github-release-wheel-url> secret-santa-demo
+```
+
+If Windows Smart App Control blocks the `uvx` generated launcher, invoke the wheel through Python directly:
+
+```powershell
+uv run --no-project --isolated --with "<github-release-wheel-url>" python -m demo
 ```
 
 The release wheel includes the built React portal and installs only the dependencies required by the local demo. It excludes the production database drivers, cloud integrations, and desktop Outlook integration. The wheel uses the same compact client catalog as the standalone executable and does not expose a developer-mode switch.
