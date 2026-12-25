@@ -103,29 +103,31 @@ def test_prepare_output_directory_accepts_runner_temp(
 def test_merge_download_section_adds_current_links_once() -> None:
     """Release download links use the tag and remain stable across workflow reruns."""
     body = "## Secret Santa\n\nShowcase release."
+    wheel_filename = load_release_metadata().wheel_filename
 
-    updated = merge_download_section(body, "saransh-2021/secret_santa", "v1.0.0")
-    rerun = merge_download_section(updated, "saransh-2021/secret_santa", "v1.0.0")
+    updated = merge_download_section(body, "saransh-2021/secret_santa", "v1.0.1")
+    rerun = merge_download_section(updated, "saransh-2021/secret_santa", "v1.0.1")
 
+    assert wheel_filename == "secret_santa_platform-1.0.1-py3-none-any.whl"
     assert rerun == updated
     assert updated.count("## Download the Offline Demo") == 1
     assert (
         "https://github.com/saransh-2021/secret_santa/releases/download/"
-        "v1.0.0/secret-santa-demo-windows.exe"
+        "v1.0.1/secret-santa-demo-windows.exe"
     ) in updated
     assert "/secret-santa-demo-macos" in updated
     assert "/secret-santa-demo-linux" in updated
-    assert "secret_santa_platform-1.0.0-py3-none-any.whl" in updated
+    assert wheel_filename in updated
     assert "### Run from the Python wheel (`uv`)" in updated
     assert (
         'uvx --from "https://github.com/saransh-2021/secret_santa/releases/download/'
-        'v1.0.0/secret_santa_platform-1.0.0-py3-none-any.whl" secret-santa-demo'
+        f'v1.0.1/{wheel_filename}" secret-santa-demo'
     ) in updated
     assert "### Windows Smart App Control" in updated
     assert "Do not turn off Smart App Control" in updated
     assert (
         'uv run --no-project --isolated --with "https://github.com/saransh-2021/secret_santa/'
-        'releases/download/v1.0.0/secret_santa_platform-1.0.0-py3-none-any.whl" python -m demo'
+        f'releases/download/v1.0.1/{wheel_filename}" python -m demo'
     ) in updated
     assert "press `Ctrl+C` to stop" in updated
     assert KULHAD_RELEASE_LINK in updated
