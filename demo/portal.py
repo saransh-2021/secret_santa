@@ -15,7 +15,11 @@ from demo.support import KULHAD_FLOATING_LINK
 _BUILD_MANIFEST = Path(".vite") / "manifest.json"
 _ORGANIZER_MODULE = "src/features/organizer/organizer.jsx"
 _SAFE_BUNDLE_FILE = re.compile(r"assets/[A-Za-z0-9._-]+\.js")
-_REQUIRED_FILES = (Path("index.html"), _BUILD_MANIFEST, Path("routes.json"))
+REQUIRED_PORTAL_FILES: tuple[Path, ...] = (
+    Path("index.html"),
+    _BUILD_MANIFEST,
+    Path("routes.json"),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,10 +33,10 @@ class PortalAssets:
     organizer_routes: frozenset[str]
 
 
-def _is_complete_portal(root: Path) -> bool:
+def is_complete_portal(root: Path) -> bool:
     """Return whether a candidate has every file the offline launcher serves."""
     return (
-        all((root / relative).is_file() for relative in _REQUIRED_FILES)
+        all((root / relative).is_file() for relative in REQUIRED_PORTAL_FILES)
         and (root / "assets").is_dir()
     )
 
@@ -44,7 +48,7 @@ def discover_portal_root(*, packaged: Path | None = None, developer: Path | None
     packaged_root = packaged or demo_root / "_portal"
     developer_root = developer or project_root / "frontend" / "dist"
     for candidate in (packaged_root, developer_root):
-        if _is_complete_portal(candidate):
+        if is_complete_portal(candidate):
             return candidate
     raise SystemExit(
         "Portal build missing. Run `npm --prefix frontend ci && "
@@ -95,7 +99,7 @@ def inject_kulhad_button(page: str, *, extra_head: str = "") -> str:
 
 def load_portal_assets(root: Path, *, admin_root: str) -> PortalAssets:
     """Load validated route lists and render both SPA shells in memory."""
-    if not _is_complete_portal(root):
+    if not is_complete_portal(root):
         raise ValueError("The portal root is incomplete.")
     routes = _read_routes(root)
     spa_route_entries(routes, admin_root)

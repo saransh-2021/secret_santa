@@ -756,7 +756,64 @@ async def test_scenario_registry_and_relative_dates_cross_year_boundary() -> Non
         "8. Email queue & delivery review",
         "9. Event close & Reveal Day",
     )
+    expected_client_order = (
+        "spreadsheet-import",
+        "draw-ready",
+        "adjust-pairings",
+        "invitation-emails-delivered",
+        "pin-recovery-email-ready",
+        "ready-to-unwrap",
+        "return-visit",
+        "unwrap-reminders",
+        "manual-direct-reveal",
+        "dispatch-emails-delivered",
+        "dispatch-progress",
+        "receipt-emails-delivered",
+        "combined-check-in-ready",
+        "all-gifts-received",
+        "reveal-day",
+    )
+    expected_full_order = (
+        "start-empty",
+        "registration-open",
+        "registration-closed",
+        "spreadsheet-import",
+        "draw-ready",
+        "adjust-pairings",
+        "invitation-emails-delivered",
+        "pin-recovery-email-ready",
+        "pin-recovery-delivered",
+        "pin-recovery-expired-and-cooldown",
+        "ready-to-unwrap",
+        "return-visit",
+        "unwrap-reminders",
+        "manual-direct-reveal",
+        "deadline-fallback",
+        "correct-a-status",
+        "first-dispatch-request",
+        "dispatch-emails-delivered",
+        "dispatch-progress",
+        "in-progress",
+        "all-gifts-sent",
+        "receipt-gate-locked",
+        "receipt-forced-early",
+        "receipt-request-ready",
+        "receipt-emails-delivered",
+        "receipt-progress",
+        "receipt-reminders-ready",
+        "combined-check-in-ready",
+        "expired-check-in-link",
+        "queue-pending-worker-pass",
+        "queue-worker-offline",
+        "queue-skipped-after-unwrap",
+        "campaign-partial-failure-retry",
+        "email-outcome-needs-review",
+        "all-gifts-received",
+        "reveal-day",
+    )
     assert len(SCENARIOS) == 36
+    assert tuple(CLIENT_SCENARIO_IDS) == expected_client_order
+    assert tuple(scenario.scenario_id for scenario in SCENARIOS) == expected_full_order
     assert tuple(scenario.scenario_id for scenario in developer_scenarios) == tuple(
         scenario.scenario_id for scenario in SCENARIOS
     )
@@ -770,7 +827,9 @@ async def test_scenario_registry_and_relative_dates_cross_year_boundary() -> Non
         "8. Email queue & delivery review"
     }
     assert not await asyncio.to_thread(_COMMUNICATIONS_MODULE.exists)
+    assert DEFAULT_SCENARIO == "ready-to-unwrap"
     assert get_scenario(DEFAULT_SCENARIO).scenario_id == "ready-to-unwrap"
+    assert get_scenario(DEFAULT_SCENARIO).title == "Unwrap your gift and confirm delivery"
     assert [scenario.scenario_id for scenario in SCENARIOS if scenario.is_default] == [
         "ready-to-unwrap"
     ]

@@ -1,6 +1,8 @@
 """Authorized organizer views, separate from the encrypted storage representation."""
 
+from collections.abc import Sequence
 from datetime import datetime
+from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -36,6 +38,34 @@ from backend.services.environment_settings import (
     RuntimeEnvironmentSettingsSnapshot,
 )
 from backend.settings import AppSettings
+
+_SETTINGS_SUBMISSION_SUBROUTES: Final[tuple[str, ...]] = (ADMIN_SUBROUTE_SETTINGS,)
+_DASHBOARD_SUBMISSION_SUBROUTES: Final[tuple[str, ...]] = (
+    ADMIN_SUBROUTE_INIT_DRAW,
+    ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
+    ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+    ADMIN_SUBROUTE_EMAIL_ACTION,
+    ADMIN_SUBROUTE_EMAIL_REVIEW,
+    ADMIN_SUBROUTE_RESET_STATUS,
+    ADMIN_SUBROUTE_CONFIRM_FALLBACK,
+    ADMIN_SUBROUTE_CHECK_IN_STATUS,
+)
+
+
+def _issue_submissions(
+    session: AdminSession,
+    admin_secret_path: str,
+    subroutes: Sequence[str],
+    *,
+    enabled: bool,
+) -> dict[str, str]:
+    """Issue tokens, mutating pending-form state in session when enabled.
+
+    Return {} without touching session when enabled is False.
+    """
+    if not enabled:
+        return {}
+    return {subroute: session.issue(admin_secret_path + subroute) for subroute in subroutes}
 
 
 class StatusRow(BaseModel):
@@ -161,13 +191,12 @@ def organizer_settings(
         },
         expected_updated_at=snapshot.version,
         automation_milestone_labels=AUTOMATION_MILESTONE_LABELS,
-        submissions={
-            ADMIN_SUBROUTE_SETTINGS: session.issue(
-                settings.admin_secret_path + ADMIN_SUBROUTE_SETTINGS
-            )
-        }
-        if issue_submissions
-        else {},
+        submissions=_issue_submissions(
+            session,
+            settings.admin_secret_path,
+            _SETTINGS_SUBMISSION_SUBROUTES,
+            enabled=issue_submissions,
+        ),
     )
 
 
@@ -193,22 +222,11 @@ def dashboard(
     issue_submissions: bool = True,
 ) -> Dashboard:
     """Build organizer data, redacting participant emails on Setup, Email, and Actions views."""
-    submissions = (
-        {
-            suffix: session.issue(settings.admin_secret_path + suffix)
-            for suffix in (
-                ADMIN_SUBROUTE_INIT_DRAW,
-                ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
-                ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
-                ADMIN_SUBROUTE_EMAIL_ACTION,
-                ADMIN_SUBROUTE_EMAIL_REVIEW,
-                ADMIN_SUBROUTE_RESET_STATUS,
-                ADMIN_SUBROUTE_CONFIRM_FALLBACK,
-                ADMIN_SUBROUTE_CHECK_IN_STATUS,
-            )
-        }
-        if issue_submissions
-        else {}
+    submissions = _issue_submissions(
+        session,
+        settings.admin_secret_path,
+        _DASHBOARD_SUBMISSION_SUBROUTES,
+        enabled=issue_submissions,
     )
     event_settings = settings.for_draw(manifest)
     entries = [StatusRow.model_validate(entry) for entry in manifest.entries] if manifest else []

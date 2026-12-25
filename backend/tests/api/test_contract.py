@@ -1,6 +1,7 @@
 """Exercise the JSON interface against the same synthetic draw as the HTML routes."""
 
-from collections.abc import AsyncIterator
+from collections import Counter
+from collections.abc import AsyncIterator, Iterator, Sequence
 from datetime import date
 from http import HTTPMethod, HTTPStatus
 from pathlib import Path
@@ -8,9 +9,28 @@ from pathlib import Path
 import httpx
 import pyotp
 import pytest
+from fastapi.routing import APIRoute, APIRouter
 from pydantic import ValidationError
+from starlette.routing import BaseRoute, Mount
 
-from backend.constants import ADMIN_SUBROUTE_EMAIL_PAGE, API_PREFIX, DispatchAnswer
+from backend.constants import (
+    ADMIN_SUBROUTE_CHECK_IN_STATUS,
+    ADMIN_SUBROUTE_CONFIRM_FALLBACK,
+    ADMIN_SUBROUTE_EMAIL_ACTION,
+    ADMIN_SUBROUTE_EMAIL_PAGE,
+    ADMIN_SUBROUTE_EMAIL_REVIEW,
+    ADMIN_SUBROUTE_INIT_DRAW,
+    ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
+    ADMIN_SUBROUTE_PAIRING_EDITOR,
+    ADMIN_SUBROUTE_PAIRINGS_PAGE,
+    ADMIN_SUBROUTE_RESET_STATUS,
+    ADMIN_SUBROUTE_SETTINGS,
+    ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+    API_PREFIX,
+    HEADER_ORGANIZER_SYNC,
+    ORGANIZER_SYNC_BACKGROUND_VALUE,
+    DispatchAnswer,
+)
 from backend.main import create_app
 from backend.models.domain import EnvironmentSettings
 from backend.settings import AppSettings
@@ -32,6 +52,31 @@ from backend.tests.test_public_routes import _email_token
 ADMIN = TEST_SECRET_PATH + API_PREFIX
 ORIGIN = "https://testserver"
 HEADERS = {"Origin": ORIGIN, "X-Requested-With": "XMLHttpRequest"}
+EVENT_KEYS = {
+    "event_title",
+    "budget_label",
+    "dispatch_date_label",
+    "arrival_date_label",
+    "reveal_date_label",
+}
+
+
+def _included_api_routes(
+    routes: Sequence[BaseRoute], prefix: str = ""
+) -> Iterator[tuple[str, APIRoute]]:
+    """Yield every API route below FastAPI included routers and Starlette mounts."""
+    for route in routes:
+        if isinstance(route, APIRoute):
+            yield prefix + route.path, route
+            continue
+        include_context = getattr(route, "include_context", None)
+        nested_prefix = prefix + getattr(include_context, "prefix", "")
+        original_router = getattr(route, "original_router", None)
+        if isinstance(original_router, APIRouter):
+            yield from _included_api_routes(original_router.routes, nested_prefix)
+            continue
+        if isinstance(route, Mount) and route.routes is not None:
+            yield from _included_api_routes(route.routes, prefix + route.path)
 
 
 @pytest.mark.parametrize("path", ["/api", "/api/register"])
@@ -202,3 +247,213 @@ async def test_browser_route_tables_have_handlers(tmp_path: Path) -> None:
     assert [call for call in expected if call not in handlers] == []
     browser_prefix = f"\nexport const API_PREFIX = '{API_PREFIX}'\n"
     assert browser_prefix in API_CLIENT_JS.read_text(encoding="utf-8")
+
+
+async def test_exact_json_response_contracts(tmp_path: Path) -> None:
+    """Public, organizer, settings, pairing preview, and board keys remain stable."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    database = _database(repo)
+    app = create_app(settings=settings, database=database, pbkdf2_iterations=1_000)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=HEADERS
+    ) as client:
+        portal = await client.get(f"{API_PREFIX}/")
+        assert portal.status_code == HTTPStatus.OK
+        portal_payload = portal.json()
+        assert set(portal_payload) == {
+            "event",
+            "message",
+            "participants",
+            "draw_ready",
+            "registration_open",
+            "registered_count",
+            "event_timezone",
+            "registration_closes_at_utc",
+            "registration_closes_label",
+            "timeline",
+        }
+        assert set(portal_payload["event"]) == EVENT_KEYS
+        assert portal_payload["participants"]
+        assert set(portal_payload["participants"][0]) == {"giver_id", "name"}
+
+        login = await client.post(
+            ADMIN,
+            data={
+                "admin_pin": TEST_ADMIN_PIN,
+                "totp_code": pyotp.TOTP(TEST_MFA_SECRET).now(),
+            },
+        )
+        assert login.status_code == HTTPStatus.OK
+        overview = await client.get(ADMIN)
+        assert overview.status_code == HTTPStatus.OK
+        dashboard = overview.json()
+        assert set(dashboard) == {
+            "event",
+            "message",
+            "proof",
+            "arrival_label",
+            "entries",
+            "registrations",
+            "registration_ids",
+            "registration_open",
+            "integrity_ok",
+            "draw_id",
+            "manifest_hash",
+            "counts",
+            "submissions",
+            "deliveries",
+            "email_provider",
+            "delivery_mode",
+            "provider_label",
+            "provider_ready",
+            "provider_note",
+            "worker_checked_at",
+            "worker_stale",
+            "automation_enabled",
+            "event_timezone",
+            "automation_timeline",
+            "campaign_labels",
+            "queue_enabled",
+            "queue",
+            "receipt_min_dispatched_percent",
+            "receipt_required_dispatched",
+            "relay",
+        }
+        assert set(dashboard["event"]) == EVENT_KEYS
+        assert set(dashboard["proof"]) == {
+            "participant_count",
+            "bijection_verified",
+            "zero_self_matches",
+            "zero_mutual_swaps",
+            "single_cycle_verified",
+            "cycle_length",
+            "user_pin_decrypt_verified",
+            "fallback_key_decrypt_verified",
+            "commitment_hashes_verified",
+            "verified_at",
+        }
+        assert dashboard["entries"]
+        assert set(dashboard["entries"][0]) == {
+            "giver_id",
+            "giver_name",
+            "giver_email",
+            "status",
+            "dispatched",
+            "received",
+            "reveal_count",
+            "first_revealed_at",
+            "last_revealed_at",
+            "dispatched_at",
+            "received_at",
+        }
+        assert set(dashboard["queue"]) == {
+            "counts",
+            "oldest_seconds",
+            "checked_at",
+            "reviews",
+        }
+        assert list(dashboard["submissions"]) == [
+            ADMIN_SUBROUTE_INIT_DRAW,
+            ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
+            ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+            ADMIN_SUBROUTE_EMAIL_ACTION,
+            ADMIN_SUBROUTE_EMAIL_REVIEW,
+            ADMIN_SUBROUTE_RESET_STATUS,
+            ADMIN_SUBROUTE_CONFIRM_FALLBACK,
+            ADMIN_SUBROUTE_CHECK_IN_STATUS,
+        ]
+
+        settings_page = await client.get(ADMIN + ADMIN_SUBROUTE_SETTINGS)
+        assert settings_page.status_code == HTTPStatus.OK
+        organizer_settings = settings_page.json()
+        assert set(organizer_settings) == {
+            "event",
+            "message",
+            "environment",
+            "settings",
+            "expected_updated_at",
+            "automation_milestone_labels",
+            "submissions",
+        }
+        assert set(organizer_settings["event"]) == EVENT_KEYS
+        assert list(organizer_settings["submissions"]) == [ADMIN_SUBROUTE_SETTINGS]
+        assert all(
+            set(value) == {"value", "default", "is_default"}
+            for value in organizer_settings["settings"].values()
+        )
+        settings_sync = await client.get(
+            ADMIN + ADMIN_SUBROUTE_SETTINGS,
+            headers={HEADER_ORGANIZER_SYNC: ORGANIZER_SYNC_BACKGROUND_VALUE},
+        )
+        assert settings_sync.status_code == HTTPStatus.OK
+        assert set(settings_sync.json()) == set(organizer_settings)
+        assert settings_sync.json()["submissions"] == {}
+
+        settings.reveal_date = date(2000, 1, 1)
+        editor = await client.post(
+            ADMIN + ADMIN_SUBROUTE_PAIRING_EDITOR,
+            data={"giver_id": "p_001", "preference": "any"},
+        )
+        assert editor.status_code == HTTPStatus.OK
+        editor_payload = editor.json()
+        assert set(editor_payload) == {
+            "event",
+            "message",
+            "rows",
+            "changes",
+            "confirmation",
+            "only_option",
+        }
+        assert set(editor_payload["event"]) == EVENT_KEYS
+        assert editor_payload["changes"]
+        assert set(editor_payload["changes"][0][0]) == {
+            "giver_id",
+            "giver",
+            "recipient",
+            "eligible",
+        }
+
+        board = await client.get(ADMIN + ADMIN_SUBROUTE_PAIRINGS_PAGE)
+        assert board.status_code == HTTPStatus.OK
+        board_payload = board.json()
+        assert set(board_payload) == {
+            "event",
+            "message",
+            "pairs",
+            "locked",
+            "reveal_at_utc",
+            "reveal_at_label",
+            "server_now_utc",
+            "draw_ready",
+            "participant_count",
+        }
+        assert set(board_payload["event"]) == EVENT_KEYS
+        assert board_payload["pairs"]
+        assert set(board_payload["pairs"][0]) == {
+            "giver",
+            "recipient",
+            "recipient_email",
+        }
+    await repo.close()
+
+
+async def test_route_handlers_are_unique_and_match_openapi(tmp_path: Path) -> None:
+    """Nested included routes have unique method-path pairs and match OpenAPI exactly."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    await repo.close()
+    operations = [
+        (method, path, route)
+        for path, route in _included_api_routes(app.routes)
+        for method in (route.methods or ())
+    ]
+    method_paths = [(method.upper(), path) for method, path, _ in operations]
+    duplicates = [item for item, count in Counter(method_paths).items() if count > 1]
+    openapi_calls = {
+        (method.upper(), path)
+        for path, path_item in app.openapi()["paths"].items()
+        for method in path_item
+    }
+
+    assert duplicates == []
+    assert set(method_paths) == openapi_calls

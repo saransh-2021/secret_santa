@@ -592,6 +592,17 @@ def test_reset_rotates_session_and_rejects_old_claims(tmp_path: Path) -> None:
         assert stale_submission.status_code in {HTTPStatus.BAD_REQUEST, HTTPStatus.CONFLICT}
 
 
+def test_control_html_polls_live_session_every_1000_ms() -> None:
+    """The control page refreshes helper credentials and state once per second."""
+    control_html = (Path(__file__).resolve().parents[1] / "web" / "control.html").read_text(
+        encoding="utf-8"
+    )
+
+    assert "fetch('/__demo/api/session'" in control_html
+    assert "setInterval(async () => {" in control_html
+    assert "}, 1000);" in control_html
+
+
 def test_reset_rejects_bad_origin_csrf_and_failed_preparation(tmp_path: Path) -> None:
     """Invalid requests and seed failure preserve the active session and its data."""
     app = _demo_app(tmp_path)

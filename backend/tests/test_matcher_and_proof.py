@@ -211,6 +211,38 @@ def test_commitment_hash_constant_time_verification() -> None:
     )
 
 
+def test_seeded_pairing_and_commitment_keep_golden_compatibility() -> None:
+    """A fixed seed repeats one cycle and the commitment preimage keeps its golden digest."""
+    participants = _make_participants(4)
+    first = [
+        (giver.giver_id, recipient.giver_id)
+        for giver, recipient in build_single_cycle_pairs(participants, seed=7)
+    ]
+    second = [
+        (giver.giver_id, recipient.giver_id)
+        for giver, recipient in build_single_cycle_pairs(participants, seed=7)
+    ]
+    payload = RecipientPayload(
+        name="johndoe",
+        email="johndoe@example.com",
+        address="101 Oak St",
+        phone="9876543210",
+        interests="Chess",
+        please_avoid="Nuts",
+    )
+
+    assert first == second
+    assert (
+        compute_match_commitment_hash(
+            draw_id="draw-golden",
+            giver_id="p_001",
+            payload=payload,
+            salt_hex="ab" * 16,
+        )
+        == "fdf31e8105f2d2a7e5293bdc45a5d17af63432ff7e0e8d3c56991fc9ea239f08"
+    )
+
+
 def test_500_randomized_property_runs_satisfy_single_cycle_invariants() -> None:
     """Property test: 500 randomized runs across N=3..35 satisfy all Hamiltonian invariants."""
     for run_idx in range(500):

@@ -13,6 +13,29 @@ const ACCEPTED_PHOTO_TYPES = new Set([
 ])
 const ACCEPTED_PHOTO_SUFFIX = /\.(jpe?g|png|webp|heic|heif|avif)$/i
 
+export function validateThankYouPhotos(selected) {
+  if (selected.length > MAX_PHOTOS) return 'Choose at most 2 photos.'
+  if (selected.reduce((total, file) => total + file.size, 0) > MAX_PHOTOS_BYTES) {
+    return 'Photos must be 10 MB total or less.'
+  }
+  if (
+    selected.some(
+      (file) => !ACCEPTED_PHOTO_TYPES.has(file.type) && !ACCEPTED_PHOTO_SUFFIX.test(file.name),
+    )
+  ) {
+    return 'Choose JPEG, PNG, WebP, HEIC, HEIF, or AVIF photos.'
+  }
+  return ''
+}
+
+export function revokePreviewUrl(url) {
+  if (url && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
+}
+
+export function revokePreviewUrls(previews) {
+  previews.forEach(({ url }) => revokePreviewUrl(url))
+}
+
 function previewUrl(file) {
   if (typeof URL.createObjectURL !== 'function') return ''
   try {
@@ -47,41 +70,26 @@ export function ThankYouDialog({ busy, error, onCancel, onSubmit }) {
 
   useEffect(
     () => () => {
-      photosRef.current.forEach(({ url }) => {
-        if (url && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
-      })
+      revokePreviewUrls(photosRef.current)
     },
     [],
   )
 
   function choosePhotos(event) {
     const selected = Array.from(event.currentTarget.files ?? [])
-    if (selected.length > MAX_PHOTOS) {
-      setValidationError('Choose at most 2 photos.')
+    const validationError = validateThankYouPhotos(selected)
+    if (validationError) {
+      setValidationError(validationError)
       return
     }
-    if (selected.reduce((total, file) => total + file.size, 0) > MAX_PHOTOS_BYTES) {
-      setValidationError('Photos must be 10 MB total or less.')
-      return
-    }
-    if (
-      selected.some(
-        (file) => !ACCEPTED_PHOTO_TYPES.has(file.type) && !ACCEPTED_PHOTO_SUFFIX.test(file.name),
-      )
-    ) {
-      setValidationError('Choose JPEG, PNG, WebP, HEIC, HEIF, or AVIF photos.')
-      return
-    }
-    photos.forEach(({ url }) => {
-      if (url && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
-    })
+    revokePreviewUrls(photos)
     setValidationError('')
     setPhotos(selected.map((file) => ({ file, url: previewUrl(file) })))
   }
 
   function removePhoto(index) {
     const removed = photos[index]
-    if (removed?.url && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(removed.url)
+    revokePreviewUrl(removed?.url)
     setPhotos((current) => current.filter((_, photoIndex) => photoIndex !== index))
   }
 

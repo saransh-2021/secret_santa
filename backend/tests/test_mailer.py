@@ -47,9 +47,11 @@ from backend.security.check_in_email import read_check_in_update_link
 from backend.services import mailer
 from backend.services.campaigns import (
     CampaignBatch,
+    MissingPinVaultError,
     ReceiptCampaignGateError,
     build_campaign_batch,
     enforce_receipt_campaign_gate,
+    is_campaign_target_eligible,
     required_receipt_dispatched_count,
     select_campaign_targets,
 )
@@ -213,6 +215,37 @@ async def test_incomplete_delivery_count_is_reported_and_not_recorded() -> None:
     with pytest.raises(RuntimeError, match=r"sent=1, failed=0, recipients=0, emails=0\."):
         await batch.record_delivery(repository, "draw", 1)
     repository.record_campaign.assert_not_awaited()
+
+
+async def test_campaign_delivery_maps_failed_provider_indexes_to_givers() -> None:
+    """Provider positions become exact sent and failed giver IDs in campaign storage."""
+    repository = AsyncMock()
+    previous = CampaignDelivery(recorded_at="previous", sent=("p_001",), failed=())
+    messages = [
+        (f"{giver_id}.eml", mailer.PreparedEmail(f"{giver_id}@example.com", "Subject", "", ""))
+        for giver_id in ("p_001", "p_002", "p_003")
+    ]
+    batch = CampaignBatch(
+        kind=EmailCampaignKind.INVITES,
+        zip_filename="invites.zip",
+        named_emails=messages,
+        giver_ids=("p_001", "p_002", "p_003"),
+        previous=previous,
+        arrival_date_label="Dec 20th",
+    )
+
+    await batch.record_delivery(repository, "draw-1", 2, failed=frozenset({1}))
+
+    repository.record_campaign.assert_awaited_once()
+    call = repository.record_campaign.await_args
+    assert call is not None
+    assert call.args[:2] == ("draw-1", EmailCampaignKind.INVITES)
+    delivery = call.args[2]
+    assert isinstance(delivery, CampaignDelivery)
+    assert delivery.sent == ("p_001", "p_003")
+    assert delivery.failed == ("p_002",)
+    assert delivery.arrival_date_label == "Dec 20th"
+    assert call.kwargs == {"previous": previous}
 
 
 def _extract_html_body(eml_bytes: bytes) -> str:
@@ -553,6 +586,53 @@ def test_check_in_campaigns_skip_organizer_confirmed_participants(kind: EmailCam
 
     assert selected.giver_ids == ("p_002", "p_003", "p_004", "p_005")
     assert selected.skipped_count == 1
+
+
+@pytest.mark.parametrize(
+    ("kind", "status", "include_revealed", "expected"),
+    [
+        (EmailCampaignKind.INVITES, ParticipantStatus.REVEALED, False, True),
+        (EmailCampaignKind.REMINDERS, ParticipantStatus.PENDING, False, True),
+        (EmailCampaignKind.REMINDERS, ParticipantStatus.REVEALED, False, False),
+        (EmailCampaignKind.REMINDERS, ParticipantStatus.REVEALED, True, True),
+        (EmailCampaignKind.REMINDERS, ParticipantStatus.FALLBACK_SENT, True, False),
+        (EmailCampaignKind.UNREVEALED_FALLBACK, ParticipantStatus.PENDING, False, True),
+        (EmailCampaignKind.UNREVEALED_FALLBACK, ParticipantStatus.REVEALED, False, False),
+        (
+            EmailCampaignKind.UNREVEALED_FALLBACK,
+            ParticipantStatus.FALLBACK_SENT,
+            False,
+            False,
+        ),
+        (EmailCampaignKind.REVEAL_DAY, ParticipantStatus.FALLBACK_SENT, False, True),
+        (EmailCampaignKind.EVENT_THANK_YOU, ParticipantStatus.REVEALED, False, True),
+    ],
+)
+def test_campaign_eligibility_truth_table_for_non_check_in_kinds(
+    kind: EmailCampaignKind,
+    status: ParticipantStatus,
+    include_revealed: bool,
+    expected: bool,
+) -> None:
+    """Reminder, fallback, and announcement kinds use their exact participant rules."""
+    entry = sample_manifest().entries[0].model_copy(update={"status": status})
+
+    assert (
+        is_campaign_target_eligible(
+            entry,
+            kind=kind,
+            include_revealed=include_revealed,
+        )
+        is expected
+    )
+
+
+def test_invite_campaign_requires_an_encrypted_pin_vault_blob() -> None:
+    """Legacy manifests without a PIN blob cannot enter the invite campaign."""
+    entry = sample_manifest().entries[0].model_copy(update={"pin_encrypted_blob": None})
+
+    with pytest.raises(MissingPinVaultError, match="encrypted PIN vault blobs"):
+        is_campaign_target_eligible(entry, kind=EmailCampaignKind.INVITES)
 
 
 async def test_campaign_builder_uses_shared_target_selector(
@@ -1358,6 +1438,27 @@ async def test_dispatch_relay_requires_an_exact_delivery_count(
         lambda request: httpx.Response(HTTPStatus.OK, json=acknowledgement)
     )
     with pytest.raises(RuntimeError, match="delivery count"):
+        await dispatch_messages_via_google_script(
+            [message],
+            webhook_url="https://script.google.com/macros/s/deployment_id/exec",
+            webhook_secret=secrets.token_urlsafe(),
+            transport=transport,
+        )
+
+
+async def test_direct_apps_script_dispatch_raises_runtime_error_on_http_failure(
+    tmp_path: Path,
+) -> None:
+    """The legacy Apps Script helper reports provider failure as RuntimeError directly."""
+    settings, _, manifest = await _dispatch_draw(tmp_path)
+    message = prepare_dispatch_email(
+        entry=manifest.entries[0], draw_id=manifest.draw_id, initial=True, settings=settings
+    )
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(HTTPStatus.BAD_GATEWAY, text="relay unavailable")
+    )
+
+    with pytest.raises(RuntimeError, match=r"HTTP 502"):
         await dispatch_messages_via_google_script(
             [message],
             webhook_url="https://script.google.com/macros/s/deployment_id/exec",

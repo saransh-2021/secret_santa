@@ -3,6 +3,7 @@ import { useApi, useTask } from '../../app/providers'
 import { ApiError, UNAUTHORIZED } from '../../shared/api/client'
 import { tabFor } from './live-store'
 import { reconcileBoard, reconcileEditor, reconcileOverview } from './live-reconcile'
+import { useOrganizerLiveSync } from './organizer-runtime'
 import { actions, organizerRouteFor, pages, SAVED_SWAP_QUERY } from './routes'
 
 export const loadBoard = () => import('./reveal-day/board')
@@ -22,15 +23,16 @@ export function mergeOverview(previous, incoming) {
   return reconcileOverview(previous, incoming)
 }
 
+function mergeSubmissions(previous, incoming) {
+  return { ...previous, ...incoming }
+}
+
 export function useOrganizer({ path, revision, login, navigate, signIn, liveStore }) {
   const api = useApi()
   const { busy, error, clearError, run } = useTask()
   const [views, setViews] = useState({})
   const [notice, setNotice] = useState()
   const [loadError, setLoadError] = useState()
-  const [draftStale, setDraftStale] = useState(false)
-  const editorDraftRef = useRef(false)
-  const settingsDraftRef = useRef(false)
   const currentPathRef = useRef(path)
   currentPathRef.current = path
   const viewsRef = useRef({})
@@ -49,7 +51,6 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
     (readPath, requestId) => latestReadByViewRef.current.get(viewFor(readPath)) === requestId,
     [],
   )
-  useEffect(() => setDraftStale(false), [path])
   const setView = useCallback((key, value) => {
     if (viewsRef.current[key] === value) return
     viewsRef.current = { ...viewsRef.current, [key]: value }
@@ -62,16 +63,28 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
       if ('rows' in result)
         return setView('editor', reconcileEditor(viewsRef.current.editor, result))
       if (sourcePath === pages.settings) {
-        submissionsRef.current = { ...submissionsRef.current, ...result.submissions }
+        submissionsRef.current = mergeSubmissions(submissionsRef.current, result.submissions)
         return setView('settings', result)
       }
       if (sourcePath === pages.overview || sourcePath === pages.email)
         emailsLoadedRef.current = true
-      submissionsRef.current = { ...submissionsRef.current, ...result.submissions }
+      submissionsRef.current = mergeSubmissions(submissionsRef.current, result.submissions)
       setView('overview', reconcileOverview(viewsRef.current.overview, result))
     },
     [setView],
   )
+  const { draftStale, setDraftStale, setEditorDraft, setSettingsDraft } = useOrganizerLiveSync({
+    api,
+    applyResult,
+    beginRead,
+    currentPathRef,
+    liveStore,
+    login,
+    ownsRead,
+    path,
+    setLoadError,
+    signIn,
+  })
   useEffect(() => {
     if (login) return
     loaders[path]?.()
@@ -132,6 +145,7 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
     ownsRead,
     path,
     revision,
+    setDraftStale,
     setView,
     signIn,
   ])
@@ -178,7 +192,7 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
           if (!submissionsRef.current[url]) {
             const requestId = beginRead(path)
             const result = await api.read(path)
-            submissionsRef.current = { ...submissionsRef.current, ...result.submissions }
+            submissionsRef.current = mergeSubmissions(submissionsRef.current, result.submissions)
             if (ownsRead(path, requestId)) applyResult(result, path)
           }
           const id = submissionsRef.current[url]
@@ -195,83 +209,6 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
     [api, applyResult, beginRead, invalidate, navigate, ownsRead, path, perform, signIn],
   )
   const controls = useMemo(() => ({ busy, download, submit }), [busy, download, submit])
-  const setEditorDraft = useCallback((draft) => {
-    editorDraftRef.current = draft
-  }, [])
-  const setSettingsDraft = useCallback((draft) => {
-    settingsDraftRef.current = draft
-  }, [])
-  const backgroundInFlightRef = useRef(new Set())
-  const backgroundPendingRef = useRef(new Set())
-  const syncActiveTab = useCallback(
-    (requestedPath = currentPathRef.current) => {
-      if (backgroundInFlightRef.current.has(requestedPath)) {
-        backgroundPendingRef.current.add(requestedPath)
-        return
-      }
-      const activeTab = tabFor(requestedPath)
-      backgroundInFlightRef.current.add(requestedPath)
-      void (async () => {
-        try {
-          do {
-            backgroundPendingRef.current.delete(requestedPath)
-            const requestId = beginRead(requestedPath)
-            const revisionEpoch = liveStore?.getRevisionEpoch(activeTab) ?? 0
-            try {
-              const result = await api.read(requestedPath, { background: true })
-              if (
-                ownsRead(requestedPath, requestId) &&
-                revisionEpoch === liveStore?.getRevisionEpoch(activeTab)
-              ) {
-                applyResult(result, requestedPath, { showNotice: false })
-                liveStore?.markUpdated(activeTab)
-                setLoadError(undefined)
-              } else if (revisionEpoch !== liveStore?.getRevisionEpoch(activeTab)) {
-                liveStore?.markUnread(activeTab)
-              }
-            } catch (refreshError) {
-              if (refreshError instanceof ApiError && refreshError.status === UNAUTHORIZED) {
-                signIn()
-                return
-              }
-              if (
-                ownsRead(requestedPath, requestId) &&
-                revisionEpoch === liveStore?.getRevisionEpoch(activeTab)
-              ) {
-                liveStore?.markUnread(activeTab)
-                if (currentPathRef.current === requestedPath)
-                  setLoadError(refreshError.message ?? 'Could not refresh organizer data.')
-              }
-            }
-          } while (
-            backgroundPendingRef.current.has(requestedPath) &&
-            currentPathRef.current === requestedPath
-          )
-        } finally {
-          backgroundInFlightRef.current.delete(requestedPath)
-        }
-      })()
-    },
-    [api, applyResult, beginRead, liveStore, ownsRead, signIn],
-  )
-  useEffect(() => {
-    if (!liveStore || login) return undefined
-    const activeTab = tabFor(path)
-    liveStore.setActiveTab(activeTab)
-    return liveStore.subscribeUpdates(({ tab: updatedTab }) => {
-      if (updatedTab !== activeTab) return
-      const hasDraft =
-        (activeTab === 'pairing-editor' && editorDraftRef.current) ||
-        (activeTab === 'settings' && settingsDraftRef.current)
-      if (hasDraft) {
-        liveStore.markUnread(activeTab)
-        setDraftStale(true)
-        return
-      }
-      setDraftStale(false)
-      syncActiveTab(path)
-    })
-  }, [liveStore, login, path, syncActiveTab])
   const refresh = useCallback(async () => {
     liveStore?.setRefreshing(true)
     const requestedPath = path
@@ -291,7 +228,7 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
     } finally {
       liveStore?.setRefreshing(false)
     }
-  }, [api, applyResult, beginRead, liveStore, ownsRead, path, signIn])
+  }, [api, applyResult, beginRead, liveStore, ownsRead, path, setDraftStale, signIn])
   const prefetchTab = useCallback(
     (url) => {
       const load = loaders[url]

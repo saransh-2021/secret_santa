@@ -14,6 +14,7 @@ import {
 import { Editor } from '../../src/features/organizer/pairing-editor/editor'
 import { Board } from '../../src/features/organizer/reveal-day/board'
 import { Setup } from '../../src/features/organizer/setup'
+import { ApiError } from '../../src/shared/api/client'
 
 const renderCounts = vi.hoisted(() => ({}))
 
@@ -500,5 +501,38 @@ describe('memoized organizer leaves', () => {
 
     expect(screen.getByText('Review three-way swap')).toBeTruthy()
     expect(screen.getByText('Recipient 4')).toBeTruthy()
+  })
+
+  test('a preview conflict clears the three-way swap while preserving the original error', async () => {
+    const data = makeEditor()
+    const api = {
+      submit: vi
+        .fn()
+        .mockResolvedValueOnce({
+          changes: [[data.rows[0], 'Recipient 4']],
+          confirmation: 'confirmation-proof',
+          only_option: true,
+        })
+        .mockRejectedValueOnce(new ApiError('Pairings changed.', 409)),
+    }
+    const signIn = vi.fn()
+    render(
+      <ApiProvider.Provider value={api}>
+        <Editor data={data} complete={vi.fn()} signIn={signIn} />
+      </ApiProvider.Provider>,
+    )
+    fireEvent.change(screen.getByRole('combobox', { name: 'Eligible giver' }), {
+      target: { value: 'p_001' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Generate preview' }))
+    await screen.findByText('Review three-way swap')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm swap' }))
+
+    await screen.findByRole('alert')
+    expect(screen.getByRole('alert').textContent).toBe('Pairings changed.')
+    expect(screen.queryByText('Review three-way swap')).toBeNull()
+    expect(screen.getByText('Private pairing editor')).toBeTruthy()
+    expect(signIn).not.toHaveBeenCalled()
   })
 })

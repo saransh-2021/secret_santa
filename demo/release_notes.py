@@ -8,15 +8,11 @@ import tomllib
 from pathlib import Path
 from urllib.parse import quote
 
+from demo.packaging import standalone_release_assets
 from demo.support import KULHAD_RELEASE_LINK
 
 _DOWNLOADS_START = "<!-- secret-santa-downloads:start -->"
 _DOWNLOADS_END = "<!-- secret-santa-downloads:end -->"
-_RELEASE_ASSETS = (
-    ("Windows", "secret-santa-demo-windows.exe"),
-    ("macOS", "secret-santa-demo-macos"),
-    ("Linux", "secret-santa-demo-linux"),
-)
 
 
 def _wheel_asset_name() -> str:
@@ -39,7 +35,8 @@ def download_section(repository: str, tag: str) -> str:
     release_url = f"https://github.com/{repository}/releases/download/{encoded_tag}"
     wheel_name = _wheel_asset_name()
     asset_links = "\n".join(
-        f"- [{system}]({release_url}/{asset_name})" for system, asset_name in _RELEASE_ASSETS
+        f"- [{system}]({release_url}/{asset_name})"
+        for system, asset_name in standalone_release_assets()
     )
     wheel_url = f"{release_url}/{wheel_name}"
     return (

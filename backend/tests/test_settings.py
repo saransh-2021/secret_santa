@@ -20,6 +20,7 @@ from backend.constants import (
     DEFAULT_DATABASE_NAME,
     DEFAULT_EVENT_BUDGET,
     DEFAULT_EVENT_CURRENCY,
+    DEFAULT_EVENT_NAME,
     EXPECTED_INPUT_HEADERS,
     HTTP_CONNECT_TIMEOUT,
     HTTP_READ_TIMEOUT,
@@ -151,6 +152,148 @@ def test_old_event_labels_still_work(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert settings.budget_label == "Under 100"
     assert settings.dispatch_date_label == "1st Dec"
     assert settings.target_arrival() == "6th Dec"
+
+
+@pytest.mark.parametrize("explicit", [None, "", "  "])
+def test_invalid_explicit_runtime_values_do_not_fall_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: str | None
+) -> None:
+    """Invalid explicit runtime values win over valid process and dotenv sources."""
+    monkeypatch.chdir(tmp_path)
+    env_file = tmp_path / ".env"
+    env_file.write_text("EVENT_NAME=file-event\n", encoding="utf-8")
+    monkeypatch.setenv("EVENT_NAME", "process-event")
+
+    with pytest.raises(ValidationError):
+        AppSettings(event_name=explicit, _env_file=env_file)
+
+
+def test_non_empty_explicit_runtime_value_wins_every_other_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A valid explicit runtime value wins over process and dotenv configuration."""
+    monkeypatch.chdir(tmp_path)
+    env_file = tmp_path / ".env"
+    env_file.write_text("EVENT_NAME=file-event\n", encoding="utf-8")
+    monkeypatch.setenv("EVENT_NAME", "process-event")
+
+    settings = AppSettings(event_name="explicit-event", _env_file=env_file)
+
+    assert settings.event_name == "explicit-event"
+
+
+@pytest.mark.parametrize("process_value", ["process-event", "  "])
+def test_non_blank_process_runtime_value_wins_dotenv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, process_value: str
+) -> None:
+    """A non-empty process value, including whitespace, wins before dotenv validation."""
+    monkeypatch.chdir(tmp_path)
+    env_file = tmp_path / ".env"
+    env_file.write_text("EVENT_NAME=file-event\n", encoding="utf-8")
+    monkeypatch.setenv("EVENT_NAME", process_value)
+
+    if process_value.strip():
+        assert AppSettings(_env_file=env_file).event_name == process_value
+    else:
+        with pytest.raises(ValidationError):
+            AppSettings(_env_file=env_file)
+
+
+def test_blank_process_runtime_value_falls_through_to_dotenv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty process runtime value is skipped in favor of a non-empty dotenv value."""
+    monkeypatch.chdir(tmp_path)
+    env_file = tmp_path / ".env"
+    env_file.write_text("EVENT_NAME=file-event\n", encoding="utf-8")
+    monkeypatch.setenv("EVENT_NAME", "")
+
+    assert AppSettings(_env_file=env_file).event_name == "file-event"
+
+
+def test_truthy_dotenv_runtime_value_wins_and_blank_dotenv_uses_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Truthy dotenv values replace defaults while empty dotenv values are ignored."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("EVENT_NAME", raising=False)
+    truthy = tmp_path / "truthy.env"
+    truthy.write_text("EVENT_NAME=file-event\n", encoding="utf-8")
+    blank = tmp_path / "blank.env"
+    blank.write_text("EVENT_NAME=\n", encoding="utf-8")
+
+    assert AppSettings(_env_file=truthy).event_name == "file-event"
+    assert AppSettings(_env_file=blank).event_name == DEFAULT_EVENT_NAME
+
+
+def test_multiple_dotenv_files_apply_in_order_and_later_wins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The later dotenv file replaces an earlier runtime value in the file sequence."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("EVENT_NAME", raising=False)
+    first = tmp_path / "first.env"
+    first.write_text("EVENT_NAME=first-event\n", encoding="utf-8")
+    second = tmp_path / "second.env"
+    second.write_text("EVENT_NAME=second-event\n", encoding="utf-8")
+
+    settings = AppSettings(_env_file=(first, second))
+
+    assert settings.event_name == "second-event"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "event_title",
+        "budget_label",
+        "dispatch_date_label",
+        "arrival_date_label",
+        "reveal_date_label",
+    ],
+)
+@pytest.mark.parametrize("explicit", [None, "", "  ", "explicit-label"])
+def test_explicit_legacy_labels_are_stringified_before_falling_through(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    explicit: object,
+) -> None:
+    """Every explicit legacy label is string-coerced and beats lower-precedence values."""
+    monkeypatch.chdir(tmp_path)
+    key = name.upper()
+    env_file = tmp_path / ".env"
+    env_file.write_text(f"{key}=file-label\n", encoding="utf-8")
+    monkeypatch.setenv(key, "process-label")
+
+    settings = AppSettings(_env_file=env_file, **{name: explicit})
+
+    assert getattr(settings, f"_{name}_override") == str(explicit)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "event_title",
+        "budget_label",
+        "dispatch_date_label",
+        "arrival_date_label",
+        "reveal_date_label",
+    ],
+)
+def test_omitted_legacy_labels_keep_empty_string_contract(name: str) -> None:
+    """All omitted legacy labels default to the empty-string internal override."""
+    settings = AppSettings(_env_file=None)
+
+    assert getattr(settings, f"_{name}_override") == ""
+
+
+def test_omitted_arrival_label_falls_back_to_reveal_label_override() -> None:
+    """An omitted arrival label inherits the explicit legacy reveal-label override."""
+    settings = AppSettings(reveal_date_label=20261222, _env_file=None)
+
+    assert settings._arrival_date_label_override == "20261222"
+    assert settings._reveal_date_label_override == "20261222"
 
 
 def test_constants_single_source_of_truth() -> None:

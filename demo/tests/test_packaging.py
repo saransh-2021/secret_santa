@@ -15,7 +15,7 @@ from demo.packaging import (
     slim_project_text,
     stage_release_tree,
 )
-from demo.release_notes import merge_download_section
+from demo.release_notes import download_section, merge_download_section
 from demo.scenarios import CLIENT_SCENARIO_IDS
 from demo.support import (
     KULHAD_BUTTON_URL,
@@ -73,7 +73,7 @@ def test_merge_download_section_adds_current_links_once() -> None:
     assert "### Windows Smart App Control" in updated
     assert 'uv run --no-project --isolated --with "' in updated
     assert "press `Ctrl+C` to stop" in updated
-    assert 'python -m demo' in updated
+    assert "python -m demo" in updated
     assert KULHAD_RELEASE_LINK in updated
     assert KULHAD_RELEASE_LINK.startswith('<p align="left">')
     assert KULHAD_RELEASE_LINK.endswith("</p>")
@@ -81,6 +81,35 @@ def test_merge_download_section_adds_current_links_once() -> None:
     assert f'<img src="{KULHAD_BUTTON_URL}"' in KULHAD_RELEASE_LINK
     assert f'alt="{KULHAD_LABEL}" height="44"' in KULHAD_RELEASE_LINK
     assert "## Support the Project" not in updated
+
+
+@pytest.mark.parametrize(
+    ("tag", "encoded_tag"),
+    [("v1.0.0+rc1", "v1.0.0%2Brc1"), ("release/v1", "release%2Fv1")],
+)
+def test_release_download_tag_is_url_encoded(tag: str, encoded_tag: str) -> None:
+    """Plus and slash characters in release tags remain literal in download URLs."""
+    section = download_section("saransh-2021/secret_santa", tag)
+
+    assert f"/releases/download/{encoded_tag}/secret-santa-demo-windows.exe" in section
+    assert f"/releases/download/{encoded_tag}/secret-santa-demo-macos" in section
+    assert f"/releases/download/{encoded_tag}/secret-santa-demo-linux" in section
+    assert f"/releases/download/{encoded_tag}/secret_santa_platform-" in section
+    assert f"/releases/tag/{encoded_tag}" in section
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<!-- secret-santa-downloads:start -->incomplete",
+        "incomplete<!-- secret-santa-downloads:end -->",
+        "<!-- secret-santa-downloads:end -->crossed<!-- secret-santa-downloads:start -->",
+    ],
+)
+def test_merge_download_section_rejects_incomplete_markers(body: str) -> None:
+    """A lone or crossed marker pair cannot produce half a release section."""
+    with pytest.raises(ValueError, match="incomplete download markers"):
+        merge_download_section(body, "saransh-2021/secret_santa", "v1.0.0")
 
 
 def test_slim_project_text_installs_only_demo_runtime_dependencies() -> None:
@@ -142,6 +171,35 @@ def test_stage_release_tree_requires_complete_portal(tmp_path: Path) -> None:
     project = Path(__file__).resolve().parents[2]
     with pytest.raises(SystemExit, match="frontend portal build is missing"):
         stage_release_tree(project, tmp_path / "staged", portal_root=tmp_path / "missing")
+
+
+@pytest.mark.parametrize(
+    "missing_entry",
+    ["index.html", "routes.json", ".vite/manifest.json", "assets-directory", "assets-file"],
+)
+def test_stage_release_tree_rejects_every_incomplete_asset_entry(
+    tmp_path: Path,
+    missing_entry: str,
+) -> None:
+    """Release staging pins every required portal file and the assets directory contract."""
+    project = Path(__file__).resolve().parents[2]
+    portal = tmp_path / "portal"
+    (portal / ".vite").mkdir(parents=True)
+    (portal / "assets").mkdir()
+    (portal / "index.html").write_text("<html></html>", encoding="utf-8")
+    (portal / "routes.json").write_text('{"public":["/"],"organizer":[""]}', encoding="utf-8")
+    (portal / ".vite" / "manifest.json").write_text("{}", encoding="utf-8")
+
+    if missing_entry == "assets-directory":
+        (portal / "assets").rmdir()
+    elif missing_entry == "assets-file":
+        (portal / "assets").rmdir()
+        (portal / "assets").write_text("not a directory", encoding="utf-8")
+    else:
+        (portal / missing_entry).unlink()
+
+    with pytest.raises(SystemExit, match="frontend portal build is missing"):
+        stage_release_tree(project, tmp_path / "staged", portal_root=portal)
 
 
 def test_release_link_parser_accepts_new_tab_attributes() -> None:

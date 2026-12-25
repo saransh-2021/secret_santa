@@ -7,6 +7,56 @@ import { isSixDigitPinCode, lookupIndiaPostalCode } from './postal-code'
 
 const POSTAL_LOOKUP_TIMEOUT_MS = 5000
 
+export function serializeRegistrationRequestBody(form, phoneCountry) {
+  const body = new FormData()
+  for (const field of ['name', 'email', 'phone', 'interests', 'please_avoid']) {
+    if (field === 'phone') continue
+    body.set(field, String(form.get(field) ?? ''))
+  }
+  const localNumber = String(form.get('phone') ?? '').trim()
+  const addressLine = String(form.get('address_line') ?? '').trim()
+  const state = String(form.get('state') ?? '').trim()
+  const district = String(form.get('district') ?? '').trim()
+  const country = String(form.get('country') ?? '').trim()
+  const pinCode = String(form.get('pincode') ?? '').trim()
+  body.set('phone', `${phoneCountry.code} ${localNumber}`)
+  body.set('address', `${addressLine}, ${district}, ${state}, ${country} ${pinCode}`)
+  return body
+}
+
+export function mergePostalAddress(address, addressSources, location) {
+  const nextAddress = { ...address }
+  const nextSources = { ...addressSources }
+  let updatedFieldCount = 0
+  if (nextSources.state !== 'manual' && nextAddress.state !== location.state) {
+    nextAddress.state = location.state
+    nextSources.state = 'pincode'
+    updatedFieldCount += 1
+  }
+  if (nextSources.district !== 'manual' && nextAddress.district !== location.district) {
+    nextAddress.district = location.district
+    nextSources.district = 'pincode'
+    updatedFieldCount += 1
+  }
+  if (nextSources.country !== 'manual' && nextAddress.country !== location.country) {
+    nextAddress.country = location.country
+    nextSources.country = 'pincode'
+    updatedFieldCount += 1
+  }
+  return { address: nextAddress, addressSources: nextSources, updatedFieldCount }
+}
+
+export function updateAddressFieldState(address, addressSources, field, value, source) {
+  const nextAddress = { ...address, [field]: value }
+  const nextSources = { ...addressSources }
+  if (field === 'pincode' && isSixDigitPinCode(value) && nextSources.country !== 'manual') {
+    nextAddress.country = 'India'
+    nextSources.country = 'pincode'
+  }
+  if (source) nextSources[field] = source
+  return { address: nextAddress, addressSources: nextSources }
+}
+
 function SelectControl({ children, className = '' }) {
   return (
     <span className={`select-control ${className}`}>
@@ -48,35 +98,14 @@ export function Registration({ page, onRegistered }) {
           setPostalLookupStatus('PIN code not found. Enter state and country manually.')
           return
         }
-        const nextAddress = { ...addressRef.current }
-        let updatedFieldCount = 0
-        if (addressSources.current.state !== 'manual' && nextAddress.state !== location.state) {
-          nextAddress.state = location.state
-          addressSources.current.state = 'pincode'
-          updatedFieldCount += 1
-        }
-        if (
-          addressSources.current.district !== 'manual' &&
-          nextAddress.district !== location.district
-        ) {
-          nextAddress.district = location.district
-          addressSources.current.district = 'pincode'
-          updatedFieldCount += 1
-        }
-        if (
-          addressSources.current.country !== 'manual' &&
-          nextAddress.country !== location.country
-        ) {
-          nextAddress.country = location.country
-          addressSources.current.country = 'pincode'
-          updatedFieldCount += 1
-        }
-        if (updatedFieldCount > 0) {
-          addressRef.current = nextAddress
-          setAddress(nextAddress)
+        const merged = mergePostalAddress(addressRef.current, addressSources.current, location)
+        addressSources.current = merged.addressSources
+        if (merged.updatedFieldCount > 0) {
+          addressRef.current = merged.address
+          setAddress(merged.address)
         }
         setPostalLookupStatus(
-          updatedFieldCount > 0
+          merged.updatedFieldCount > 0
             ? 'Address details filled from PIN code.'
             : 'PIN code checked. Manual address details were kept.',
         )
@@ -105,18 +134,16 @@ export function Registration({ page, onRegistered }) {
   }
 
   function updateAddressField(field, value, source) {
-    const nextAddress = { ...addressRef.current, [field]: value }
-    if (
-      field === 'pincode' &&
-      isSixDigitPinCode(value) &&
-      addressSources.current.country !== 'manual'
-    ) {
-      nextAddress.country = 'India'
-      addressSources.current.country = 'pincode'
-    }
-    addressRef.current = nextAddress
-    setAddress(nextAddress)
-    if (source) addressSources.current[field] = source
+    const updated = updateAddressFieldState(
+      addressRef.current,
+      addressSources.current,
+      field,
+      value,
+      source,
+    )
+    addressRef.current = updated.address
+    setAddress(updated.address)
+    addressSources.current = updated.addressSources
   }
 
   if (result) return <p role="status">{result.message}</p>
@@ -138,21 +165,10 @@ export function Registration({ page, onRegistered }) {
       className="registration-form"
       onSubmit={(event) => {
         event.preventDefault()
-        const form = new FormData(event.currentTarget)
-        const localNumber = String(form.get('phone') ?? '').trim()
-        const addressLine = String(form.get('address_line') ?? '').trim()
-        const state = String(form.get('state') ?? '').trim()
-        const district = String(form.get('district') ?? '').trim()
-        const country = String(form.get('country') ?? '').trim()
-        const pinCode = String(form.get('pincode') ?? '').trim()
-        form.delete('country_code')
-        form.delete('address_line')
-        form.delete('state')
-        form.delete('district')
-        form.delete('country')
-        form.delete('pincode')
-        form.set('phone', `${phoneCountry.code} ${localNumber}`)
-        form.set('address', `${addressLine}, ${district}, ${state}, ${country} ${pinCode}`)
+        const form = serializeRegistrationRequestBody(
+          new FormData(event.currentTarget),
+          phoneCountry,
+        )
         void run(async () => {
           const response = await api.submit(routes.register, form)
           onRegistered?.()

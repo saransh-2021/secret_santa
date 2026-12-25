@@ -1,21 +1,91 @@
 import { useState } from 'react'
 import { KeyRound, Mail, Truck } from 'lucide-react'
 import { useApi, useTask } from '../../app/providers'
-import { checkInByPath, checkInByResendPath, routes } from '../../app/router'
+import { checkInByPath, checkInByResendPath, checkIns, routes } from '../../app/router'
 import { StatusPill } from '../../shared/ui/status-pill'
 import { CheckIn } from '../dispatch/check-in'
-export function Recovery({ path, token, page, renewable }) {
-  const api = useApi()
-  const { run, busy, error } = useTask()
-  const [result, setResult] = useState()
+
+export function resolveRecoveryRouteMode(path, token, page, renewable, error) {
   const redeem = path === routes.recover
   const checkIn = checkInByPath(path)
   const resendCheckIn = checkInByResendPath(path)
   const unifiedResend = path === routes.resendCheckIn
   const combinedUpdate = path === routes.checkInEmail
+  return {
+    redeem,
+    checkIn,
+    resendCheckIn,
+    unifiedResend,
+    combinedUpdate,
+    renew: error?.renewable ?? renewable,
+    missingToken: (redeem || Boolean(checkIn) || combinedUpdate) && !token,
+  }
+}
+
+export function buildRedeemRequestBody(token, form = new FormData()) {
+  const body = new FormData()
+  for (const [key, value] of form.entries()) body.append(key, value)
+  body.set('token', token)
+  return body
+}
+
+function buildCheckInRequestBody(checkIn, token, renew, form = new FormData()) {
+  const body = new FormData()
+  for (const [key, value] of form.entries()) body.append(key, value)
+  body.set(checkIn.tokenField, token)
+  body.set(renew ? 'resend' : 'confirm', '1')
+  return body
+}
+
+export function buildDispatchRequestBody(token, renew, form) {
+  return buildCheckInRequestBody(checkIns.dispatch, token, renew, form)
+}
+
+export function buildReceiptRequestBody(token, renew, form) {
+  return buildCheckInRequestBody(checkIns.receipt, token, renew, form)
+}
+
+export function buildCombinedRenewalRequestBody(token, form = new FormData()) {
+  const body = new FormData()
+  for (const [key, value] of form.entries()) body.append(key, value)
+  body.set('check_in_token', token)
+  body.set('resend', '1')
+  return body
+}
+
+export function buildEmailRequestBody(form) {
+  const body = new FormData()
+  for (const [key, value] of form.entries()) body.append(key, value)
+  return body
+}
+
+export function getPendingCheckInPurposes(page) {
+  return ['receipt', 'dispatch'].filter((purpose) => page?.purposes?.includes(purpose))
+}
+
+export function buildCombinedCheckInCredentials(token) {
+  return new URLSearchParams({ check_in_token: token })
+}
+
+export function buildCombinedCheckInMatch(purposes, answers) {
+  return {
+    receipt_visible: purposes.includes('receipt'),
+    receipt_request: {},
+    received: answers.receipt,
+    dispatch_visible: purposes.includes('dispatch'),
+    dispatch_request: {},
+    dispatched: answers.dispatch,
+  }
+}
+
+export function Recovery({ path, token, page, renewable }) {
+  const api = useApi()
+  const { run, busy, error } = useTask()
+  const [result, setResult] = useState()
   const [combinedAnswers, setCombinedAnswers] = useState({})
-  const renew = error?.renewable ?? renewable
-  if ((redeem || checkIn || combinedUpdate) && !token)
+  const { redeem, checkIn, resendCheckIn, unifiedResend, combinedUpdate, renew, missingToken } =
+    resolveRecoveryRouteMode(path, token, page, renewable, error)
+  if (missingToken)
     return (
       <div className="space-y-3">
         <h2>{combinedUpdate ? 'Gift status update' : (checkIn?.heading ?? 'PIN recovery')}</h2>
@@ -39,16 +109,9 @@ export function Recovery({ path, token, page, renewable }) {
       </section>
     )
   if (combinedUpdate && !renew) {
-    const purposes = ['receipt', 'dispatch'].filter((purpose) => page?.purposes?.includes(purpose))
-    const credentials = new URLSearchParams({ check_in_token: token })
-    const match = {
-      receipt_visible: purposes.includes('receipt'),
-      receipt_request: {},
-      received: combinedAnswers.receipt,
-      dispatch_visible: purposes.includes('dispatch'),
-      dispatch_request: {},
-      dispatched: combinedAnswers.dispatch,
-    }
+    const purposes = getPendingCheckInPurposes(page)
+    const credentials = buildCombinedCheckInCredentials(token)
+    const match = buildCombinedCheckInMatch(purposes, combinedAnswers)
     const caughtUp = purposes.length === 0
     return (
       <div className="combined-check-ins">
@@ -115,16 +178,13 @@ export function Recovery({ path, token, page, renewable }) {
       onSubmit={(event) => {
         event.preventDefault()
         const form = new FormData(event.currentTarget)
-        if (redeem) form.set('token', token)
-        if (checkIn) {
-          form.set(checkIn.tokenField, token)
-          form.set(renew ? 'resend' : 'confirm', '1')
-        }
-        if (combinedUpdate) {
-          form.set('check_in_token', token)
-          form.set('resend', '1')
-        }
-        void run(async () => setResult(await api.submit(path, form)))
+        let body
+        if (redeem) body = buildRedeemRequestBody(token, form)
+        else if (checkIn?.key === 'dispatch') body = buildDispatchRequestBody(token, renew, form)
+        else if (checkIn?.key === 'receipt') body = buildReceiptRequestBody(token, renew, form)
+        else if (combinedUpdate) body = buildCombinedRenewalRequestBody(token, form)
+        else body = buildEmailRequestBody(form)
+        void run(async () => setResult(await api.submit(path, body)))
       }}
     >
       <div className="space-y-1.5">

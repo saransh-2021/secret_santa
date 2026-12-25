@@ -6,6 +6,7 @@ import ast
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,8 +14,8 @@ from demo.support import KULHAD_LABEL, KULHAD_NEW_TAB_ATTRIBUTES, KULHAD_URL
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEMO_ROOT = PROJECT_ROOT / "demo"
-BASE_COMMIT = "7b0a53c"
-DEMO_SOURCE_BRANCH = "version3-local-demo-v2"
+BASE_COMMIT = "f3a0a6dfd7297242528be4ede9456a1bd83079ff"
+REFACTOR_BRANCH = "version4"
 PROTECTED_PRODUCTION_PATHS = (
     "backend",
     "frontend",
@@ -22,46 +23,45 @@ PROTECTED_PRODUCTION_PATHS = (
     ".env.example",
     "Dockerfile",
     "docker",
-    "docs/assets",
+    "docs",
+    ".github/workflows",
 )
-APPROVED_SHARED_PRODUCTION_FIXES = frozenset(
+NEVER_TOUCH_REFACTOR_PATHS = (
+    "backend/security/crypto.py",
+    "backend/security/mfa.py",
+    "backend/services/matcher.py",
+    "backend/services/recovery.py",
+    "backend/database/",
+    "demo/support.py",
+    "docs/assets/",
+)
+APPROVED_REFACTOR_PATHS = frozenset(
     {
-        "backend/api/pairing_editor.py",
-        "backend/constants.py",
-        "backend/routes/admin.py",
-        "backend/routes/check_in_email.py",
-        "backend/routes/pin_recovery.py",
+        "backend/api/organizer.py",
+        "backend/services/campaigns.py",
+        "backend/services/environment_settings.py",
         "backend/services/mailer.py",
-        "backend/templates/emails/thank_you.html",
-        "backend/tests/test_admin_routes.py",
+        "backend/settings.py",
+        "backend/tests/api/test_contract.py",
+        "backend/tests/email/test_email_plugin_contract.py",
+        "backend/tests/test_environment_settings.py",
         "backend/tests/test_mailer.py",
-        "backend/tests/test_public_routes.py",
-        "backend/tests/test_thank_you_flow.py",
-        "frontend/src/features/organizer/reveal-day/board.jsx",
+        "backend/tests/test_matcher_and_proof.py",
+        "backend/tests/test_settings.py",
+        "frontend/src/features/organizer/organizer-runtime.jsx",
+        "frontend/src/features/organizer/organizer.jsx",
+        "frontend/src/features/organizer/use-organizer.js",
         "frontend/src/features/participant/portal.jsx",
+        "frontend/src/features/participant/thank-you-dialog.jsx",
         "frontend/src/features/recovery/recovery.jsx",
-        "frontend/src/style.css",
-        "frontend/tests/e2e/organizer.spec.js",
-        "frontend/tests/e2e/participant.spec.js",
+        "frontend/src/features/registration/registration.jsx",
+        "frontend/tests/unit/client.test.js",
+        "frontend/tests/unit/organizer-live-sync.test.jsx",
+        "frontend/tests/unit/organizer-reconcile.test.jsx",
+        "frontend/tests/unit/participant-portal.test.jsx",
         "frontend/tests/unit/recovery-check-ins.test.jsx",
+        "frontend/tests/unit/registration.test.jsx",
         "frontend/tests/unit/thank-you-flow.test.jsx",
-        "docs/assets/0. Unwrap Animation Demo.gif",
-        "docs/assets/1. Vault Standby and Registration Open.png",
-        "docs/assets/2. Participant Registration Form.png",
-        "docs/assets/3. Stealth Admin Login.png",
-        "docs/assets/4. Admin Participant Setup and Lock.png",
-        "docs/assets/5. Registration Closed Locked State.png",
-        "docs/assets/6. Admin Email and Status Actions.png",
-        "docs/assets/7. Invite PIN Email.png",
-        "docs/assets/8. Participant Portal.png",
-        "docs/assets/9. Gift Box Unwrap Stage.png",
-        "docs/assets/10. Revealed Match Card.png",
-        "docs/assets/11. Admin Live Status Dashboard.png",
-        "docs/assets/12. Individualistic Reminder Email.png",
-        "docs/assets/12b. Urgent Gift Dispatch Reminder Email.png",
-        "docs/assets/13. Direct Reveal Fallback Email.png",
-        "docs/assets/14. Interactive Reveal Day Board.png",
-        "docs/assets/14b. Reveal Day Live Click Demo.gif",
     }
 )
 FORBIDDEN_DEMO_ROOTS = frozenset(
@@ -77,6 +77,31 @@ FORBIDDEN_DEMO_ROOTS = frozenset(
         "win32com",
     }
 )
+
+
+def _evaluate_refactor_boundaries(
+    tracked_changed: set[str],
+    untracked: set[str],
+    approved_paths: frozenset[str] | set[str] | None = None,
+) -> tuple[set[str], set[str]]:
+    """Separate never-touch and unapproved refactor paths for direct testing."""
+    if approved_paths is None:
+        approved_paths = APPROVED_REFACTOR_PATHS
+
+    changed = tracked_changed | untracked
+    denied: set[str] = set()
+    for path in changed:
+        for never_touch in NEVER_TOUCH_REFACTOR_PATHS:
+            if never_touch.endswith("/"):
+                if path.startswith(never_touch):
+                    denied.add(path)
+                    break
+            elif path == never_touch:
+                denied.add(path)
+                break
+
+    unapproved = changed - approved_paths
+    return denied, unapproved
 
 
 def _imports(path: Path) -> list[str]:
@@ -118,7 +143,7 @@ def test_demo_never_imports_tests_plugins_or_concrete_drivers() -> None:
 
 
 def test_production_paths_match_non_demo_base() -> None:
-    """Check protected paths against BASE_COMMIT, skipping outside a git checkout."""
+    """Check protected tracked and untracked paths against the refactor boundary."""
     git = shutil.which("git")
     if git is None:
         pytest.skip("git is unavailable outside a source checkout")
@@ -138,8 +163,12 @@ def test_production_paths_match_non_demo_base() -> None:
     )
     if current_branch.returncode != 0:
         pytest.skip("current git branch is unavailable")
-    if current_branch.stdout.strip() != DEMO_SOURCE_BRANCH:
-        pytest.skip("production-boundary comparison only applies to the demo source branch")
+    branch = current_branch.stdout.strip()
+    if branch == "":
+        pytest.skip("detached HEAD outside refactor branch")
+    if branch != REFACTOR_BRANCH:
+        pytest.skip("production-boundary comparison only applies to version4")
+
     changed = subprocess.run(  # noqa: S603
         [
             git,
@@ -150,14 +179,119 @@ def test_production_paths_match_non_demo_base() -> None:
             BASE_COMMIT,
             "--",
             *PROTECTED_PRODUCTION_PATHS,
+            "demo/support.py",
         ],
         check=False,
         capture_output=True,
         text=True,
     )
     assert changed.returncode == 0, changed.stderr.strip()
-    unexpected = set(changed.stdout.splitlines()) - APPROVED_SHARED_PRODUCTION_FIXES
-    assert unexpected == set()
+
+    untracked = subprocess.run(  # noqa: S603
+        [
+            git,
+            "-C",
+            str(PROJECT_ROOT),
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--",
+            *PROTECTED_PRODUCTION_PATHS,
+            "demo/support.py",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert untracked.returncode == 0, untracked.stderr.strip()
+
+    denied, unexpected = _evaluate_refactor_boundaries(
+        set(changed.stdout.splitlines()),
+        set(untracked.stdout.splitlines()),
+    )
+    assert denied == set(), f"never-touch refactor paths changed: {sorted(denied)}"
+    assert unexpected == set(), f"unapproved refactor paths changed: {sorted(unexpected)}"
+
+
+def test_production_boundary_guard_executes_on_refactor_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The guard executes without skipping on the refactor branch."""
+    results = iter(
+        (
+            SimpleNamespace(returncode=0, stdout="true\n", stderr=""),
+            SimpleNamespace(returncode=0, stdout="version4\n", stderr=""),
+            SimpleNamespace(returncode=0, stdout="", stderr=""),
+            SimpleNamespace(returncode=0, stdout="", stderr=""),
+        )
+    )
+    monkeypatch.setattr(shutil, "which", lambda _name: "git")
+    monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: next(results))
+
+    test_production_paths_match_non_demo_base()
+
+
+def test_production_boundary_guard_skips_detached_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Detached HEAD is a clean skip instead of a branch mismatch failure."""
+    results = iter(
+        (
+            SimpleNamespace(returncode=0, stdout="true\n", stderr=""),
+            SimpleNamespace(returncode=0, stdout="\n", stderr=""),
+        )
+    )
+    monkeypatch.setattr(shutil, "which", lambda _name: "git")
+    monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: next(results))
+
+    with pytest.raises(pytest.skip.Exception, match="detached HEAD outside refactor branch"):
+        test_production_paths_match_non_demo_base()
+
+
+def test_evaluate_rejects_unapproved_tracked_change() -> None:
+    """A tracked protected path outside the stage allowlist is rejected."""
+    denied, unapproved = _evaluate_refactor_boundaries(
+        {"backend/new_characterization.py"},
+        set(),
+    )
+
+    assert denied == set()
+    assert unapproved == {"backend/new_characterization.py"}
+
+
+def test_evaluate_rejects_unapproved_untracked_file() -> None:
+    """An untracked protected file outside the stage allowlist is rejected."""
+    denied, unapproved = _evaluate_refactor_boundaries(
+        set(),
+        {"frontend/tests/unit/not-approved.test.jsx"},
+    )
+
+    assert denied == set()
+    assert unapproved == {"frontend/tests/unit/not-approved.test.jsx"}
+
+
+def test_evaluate_rejects_never_touch_even_if_approved() -> None:
+    """The denylist takes priority over an accidental allowlist entry."""
+    denied, unapproved = _evaluate_refactor_boundaries(
+        {"backend/security/crypto.py", "backend/database/models.py"},
+        {"demo/support.py", "docs/assets/preview.png"},
+        frozenset(
+            {
+                "backend/security/crypto.py",
+                "backend/database/models.py",
+                "demo/support.py",
+                "docs/assets/preview.png",
+            }
+        ),
+    )
+
+    assert denied == {
+        "backend/security/crypto.py",
+        "backend/database/models.py",
+        "demo/support.py",
+        "docs/assets/preview.png",
+    }
+    assert unapproved == set()
 
 
 def test_kulhad_support_values_have_one_python_owner() -> None:

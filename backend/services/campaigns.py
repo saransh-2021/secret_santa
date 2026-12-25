@@ -153,20 +153,6 @@ def select_campaign_targets(
     return CampaignTargetSelection(tuple(selected), skipped)
 
 
-def campaign_entry_eligible(
-    entry: EncryptedEntry,
-    kind: EmailCampaignKind,
-    *,
-    include_revealed: bool = False,
-) -> bool:
-    """Compatibility wrapper for the shared campaign eligibility rule."""
-    return is_campaign_target_eligible(
-        entry,
-        kind=kind,
-        include_revealed=include_revealed,
-    )
-
-
 def event_thank_you_chunks(manifest: DrawManifest) -> tuple[tuple[EncryptedEntry, ...], ...]:
     """Split a manifest into stable bounded recipient chunks."""
     return tuple(

@@ -906,6 +906,52 @@ async def _validate_webhook_request_hop(request: httpx.Request) -> None:
         raise EmailConfigurationError(msg) from exc
 
 
+def _serialize_apps_script_payload(
+    messages: Sequence[MailMessageInput], *, secret: str
+) -> dict[str, object]:
+    """Serialize one Apps Script request batch without changing message contents."""
+    serialized_messages: list[dict[str, object]] = []
+    for raw_message in messages:
+        prepared = _coerce_prepared_email(raw_message)
+        serialized_messages.append(
+            {
+                "to": prepared.to,
+                "subject": prepared.subject,
+                "plain_body": prepared.plain_body,
+                "html_body": prepared.html_body,
+                "attachments": [
+                    {
+                        "filename": attachment.filename,
+                        "content_type": attachment.content_type,
+                        "data_base64": base64.b64encode(attachment.data).decode("ascii"),
+                    }
+                    for attachment in prepared.attachments
+                ],
+            }
+        )
+    return {"secret": secret, "messages": serialized_messages}
+
+
+def _parse_apps_script_acknowledgement(data: object, *, expected_count: int) -> int:
+    """Validate an Apps Script acknowledgement and return its sent count."""
+    if not isinstance(data, dict) or data.get("ok") is not True:
+        raise RuntimeError("Google Apps Script webhook rejected the request.")
+
+    sent_count = data.get("sent_count")
+    failed = data.get("failed_indexes", [])
+    if (
+        not isinstance(failed, list)
+        or any(type(index) is not int or not 0 <= index < expected_count for index in failed)
+        or len(set(failed)) != len(failed)
+        or type(sent_count) is not int
+        or sent_count + len(failed) != expected_count
+    ):
+        raise RuntimeError("Google Apps Script returned an invalid or incomplete delivery count.")
+    if failed:
+        raise PartialDeliveryError(expected_count, failed)
+    return sent_count
+
+
 async def dispatch_messages_via_google_script(
     messages: Sequence[MailMessageInput],
     *,
@@ -927,30 +973,7 @@ async def dispatch_messages_via_google_script(
     if not messages:
         return 0
 
-    serialized_msgs: list[dict[str, object]] = []
-    for raw_msg in messages:
-        prepared = _coerce_prepared_email(raw_msg)
-        serialized_msgs.append(
-            {
-                "to": prepared.to,
-                "subject": prepared.subject,
-                "plain_body": prepared.plain_body,
-                "html_body": prepared.html_body,
-                "attachments": [
-                    {
-                        "filename": attachment.filename,
-                        "content_type": attachment.content_type,
-                        "data_base64": base64.b64encode(attachment.data).decode("ascii"),
-                    }
-                    for attachment in prepared.attachments
-                ],
-            }
-        )
-
-    payload = {
-        "secret": cleaned_secret,
-        "messages": serialized_msgs,
-    }
+    payload = _serialize_apps_script_payload(messages, secret=cleaned_secret)
     timeout = outbound_timeout(read=HTTP_READ_TIMEOUT * 2)
     try:
         async with httpx.AsyncClient(
@@ -974,19 +997,4 @@ async def dispatch_messages_via_google_script(
         msg = "Google Apps Script webhook returned non-JSON response."
         raise RuntimeError(msg) from exc
 
-    if not isinstance(data, dict) or data.get("ok") is not True:
-        raise RuntimeError("Google Apps Script webhook rejected the request.")
-
-    sent_count = data.get("sent_count")
-    failed = data.get("failed_indexes", [])
-    if (
-        not isinstance(failed, list)
-        or any(type(index) is not int or not 0 <= index < len(messages) for index in failed)
-        or len(set(failed)) != len(failed)
-        or type(sent_count) is not int
-        or sent_count + len(failed) != len(messages)
-    ):
-        raise RuntimeError("Google Apps Script returned an invalid or incomplete delivery count.")
-    if failed:
-        raise PartialDeliveryError(len(messages), failed)
-    return sent_count
+    return _parse_apps_script_acknowledgement(data, expected_count=len(messages))

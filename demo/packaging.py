@@ -25,6 +25,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from typing import IO, Protocol, cast
 
+from demo.portal import is_complete_portal
 from demo.scenarios import CLIENT_SCENARIO_IDS, SCENARIO_MODULES
 
 _PROJECT_NAME = "secret_santa_platform"
@@ -62,10 +63,10 @@ DEMO_RUNTIME_PACKAGE_NAMES = (
     "tzdata",
     "uvicorn",
 )
-_REQUIRED_PORTAL_FILES = (
-    Path("index.html"),
-    Path("routes.json"),
-    Path(".vite") / "manifest.json",
+STANDALONE_RELEASE_TARGETS: tuple[tuple[str, str], ...] = (
+    ("Windows", "Windows"),
+    ("macOS", "Darwin"),
+    ("Linux", "Linux"),
 )
 
 
@@ -182,14 +183,6 @@ def _tracked_files(project_root: Path) -> tuple[Path, ...]:
     return tuple(Path(item.decode("utf-8")) for item in result.stdout.split(b"\0") if item)
 
 
-def _portal_is_complete(root: Path) -> bool:
-    """Return whether a portal directory has all required local assets."""
-    return (
-        all((root / item).is_file() for item in _REQUIRED_PORTAL_FILES)
-        and (root / "assets").is_dir()
-    )
-
-
 def stage_release_tree(
     project_root: Path,
     destination: Path,
@@ -199,7 +192,7 @@ def stage_release_tree(
     """Copy tracked source and the built portal into an isolated release tree."""
     source = project_root.resolve()
     portal = (portal_root or source / "frontend" / "dist").resolve()
-    if not _portal_is_complete(portal):
+    if not is_complete_portal(portal):
         raise SystemExit(
             "The frontend portal build is missing; run `npm --prefix frontend run build` "
             "and generate frontend/dist/routes.json."
@@ -290,7 +283,7 @@ def _install_wheel_for_smoke(wheel: Path, environment: Path) -> Path:
     return environment / "bin" / _PROJECT_SCRIPT
 
 
-def _standalone_release_name(system: str | None = None) -> str:
+def standalone_release_name(system: str | None = None) -> str:
     """Return one release-wide unique standalone filename for the target OS."""
     current = (system or platform.system()).lower()
     platform_names = {"windows": "windows", "darwin": "macos", "linux": "linux"}
@@ -300,6 +293,17 @@ def _standalone_release_name(system: str | None = None) -> str:
         raise ReleaseBuildError(f"Unsupported standalone release platform: {current}.") from exc
     extension = ".exe" if current == "windows" else ""
     return f"{_PROJECT_SCRIPT}-{platform_name}{extension}"
+
+
+_standalone_release_name = standalone_release_name
+
+
+def standalone_release_assets() -> tuple[tuple[str, str], ...]:
+    """Return ordered release labels paired with standalone asset filenames."""
+    return tuple(
+        (display_label, standalone_release_name(system_key))
+        for display_label, system_key in STANDALONE_RELEASE_TARGETS
+    )
 
 
 def _build_standalone(staging: Path, out_dir: Path, work_root: Path) -> Path:
@@ -353,7 +357,7 @@ def _build_standalone(staging: Path, out_dir: Path, work_root: Path) -> Path:
     built = output_root / executable_name
     if not built.is_file():
         raise ReleaseBuildError("PyInstaller did not produce the standalone executable.")
-    artifact = out_dir / _standalone_release_name()
+    artifact = out_dir / standalone_release_name()
     shutil.copy2(built, artifact)
     return artifact
 

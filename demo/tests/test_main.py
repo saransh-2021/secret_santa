@@ -77,7 +77,7 @@ def test_no_browser_launcher_uses_one_loopback_worker(
     assert scheduled == []
     output = capsys.readouterr().out
     assert "Secret Santa demo: http://127.0.0.1:54321/__demo" in output
-    assert "Press Ctrl+C to stop the demo." in output
+    assert "Keep this window open. Press Ctrl+C to stop the demo." in output
 
 
 def test_default_launcher_opens_demo_controls(monkeypatch: pytest.MonkeyPatch) -> None:

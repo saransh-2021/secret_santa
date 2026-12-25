@@ -6,6 +6,17 @@ import { prefetchOn } from '../../shared/ui/prefetch'
 import { SecretInput } from '../../shared/ui/secret-input'
 import { CheckIn } from '../dispatch/check-in'
 import { Gift } from './gift'
+
+export function buildRevealCredentials(giverId, pin) {
+  return new URLSearchParams({ giver_id: String(giverId), pin: String(pin) })
+}
+
+export function applyCheckInResult(current, purpose, confirmed) {
+  if (!current) return current
+  const statusField = checkIns[purpose].statusField
+  return { ...current, match: { ...current.match, [statusField]: confirmed } }
+}
+
 export function Participant({ page, navigate }) {
   const api = useApi()
   const { run, busy, error } = useTask()
@@ -14,10 +25,7 @@ export function Participant({ page, navigate }) {
     const { match } = result
     const purposes = visibleCheckInPurposes(match)
     function updateStatus(purpose, confirmed) {
-      const statusField = checkIns[purpose].statusField
-      setResult((current) =>
-        current ? { ...current, match: { ...current.match, [statusField]: confirmed } } : current,
-      )
+      setResult((current) => applyCheckInResult(current, purpose, confirmed))
     }
     return (
       <>
@@ -63,10 +71,7 @@ export function Participant({ page, navigate }) {
         onSubmit={(event) => {
           event.preventDefault()
           const form = new FormData(event.currentTarget)
-          const credentials = new URLSearchParams({
-            giver_id: String(form.get('giver_id')),
-            pin: String(form.get('pin')),
-          })
+          const credentials = buildRevealCredentials(form.get('giver_id'), form.get('pin'))
           void run(async () =>
             setResult({ match: await api.submit(actions.reveal, credentials), credentials }),
           )

@@ -5,6 +5,8 @@ import { ApiProvider } from '../../src/app/providers'
 import { routes } from '../../src/app/router'
 import { Recovery } from '../../src/features/recovery/recovery'
 
+const TOKEN_ROUTES = [routes.recover, routes.dispatch, routes.receipt, routes.checkInEmail]
+
 afterEach(cleanup)
 
 function renderRecovery(submit) {
@@ -60,4 +62,117 @@ test('Not yet remains actionable while positive dispatch completes only its sect
   await screen.findByText('Dispatched', { exact: true })
   expect(screen.getByRole('heading', { name: 'Gift receipt check-in' })).toBeTruthy()
   expect(screen.queryByText(/all caught up/i)).toBeNull()
+})
+
+test.each(TOKEN_ROUTES)('%s requires an email-link token before rendering actions', (path) => {
+  render(
+    <ApiProvider.Provider value={{ submit: vi.fn() }}>
+      <Recovery path={path} token="" page={{ purposes: [] }} />
+    </ApiProvider.Provider>,
+  )
+
+  expect(screen.getByRole('alert').textContent).toContain('original email link')
+  expect(screen.queryByRole('button')).toBeNull()
+})
+
+test('PIN redemption submits the token and no email field', async () => {
+  const submit = vi.fn().mockResolvedValue({ pin: '123456' })
+  render(
+    <ApiProvider.Provider value={{ submit }}>
+      <Recovery path={routes.recover} token="recovery-token" page={{}} />
+    </ApiProvider.Provider>,
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: 'Recover PIN' }))
+  await screen.findByText('123456')
+  expect(submit.mock.calls[0][0]).toBe(routes.recover)
+  expect(Object.fromEntries(submit.mock.calls[0][1].entries())).toEqual({
+    token: 'recovery-token',
+  })
+})
+
+test.each([
+  [routes.dispatch, 'dispatch_token', 'Confirm not yet', false],
+  [routes.receipt, 'receipt_token', 'Confirm not yet', false],
+])('%s serializes its token and current confirmation choice', async (path, tokenField, action) => {
+  const submit = vi.fn().mockResolvedValue({ message: 'Saved.' })
+  render(
+    <ApiProvider.Provider value={{ submit }}>
+      <Recovery path={path} token="check-in-token" page={{ choice: false }} />
+    </ApiProvider.Provider>,
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: action }))
+  await screen.findByRole('status')
+  expect(submit.mock.calls[0][0]).toBe(path)
+  expect(Object.fromEntries(submit.mock.calls[0][1].entries())).toEqual({
+    [tokenField]: 'check-in-token',
+    confirm: '1',
+  })
+})
+
+test.each([
+  [routes.dispatch, 'dispatch_token'],
+  [routes.receipt, 'receipt_token'],
+])('%s uses the renewable flag to replace confirmation with resend', async (path, tokenField) => {
+  const submit = vi.fn().mockResolvedValue({ message: 'Renewed.' })
+  render(
+    <ApiProvider.Provider value={{ submit }}>
+      <Recovery path={path} token="expired-token" page={{}} renewable />
+    </ApiProvider.Provider>,
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: 'Renew link' }))
+  await screen.findByRole('status')
+  expect(Object.fromEntries(submit.mock.calls[0][1].entries())).toEqual({
+    [tokenField]: 'expired-token',
+    resend: '1',
+  })
+})
+
+test('combined renewal submits the combined token as resend instead of rendering checks', async () => {
+  const submit = vi.fn().mockResolvedValue({ message: 'Renewed.' })
+  render(
+    <ApiProvider.Provider value={{ submit }}>
+      <Recovery
+        path={routes.checkInEmail}
+        token="combined-token"
+        page={{ purposes: ['dispatch', 'receipt'] }}
+        renewable
+      />
+    </ApiProvider.Provider>,
+  )
+
+  expect(screen.queryByRole('heading', { name: 'Gift receipt check-in' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Renew link' }))
+  await screen.findByRole('status')
+  expect(submit.mock.calls[0][1]).toBeInstanceOf(FormData)
+  expect(Object.fromEntries(submit.mock.calls[0][1].entries())).toEqual({
+    check_in_token: 'combined-token',
+    resend: '1',
+  })
+})
+
+test.each([
+  [routes.forgot, 'Send PIN recovery link'],
+  [routes.resend, 'Resend dispatch email'],
+  [routes.resendReceipt, 'Resend receipt email'],
+  [routes.resendCheckIn, 'Resend check-in email'],
+])('%s dispatches an email-only recovery form', async (path, action) => {
+  const submit = vi.fn().mockResolvedValue({ message: 'Sent.' })
+  render(
+    <ApiProvider.Provider value={{ submit }}>
+      <Recovery path={path} page={{}} />
+    </ApiProvider.Provider>,
+  )
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'Registered email' }), {
+    target: { value: 'member@example.test' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: action }))
+  await screen.findByRole('status')
+  expect(submit.mock.calls[0][0]).toBe(path)
+  expect(Object.fromEntries(submit.mock.calls[0][1].entries())).toEqual({
+    email: 'member@example.test',
+  })
 })

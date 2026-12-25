@@ -3,8 +3,9 @@ import { useState } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiProvider } from '../../src/app/providers'
-import { pages } from '../../src/features/organizer/routes'
+import { pages, actions } from '../../src/features/organizer/routes'
 import { createOrganizerLiveStore, tabFor } from '../../src/features/organizer/live-store'
+import { ApiError } from '../../src/shared/api/client'
 import { LiveStatusBar } from '../../src/features/organizer/live-status'
 import { Organizer, OrganizerTabButton } from '../../src/features/organizer/organizer'
 
@@ -44,10 +45,12 @@ class FakeEventSource {
     )
   }
 
+  emitRaw(name, data) {
+    for (const listener of this.listeners.get(name) ?? []) listener({ data })
+  }
+
   emit(name, payload) {
-    for (const listener of this.listeners.get(name) ?? []) {
-      listener({ data: JSON.stringify(payload) })
-    }
+    this.emitRaw(name, JSON.stringify(payload))
   }
 }
 
@@ -224,6 +227,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -309,6 +313,69 @@ describe('external organizer live store', () => {
     expect(store.isUnread('activity')).toBe(false)
     store.stop()
   })
+
+  test('malformed SSE frames do not mutate live state and a later valid frame recovers', () => {
+    const store = createStore()
+    store.start()
+    const source = FakeEventSource.instances[0]
+
+    expect(() => source.emitRaw('snapshot', '{broken-json')).toThrow(SyntaxError)
+    expect(store.getStatus().connection).toBe('connecting')
+    expect(source.close).not.toHaveBeenCalled()
+
+    source.emit('snapshot', {
+      revisions: INITIAL_REVISIONS,
+      server_time: '2026-12-20T10:00:00+00:00',
+      session_seconds: 900,
+    })
+    expect(store.getStatus().connection).toBe('live')
+    expect(store.getStatus().serverTime).toBe('2026-12-20T10:00:00+00:00')
+    store.stop()
+  })
+
+  test('reconnect detaches the old source and preserves revision epochs across the same baseline', () => {
+    vi.useFakeTimers()
+    const store = createStore()
+    store.start()
+    const oldSource = FakeEventSource.instances[0]
+    oldSource.emit('snapshot', {
+      revisions: INITIAL_REVISIONS,
+      server_time: '2026-12-20T10:00:00+00:00',
+      session_seconds: 900,
+    })
+    oldSource.emit('update', {
+      revisions: { overview: 'overview-2' },
+      server_time: '2026-12-20T10:00:01+00:00',
+      session_seconds: 899,
+    })
+    expect(store.getRevisionEpoch('overview')).toBe(1)
+
+    oldSource.emit('error', {})
+    expect(oldSource.close).toHaveBeenCalledOnce()
+    expect(store.getStatus().connection).toBe('reconnecting')
+    vi.advanceTimersByTime(10)
+    const newSource = FakeEventSource.instances[1]
+    newSource.emit('snapshot', {
+      revisions: { ...INITIAL_REVISIONS, overview: 'overview-2' },
+      server_time: '2026-12-20T10:00:02+00:00',
+      session_seconds: 898,
+    })
+    expect(store.getRevisionEpoch('overview')).toBe(1)
+
+    newSource.emit('update', {
+      revisions: { overview: 'overview-3' },
+      server_time: '2026-12-20T10:00:03+00:00',
+      session_seconds: 897,
+    })
+    expect(store.getRevisionEpoch('overview')).toBe(2)
+    oldSource.emit('update', {
+      revisions: { overview: 'overview-4' },
+      server_time: '2026-12-20T10:00:04+00:00',
+      session_seconds: 896,
+    })
+    expect(store.getRevisionEpoch('overview')).toBe(2)
+    store.stop()
+  })
 })
 
 describe('organizer live synchronization', () => {
@@ -351,6 +418,55 @@ describe('organizer live synchronization', () => {
 
     await screen.findByRole('heading', { name: 'Campaigns' })
     expect(screen.queryByRole('heading', { name: 'Participant activity' })).toBeNull()
+  })
+
+  test('warm overview routes reuse data until a successful submit invalidates the cache', async () => {
+    const data = makeOverview()
+    data.submissions = { [actions.toggle]: 'toggle-submission' }
+    const api = {
+      read: vi.fn(async () => changed(data)),
+      prime: vi.fn(),
+      submit: vi.fn().mockResolvedValue({ destination: ROOT + pages.setup }),
+      download: vi.fn(),
+    }
+    render(<OrganizerHarness api={api} />)
+    await screen.findByRole('heading', { name: 'Draw overview' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Setup' }))
+    await screen.findByRole('heading', { name: 'Participant setup' })
+    expect(api.read).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Close registration' }))
+    await waitFor(() => expect(api.submit).toHaveBeenCalledOnce())
+    fireEvent.click(screen.getByRole('button', { name: 'Overview' }))
+
+    await waitFor(() => expect(api.read).toHaveBeenCalledTimes(2))
+    expect(api.read).toHaveBeenLastCalledWith(pages.overview, undefined)
+  })
+
+  test('a generic ApiError refreshes the active view and surfaces the original conflict', async () => {
+    const initial = makeOverview()
+    initial.submissions = { [actions.toggle]: 'toggle-submission' }
+    const refreshed = changed(initial)
+    refreshed.registration_open = false
+    const api = {
+      read: vi
+        .fn()
+        .mockResolvedValueOnce(changed(initial))
+        .mockResolvedValueOnce(changed(refreshed)),
+      prime: vi.fn(),
+      submit: vi.fn().mockRejectedValue(new ApiError('Registration changed.', 409)),
+      download: vi.fn(),
+    }
+    render(<OrganizerHarness api={api} />)
+    await screen.findByRole('heading', { name: 'Draw overview' })
+    fireEvent.click(screen.getByRole('button', { name: 'Setup' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Close registration' }))
+
+    await waitFor(() => expect(api.read).toHaveBeenCalledTimes(2))
+    expect(api.read).toHaveBeenLastCalledWith(pages.setup)
+    await screen.findByRole('button', { name: 'Open registration' })
+    expect(screen.getByRole('alert').textContent).toBe('Registration changed.')
+    expect(api.submit.mock.calls[0][1].get('submission_id')).toBe('toggle-submission')
   })
 
   test('the first snapshot revalidates an initial GET that began before a write', async () => {

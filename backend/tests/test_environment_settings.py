@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import ValidationError
 
+import backend.services.environment_settings as environment_settings_service
 from backend.constants import (
     SETTINGS_REVISION_KEY,
     AppEnv,
@@ -138,22 +139,86 @@ def test_environment_settings_reuse_runtime_range_validation(field: str, value: 
         EnvironmentSettings.model_validate(defaults)
 
 
-async def test_refresh_runtime_settings_updates_the_existing_object_without_restart() -> None:
-    """A database update takes effect in place on the next settings refresh."""
+async def test_refresh_runtime_settings_updates_the_existing_object_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One stored row refresh applies to the same object exactly once."""
     database = InMemoryDatabasePlugin()
     settings = AppSettings(app_env=AppEnv.TEST, email_worker_poll_seconds=60)
     row = _environment_defaults().model_copy(
         update={
             "email_worker_poll_seconds": 120,
+            "recovery_email_cooldown_seconds": 90,
             "updated_at": datetime.now(UTC),
         }
     )
     await database.environment_settings.write_environment_settings(row)
+    read_settings = AsyncMock(wraps=database.environment_settings.read_environment_settings)
+    monkeypatch.setattr(
+        database.environment_settings,
+        "read_environment_settings",
+        read_settings,
+    )
 
     effective = await refresh_runtime_settings(settings, database)
 
+    read_settings.assert_awaited_once_with()
     assert effective is settings
     assert settings.email_worker_poll_seconds == 120
+    assert database.recovery_queue.cooldown_seconds == 90
+
+
+async def test_refresh_runtime_settings_leaves_bootstrap_values_when_no_row_exists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing stored row is a no-op and does not replace bootstrap settings."""
+    database = InMemoryDatabasePlugin()
+    settings = AppSettings(app_env=AppEnv.TEST, event_name="Bootstrap Exchange")
+    original_environment = settings._runtime_environment
+    original_cooldown = database.recovery_queue.cooldown_seconds
+    read_settings = AsyncMock(wraps=database.environment_settings.read_environment_settings)
+    defaults_constructor = Mock(side_effect=AssertionError("defaults allocated on no-row refresh"))
+    snapshot_constructor = Mock(side_effect=AssertionError("snapshot allocated on no-row refresh"))
+    monkeypatch.setattr(
+        database.environment_settings,
+        "read_environment_settings",
+        read_settings,
+    )
+    monkeypatch.setattr(EnvironmentSettings, "defaults", defaults_constructor)
+    monkeypatch.setattr(
+        environment_settings_service,
+        "RuntimeEnvironmentSettingsSnapshot",
+        snapshot_constructor,
+    )
+
+    effective = await refresh_runtime_settings(settings, database)
+
+    read_settings.assert_awaited_once_with()
+    defaults_constructor.assert_not_called()
+    snapshot_constructor.assert_not_called()
+    assert effective is settings
+    assert settings._runtime_environment is original_environment
+    assert settings.event_name == "Bootstrap Exchange"
+    assert database.recovery_queue.cooldown_seconds == original_cooldown
+
+
+async def test_refresh_runtime_settings_propagates_storage_read_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refresh read error stays visible instead of being treated as no stored row."""
+    database = InMemoryDatabasePlugin()
+    settings = AppSettings(app_env=AppEnv.TEST)
+    error = ManifestStorageError("refresh read failed")
+    monkeypatch.setattr(
+        database.environment_settings,
+        "read_environment_settings",
+        AsyncMock(side_effect=error),
+    )
+
+    with pytest.raises(ManifestStorageError, match="refresh read failed") as raised:
+        await refresh_runtime_settings(settings, database)
+
+    assert raised.value is error
 
 
 async def test_load_runtime_environment_settings_marks_defaults_and_stored_values() -> None:

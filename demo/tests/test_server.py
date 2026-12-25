@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from http import HTTPStatus
 from pathlib import Path
+from typing import cast
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.constants import SECURITY_RESPONSE_HEADERS
-from demo.server import create_demo_app
+from demo.server import _CONTROL_TEMPLATE_TEXT, create_demo_app
+from demo.session import DemoSession, SessionPayload
 from demo.support import KULHAD_FLOATING_LINK, KULHAD_NEW_TAB_ATTRIBUTES, KULHAD_URL
 from demo.tests.helpers import write_portal
 
@@ -115,6 +119,43 @@ def test_demo_server_serves_real_portal_and_controls(tmp_path: Path) -> None:
         )
         assert login.status_code == HTTPStatus.OK
         assert "set-cookie" in login.headers
+
+
+def test_control_request_calls_helper_payload_once_and_replaces_every_marker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One controls request builds one payload and leaves no presentation slots behind."""
+    root = tmp_path / "dist"
+    _write_portal(root)
+    app = create_demo_app(portal_root=root, port=54321, pbkdf2_iterations=1_000)
+    original = DemoSession.helper_payload
+    call_count = 0
+
+    async def counted_helper_payload(self: DemoSession) -> SessionPayload:
+        """Count payload construction and add one escaped live-data character."""
+        nonlocal call_count
+        call_count += 1
+        payload = await original(self)
+        return cast(SessionPayload, {**payload, "live_marker": "<tag>"})
+
+    monkeypatch.setattr(DemoSession, "helper_payload", counted_helper_payload)
+
+    with TestClient(app, base_url="http://127.0.0.1:54321") as client:
+        controls = client.get("/__demo")
+
+    assert controls.status_code == HTTPStatus.OK
+    assert call_count == 1
+    assert re.search(r"__[A-Z0-9_]+__", controls.text) is None
+    assert (
+        re.search(r"<script id=\"demo-data\"[^>]*>.*\\u003ctag.*</script>", controls.text)
+        is not None
+    )
+    assert controls.text.count(KULHAD_FLOATING_LINK) == 1
+    assert controls.text.index(KULHAD_FLOATING_LINK) < controls.text.index("</body>")
+    assert "button.js" not in controls.text
+    assert KULHAD_URL not in controls.headers.get("Content-Security-Policy", "")
+    assert re.search(r"__[A-Z0-9_]+__", _CONTROL_TEMPLATE_TEXT) is not None
 
 
 def test_demo_control_writes_require_loopback_origin(tmp_path: Path) -> None:

@@ -61,12 +61,19 @@ class RuntimeEnvironmentSettingsSnapshot:
         return self.value(name) == self.default(name)
 
 
+async def _read_stored_environment_settings(
+    database: DatabasePlugin,
+) -> EnvironmentSettings | None:
+    """Read the one optional stored runtime row without constructing settings models."""
+    return await database.environment_settings.read_environment_settings()
+
+
 async def load_runtime_environment_settings(
     settings: AppSettings,
     database: DatabasePlugin,
 ) -> RuntimeEnvironmentSettingsSnapshot:
     """Read the typed runtime row and defaults without hiding storage failures."""
-    stored = await database.environment_settings.read_environment_settings()
+    stored = await _read_stored_environment_settings(database)
     defaults = EnvironmentSettings.defaults(settings.app_env)
     return RuntimeEnvironmentSettingsSnapshot(
         current=stored or defaults,
@@ -173,7 +180,7 @@ def _apply_runtime_environment_settings(
 
 async def refresh_runtime_settings(settings: AppSettings, database: DatabasePlugin) -> AppSettings:
     """Read the current environment row and apply it in place for the next operation."""
-    stored = await database.environment_settings.read_environment_settings()
+    stored = await _read_stored_environment_settings(database)
     if stored is None:
         return settings
     _apply_runtime_environment_settings(settings, database, stored)

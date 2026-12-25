@@ -7,6 +7,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from typing import cast
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -216,6 +217,45 @@ async def test_apps_script_plugin_honors_delivery_contract() -> None:
     assert error.value.failed_indexes == frozenset({1})
     assert len(observed) == 1
     assert len(cast(list[object], observed[0]["messages"])) == 3
+
+
+async def test_apps_script_plugin_translates_runtime_error_and_is_monkeypatchable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mailer RuntimeError becomes a transport error through the patched helper path."""
+    failure = RuntimeError("provider detail")
+    dispatch = AsyncMock(side_effect=failure)
+    monkeypatch.setattr(
+        "backend.services.mailer.dispatch_messages_via_google_script",
+        dispatch,
+    )
+    plugin = build_email_plugin(EmailPluginName.APPS_SCRIPT, _settings())
+
+    with pytest.raises(EmailTransportError) as raised:
+        await plugin.send_messages(_messages())
+
+    dispatch.assert_awaited_once()
+    assert raised.value.__cause__ is failure
+    assert "provider detail" not in str(raised.value)
+
+
+async def test_apps_script_plugin_preserves_partial_delivery_error_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The plugin returns a partial failure unchanged for campaign accounting callers."""
+    failure = PartialDeliveryError(3, [1])
+    dispatch = AsyncMock(side_effect=failure)
+    monkeypatch.setattr(
+        "backend.services.mailer.dispatch_messages_via_google_script",
+        dispatch,
+    )
+    plugin = build_email_plugin(EmailPluginName.APPS_SCRIPT, _settings())
+
+    with pytest.raises(PartialDeliveryError) as raised:
+        await plugin.send_messages(_messages())
+
+    dispatch.assert_awaited_once()
+    assert raised.value is failure
 
 
 async def test_outlook_plugin_honors_send_and_draft_modes() -> None:

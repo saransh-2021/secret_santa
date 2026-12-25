@@ -145,6 +145,26 @@ test('background and fresh reads bypass warm data without reusing foreground inf
   expect(fetchMock.mock.calls[4][1].headers).not.toHaveProperty('X-Organizer-Sync')
 })
 
+test('primed reads expire at 2500 ms and are consumed once', async () => {
+  fetchMock.mockImplementation(() => Promise.resolve(json({ page: 1 })))
+  const now = vi.spyOn(Date, 'now').mockReturnValue(0)
+  const api = createClient()
+
+  api.prime('/fresh-prime')
+  now.mockReturnValue(2499)
+  await expect(api.read('/fresh-prime')).resolves.toEqual({ page: 1 })
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+  await api.read('/fresh-prime')
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+
+  now.mockReturnValue(0)
+  api.prime('/expired-prime')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  now.mockReturnValue(2500)
+  await api.read('/expired-prime')
+  expect(fetchMock).toHaveBeenCalledTimes(4)
+})
+
 test('pending reads are shared, primed reads are used once and failed reads can be retried', async () => {
   fetchMock.mockImplementation(() => Promise.resolve(json({ page: 1 })))
   const now = vi.spyOn(Date, 'now').mockReturnValue(0)
@@ -166,4 +186,52 @@ test('pending reads are shared, primed reads are used once and failed reads can 
   await expect(api.read('/resend-dispatch')).rejects.toBeInstanceOf(ApiError)
   await expect(api.read('/resend-dispatch')).resolves.toEqual({ page: 1 })
   expect(fetchMock).toHaveBeenCalledTimes(7)
+})
+
+test('prime cache evicts the oldest path after eight entries', async () => {
+  fetchMock.mockImplementation(() => Promise.resolve(json({ page: 1 })))
+  vi.spyOn(Date, 'now').mockReturnValue(0)
+  const api = createClient()
+
+  for (let index = 0; index < 9; index += 1) api.prime(`/prime-${index}`)
+  expect(fetchMock).toHaveBeenCalledTimes(9)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  await api.read('/prime-0')
+  expect(fetchMock).toHaveBeenCalledTimes(10)
+  await api.read('/prime-8')
+  expect(fetchMock).toHaveBeenCalledTimes(10)
+})
+
+test('a failed prime is rejected once and remains retryable afterward', async () => {
+  fetchMock.mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce(json({ page: 2 }))
+  vi.spyOn(Date, 'now').mockReturnValue(0)
+  const api = createClient()
+
+  api.prime('/failed-prime')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const failed = await api.read('/failed-prime').catch((error) => error)
+
+  expect(failed).toBeInstanceOf(ApiError)
+  expect([failed.message, failed.status]).toEqual([
+    'Service unavailable. Please try again later.',
+    0,
+  ])
+  await expect(api.read('/failed-prime')).resolves.toEqual({ page: 2 })
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+})
+
+test('malformed JSON falls through to the unreachable read error', async () => {
+  fetchMock.mockResolvedValueOnce(
+    new Response('{not-json', { headers: { 'content-type': 'application/json' } }),
+  )
+  const api = createClient()
+
+  const failure = await api.read('/broken-json').catch((error) => error)
+
+  expect(failure).toBeInstanceOf(ApiError)
+  expect([failure.message, failure.status]).toEqual([
+    'Service unavailable. Please try again later.',
+    0,
+  ])
 })

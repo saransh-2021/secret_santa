@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from urllib.parse import quote
 
@@ -70,6 +71,55 @@ def test_missing_portal_has_a_one_line_build_hint(tmp_path: Path) -> None:
         discover_portal_root(packaged=packaged, developer=developer)
 
     assert "\n" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "missing_entry",
+    ["index.html", "routes.json", ".vite/manifest.json", "assets-directory", "assets-file"],
+)
+def test_discover_portal_root_rejects_every_incomplete_asset_entry(
+    tmp_path: Path,
+    missing_entry: str,
+) -> None:
+    """Every required portal file or directory is a distinct discovery entry."""
+    packaged = tmp_path / "demo" / "_portal"
+    developer = tmp_path / "frontend" / "dist"
+    _write_portal(packaged)
+
+    if missing_entry == "assets-directory":
+        shutil.rmtree(packaged / "assets")
+    elif missing_entry == "assets-file":
+        shutil.rmtree(packaged / "assets")
+        (packaged / "assets").write_text("not a directory", encoding="utf-8")
+    else:
+        (packaged / missing_entry).unlink()
+
+    with pytest.raises(SystemExit, match="Portal build missing"):
+        discover_portal_root(packaged=packaged, developer=developer)
+
+
+@pytest.mark.parametrize(
+    "missing_entry",
+    ["index.html", "routes.json", ".vite/manifest.json", "assets-directory", "assets-file"],
+)
+def test_load_portal_assets_rejects_every_incomplete_asset_entry(
+    tmp_path: Path,
+    missing_entry: str,
+) -> None:
+    """Portal loading rejects missing files and an assets path that is not a directory."""
+    root = tmp_path / "dist"
+    _write_portal(root)
+
+    if missing_entry == "assets-directory":
+        shutil.rmtree(root / "assets")
+    elif missing_entry == "assets-file":
+        shutil.rmtree(root / "assets")
+        (root / "assets").write_text("not a directory", encoding="utf-8")
+    else:
+        (root / missing_entry).unlink()
+
+    with pytest.raises(ValueError, match="portal root is incomplete"):
+        load_portal_assets(root, admin_root="/private/organizer")
 
 
 def test_manifest_rejects_non_asset_bundle(tmp_path: Path) -> None:

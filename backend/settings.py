@@ -60,6 +60,27 @@ from backend.security.sanitize import (
     validate_smtp_settings,
 )
 
+_MISSING = object()
+
+
+def _resolve_setting_value(
+    field_name: str,
+    env_name: str,
+    explicit_values: Mapping[str, object],
+    env_map: Mapping[str, str],
+    dotenv_values: Mapping[str, str | None],
+) -> object:
+    """Resolve one setting using explicit, process, then dotenv precedence."""
+    if field_name in explicit_values:
+        return explicit_values[field_name]
+    env_value = env_map.get(env_name)
+    if env_value is not None and env_value != "":
+        return env_value
+    dotenv_value = dotenv_values.get(env_name)
+    if dotenv_value:
+        return dotenv_value
+    return _MISSING
+
 
 class AppSettings(BaseSettings):
     """Centralized typed application settings loaded from environment or .env."""
@@ -143,29 +164,37 @@ class AppSettings(BaseSettings):
             file_values.update(dotenv_values(env_path))
         runtime_values: dict[str, object] = {}
         for setting_name in EnvironmentSettingName:
-            name = setting_name.value
-            key = name.upper()
-            if name in values:
-                runtime_values[name] = values.pop(name)
-            elif key in os.environ and os.environ[key] != "":
-                runtime_values[name] = os.environ[key]
-            elif file_values.get(key):
-                runtime_values[name] = file_values[key]
-        label_values: dict[str, object] = {}
-        for name in (
+            field_name = setting_name.value
+            resolved = _resolve_setting_value(
+                field_name,
+                field_name.upper(),
+                values,
+                os.environ,
+                file_values,
+            )
+            if field_name in values:
+                values.pop(field_name)
+            if resolved is not _MISSING:
+                runtime_values[field_name] = resolved
+        label_values: dict[str, str] = {}
+        for field_name in (
             "event_title",
             "budget_label",
             "dispatch_date_label",
             "arrival_date_label",
             "reveal_date_label",
         ):
-            key = name.upper()
-            if name in values:
-                label_values[name] = values.pop(name)
-            elif key in os.environ and os.environ[key] != "":
-                label_values[name] = os.environ[key]
-            elif file_values.get(key):
-                label_values[name] = file_values[key]
+            resolved = _resolve_setting_value(
+                field_name,
+                field_name.upper(),
+                values,
+                os.environ,
+                file_values,
+            )
+            if field_name in values:
+                values.pop(field_name)
+            if resolved is not _MISSING:
+                label_values[field_name] = str(resolved)
         super().__init__(_env_file=env_file, **cast(dict[str, Any], values))
         self._runtime_environment = EnvironmentSettings.model_validate(
             {"environment": self.app_env, **runtime_values}
