@@ -756,7 +756,7 @@
       csrf_token: initial.csrf_token
     });
     try {
-      const response = await fetch('/__demo/reset', {
+      const response = await fetch('__DEMO_RESET_PATH__', {
         method: 'POST',
         headers: {'X-Requested-With': 'XMLHttpRequest'},
         body
@@ -784,7 +784,7 @@
   });
 
   setInterval(async () => {
-    const response = await fetch('/__demo/api/session', {
+    const response = await fetch('__DEMO_SESSION_API_PATH__', {
       headers: {'X-Requested-With': 'XMLHttpRequest'}
     });
     if (!response.ok) return;

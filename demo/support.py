@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
-KULHAD_URL = "https://kulhad.co/saransh"
-KULHAD_LABEL = "Buy me a kulhad"
-KULHAD_BUTTON_COLOR = "#8E3414"
-KULHAD_BUTTON_URL = (
-    "https://kulhad.co/api/button.png?text=Buy%20me%20a%20kulhad&amp;color=%238E3414"
+import urllib.parse
+from typing import Final
+
+KULHAD_URL: Final[str] = "https://kulhad.co/saransh"
+KULHAD_LABEL: Final[str] = "Buy me a kulhad"
+KULHAD_BUTTON_COLOR: Final[str] = "#8E3414"
+KULHAD_BUTTON_URL: Final[str] = (
+    "https://kulhad.co/api/button.png?text="
+    f"{urllib.parse.quote(KULHAD_LABEL, safe='')}&amp;color="
+    f"{urllib.parse.quote(KULHAD_BUTTON_COLOR, safe='')}"
 )
-KULHAD_NEW_TAB_ATTRIBUTES = 'target="_blank" rel="noopener noreferrer"'
-KULHAD_FLOATING_LINK = (
+KULHAD_NEW_TAB_ATTRIBUTES: Final[str] = 'target="_blank" rel="noopener noreferrer"'
+KULHAD_FLOATING_LINK: Final[str] = (
     f'<a href="{KULHAD_URL}" {KULHAD_NEW_TAB_ATTRIBUTES} '
     'aria-label="Support this project on Kulhad" '
     'style="position:fixed;right:20px;bottom:20px;z-index:1000;'
@@ -17,7 +22,7 @@ KULHAD_FLOATING_LINK = (
     "font:600 14px/1.2 sans-serif;text-decoration:none;box-shadow:0 2px 10px "
     f'rgba(0,0,0,.18)">{KULHAD_LABEL}</a>'
 )
-KULHAD_RELEASE_LINK = (
+KULHAD_RELEASE_LINK: Final[str] = (
     '<p align="left">'
     f'<a href="{KULHAD_URL}" {KULHAD_NEW_TAB_ATTRIBUTES}>'
     f'<img src="{KULHAD_BUTTON_URL}" alt="{KULHAD_LABEL}" height="44">'

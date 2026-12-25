@@ -11,7 +11,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: demo-release-${{ github.event.release.tag_name || inputs.release_tag || github.ref }}
@@ -20,6 +20,9 @@ concurrency:
 jobs:
   wheel:
     name: Slim wheel
+    permissions:
+      contents: write
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -35,8 +38,7 @@ jobs:
       - name: Build portal
         run: |
           npm --prefix frontend ci --no-audit --no-fund
-          npm --prefix frontend run build
-          node --input-type=module -e "import { writeFileSync } from 'node:fs'; import { paths } from './frontend/src/app/router.js'; import { pages } from './frontend/src/features/organizer/routes.js'; writeFileSync('./frontend/dist/routes.json', JSON.stringify({ public: paths, organizer: Object.values(pages) }));"
+          npm --prefix frontend run build:portal
       - name: Build and smoke slim wheel
         run: |
           uv sync --extra dev
@@ -56,6 +58,9 @@ jobs:
 
   standalone:
     name: Standalone ${{ matrix.os }}
+    permissions:
+      contents: write
+    timeout-minutes: 30
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -76,8 +81,7 @@ jobs:
         shell: bash
         run: |
           npm --prefix frontend ci --no-audit --no-fund
-          npm --prefix frontend run build
-          node --input-type=module -e "import { writeFileSync } from 'node:fs'; import { paths } from './frontend/src/app/router.js'; import { pages } from './frontend/src/features/organizer/routes.js'; writeFileSync('./frontend/dist/routes.json', JSON.stringify({ public: paths, organizer: Object.values(pages) }));"
+          npm --prefix frontend run build:portal
       - name: Build and smoke standalone executable
         shell: bash
         run: |
@@ -99,6 +103,9 @@ jobs:
 
   release-notes:
     name: Add demo download links
+    permissions:
+      contents: write
+    timeout-minutes: 10
     needs: [wheel, standalone]
     if: github.event_name == 'release' || inputs.release_tag != ''
     runs-on: ubuntu-latest

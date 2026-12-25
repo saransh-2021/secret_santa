@@ -12,6 +12,14 @@ from pathlib import Path
 
 import uvicorn
 
+from demo.constants import (
+    DEMO_LAUNCH_PREFIX,
+    DEMO_PATH_PREFIX,
+    DEMO_STOP_GUIDANCE,
+    LOOPBACK_HOST,
+    MAX_PORT,
+    MIN_PORT,
+)
 from demo.scenarios import ScenarioCatalog
 from demo.server import create_demo_app
 
@@ -21,9 +29,9 @@ _BROWSER_DELAY_SECONDS = 0.75
 def _reserve_port() -> int:
     """Ask the operating system for an available IPv4 loopback port."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as candidate:
-        candidate.bind(("127.0.0.1", 0))
+        candidate.bind((LOOPBACK_HOST, 0))
         host, port = candidate.getsockname()
-        if host != "127.0.0.1":
+        if host != LOOPBACK_HOST or not MIN_PORT <= int(port) <= MAX_PORT:
             raise RuntimeError("Unable to reserve an IPv4 loopback port.")
         return int(port)
 
@@ -53,14 +61,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     arguments = parser.parse_args(argv)
     port = _reserve_port()
     app = create_demo_app(port=port, scenario_catalog=_runtime_scenario_catalog())
-    url = f"http://127.0.0.1:{port}/__demo"
+    url = f"http://{LOOPBACK_HOST}:{port}{DEMO_PATH_PREFIX}"
     if not arguments.no_browser:
         timer = threading.Timer(_BROWSER_DELAY_SECONDS, webbrowser.open, args=(url,))
         timer.daemon = True
         timer.start()
-    print(f"Secret Santa demo: {url}", flush=True)
-    print("Keep this window open. Press Ctrl+C to stop the demo.", flush=True)
-    uvicorn.run(app, host="127.0.0.1", port=port, workers=1, log_level="warning")
+    print(f"{DEMO_LAUNCH_PREFIX}{url}", flush=True)
+    print(DEMO_STOP_GUIDANCE, flush=True)
+    uvicorn.run(app, host=LOOPBACK_HOST, port=port, workers=1, log_level="warning")
 
 
 if __name__ == "__main__":

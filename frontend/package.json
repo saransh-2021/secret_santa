@@ -4,10 +4,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "lint": "eslint src tests *.config.js",
+    "lint": "eslint src tests scripts/*.mjs *.config.js",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "build": "vite build",
+    "build:portal": "vite build && node ./scripts/write-route-manifest.mjs",
     "test": "vitest run tests/unit",
     "e2e": "playwright test"
   },

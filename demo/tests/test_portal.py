@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from urllib.parse import quote
 
 import pytest
 
+from demo.constants import BRAND_LOGO_VITE_MODULE
 from demo.portal import PortalAssets, discover_portal_root, load_portal_assets
 from demo.support import KULHAD_FLOATING_LINK
 
@@ -22,6 +24,8 @@ def _write_portal(root: Path, *, organizer_bundle: str = "assets/organizer-a1.js
         json.dumps({"src/features/organizer/organizer.jsx": {"file": organizer_bundle}}),
         encoding="utf-8",
     )
+    if organizer_bundle == "assets/organizer-a1.js":
+        (root / organizer_bundle).write_text("export {};", encoding="utf-8")
     (root / "routes.json").write_text(
         json.dumps({"public": ["/", "/register", "/reveal"], "organizer": ["", "/setup"]}),
         encoding="utf-8",
@@ -81,10 +85,8 @@ def test_manifest_rejects_non_asset_bundle(tmp_path: Path) -> None:
         load_portal_assets(root, admin_root="/private/organizer")
 
 
-def test_manifest_resolves_validated_brand_logo_and_rejects_traversal(
-    tmp_path: Path,
-) -> None:
-    """The brand logo stays inside assets and resolves to a public path."""
+def test_manifest_resolves_valid_brand_logo(tmp_path: Path) -> None:
+    """The optional brand logo resolves from /assets when the built file exists."""
     root = tmp_path / "dist"
     _write_portal(root)
     manifest_path = root / ".vite" / "manifest.json"
@@ -92,7 +94,7 @@ def test_manifest_resolves_validated_brand_logo_and_rejects_traversal(
         json.dumps(
             {
                 "src/features/organizer/organizer.jsx": {"file": "assets/organizer-a1.js"},
-                "src/assets/brand/secret-santa.svg": {"file": "assets/secret-santa-a1.svg"},
+                BRAND_LOGO_VITE_MODULE: {"file": "assets/secret-santa-a1.svg"},
             }
         ),
         encoding="utf-8",
@@ -103,16 +105,67 @@ def test_manifest_resolves_validated_brand_logo_and_rejects_traversal(
 
     assert portal.logo_url == "/assets/secret-santa-a1.svg"
 
-    manifest_path.write_text(
+
+def test_manifest_rejects_missing_brand_logo_file(tmp_path: Path) -> None:
+    """A manifested SVG must exist in the completed portal build."""
+    root = tmp_path / "dist"
+    _write_portal(root)
+    (root / ".vite" / "manifest.json").write_text(
         json.dumps(
             {
                 "src/features/organizer/organizer.jsx": {"file": "assets/organizer-a1.js"},
-                "src/assets/brand/secret-santa.svg": {"file": "../secret-santa.svg"},
+                BRAND_LOGO_VITE_MODULE: {"file": "assets/secret-santa-a1.svg"},
             }
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="plain SVG asset file"):
+
+    with pytest.raises(ValueError, match="brand logo asset is missing"):
+        load_portal_assets(root, admin_root="/private/organizer")
+
+
+def test_manifest_rejects_brand_logo_traversal(tmp_path: Path) -> None:
+    """The optional brand logo cannot escape the asset directory."""
+    root = tmp_path / "dist"
+    _write_portal(root)
+    (root / ".vite" / "manifest.json").write_text(
+        json.dumps(
+            {
+                "src/features/organizer/organizer.jsx": {"file": "assets/organizer-a1.js"},
+                BRAND_LOGO_VITE_MODULE: {"file": "../secret-santa.svg"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="brand logo path is not a plain asset file"):
+        load_portal_assets(root, admin_root="/private/organizer")
+
+
+def test_manifest_rejects_symlinked_brand_logo(tmp_path: Path) -> None:
+    """A manifested logo must not resolve through a filesystem symlink."""
+    root = tmp_path / "dist"
+    _write_portal(root)
+    (root / ".vite" / "manifest.json").write_text(
+        json.dumps(
+            {
+                "src/features/organizer/organizer.jsx": {"file": "assets/organizer-a1.js"},
+                BRAND_LOGO_VITE_MODULE: {"file": "assets/secret-santa-a1.svg"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    target = root / "assets" / "logo-target.svg"
+    target.write_text("<svg></svg>", encoding="utf-8")
+    link = root / "assets" / "secret-santa-a1.svg"
+    try:
+        link.symlink_to(target)
+    except OSError as error:
+        if os.name == "nt":
+            pytest.skip(f"Windows symlink privilege is unavailable: {error}")
+        raise
+
+    with pytest.raises(ValueError, match="brand logo asset must not be a symlink"):
         load_portal_assets(root, admin_root="/private/organizer")
 
 

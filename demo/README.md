@@ -36,8 +36,7 @@ Build the portal once, then run the module entry point from the repository root.
 
 ```console
 npm --prefix frontend ci
-npm --prefix frontend run build
-node --input-type=module -e "import { writeFileSync } from 'node:fs'; import { paths } from './frontend/src/app/router.js'; import { pages } from './frontend/src/features/organizer/routes.js'; writeFileSync('./frontend/dist/routes.json', JSON.stringify({ public: paths, organizer: Object.values(pages) }));"
+npm --prefix frontend run build:portal
 python -m demo
 ```
 

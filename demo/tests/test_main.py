@@ -8,6 +8,14 @@ import pytest
 from fastapi import FastAPI
 
 import demo.__main__ as launcher
+from demo.constants import (
+    DEMO_LAUNCH_PREFIX,
+    DEMO_PATH_PREFIX,
+    DEMO_STOP_GUIDANCE,
+    LOOPBACK_HOST,
+    MAX_PORT,
+    MIN_PORT,
+)
 from demo.scenarios import ScenarioCatalog
 
 
@@ -70,14 +78,14 @@ def test_no_browser_launcher_uses_one_loopback_worker(
 
     assert created["port"] == 54321
     assert created["scenario_catalog"] is ScenarioCatalog.DEVELOPER
-    assert run["host"] == "127.0.0.1"
+    assert run["host"] == LOOPBACK_HOST
     assert run["port"] == 54321
     assert run["workers"] == 1
     assert run["log_level"] == "warning"
     assert scheduled == []
     output = capsys.readouterr().out
-    assert "Secret Santa demo: http://127.0.0.1:54321/__demo" in output
-    assert "Press Ctrl+C to stop the demo." in output
+    assert f"{DEMO_LAUNCH_PREFIX}http://{LOOPBACK_HOST}:54321{DEMO_PATH_PREFIX}" in output
+    assert DEMO_STOP_GUIDANCE in output
 
 
 def test_default_launcher_opens_demo_controls(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -111,9 +119,10 @@ def test_default_launcher_opens_demo_controls(monkeypatch: pytest.MonkeyPatch) -
     assert len(scheduled) == 1
     assert scheduled[0].started is True
     assert scheduled[0].interval > 0
-    assert scheduled[0].args == ("http://127.0.0.1:54322/__demo",)
+    expected_url = f"http://{LOOPBACK_HOST}:54322{DEMO_PATH_PREFIX}"
+    assert scheduled[0].args == (expected_url,)
     scheduled[0].callback(*scheduled[0].args)
-    assert opened == ["http://127.0.0.1:54322/__demo"]
+    assert opened == [expected_url]
 
 
 def test_installed_launcher_uses_compact_client_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -138,4 +147,4 @@ def test_installed_launcher_uses_compact_client_catalog(monkeypatch: pytest.Monk
 def test_reserve_port_is_loopback_only() -> None:
     """The selected socket reservation is allocated on IPv4 loopback."""
     port = launcher._reserve_port()
-    assert 1 <= port <= 65535
+    assert MIN_PORT <= port <= MAX_PORT

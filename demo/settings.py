@@ -13,6 +13,7 @@ from backend.constants import AppEnv, OutlookMode
 from backend.models.domain import EnvironmentSettings
 from backend.security.crypto import generate_base62_pin
 from backend.settings import AppSettings
+from demo.constants import LOOPBACK_HOST, MAX_PORT, MIN_PORT
 
 
 class DemoSettings(AppSettings):
@@ -39,8 +40,8 @@ class DemoSettings(AppSettings):
 
 def build_demo_settings(*, port: int) -> DemoSettings:
     """Create fresh loopback-only settings for one demo process."""
-    if not 1 <= port <= 65535:
-        raise ValueError("Demo port must be between 1 and 65535.")
+    if not MIN_PORT <= port <= MAX_PORT:
+        raise ValueError(f"Demo port must be between {MIN_PORT} and {MAX_PORT}.")
     today = datetime.now(UTC).date()
     runtime_defaults = EnvironmentSettings.defaults(AppEnv.TEST)
     return DemoSettings(
@@ -71,7 +72,7 @@ def build_demo_settings(*, port: int) -> DemoSettings:
         budget_label="",
         dispatch_date_label="",
         reveal_date_label="",
-        portal_base_url=f"http://127.0.0.1:{port}",
+        portal_base_url=f"http://{LOOPBACK_HOST}:{port}",
         app_url="",
         google_script_webhook_url="",
         google_script_secret=SecretStr(""),

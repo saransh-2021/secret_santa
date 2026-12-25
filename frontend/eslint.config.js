@@ -6,7 +6,7 @@ import { defineConfig } from 'eslint/config'
 export default defineConfig(
   js.configs.recommended,
   {
-    files: ['*.config.js'],
+    files: ['*.config.js', 'scripts/*.mjs'],
     languageOptions: { globals: globals.node },
   },
   {
