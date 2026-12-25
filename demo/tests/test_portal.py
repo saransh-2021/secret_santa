@@ -28,11 +28,16 @@ def _write_portal(root: Path, *, organizer_bundle: str = "assets/organizer-a1.js
 
 
 def test_organizer_shell_matches_container_injection(tmp_path: Path) -> None:
-    """The organizer shell uses the same meta and module preload bytes as production."""
+    """The demo-only support button and organizer tags are injected into the shells."""
     root = tmp_path / "dist"
     _write_portal(root)
     admin_root = "/private/organizer"
     original = (root / "index.html").read_text(encoding="utf-8")
+    support_button = (
+        '<script src="https://kulhad.co/button.js" data-user="saransh" '
+        'data-text="Buy me a kulhad" data-color="#8E3414" '
+        'data-position="right"></script>'
+    )
     expected_tags = (
         f'<meta name="organizer-root" content="{quote(admin_root, safe="")}">\n'
         '    <link rel="modulepreload" href="/assets/organizer-a1.js">'
@@ -40,9 +45,9 @@ def test_organizer_shell_matches_container_injection(tmp_path: Path) -> None:
 
     portal = load_portal_assets(root, admin_root=admin_root)
 
-    assert portal.public_shell == original
+    assert portal.public_shell == original.replace("</head>", f"    {support_button}\n  </head>", 1)
     assert portal.organizer_shell == original.replace(
-        "</head>", f"    {expected_tags}\n  </head>", 1
+        "</head>", f"    {support_button}\n    {expected_tags}\n  </head>", 1
     )
     assert portal.public_routes == frozenset({"/", "/register", "/reveal"})
     assert portal.organizer_routes == frozenset({"/private/organizer", "/private/organizer/setup"})

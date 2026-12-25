@@ -15,6 +15,12 @@ _BUILD_MANIFEST = Path(".vite") / "manifest.json"
 _ORGANIZER_MODULE = "src/features/organizer/organizer.jsx"
 _SAFE_BUNDLE_FILE = re.compile(r"assets/[A-Za-z0-9._-]+\.js")
 _REQUIRED_FILES = (Path("index.html"), _BUILD_MANIFEST, Path("routes.json"))
+KULHAD_ORIGIN = "https://kulhad.co"
+KULHAD_BUTTON_SCRIPT = (
+    f'<script src="{KULHAD_ORIGIN}/button.js" data-user="saransh" '
+    'data-text="Buy me a kulhad" data-color="#8E3414" '
+    'data-position="right"></script>'
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +90,12 @@ def _organizer_preload(root: Path) -> str:
     return f'<link rel="modulepreload" href="/{bundle}">'
 
 
+def inject_kulhad_button(page: str, *, extra_head: str = "") -> str:
+    """Inject the support widget and optional tags into a demo HTML shell."""
+    extra = f"\n    {extra_head}" if extra_head else ""
+    return page.replace("</head>", f"    {KULHAD_BUTTON_SCRIPT}{extra}\n  </head>", 1)
+
+
 def load_portal_assets(root: Path, *, admin_root: str) -> PortalAssets:
     """Load validated route lists and render both SPA shells in memory."""
     if not _is_complete_portal(root):
@@ -97,8 +109,8 @@ def load_portal_assets(root: Path, *, admin_root: str) -> PortalAssets:
     )
     return PortalAssets(
         root=root,
-        public_shell=page,
-        organizer_shell=page.replace("</head>", f"    {organizer_tags}\n  </head>", 1),
+        public_shell=inject_kulhad_button(page),
+        organizer_shell=inject_kulhad_button(page, extra_head=organizer_tags),
         public_routes=frozenset(routes["public"]),
         organizer_routes=frozenset(admin_root + suffix for suffix in routes["organizer"]),
     )

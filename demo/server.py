@@ -16,8 +16,14 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 
-from backend.constants import HEADER_CACHE_CONTROL, PBKDF2_ITERATIONS, SECURITY_RESPONSE_HEADERS
+from backend.constants import (
+    HEADER_CACHE_CONTROL,
+    HEADER_CSP,
+    PBKDF2_ITERATIONS,
+    SECURITY_RESPONSE_HEADERS,
+)
 from backend.services.excel_io import generate_sample_template_bytes
+from demo.portal import KULHAD_ORIGIN, inject_kulhad_button
 from demo.scenarios import DEFAULT_SCENARIO, ScenarioCatalog, list_scenarios
 from demo.session import (
     DemoHelperCard,
@@ -36,6 +42,19 @@ _DEMO_SAMPLE_ROUTE = "/__demo/sample.xlsx"
 _MAX_SCENARIO_ID_LENGTH = 100
 _CONTROL_TEMPLATE = Path(__file__).with_name("web") / "control.html"
 _CONTROL_TEMPLATE_TEXT = _CONTROL_TEMPLATE.read_text(encoding="utf-8")
+_DEMO_CONTENT_SECURITY_POLICY = (
+    SECURITY_RESPONSE_HEADERS[HEADER_CSP]
+    .replace(
+        "script-src 'self' 'unsafe-inline';",
+        f"script-src 'self' 'unsafe-inline' {KULHAD_ORIGIN};",
+        1,
+    )
+    .replace("img-src 'self' data:;", f"img-src 'self' data: {KULHAD_ORIGIN};", 1)
+    .replace("frame-ancestors 'none';", f"frame-ancestors 'none'; frame-src {KULHAD_ORIGIN};", 1)
+)
+_DEMO_SECURITY_RESPONSE_HEADERS = SECURITY_RESPONSE_HEADERS | {
+    HEADER_CSP: _DEMO_CONTENT_SECURITY_POLICY
+}
 _COPY_ICON_HTML = (
     '<svg class="copy-icon" viewBox="0 0 24 24" fill="none" '
     'stroke="currentColor" stroke-width="2" stroke-linecap="round" '
@@ -146,7 +165,7 @@ def create_demo_app(
                 response = await call_next(request)
         else:
             response = await call_next(request)
-        for header, value in SECURITY_RESPONSE_HEADERS.items():
+        for header, value in _DEMO_SECURITY_RESPONSE_HEADERS.items():
             response.headers[header] = value
         if path.startswith("/assets/"):
             response.headers[HEADER_CACHE_CONTROL] = _ASSET_CACHE_CONTROL
@@ -227,7 +246,7 @@ async def _control_page(session: DemoSession) -> str:
     page = _CONTROL_TEMPLATE_TEXT
     for marker, value in _control_replacements(session, payload).items():
         page = page.replace(marker, value)
-    return page
+    return inject_kulhad_button(page)
 
 
 def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict[str, str]:
