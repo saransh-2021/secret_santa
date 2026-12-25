@@ -1,5 +1,9 @@
 # 🎅 Zero-Knowledge Secret Santa Platform
 
+<p align="center">
+  <img src="./frontend/src/assets/brand/secret-santa.svg" alt="Zero-Knowledge Secret Santa logo" width="136" height="136" />
+</p>
+
 > **Cryptographically Verifiable, Zero-Knowledge Gift Exchange Engine** — A 100% online Secret Santa platform with a **React** single-page portal, a **FastAPI** JSON API, **Single-Cycle Hamiltonian Graph Pairing**, focused **AES-256-GCM** storage, a **PostgreSQL or MongoDB** database plugin, independent receipt/dispatch check-ins, and private recipient thank-you delivery through a durable email queue.
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)

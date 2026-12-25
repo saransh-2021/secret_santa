@@ -14,7 +14,9 @@ from demo.support import KULHAD_FLOATING_LINK
 
 _BUILD_MANIFEST = Path(".vite") / "manifest.json"
 _ORGANIZER_MODULE = "src/features/organizer/organizer.jsx"
+_BRAND_LOGO_MODULE = "src/assets/brand/secret-santa.svg"
 _SAFE_BUNDLE_FILE = re.compile(r"assets/[A-Za-z0-9._-]+\.js")
+_SAFE_LOGO_FILE = re.compile(r"assets/[A-Za-z0-9._-]+\.svg")
 _REQUIRED_FILES = (Path("index.html"), _BUILD_MANIFEST, Path("routes.json"))
 
 
@@ -27,6 +29,7 @@ class PortalAssets:
     organizer_shell: str
     public_routes: frozenset[str]
     organizer_routes: frozenset[str]
+    logo_url: str | None = None
 
 
 def _is_complete_portal(root: Path) -> bool:
@@ -75,14 +78,24 @@ def _read_routes(root: Path) -> PageRoutes:
     return {"public": cast(list[str], public), "organizer": cast(list[str], organizer)}
 
 
-def _organizer_preload(root: Path) -> str:
+def _organizer_preload(manifest: dict[str, object]) -> str:
     """Return the production organizer module preload tag."""
-    manifest = _read_object(root / _BUILD_MANIFEST)
     module = manifest.get(_ORGANIZER_MODULE)
     bundle: object = module.get("file") if isinstance(module, dict) else None
     if not isinstance(bundle, str) or not _SAFE_BUNDLE_FILE.fullmatch(bundle):
         raise ValueError("The organizer bundle path is not a plain asset file.")
     return f'<link rel="modulepreload" href="/{bundle}">'
+
+
+def _logo_url(manifest: dict[str, object]) -> str | None:
+    """Return the validated built SVG logo path when present in the manifest."""
+    if _BRAND_LOGO_MODULE not in manifest:
+        return None
+    module = manifest.get(_BRAND_LOGO_MODULE)
+    asset: object = module.get("file") if isinstance(module, dict) else None
+    if not isinstance(asset, str) or not _SAFE_LOGO_FILE.fullmatch(asset):
+        raise ValueError("The brand logo path is not a plain SVG asset file.")
+    return f"/{asset}"
 
 
 def inject_kulhad_button(page: str, *, extra_head: str = "") -> str:
@@ -99,10 +112,11 @@ def load_portal_assets(root: Path, *, admin_root: str) -> PortalAssets:
         raise ValueError("The portal root is incomplete.")
     routes = _read_routes(root)
     spa_route_entries(routes, admin_root)
+    manifest = _read_object(root / _BUILD_MANIFEST)
     page = (root / "index.html").read_text(encoding="utf-8")
     organizer_tags = (
         f'<meta name="organizer-root" content="{quote(admin_root, safe="")}">\n'
-        f"    {_organizer_preload(root)}"
+        f"    {_organizer_preload(manifest)}"
     )
     return PortalAssets(
         root=root,
@@ -110,4 +124,5 @@ def load_portal_assets(root: Path, *, admin_root: str) -> PortalAssets:
         organizer_shell=inject_kulhad_button(page, extra_head=organizer_tags),
         public_routes=frozenset(routes["public"]),
         organizer_routes=frozenset(admin_root + suffix for suffix in routes["organizer"]),
+        logo_url=_logo_url(manifest),
     )

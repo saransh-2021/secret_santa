@@ -35,6 +35,7 @@ _SERVER_READY_TIMEOUT_SECONDS = 180
 _REQUEST_TIMEOUT_SECONDS = 10
 _CAPTURABLE_OUTPUT_LINES = 20
 _PYINSTALLER_PACKAGE = "pyinstaller"
+_WINDOWS_ICON_RELATIVE = Path("frontend") / "src" / "assets" / "brand" / "secret-santa.ico"
 _EXCLUDED_BINARY_MODULES = (
     "asyncpg",
     "sqlalchemy",
@@ -216,6 +217,11 @@ def stage_release_tree(
         target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source_path, target)
+    source_icon = source / _WINDOWS_ICON_RELATIVE
+    target_icon = destination / _WINDOWS_ICON_RELATIVE
+    if source_icon.is_file() and not target_icon.is_file():
+        target_icon.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_icon, target_icon)
     bundled = destination / "demo" / "_portal"
     if bundled.exists():
         shutil.rmtree(bundled)
@@ -290,6 +296,16 @@ def _install_wheel_for_smoke(wheel: Path, environment: Path) -> Path:
     return environment / "bin" / _PROJECT_SCRIPT
 
 
+def _standalone_icon(staging: Path, system: str | None = None) -> Path | None:
+    """Return the staged Windows icon, or None when building another platform."""
+    if (system or platform.system()).lower() != "windows":
+        return None
+    icon = staging / _WINDOWS_ICON_RELATIVE
+    if not icon.is_file():
+        raise ReleaseBuildError("The Windows release icon is missing from staged source.")
+    return icon
+
+
 def _standalone_release_name(system: str | None = None) -> str:
     """Return one release-wide unique standalone filename for the target OS."""
     current = (system or platform.system()).lower()
@@ -341,6 +357,9 @@ def _build_standalone(staging: Path, out_dir: Path, work_root: Path) -> Path:
         "--workpath",
         str(work_path),
     ]
+    icon = _standalone_icon(staging)
+    if icon is not None:
+        command.extend(("--icon", str(icon)))
     for data in add_data:
         command.extend(("--add-data", data))
     for module in SCENARIO_MODULES:

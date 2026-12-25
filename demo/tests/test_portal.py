@@ -81,6 +81,41 @@ def test_manifest_rejects_non_asset_bundle(tmp_path: Path) -> None:
         load_portal_assets(root, admin_root="/private/organizer")
 
 
+def test_manifest_resolves_validated_brand_logo_and_rejects_traversal(
+    tmp_path: Path,
+) -> None:
+    """The brand logo stays inside assets and resolves to a public path."""
+    root = tmp_path / "dist"
+    _write_portal(root)
+    manifest_path = root / ".vite" / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "src/features/organizer/organizer.jsx": {"file": "assets/organizer-a1.js"},
+                "src/assets/brand/secret-santa.svg": {"file": "assets/secret-santa-a1.svg"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "assets" / "secret-santa-a1.svg").write_text("<svg></svg>", encoding="utf-8")
+
+    portal = load_portal_assets(root, admin_root="/private/organizer")
+
+    assert portal.logo_url == "/assets/secret-santa-a1.svg"
+
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "src/features/organizer/organizer.jsx": {"file": "assets/organizer-a1.js"},
+                "src/assets/brand/secret-santa.svg": {"file": "../secret-santa.svg"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="plain SVG asset file"):
+        load_portal_assets(root, admin_root="/private/organizer")
+
+
 def test_portal_assets_type_is_a_reusable_contract(tmp_path: Path) -> None:
     """The server receives all route and shell facts in one typed value."""
     _write_portal(tmp_path)

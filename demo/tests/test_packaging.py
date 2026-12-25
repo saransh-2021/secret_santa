@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 
 import pytest
+from PIL import Image
 
 import demo.packaging as packaging
 from demo.packaging import (
@@ -70,10 +71,19 @@ def test_merge_download_section_adds_current_links_once() -> None:
     assert "/secret-santa-demo-macos" in updated
     assert "/secret-santa-demo-linux" in updated
     assert "secret_santa_platform-1.0.0-py3-none-any.whl" in updated
+    assert "### Run from the Python wheel (`uv`)" in updated
+    assert (
+        'uvx --from "https://github.com/saransh-2021/secret_santa/releases/download/'
+        'v1.0.0/secret_santa_platform-1.0.0-py3-none-any.whl" secret-santa-demo'
+    ) in updated
     assert "### Windows Smart App Control" in updated
-    assert 'uv run --no-project --isolated --with "' in updated
+    assert "Do not turn off Smart App Control" in updated
+    assert (
+        'uv run --no-project --isolated --with "https://github.com/saransh-2021/secret_santa/'
+        'releases/download/v1.0.0/secret_santa_platform-1.0.0-py3-none-any.whl" '
+        "python -m demo"
+    ) in updated
     assert "press `Ctrl+C` to stop" in updated
-    assert 'python -m demo' in updated
     assert KULHAD_RELEASE_LINK in updated
     assert KULHAD_RELEASE_LINK.startswith('<p align="left">')
     assert KULHAD_RELEASE_LINK.endswith("</p>")
@@ -129,6 +139,13 @@ def test_stage_release_tree_bundles_complete_portal(tmp_path: Path) -> None:
     assert (staged / "demo" / "__main__.py").is_file()
     assert (staged / "backend" / "templates" / "emails").is_dir()
     bundled = staged / "demo" / "_portal"
+    staged_icon = staged / "frontend" / "src" / "assets" / "brand" / "secret-santa.ico"
+    assert staged_icon.is_file()
+    with Image.open(staged_icon) as icon_image:
+        assert icon_image.format == "ICO"
+        icon_sizes = icon_image.info.get("sizes")
+        assert isinstance(icon_sizes, set)
+        assert {(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)}.issubset(icon_sizes)
     assert (bundled / "index.html").read_text(encoding="utf-8") == "<html></html>"
     assert (bundled / ".vite" / "manifest.json").is_file()
     assert (bundled / "assets" / "index.js").is_file()
@@ -142,6 +159,20 @@ def test_stage_release_tree_requires_complete_portal(tmp_path: Path) -> None:
     project = Path(__file__).resolve().parents[2]
     with pytest.raises(SystemExit, match="frontend portal build is missing"):
         stage_release_tree(project, tmp_path / "staged", portal_root=tmp_path / "missing")
+
+
+def test_standalone_icon_enforces_windows_brand_asset(tmp_path: Path) -> None:
+    """Windows standalone builds embed the branded .ico and fail if it is missing."""
+    with pytest.raises(packaging.ReleaseBuildError, match="Windows release icon is missing"):
+        packaging._standalone_icon(tmp_path, "Windows")
+
+    icon = tmp_path / "frontend" / "src" / "assets" / "brand" / "secret-santa.ico"
+    icon.parent.mkdir(parents=True)
+    icon.write_bytes(b"ico")
+
+    assert packaging._standalone_icon(tmp_path, "Windows") == icon
+    assert packaging._standalone_icon(tmp_path, "Darwin") is None
+    assert packaging._standalone_icon(tmp_path, "Linux") is None
 
 
 def test_release_link_parser_accepts_new_tab_attributes() -> None:

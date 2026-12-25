@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Gift as Present, Truck, CalendarDays, PackageCheck } from 'lucide-react'
+import { BrandMark } from '../shared/ui/brand-mark'
 import { Participant } from '../features/participant/portal'
 import { Registration } from '../features/registration/registration'
 import { Recovery } from '../features/recovery/recovery'
@@ -142,9 +143,7 @@ export function App({ path, token, revision, navigate }) {
       <Snowfall />
       {stale && <div role="progressbar" aria-label="Loading page" className="page-progress" />}
       <header className="mx-auto max-w-3xl text-cream">
-        <div className="ribbon flex items-center justify-center gap-5 text-3xl text-[#ffe1a0]">
-          <Present aria-hidden="true" />
-        </div>
+        <BrandMark className="mx-auto" />
         <h1 className="mt-3 mb-6 text-4xl text-inherit sm:text-6xl">
           {event?.event_title ?? 'Secret Santa'}
         </h1>

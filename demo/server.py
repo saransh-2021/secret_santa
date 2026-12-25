@@ -233,13 +233,28 @@ async def _control_page(session: DemoSession) -> str:
     page = _CONTROL_TEMPLATE_TEXT
     for marker, value in _control_replacements(session, payload).items():
         page = page.replace(marker, value)
-    return inject_kulhad_button(page)
+    favicon = (
+        f'<link rel="icon" type="image/svg+xml" '
+        f'href="{html.escape(session.portal.logo_url, quote=True)}">'
+        if session.portal.logo_url
+        else ""
+    )
+    return inject_kulhad_button(page, extra_head=favicon)
+
+
+def _render_brand_mark(session: DemoSession) -> str:
+    """Render the control-room header emblem from the built portal asset."""
+    if session.portal.logo_url is None:
+        return '<span class="brand-mark" aria-hidden="true">SS</span>'
+    escaped = html.escape(session.portal.logo_url, quote=True)
+    return f'<img class="brand-mark-logo" src="{escaped}" alt="">'
 
 
 def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict[str, str]:
     """Build escaped replacement values for every control-page template slot."""
     organizer = payload["organizer"]
     return {
+        "__BRAND_MARK__": _render_brand_mark(session),
         "__SCENARIO_TITLE__": html.escape(session.scenario.title),
         "__SCENARIO_GROUP__": html.escape(session.scenario.group),
         "__SCENARIO_SUMMARY__": html.escape(session.scenario.summary),

@@ -37,14 +37,22 @@ APPROVED_SHARED_PRODUCTION_FIXES = frozenset(
         "backend/tests/test_mailer.py",
         "backend/tests/test_public_routes.py",
         "backend/tests/test_thank_you_flow.py",
+        "frontend/index.html",
+        "frontend/src/app/App.jsx",
+        "frontend/src/assets/brand/secret-santa.ico",
+        "frontend/src/assets/brand/secret-santa.png",
+        "frontend/src/assets/brand/secret-santa.svg",
+        "frontend/src/features/organizer/organizer.jsx",
         "frontend/src/features/organizer/reveal-day/board.jsx",
         "frontend/src/features/participant/portal.jsx",
         "frontend/src/features/recovery/recovery.jsx",
+        "frontend/src/shared/ui/brand-mark.jsx",
         "frontend/src/style.css",
         "frontend/tests/e2e/organizer.spec.js",
         "frontend/tests/e2e/participant.spec.js",
         "frontend/tests/unit/recovery-check-ins.test.jsx",
         "frontend/tests/unit/thank-you-flow.test.jsx",
+        "docs/assets/try-demo-button.svg",
         "docs/assets/0. Unwrap Animation Demo.gif",
         "docs/assets/1. Vault Standby and Registration Open.png",
         "docs/assets/2. Participant Registration Form.png",
@@ -188,6 +196,7 @@ def test_demo_documentation_replaces_legacy_walkthrough_without_losing_preview()
         "try-demo-button.svg",
     }
     assert "0.%20Unwrap%20Animation%20Demo.gif" in root_readme
+    assert "./frontend/src/assets/brand/secret-santa.svg" in root_readme
     assert "0.%20Unwrap%20Animation%20Demo.gif" in demo_readme
     assert "WALKTHROUGH.md" not in root_readme
     assert f'<a href="{KULHAD_URL}" {KULHAD_NEW_TAB_ATTRIBUTES}>' in root_readme
