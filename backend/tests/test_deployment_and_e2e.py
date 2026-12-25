@@ -110,7 +110,7 @@ def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
         assert removed not in env_example_text
 
     readme_path = PROJECT_ROOT / "README.md"
-    deploy_path = PROJECT_ROOT / "DEPLOY.md"
+    deploy_path = PROJECT_ROOT / "docs" / "DEPLOY.md"
     assert readme_path.is_file()
     assert deploy_path.is_file()
     deploy_text = deploy_path.read_text(encoding="utf-8")

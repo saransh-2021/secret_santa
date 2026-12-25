@@ -1,4 +1,4 @@
-# Operations & Deployment Guide (`DEPLOY.md`)
+# Operations & Deployment Guide (`docs/DEPLOY.md`)
 
 This guide has two parts:
 1. **Part 1 — Running the Local Organizer CLI (`cli.py`)** (draw generation, `.eml` files, Desktop Outlook automation, and targeted unrevealed fallback emails).

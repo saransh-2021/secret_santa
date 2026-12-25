@@ -43,12 +43,13 @@ async def _return_visit(context: SeedContext) -> None:
 SCENARIOS = (
     ScenarioSpec(
         "ready-to-unwrap",
-        "Ready to unwrap and dispatch",
+        "Unwrap your gift and confirm delivery",
         _GROUP,
         "A verified draw exists. All six participants are pending and dispatch check-in is open.",
         "Copy a participant PIN, unwrap the match, and confirm gift dispatch.",
         ScenarioAction("Open participant portal", "/"),
         _ready_to_unwrap,
+        is_default=True,
         inbox_mode=DemoInboxMode.PARTICIPANT,
         inbox_categories=(DemoEmailCategory.DISPATCH,),
     ),

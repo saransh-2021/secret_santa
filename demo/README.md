@@ -20,7 +20,7 @@ With Python and `uv` already installed:
 uvx --from <github-release-wheel-url> secret-santa-demo
 ```
 
-The release wheel includes the built React portal, uses the same compact client catalog as the standalone executable, and does not expose a developer-mode switch.
+The release wheel includes the built React portal and installs only the dependencies required by the local demo. It excludes the production database drivers, cloud integrations, and desktop Outlook integration. The wheel uses the same compact client catalog as the standalone executable and does not expose a developer-mode switch.
 
 ## Developer checkout
 
@@ -37,13 +37,13 @@ Use `python -m demo --no-browser` for a headless run.
 
 ## Participant walkthrough
 
-1. On `/__demo`, choose one of the 15 client-friendly starting points. The default is **Combined check-in email received**. More diagnostic presets remain available internally for testing without cluttering the client picker.
+1. On `/__demo`, choose one of the 15 client-friendly starting points. The default is **Unwrap your gift and confirm delivery**, a simple participant-first walkthrough. More diagnostic presets remain available internally for testing without cluttering the client picker.
 2. Copy a fictional participant PIN from **Participant passes**. These are decrypted only from `pin_encrypted_blob`; the control page never decrypts or displays pairings.
 3. Open **Participant portal**, select the matching name, paste the PIN, and pull the gift ribbon.
 4. Confirm whether the gift was dispatched, then answer the separate gift-receipt check-in when the selected scenario opens it.
 5. Open **Demo inbox** to inspect invites, PIN recovery mail, dispatch/receipt requests, reminders, and combined check-in links.
 
-![Participant login, gift unwrap, and private match reveal](../Images/0.%20Unwrap%20Animation%20Demo.gif)
+![Participant login, gift unwrap, and private match reveal](../docs/assets/0.%20Unwrap%20Animation%20Demo.gif)
 
 Repeat visits return the same committed pairing. A reset creates fresh pairings, PINs, organizer credentials, cookies and tokens.
 

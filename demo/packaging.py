@@ -44,15 +44,23 @@ _EXCLUDED_BINARY_MODULES = (
     "aiosqlite",
     "win32com",
 )
-FORBIDDEN_RUNTIME_PACKAGES = (
-    "asyncpg==0.32.0",
-    "sqlalchemy==2.1.10",
-    "pymongo==4.20.3",
-    "beanie==2.2.0",
-    "lazy-model==0.4.0",
-    "dnspython==2.9.2",
-    "greenlet==3.5.6",
-    "pywin32==312; sys_platform == 'win32'",
+DEMO_RUNTIME_PACKAGE_NAMES = (
+    "babel",
+    "cryptography",
+    "fastapi",
+    "httpx",
+    "itsdangerous",
+    "jinja2",
+    "openpyxl",
+    "pillow",
+    "pillow-heif",
+    "pydantic",
+    "pydantic-settings",
+    "pyotp",
+    "python-dotenv",
+    "python-multipart",
+    "tzdata",
+    "uvicorn",
 )
 _REQUIRED_PORTAL_FILES = (
     Path("index.html"),
@@ -127,8 +135,16 @@ def slim_project_text(original: str) -> str:
         isinstance(item, str) for item in dependencies
     ):
         raise ReleaseBuildError("The project dependency list is not a string array.")
-    forbidden_names = {_dependency_name(item) for item in FORBIDDEN_RUNTIME_PACKAGES}
-    retained = [item for item in dependencies if _dependency_name(item) not in forbidden_names]
+    retained = [
+        item for item in dependencies if _dependency_name(item) in DEMO_RUNTIME_PACKAGE_NAMES
+    ]
+    retained_names = {_dependency_name(item) for item in retained}
+    missing = set(DEMO_RUNTIME_PACKAGE_NAMES) - retained_names
+    if missing:
+        raise ReleaseBuildError(
+            "The project dependency list is missing required demo packages: "
+            f"{', '.join(sorted(missing))}."
+        )
     dependency_block = re.compile(r"(?ms)^dependencies = \[\n.*?^\]\n")
     rendered = "dependencies = [\n" + "".join(f'    "{item}",\n' for item in retained) + "]\n"
     changed, count = dependency_block.subn(rendered, original, count=1)

@@ -11,13 +11,18 @@ import pytest
 
 import demo.packaging as packaging
 from demo.packaging import (
-    FORBIDDEN_RUNTIME_PACKAGES,
+    DEMO_RUNTIME_PACKAGE_NAMES,
     slim_project_text,
     stage_release_tree,
 )
 from demo.release_notes import merge_download_section
 from demo.scenarios import CLIENT_SCENARIO_IDS
-from demo.support import KULHAD_NEW_TAB_ATTRIBUTES, KULHAD_RELEASE_LINK
+from demo.support import (
+    KULHAD_BUTTON_URL,
+    KULHAD_LABEL,
+    KULHAD_NEW_TAB_ATTRIBUTES,
+    KULHAD_RELEASE_LINK,
+)
 
 
 @pytest.mark.parametrize(
@@ -65,12 +70,16 @@ def test_merge_download_section_adds_current_links_once() -> None:
     assert "/secret-santa-demo-macos" in updated
     assert "/secret-santa-demo-linux" in updated
     assert KULHAD_RELEASE_LINK in updated
+    assert KULHAD_RELEASE_LINK.startswith('<p align="left">')
+    assert KULHAD_RELEASE_LINK.endswith("</p>")
     assert KULHAD_NEW_TAB_ATTRIBUTES in KULHAD_RELEASE_LINK
+    assert f'<img src="{KULHAD_BUTTON_URL}"' in KULHAD_RELEASE_LINK
+    assert f'alt="{KULHAD_LABEL}" height="44"' in KULHAD_RELEASE_LINK
     assert "## Support the Project" not in updated
 
 
-def test_slim_project_text_removes_only_cloud_and_os_drivers() -> None:
-    """The staged wheel keeps the demo runtime but removes cloud/COM packages only."""
+def test_slim_project_text_installs_only_demo_runtime_dependencies() -> None:
+    """The staged wheel retains only the explicit dependency set needed by the demo."""
     project = Path(__file__).resolve().parents[2]
     original = (project / "pyproject.toml").read_text(encoding="utf-8")
 
@@ -79,8 +88,16 @@ def test_slim_project_text_removes_only_cloud_and_os_drivers() -> None:
     parsed = tomllib.loads(slim)
     original_dependencies = set(tomllib.loads(original)["project"]["dependencies"])
     slim_dependencies = set(parsed["project"]["dependencies"])
-    removed = original_dependencies - slim_dependencies
-    assert removed == set(FORBIDDEN_RUNTIME_PACKAGES)
+    slim_names = {packaging._dependency_name(item) for item in slim_dependencies}
+    assert slim_names == set(DEMO_RUNTIME_PACKAGE_NAMES)
+    assert slim_dependencies < original_dependencies
+    assert {
+        "asyncpg==0.32.0",
+        "beanie==2.2.0",
+        "pymongo==4.20.3",
+        "sqlalchemy==2.1.10",
+        "pywin32==312; sys_platform == 'win32'",
+    }.isdisjoint(slim_dependencies)
     assert {"fastapi==0.167.0", "cryptography==51.0.1", "uvicorn==0.56.0"}.issubset(
         slim_dependencies
     )

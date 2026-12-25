@@ -206,7 +206,6 @@ SCENARIOS = (
         "remaining step.",
         ScenarioAction("Open demo inbox", "/__demo/inbox"),
         _combined_check_ins,
-        is_default=True,
         inbox_mode=DemoInboxMode.PRELOADED,
         inbox_categories=(DemoEmailCategory.COMBINED,),
     ),

@@ -11,7 +11,7 @@
 [![Architecture](https://img.shields.io/badge/Architecture-Zero--Knowledge%20SPA-FF6F00?logo=render&logoColor=white)](demo/README.md)
 
 <div align="center">
-  <img src="./Images/0.%20Unwrap%20Animation%20Demo.gif" alt="Secret Santa participant login, gift unwrap, and private match reveal" width="820" style="border-radius: 10px; box-shadow: 0 4px 20px rgba(0,0,0,0.4);" />
+  <img src="./docs/assets/0.%20Unwrap%20Animation%20Demo.gif" alt="Secret Santa participant login, gift unwrap, and private match reveal" width="820" style="border-radius: 10px; box-shadow: 0 4px 20px rgba(0,0,0,0.4);" />
   <p><strong><a href="demo/README.md">Try locally</a></strong> with the 0-command executable or 1-command <code>uvx</code> launch.</p>
 </div>
 
@@ -238,13 +238,16 @@ flowchart LR
 
 ```text
 <repository root>/
-├── Images/                              # Current participant unwrap demo GIF
+├── docs/
+│   ├── assets/                          # README and demo documentation images
+│   ├── API.md                           # Browser API contract
+│   └── DEPLOY.md                        # Cloud & CLI operations runbook
 ├── demo/                                # Offline launcher, encrypted in-memory database, scenarios and release packaging
 │   ├── scenarios/                       # Modular email-free starting points for the local demo
 │   ├── tests/                           # Launcher, reset, scenario, packaging and boundary contracts
 │   └── README.md                        # 0-command, 1-command and developer demo guide
 ├── backend/
-│   ├── api/                             # JSON response models and same-origin checks (API.md)
+│   ├── api/                             # JSON response models and same-origin checks (docs/API.md)
 │   ├── routes/                          # Public, organizer, dispatch-link, PIN-recovery and pairing-editor routers
 │   ├── tests/                           # Python API, service, CLI and deployment tests
 │   ├── constants.py                     # Single source of truth for domain constants & enums
@@ -292,8 +295,6 @@ flowchart LR
 ├── Code.gs                              # Google Apps Script email queue consumer
 ├── cli.py                               # Local organizer CLI (draws, campaigns, retries, queue, pairings)
 ├── .env.example                         # Documented environment variable template
-├── API.md                               # Browser API contract
-├── DEPLOY.md                            # Cloud & CLI operations runbook
 ├── render.yaml                          # Render Blueprint (Docker runtime)
 ├── pyproject.toml                       # Package, dev extras, Ruff, Mypy and Pytest configuration
 └── requirements.txt                     # Pinned runtime dependencies
@@ -339,7 +340,7 @@ flowchart LR
 - **Python 3.12+** ([Download](https://www.python.org/))
 - [`uv`](https://github.com/astral-sh/uv) *(recommended)* or standard `pip`
 - **Node.js and npm** for the React portal (the Docker build uses Node 26)
-- **Docker** *(optional)* for the single-container rehearsal in [DEPLOY.md](DEPLOY.md#rehearse-locally-with-docker)
+- **Docker** *(optional)* for the single-container rehearsal in [DEPLOY.md](docs/DEPLOY.md#rehearse-locally-with-docker)
 
 ---
 
@@ -418,7 +419,7 @@ Open your browser at (Vite's default port is `5173`; use the URL Vite prints):
 - **Stealth Organizer Console**: `http://localhost:5173/reveal_yourself/admin/superuser`
 - **Health Check** (Uvicorn directly): `http://127.0.0.1:8000/health`
 
-In TEST, email links default to `http://127.0.0.1:8000`, which has no pages. Set `PORTAL_BASE_URL` to the Vite URL when you open email links locally. To run the production layout (Nginx + one Uvicorn worker), use the Docker steps in [DEPLOY.md](DEPLOY.md#rehearse-locally-with-docker).
+In TEST, email links default to `http://127.0.0.1:8000`, which has no pages. Set `PORTAL_BASE_URL` to the Vite URL when you open email links locally. To run the production layout (Nginx + one Uvicorn worker), use the Docker steps in [DEPLOY.md](docs/DEPLOY.md#rehearse-locally-with-docker).
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -443,7 +444,7 @@ The `DATABASE_URL` format for each plugin is in `.env.example`. Run `python cli.
 
 ### 2. Free Google Apps Script Email Queue Consumer
 
-Free cloud hosts can block outbound SMTP, so [Code.gs](Code.gs) polls the hosted queue over **HTTPS (`port 443`)**. The portal never pushes participant mail to Apps Script. Add `PORTAL_BASE_URL` and `CONSUMER_SECRET` as script properties, run `installEmailQueueTrigger` once, and set the matching `GOOGLE_SCRIPT_SECRET` on the portal. Setup details are in `.env.example` and [DEPLOY.md](DEPLOY.md#17-participant-email-recovery).
+Free cloud hosts can block outbound SMTP, so [Code.gs](Code.gs) polls the hosted queue over **HTTPS (`port 443`)**. The portal never pushes participant mail to Apps Script. Add `PORTAL_BASE_URL` and `CONSUMER_SECRET` as script properties, run `installEmailQueueTrigger` once, and set the matching `GOOGLE_SCRIPT_SECRET` on the portal. Setup details are in `.env.example` and [DEPLOY.md](docs/DEPLOY.md#17-participant-email-recovery).
 
 ### 3. Local SMTP or Outlook Queue Consumers
 
@@ -451,7 +452,7 @@ The portal queues mail even before a consumer has started. Configure `SMTP_*` on
 
 ### 4. Participant recovery and check-in resend
 
-**Forgot PIN?** and **Resend check-in email** always use the durable request queue. Every new dispatch or receipt check-in uses `/check-in-confirm#...`, even when only one stage is unresolved. The page renders the currently open receipt and dispatch sections independently. Opening the page does nothing; an explicit POST answers one stage. Completed stages are omitted from resend mail and a fully complete participant receives no check-in email. See [Email consumer setup and retries](DEPLOY.md#17-participant-email-recovery).
+**Forgot PIN?** and **Resend check-in email** always use the durable request queue. Every new dispatch or receipt check-in uses `/check-in-confirm#...`, even when only one stage is unresolved. The page renders the currently open receipt and dispatch sections independently. Opening the page does nothing; an explicit POST answers one stage. Completed stages are omitted from resend mail and a fully complete participant receives no check-in email. See [Email consumer setup and retries](docs/DEPLOY.md#17-participant-email-recovery).
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -460,7 +461,7 @@ The portal queues mail even before a consumer has started. Configure `SMTP_*` on
 <a id="api-reference"></a>
 ## 🔌 API & Route Reference
 
-The React portal serves the pages; FastAPI returns JSON only. In the container, Nginx serves built `/assets/` files and React pages only for exact known `GET`/`HEAD` page paths, and returns `404` for anything else. It proxies `/api/...`, `<ADMIN_SECRET_PATH>/api/...`, the six organizer `.xlsx` downloads, `/health` and `/ping` to Uvicorn. API `POST` requests need a matching `Origin` and `X-Requested-With: XMLHttpRequest`. Full contract: [API.md](API.md).
+The React portal serves the pages; FastAPI returns JSON only. In the container, Nginx serves built `/assets/` files and React pages only for exact known `GET`/`HEAD` page paths, and returns `404` for anything else. It proxies `/api/...`, `<ADMIN_SECRET_PATH>/api/...`, the six organizer `.xlsx` downloads, `/health` and `/ping` to Uvicorn. API `POST` requests need a matching `Origin` and `X-Requested-With: XMLHttpRequest`. Full contract: [API.md](docs/API.md).
 
 ### Public Participant API (prefix `/api`)
 | Method | Endpoint | Description |
@@ -522,7 +523,7 @@ python cli.py set-check-in --giver-id p_001 --purpose dispatch --status yes
 python cli.py set-check-in --giver-id p_001 --purpose receipt --status unanswered
 ```
 
-A plain manual receipt `Yes` updates status only: it does not invent thank-you content or queue a thank-you email. Once a participant submits a real thank-you, receipt status remains locked at `Yes`. Initial requests and reminders skip participants already confirmed `Yes` at both selection time and worker send time. Draft, ZIP and manual campaign sends do not open the portal check-in panel; a confirmed relay or Outlook send records the request. See [DEPLOY.md](DEPLOY.md#15-send-reminders-or-direct-matches-to-unrevealed-participants) for gate and retry details.
+A plain manual receipt `Yes` updates status only: it does not invent thank-you content or queue a thank-you email. Once a participant submits a real thank-you, receipt status remains locked at `Yes`. Initial requests and reminders skip participants already confirmed `Yes` at both selection time and worker send time. Draft, ZIP and manual campaign sends do not open the portal check-in panel; a confirmed relay or Outlook send records the request. See [DEPLOY.md](docs/DEPLOY.md#15-send-reminders-or-direct-matches-to-unrevealed-participants) for gate and retry details.
 
 ### Probes (no prefix)
 | Method | Endpoint | Description |
@@ -552,7 +553,7 @@ React pages: `<ADMIN_SECRET_PATH>`, `/activity`, `/setup`, `/email`, `/actions`,
 | `POST` | `/check-in-status` | Sets or clears one participant's dispatch or receipt status from an authenticated organizer form; an existing thank-you locks receipt at `Yes` |
 | `POST` | `/reset-status` | Resets one participant, everyone, or only `FALLBACK_SENT` participants back to `PENDING` (`reveal_count = 0`) |
 | `GET` | `/pairings` | Reveal Day board data for authenticated organizers |
-| `GET`, `POST` | `/pairing-editor` | Reroll one giver automatically or from a recipient shortlist. Preview all three changes before confirming. See [Pairing editor](DEPLOY.md#pairing-editor). |
+| `GET`, `POST` | `/pairing-editor` | Reroll one giver automatically or from a recipient shortlist. Preview all three changes before confirming. See [Pairing editor](docs/DEPLOY.md#pairing-editor). |
 
 ### Organizer Downloads (prefix `<ADMIN_SECRET_PATH>`, session required)
 | Method | Endpoint | Description |
@@ -590,7 +591,7 @@ npm run e2e
 npm run build
 ```
 
-`npm test` runs Vitest on `tests/unit`. `npm run e2e` starts Vite on port `4175` with mocked API responses, so no backend is needed. To smoke-test a running deployment instead, set `PORTAL_SMOKE_URL` (and optionally `PORTAL_SMOKE_ORGANIZER_PATH`); see [DEPLOY.md](DEPLOY.md#rehearse-locally-with-docker).
+`npm test` runs Vitest on `tests/unit`. `npm run e2e` starts Vite on port `4175` with mocked API responses, so no backend is needed. To smoke-test a running deployment instead, set `PORTAL_SMOKE_URL` (and optionally `PORTAL_SMOKE_ORGANIZER_PATH`); see [DEPLOY.md](docs/DEPLOY.md#rehearse-locally-with-docker).
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -629,7 +630,7 @@ Contributions, issues, and feature requests are welcome!
 <p align="center">
   <strong>Free to use. If it made your Secret Santa easier, a kulhad is a meaningful way to say thanks.</strong><br><br>
   <a href="demo/README.md">
-    <img src="Images/try-demo-button.svg"
+    <img src="docs/assets/try-demo-button.svg"
          alt="Try the demo"
          height="44">
   </a>

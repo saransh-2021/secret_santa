@@ -148,7 +148,7 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
     with TestClient(app, base_url="http://127.0.0.1:54321") as client:
         page = client.get("/__demo")
         assert page.status_code == HTTPStatus.OK
-        assert "Ready to unwrap and dispatch" in page.text
+        assert "Unwrap your gift and confirm delivery" in page.text
         assert "1. Registration &amp; import" in page.text
         assert "9. Event close &amp; Reveal Day" in page.text
         assert "Open participant portal: Copy a participant PIN" in page.text

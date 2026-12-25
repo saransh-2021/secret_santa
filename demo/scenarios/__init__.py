@@ -27,7 +27,7 @@ SCENARIO_MODULES: Final[tuple[str, ...]] = (
     "demo.scenarios.email_queue",
     "demo.scenarios.event_close",
 )
-DEFAULT_SCENARIO = "combined-check-in-ready"
+DEFAULT_SCENARIO = "ready-to-unwrap"
 CLIENT_SCENARIO_IDS: Final[tuple[str, ...]] = (
     "spreadsheet-import",
     "draw-ready",
