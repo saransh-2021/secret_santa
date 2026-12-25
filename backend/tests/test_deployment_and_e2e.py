@@ -18,7 +18,13 @@ import yaml
 from pydantic import SecretStr
 
 from backend import container
-from backend.constants import EXPECTED_INPUT_HEADERS, AppEnv, DatabasePluginName, ParticipantStatus
+from backend.constants import (
+    API_PREFIX,
+    EXPECTED_INPUT_HEADERS,
+    AppEnv,
+    DatabasePluginName,
+    ParticipantStatus,
+)
 from backend.main import create_app, get_asgi_app
 from backend.security.mfa import AdminAuthenticator
 from backend.services.matcher import verify_pairing_invariants
@@ -157,13 +163,18 @@ def test_compose_uses_shared_image_and_private_optional_data_services() -> None:
     assert "default" in worker["networks"]
 
 
+def _route_patterns(entries: str) -> list[re.Pattern[str]]:
+    """Compile the Nginx route-map expressions emitted by the container setup."""
+    return [re.compile(line.split()[0].removeprefix("~")) for line in entries.splitlines()]
+
+
 def test_container_spa_routes_are_read_only_and_exact() -> None:
     """Page routes match only exact GET and HEAD paths, and unsafe admin paths fail."""
     entries = container.spa_route_entries(
         {"public": ["/", "/register"], "organizer": ["", "/setup"]},
         "/private-organizer",
     )
-    patterns = [re.compile(line.split()[0].removeprefix("~")) for line in entries.splitlines()]
+    patterns = _route_patterns(entries)
 
     assert patterns[0].fullmatch("GET:/")
     assert patterns[1].fullmatch("HEAD:/register")
@@ -180,6 +191,85 @@ def test_container_spa_routes_are_read_only_and_exact() -> None:
 
     with pytest.raises(ValueError, match="ADMIN_SECRET_PATH"):
         container.spa_route_entries({"public": ["/"], "organizer": [""]}, "/unsafe;path")
+
+
+def test_container_real_route_tables_keep_spa_and_backend_paths_separate() -> None:
+    """Real page, API, action, and export routes reach exactly one container target."""
+    admin_root = "/private-organizer"
+    public_pages = list(browser_route_table(PUBLIC_ROUTES_JS, "routes").values())
+    organizer_pages = list(browser_route_table(ORGANIZER_ROUTES_JS, "pages").values())
+    assert "export const paths = Object.values(routes)" in PUBLIC_ROUTES_JS.read_text(
+        encoding="utf-8"
+    )
+    routes: container.PageRoutes = {
+        "public": public_pages,
+        "organizer": organizer_pages,
+    }
+    spa_patterns = _route_patterns(container.spa_route_entries(routes, admin_root))
+    backend_patterns = _route_patterns(container._backend_route_entries(admin_root))
+
+    page_paths = [
+        *public_pages,
+        *(admin_root + suffix for suffix in organizer_pages),
+    ]
+    assert len(page_paths) == len(set(page_paths))
+    for path in page_paths:
+        assert any(pattern.fullmatch(f"GET:{path}") for pattern in spa_patterns), path
+        assert any(pattern.fullmatch(f"HEAD:{path}") for pattern in spa_patterns), path
+        assert not any(pattern.match(path) for pattern in backend_patterns), path
+
+    public_api_calls = [
+        *(
+            ("GET", API_PREFIX + path)
+            for path in browser_route_table(PUBLIC_ROUTES_JS, "routes").values()
+        ),
+        *(
+            ("GET", API_PREFIX + path)
+            for path in browser_route_table(PUBLIC_ROUTES_JS, "reads").values()
+        ),
+        *(
+            ("POST", API_PREFIX + path)
+            for path in browser_route_table(PUBLIC_ROUTES_JS, "actions").values()
+        ),
+    ]
+    organizer_api_calls = [
+        *(
+            ("GET", admin_root + API_PREFIX + path)
+            for path in browser_route_table(ORGANIZER_ROUTES_JS, "pages").values()
+        ),
+        *(
+            ("GET", admin_root + API_PREFIX + path)
+            for path in browser_route_table(ORGANIZER_ROUTES_JS, "streams").values()
+        ),
+        *(
+            ("POST", admin_root + API_PREFIX + path)
+            for path in browser_route_table(ORGANIZER_ROUTES_JS, "actions").values()
+        ),
+        *(
+            ("GET", admin_root + path)
+            for path in browser_route_table(ORGANIZER_ROUTES_JS, "exportsByKind").values()
+        ),
+    ]
+    backend_calls = [("GET", "/health"), *public_api_calls, *organizer_api_calls]
+    assert len(backend_calls) == len(set(backend_calls))
+    for method, path in backend_calls:
+        assert any(pattern.match(path) for pattern in backend_patterns), (method, path)
+        assert not any(pattern.fullmatch(f"{method}:{path}") for pattern in spa_patterns), (
+            method,
+            path,
+        )
+
+    for method, path in (
+        ("GET", "/unknown"),
+        ("HEAD", admin_root + "/unknown"),
+        ("POST", "/register"),
+        ("GET", "/download-unknown.xlsx"),
+    ):
+        assert not any(pattern.match(path) for pattern in backend_patterns), (method, path)
+        assert not any(pattern.fullmatch(f"{method}:{path}") for pattern in spa_patterns), (
+            method,
+            path,
+        )
 
 
 def _write_container_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

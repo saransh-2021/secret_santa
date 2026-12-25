@@ -2,19 +2,34 @@
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 from urllib.parse import quote
 
 from backend.container import PageRoutes, spa_route_entries
+from demo.scenarios import list_scenarios
 from demo.support import KULHAD_FLOATING_LINK
+
+if TYPE_CHECKING:
+    from demo.session import DemoHelperCard, DemoSession, SessionPayload
 
 _BUILD_MANIFEST = Path(".vite") / "manifest.json"
 _ORGANIZER_MODULE = "src/features/organizer/organizer.jsx"
 _SAFE_BUNDLE_FILE = re.compile(r"assets/[A-Za-z0-9._-]+\.js")
+_CONTROL_TEMPLATE = Path(__file__).with_name("web") / "control.html"
+_CONTROL_TEMPLATE_TEXT = _CONTROL_TEMPLATE.read_text(encoding="utf-8")
+_COPY_ICON_HTML = (
+    '<svg class="copy-icon" viewBox="0 0 24 24" fill="none" '
+    'stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+    'stroke-linejoin="round" aria-hidden="true">'
+    '<rect width="14" height="14" x="8" y="8" rx="2"></rect>'
+    '<path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path>'
+    "</svg>"
+)
 REQUIRED_PORTAL_FILES: tuple[Path, ...] = (
     Path("index.html"),
     _BUILD_MANIFEST,
@@ -95,6 +110,140 @@ def inject_kulhad_button(page: str, *, extra_head: str = "") -> str:
     if extra_head:
         with_head = page.replace("</head>", f"    {extra_head}\n  </head>", 1)
     return with_head.replace("</body>", f"    {KULHAD_FLOATING_LINK}\n  </body>", 1)
+
+
+def render_control_page(session: DemoSession, payload: SessionPayload) -> str:
+    """Render the local control page from one prepared helper payload."""
+    page = _CONTROL_TEMPLATE_TEXT
+    for marker, value in _control_replacements(session, payload).items():
+        page = page.replace(marker, value)
+    return inject_kulhad_button(page)
+
+
+def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict[str, str]:
+    """Build escaped replacement values for every control-page template slot."""
+    organizer = payload["organizer"]
+    return {
+        "__SCENARIO_TITLE__": html.escape(session.scenario.title),
+        "__SCENARIO_GROUP__": html.escape(session.scenario.group),
+        "__SCENARIO_SUMMARY__": html.escape(session.scenario.summary),
+        "__SCENARIO_TRY_TEXT__": html.escape(session.scenario.try_text),
+        "__SCENARIO_ACTION_LABEL__": html.escape(session.scenario.action.label),
+        "__SCENARIO_ACTION_PATH__": html.escape(payload["scenario_action_path"], quote=True),
+        "__SCENARIO_OPTIONS__": _render_scenario_options(session),
+        "__PARTICIPANT_PORTAL_ACTION__": _render_secondary_action(
+            payload,
+            destination="/",
+            label="Participant portal",
+            action_id="participant-portal-action",
+        ),
+        "__ORGANIZER_PORTAL_ACTION__": _render_secondary_action(
+            payload,
+            destination=session.settings.admin_secret_path,
+            label="Organizer portal",
+            action_id="organizer-portal-action",
+        ),
+        "__DEMO_INBOX_ACTION__": _render_demo_inbox_action(payload),
+        "__SAMPLE_DOWNLOAD__": _render_sample_download(session),
+        "__ORGANIZER_PATH__": html.escape(session.settings.admin_secret_path, quote=True),
+        "__CSRF_TOKEN__": html.escape(session.csrf_token, quote=True),
+        "__PASS_ROWS__": _render_participant_passes(payload),
+        "__COPY_ICON__": _COPY_ICON_HTML,
+        "__EMAIL_COUNT__": str(payload["email_count"]),
+        "__EXTENSION_CARDS__": "".join(_render_card(card) for card in session.hooks.cards),
+        "__ORGANIZER_PIN__": html.escape(organizer["pin"]),
+        "__ORGANIZER_TOTP__": html.escape(organizer["totp"]),
+        "__TOTP_SECONDS__": str(organizer["seconds_remaining"]),
+        "__LIVE_PAYLOAD__": json.dumps(payload, separators=(",", ":")).replace("<", "\\u003c"),
+    }
+
+
+def _render_participant_passes(payload: SessionPayload) -> str:
+    """Render fictional identities and PIN-only passes as compact escaped rows."""
+    highlighted = set(payload["scenario"]["highlighted_giver_ids"])
+    rows = "".join(
+        '<li data-giver-id="{giver_id}"'
+        '{row_class}><span class="pass-identity"><strong>{name}</strong>'
+        "<small>{email}</small>{badge}</span>"
+        '<code>{pin}</code><button class="copy" type="button" data-value="{pin}" '
+        'aria-label="Copy PIN for {name}" title="Copy PIN">'
+        "{icon}</button></li>".format(
+            giver_id=html.escape(item["giver_id"], quote=True),
+            row_class=' class="pass-highlighted"' if item["giver_id"] in highlighted else "",
+            badge=(
+                '<span class="pass-highlight">Ready to try</span>'
+                if item["giver_id"] in highlighted
+                else ""
+            ),
+            name=html.escape(item["name"]),
+            email=html.escape(item["email"]),
+            pin=html.escape(item["pin"], quote=True),
+            icon=_COPY_ICON_HTML,
+        )
+        for item in payload["participant_passes"]
+    )
+    return rows or "<li>No participant passes until a draw exists.</li>"
+
+
+def _render_scenario_options(session: DemoSession) -> str:
+    """Render the registered scenarios in their workflow groups."""
+    groups: dict[str, list[str]] = {}
+    for scenario in list_scenarios(session.scenario_catalog):
+        selected = " selected" if scenario.scenario_id == session.scenario.scenario_id else ""
+        option = (
+            f'<option value="{html.escape(scenario.scenario_id, quote=True)}"{selected}>'
+            f"{html.escape(scenario.title)}</option>"
+        )
+        groups.setdefault(scenario.group, []).append(option)
+    return "".join(
+        f'<optgroup label="{html.escape(group)}">{"".join(options)}</optgroup>'
+        for group, options in groups.items()
+    )
+
+
+def _render_secondary_action(
+    payload: SessionPayload,
+    *,
+    destination: str,
+    label: str,
+    action_id: str,
+) -> str:
+    """Render one secondary shortcut only outside the primary route family."""
+    primary = payload["scenario_action_path"]
+    in_route_family = primary == destination or (
+        destination != "/" and primary.startswith(f"{destination.rstrip('/')}/")
+    )
+    if in_route_family:
+        return ""
+    return (
+        f'<a id="{action_id}" class="action" href="{html.escape(destination, quote=True)}" '
+        f'target="_blank" rel="noopener noreferrer">{html.escape(label)}</a>'
+    )
+
+
+def _render_demo_inbox_action(payload: SessionPayload) -> str:
+    """Render the inbox shortcut with its live count when not already primary."""
+    if payload["scenario_action_path"] == "/__demo/inbox":
+        return ""
+    return (
+        '<a id="demo-inbox-action" class="action" href="/__demo/inbox" '
+        'target="_blank" rel="noopener noreferrer"><span class="action-label">Demo inbox '
+        f'<span id="email-count">({payload["email_count"]})</span></span></a>'
+    )
+
+
+def _render_sample_download(session: DemoSession) -> str:
+    """Render the production workbook download only for scenarios that request it."""
+    if not session.scenario.sample_workbook:
+        return ""
+    return '<a class="action" href="/__demo/sample.xlsx" download>Download sample workbook</a>'
+
+
+def _render_card(card: DemoHelperCard) -> str:
+    """Render one extension-provided plain-text helper card."""
+    title = html.escape(card.title)
+    body = html.escape(card.body)
+    return f'<div class="panel"><h2>{title}</h2><p>{body}</p></div>'
 
 
 def load_portal_assets(root: Path, *, admin_root: str) -> PortalAssets:

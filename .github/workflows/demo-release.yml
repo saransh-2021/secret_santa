@@ -36,7 +36,7 @@ jobs:
         run: |
           npm --prefix frontend ci --no-audit --no-fund
           npm --prefix frontend run build
-          node --input-type=module -e "import { writeFileSync } from 'node:fs'; import { paths } from './frontend/src/app/router.js'; import { pages } from './frontend/src/features/organizer/routes.js'; writeFileSync('./frontend/dist/routes.json', JSON.stringify({ public: paths, organizer: Object.values(pages) }));"
+          npm --prefix frontend run routes
       - name: Build and smoke slim wheel
         run: |
           uv sync --extra dev
@@ -77,7 +77,7 @@ jobs:
         run: |
           npm --prefix frontend ci --no-audit --no-fund
           npm --prefix frontend run build
-          node --input-type=module -e "import { writeFileSync } from 'node:fs'; import { paths } from './frontend/src/app/router.js'; import { pages } from './frontend/src/features/organizer/routes.js'; writeFileSync('./frontend/dist/routes.json', JSON.stringify({ public: paths, organizer: Object.values(pages) }));"
+          npm --prefix frontend run routes
       - name: Build and smoke standalone executable
         shell: bash
         run: |

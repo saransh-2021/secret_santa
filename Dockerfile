@@ -4,9 +4,7 @@ COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
-RUN node --input-type=module -e \
-    "import { paths } from './src/app/router.js'; import { pages } from './src/features/organizer/routes.js'; process.stdout.write(JSON.stringify({public: paths, organizer: Object.values(pages)}))" \
-    > /build/routes.json
+RUN node ./scripts/write-routes.js /build/routes.json
 
 FROM python:3.13.14-slim-bookworm AS python-build
 WORKDIR /build

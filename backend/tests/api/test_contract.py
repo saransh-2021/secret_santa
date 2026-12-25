@@ -30,9 +30,11 @@ from backend.constants import (
     HEADER_ORGANIZER_SYNC,
     ORGANIZER_SYNC_BACKGROUND_VALUE,
     DispatchAnswer,
+    EmailCampaignKind,
 )
 from backend.main import create_app
 from backend.models.domain import EnvironmentSettings
+from backend.security.mfa import AdminAuthenticator
 from backend.settings import AppSettings
 from backend.tests import (
     API_CLIENT_JS,
@@ -59,6 +61,23 @@ EVENT_KEYS = {
     "arrival_date_label",
     "reveal_date_label",
 }
+TIMELINE_STEP_KEYS = {"milestone", "label", "scheduled_at_utc", "state"}
+DELIVERY_STATUS_KEYS = {
+    "recorded_at",
+    "queued_count",
+    "sending_count",
+    "sent",
+    "failed",
+    "needs_review",
+    "skipped_count",
+    "arrival_date_label",
+    "include_revealed",
+}
+EMAIL_REVIEW_KEYS = {"giver_id", "kind", "draw_id"}
+PAIRING_ROW_KEYS = {"giver_id", "giver", "recipient", "eligible"}
+PAIR_KEYS = {"giver", "recipient", "recipient_email"}
+RECIPIENT_KEYS = {"name", "email", "address", "phone", "interests", "please_avoid"}
+REQUEST_KEYS = {"sent_at", "arrival_date_label"}
 
 
 def _included_api_routes(
@@ -244,16 +263,86 @@ async def test_browser_route_tables_have_handlers(tmp_path: Path) -> None:
         for path in browser_route_table(module, name).values()
     ]
 
+    assert len(expected) == len(set(expected))
     assert [call for call in expected if call not in handlers] == []
+    assert "export const paths = Object.values(routes)" in PUBLIC_ROUTES_JS.read_text(
+        encoding="utf-8"
+    )
     browser_prefix = f"\nexport const API_PREFIX = '{API_PREFIX}'\n"
     assert browser_prefix in API_CLIENT_JS.read_text(encoding="utf-8")
 
 
-async def test_exact_json_response_contracts(tmp_path: Path) -> None:
+async def test_reveal_response_contract(tmp_path: Path) -> None:
+    """The authorized reveal response keeps exact match and request key sets."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    await repo.mark_dispatch_requested(
+        draw_id=bundle.manifest.draw_id,
+        giver_ids=("p_001",),
+        arrival_date_label="December 24",
+    )
+    await repo.mark_receipt_requested(
+        draw_id=bundle.manifest.draw_id,
+        giver_ids=("p_001",),
+        arrival_date_label="December 24",
+    )
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=HEADERS
+    ) as client:
+        reveal = await client.post(
+            f"{API_PREFIX}/reveal",
+            data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]},
+        )
+        assert reveal.status_code == HTTPStatus.OK
+        reveal_payload = reveal.json()
+        assert set(reveal_payload) == {
+            "event",
+            "message",
+            "recipient",
+            "reveal_count",
+            "dispatched",
+            "dispatch_request",
+            "dispatch_visible",
+            "received",
+            "receipt_request",
+            "receipt_visible",
+            "commitment_prefix",
+            "draw_id",
+        }
+        assert set(reveal_payload["event"]) == EVENT_KEYS
+        assert set(reveal_payload["recipient"]) == RECIPIENT_KEYS
+        assert set(reveal_payload["dispatch_request"]) == REQUEST_KEYS
+        assert set(reveal_payload["receipt_request"]) == REQUEST_KEYS
+    await repo.close()
+
+
+async def test_exact_json_response_contracts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Public, organizer, settings, pairing preview, and board keys remain stable."""
-    settings, repo, _ = await _build_admin_env(tmp_path)
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    settings.draw_at = "2027-12-24T18:00"
     database = _database(repo)
-    app = create_app(settings=settings, database=database, pbkdf2_iterations=1_000)
+    clock = [100]
+    monkeypatch.setattr("backend.tests.fakes.time.time", lambda: clock[0])
+    assert (
+        await database.recovery_queue.enqueue_campaign(
+            bundle.manifest,
+            giver_ids=("p_001",),
+            kind=EmailCampaignKind.DISPATCH_REQUEST,
+        )
+        == 1
+    )
+    job = (await database.recovery_queue.ready_jobs(bundle.manifest, retry_failed=False))[0]
+    assert await database.recovery_queue.claim(job, retry_failed=False)
+    clock[0] += 301
+    authenticator = AdminAuthenticator(settings=settings, clock=lambda: clock[0])
+    app = create_app(
+        settings=settings,
+        database=database,
+        admin_authenticator=authenticator,
+        pbkdf2_iterations=1_000,
+    )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=HEADERS
     ) as client:
@@ -275,12 +364,14 @@ async def test_exact_json_response_contracts(tmp_path: Path) -> None:
         assert set(portal_payload["event"]) == EVENT_KEYS
         assert portal_payload["participants"]
         assert set(portal_payload["participants"][0]) == {"giver_id", "name"}
+        assert portal_payload["timeline"]
+        assert all(set(step) == TIMELINE_STEP_KEYS for step in portal_payload["timeline"])
 
         login = await client.post(
             ADMIN,
             data={
                 "admin_pin": TEST_ADMIN_PIN,
-                "totp_code": pyotp.TOTP(TEST_MFA_SECRET).now(),
+                "totp_code": pyotp.TOTP(TEST_MFA_SECRET).at(clock[0]),
             },
         )
         assert login.status_code == HTTPStatus.OK
@@ -346,12 +437,20 @@ async def test_exact_json_response_contracts(tmp_path: Path) -> None:
             "dispatched_at",
             "received_at",
         }
+        assert dashboard["deliveries"]
+        assert all(
+            set(delivery) == DELIVERY_STATUS_KEYS for delivery in dashboard["deliveries"].values()
+        )
+        assert dashboard["automation_timeline"]
+        assert all(set(step) == TIMELINE_STEP_KEYS for step in dashboard["automation_timeline"])
         assert set(dashboard["queue"]) == {
             "counts",
             "oldest_seconds",
             "checked_at",
             "reviews",
         }
+        assert dashboard["queue"]["reviews"]
+        assert all(set(review) == EMAIL_REVIEW_KEYS for review in dashboard["queue"]["reviews"])
         assert list(dashboard["submissions"]) == [
             ADMIN_SUBROUTE_INIT_DRAW,
             ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
@@ -390,13 +489,10 @@ async def test_exact_json_response_contracts(tmp_path: Path) -> None:
         assert settings_sync.json()["submissions"] == {}
 
         settings.reveal_date = date(2000, 1, 1)
-        editor = await client.post(
-            ADMIN + ADMIN_SUBROUTE_PAIRING_EDITOR,
-            data={"giver_id": "p_001", "preference": "any"},
-        )
-        assert editor.status_code == HTTPStatus.OK
-        editor_payload = editor.json()
-        assert set(editor_payload) == {
+        editor_page = await client.get(ADMIN + ADMIN_SUBROUTE_PAIRING_EDITOR)
+        assert editor_page.status_code == HTTPStatus.OK
+        editor_page_payload = editor_page.json()
+        assert set(editor_page_payload) == {
             "event",
             "message",
             "rows",
@@ -404,14 +500,19 @@ async def test_exact_json_response_contracts(tmp_path: Path) -> None:
             "confirmation",
             "only_option",
         }
-        assert set(editor_payload["event"]) == EVENT_KEYS
+        assert set(editor_page_payload["event"]) == EVENT_KEYS
+        assert editor_page_payload["rows"]
+        assert all(set(row) == PAIRING_ROW_KEYS for row in editor_page_payload["rows"])
+
+        editor = await client.post(
+            ADMIN + ADMIN_SUBROUTE_PAIRING_EDITOR,
+            data={"giver_id": "p_001", "preference": "any"},
+        )
+        assert editor.status_code == HTTPStatus.OK, editor.text
+        editor_payload = editor.json()
+        assert set(editor_payload) == set(editor_page_payload)
         assert editor_payload["changes"]
-        assert set(editor_payload["changes"][0][0]) == {
-            "giver_id",
-            "giver",
-            "recipient",
-            "eligible",
-        }
+        assert set(editor_payload["changes"][0][0]) == PAIRING_ROW_KEYS
 
         board = await client.get(ADMIN + ADMIN_SUBROUTE_PAIRINGS_PAGE)
         assert board.status_code == HTTPStatus.OK
@@ -429,11 +530,7 @@ async def test_exact_json_response_contracts(tmp_path: Path) -> None:
         }
         assert set(board_payload["event"]) == EVENT_KEYS
         assert board_payload["pairs"]
-        assert set(board_payload["pairs"][0]) == {
-            "giver",
-            "recipient",
-            "recipient_email",
-        }
+        assert all(set(pair) == PAIR_KEYS for pair in board_payload["pairs"])
     await repo.close()
 
 

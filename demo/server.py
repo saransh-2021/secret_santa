@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hmac
-import html
-import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from http import HTTPStatus
@@ -22,14 +20,13 @@ from backend.constants import (
     SECURITY_RESPONSE_HEADERS,
 )
 from backend.services.excel_io import generate_sample_template_bytes
-from demo.portal import inject_kulhad_button
+from demo.portal import _CONTROL_TEMPLATE_TEXT as _CONTROL_TEMPLATE_TEXT
+from demo.portal import render_control_page
 from demo.scenarios import DEFAULT_SCENARIO, ScenarioCatalog, list_scenarios
 from demo.session import (
-    DemoHelperCard,
     DemoSession,
     DemoSessionPreparationError,
     SessionHooks,
-    SessionPayload,
     build_demo_session,
 )
 from demo.session_controller import SessionController
@@ -39,17 +36,7 @@ _DEMO_PATH_PREFIX = "/__demo"
 _ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable"
 _DEMO_SAMPLE_ROUTE = "/__demo/sample.xlsx"
 _MAX_SCENARIO_ID_LENGTH = 100
-_CONTROL_TEMPLATE = Path(__file__).with_name("web") / "control.html"
-_CONTROL_TEMPLATE_TEXT = _CONTROL_TEMPLATE.read_text(encoding="utf-8")
 _DEMO_SECURITY_RESPONSE_HEADERS = SECURITY_RESPONSE_HEADERS
-_COPY_ICON_HTML = (
-    '<svg class="copy-icon" viewBox="0 0 24 24" fill="none" '
-    'stroke="currentColor" stroke-width="2" stroke-linecap="round" '
-    'stroke-linejoin="round" aria-hidden="true">'
-    '<rect width="14" height="14" x="8" y="8" rx="2"></rect>'
-    '<path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path>'
-    "</svg>"
-)
 
 HookFactory = Callable[[], SessionHooks]
 
@@ -230,133 +217,4 @@ def create_demo_app(
 async def _control_page(session: DemoSession) -> str:
     """Render the local control page from fresh zero-spoiler session values."""
     payload = await session.helper_payload()
-    page = _CONTROL_TEMPLATE_TEXT
-    for marker, value in _control_replacements(session, payload).items():
-        page = page.replace(marker, value)
-    return inject_kulhad_button(page)
-
-
-def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict[str, str]:
-    """Build escaped replacement values for every control-page template slot."""
-    organizer = payload["organizer"]
-    return {
-        "__SCENARIO_TITLE__": html.escape(session.scenario.title),
-        "__SCENARIO_GROUP__": html.escape(session.scenario.group),
-        "__SCENARIO_SUMMARY__": html.escape(session.scenario.summary),
-        "__SCENARIO_TRY_TEXT__": html.escape(session.scenario.try_text),
-        "__SCENARIO_ACTION_LABEL__": html.escape(session.scenario.action.label),
-        "__SCENARIO_ACTION_PATH__": html.escape(payload["scenario_action_path"], quote=True),
-        "__SCENARIO_OPTIONS__": _render_scenario_options(session),
-        "__PARTICIPANT_PORTAL_ACTION__": _render_secondary_action(
-            payload,
-            destination="/",
-            label="Participant portal",
-            action_id="participant-portal-action",
-        ),
-        "__ORGANIZER_PORTAL_ACTION__": _render_secondary_action(
-            payload,
-            destination=session.settings.admin_secret_path,
-            label="Organizer portal",
-            action_id="organizer-portal-action",
-        ),
-        "__DEMO_INBOX_ACTION__": _render_demo_inbox_action(payload),
-        "__SAMPLE_DOWNLOAD__": _render_sample_download(session),
-        "__ORGANIZER_PATH__": html.escape(session.settings.admin_secret_path, quote=True),
-        "__CSRF_TOKEN__": html.escape(session.csrf_token, quote=True),
-        "__PASS_ROWS__": _render_participant_passes(payload),
-        "__COPY_ICON__": _COPY_ICON_HTML,
-        "__EMAIL_COUNT__": str(payload["email_count"]),
-        "__EXTENSION_CARDS__": "".join(_render_card(card) for card in session.hooks.cards),
-        "__ORGANIZER_PIN__": html.escape(organizer["pin"]),
-        "__ORGANIZER_TOTP__": html.escape(organizer["totp"]),
-        "__TOTP_SECONDS__": str(organizer["seconds_remaining"]),
-        "__LIVE_PAYLOAD__": json.dumps(payload, separators=(",", ":")).replace("<", "\\u003c"),
-    }
-
-
-def _render_participant_passes(payload: SessionPayload) -> str:
-    """Render fictional identities and PIN-only passes as compact escaped rows."""
-    highlighted = set(payload["scenario"]["highlighted_giver_ids"])
-    rows = "".join(
-        '<li data-giver-id="{giver_id}"'
-        '{row_class}><span class="pass-identity"><strong>{name}</strong>'
-        "<small>{email}</small>{badge}</span>"
-        '<code>{pin}</code><button class="copy" type="button" data-value="{pin}" '
-        'aria-label="Copy PIN for {name}" title="Copy PIN">'
-        "{icon}</button></li>".format(
-            giver_id=html.escape(item["giver_id"], quote=True),
-            row_class=' class="pass-highlighted"' if item["giver_id"] in highlighted else "",
-            badge=(
-                '<span class="pass-highlight">Ready to try</span>'
-                if item["giver_id"] in highlighted
-                else ""
-            ),
-            name=html.escape(item["name"]),
-            email=html.escape(item["email"]),
-            pin=html.escape(item["pin"], quote=True),
-            icon=_COPY_ICON_HTML,
-        )
-        for item in payload["participant_passes"]
-    )
-    return rows or "<li>No participant passes until a draw exists.</li>"
-
-
-def _render_scenario_options(session: DemoSession) -> str:
-    """Render the registered scenarios in their workflow groups."""
-    groups: dict[str, list[str]] = {}
-    for scenario in list_scenarios(session.scenario_catalog):
-        selected = " selected" if scenario.scenario_id == session.scenario.scenario_id else ""
-        option = (
-            f'<option value="{html.escape(scenario.scenario_id, quote=True)}"{selected}>'
-            f"{html.escape(scenario.title)}</option>"
-        )
-        groups.setdefault(scenario.group, []).append(option)
-    return "".join(
-        f'<optgroup label="{html.escape(group)}">{"".join(options)}</optgroup>'
-        for group, options in groups.items()
-    )
-
-
-def _render_secondary_action(
-    payload: SessionPayload,
-    *,
-    destination: str,
-    label: str,
-    action_id: str,
-) -> str:
-    """Render one secondary shortcut only outside the primary route family."""
-    primary = payload["scenario_action_path"]
-    in_route_family = primary == destination or (
-        destination != "/" and primary.startswith(f"{destination.rstrip('/')}/")
-    )
-    if in_route_family:
-        return ""
-    return (
-        f'<a id="{action_id}" class="action" href="{html.escape(destination, quote=True)}" '
-        f'target="_blank" rel="noopener noreferrer">{html.escape(label)}</a>'
-    )
-
-
-def _render_demo_inbox_action(payload: SessionPayload) -> str:
-    """Render the inbox shortcut with its live count when not already primary."""
-    if payload["scenario_action_path"] == "/__demo/inbox":
-        return ""
-    return (
-        '<a id="demo-inbox-action" class="action" href="/__demo/inbox" '
-        'target="_blank" rel="noopener noreferrer"><span class="action-label">Demo inbox '
-        f'<span id="email-count">({payload["email_count"]})</span></span></a>'
-    )
-
-
-def _render_sample_download(session: DemoSession) -> str:
-    """Render the production workbook download only for scenarios that request it."""
-    if not session.scenario.sample_workbook:
-        return ""
-    return f'<a class="action" href="{_DEMO_SAMPLE_ROUTE}" download>Download sample workbook</a>'
-
-
-def _render_card(card: DemoHelperCard) -> str:
-    """Render one extension-provided plain-text helper card."""
-    title = html.escape(card.title)
-    body = html.escape(card.body)
-    return f'<div class="panel"><h2>{title}</h2><p>{body}</p></div>'
+    return render_control_page(session, payload)

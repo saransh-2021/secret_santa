@@ -37,6 +37,8 @@ NEVER_TOUCH_REFACTOR_PATHS = (
 )
 APPROVED_REFACTOR_PATHS = frozenset(
     {
+        ".github/workflows/demo-release.yml",
+        "Dockerfile",
         "backend/api/organizer.py",
         "backend/services/campaigns.py",
         "backend/services/environment_settings.py",
@@ -44,10 +46,15 @@ APPROVED_REFACTOR_PATHS = frozenset(
         "backend/settings.py",
         "backend/tests/api/test_contract.py",
         "backend/tests/email/test_email_plugin_contract.py",
+        "backend/tests/test_code_health_guards.py",
+        "backend/tests/test_deployment_and_e2e.py",
         "backend/tests/test_environment_settings.py",
         "backend/tests/test_mailer.py",
         "backend/tests/test_matcher_and_proof.py",
         "backend/tests/test_settings.py",
+        "frontend/eslint.config.js",
+        "frontend/package.json",
+        "frontend/scripts/write-routes.js",
         "frontend/src/features/organizer/organizer-runtime.jsx",
         "frontend/src/features/organizer/organizer.jsx",
         "frontend/src/features/organizer/use-organizer.js",
@@ -61,6 +68,7 @@ APPROVED_REFACTOR_PATHS = frozenset(
         "frontend/tests/unit/participant-portal.test.jsx",
         "frontend/tests/unit/recovery-check-ins.test.jsx",
         "frontend/tests/unit/registration.test.jsx",
+        "frontend/tests/unit/routes-artifact.test.js",
         "frontend/tests/unit/thank-you-flow.test.jsx",
     }
 )

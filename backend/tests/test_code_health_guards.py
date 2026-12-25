@@ -3,19 +3,67 @@
 from __future__ import annotations
 
 import ast
+import json
 import logging
+import shutil
+import subprocess
 from http import HTTPStatus
+from typing import cast
 
 import httpx
 import pyotp
 import pytest
 from pydantic import SecretStr, ValidationError
 
+from backend.api.participant import CheckInLink, Match
 from backend.constants import (
     ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
     ADMIN_SESSION_COOKIE_NAME,
+    ADMIN_SUBROUTE_ACTIONS_PAGE,
+    ADMIN_SUBROUTE_ACTIVITY_PAGE,
+    ADMIN_SUBROUTE_CHECK_IN_STATUS,
+    ADMIN_SUBROUTE_CONFIRM_FALLBACK,
+    ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS,
+    ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS,
+    ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE,
+    ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED,
+    ADMIN_SUBROUTE_DOWNLOAD_UNRECEIVED,
+    ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
+    ADMIN_SUBROUTE_EMAIL_ACTION,
+    ADMIN_SUBROUTE_EMAIL_PAGE,
+    ADMIN_SUBROUTE_EMAIL_REVIEW,
+    ADMIN_SUBROUTE_EVENTS,
+    ADMIN_SUBROUTE_INIT_DRAW,
+    ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
+    ADMIN_SUBROUTE_LOGOUT,
+    ADMIN_SUBROUTE_PAIRING_EDITOR,
+    ADMIN_SUBROUTE_PAIRINGS_PAGE,
+    ADMIN_SUBROUTE_RESET_STATUS,
+    ADMIN_SUBROUTE_SETTINGS,
+    ADMIN_SUBROUTE_SETUP_PAGE,
+    ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+    CHECK_IN_SPECS,
     MAX_EXCEL_FILE_BYTES,
+    ROUTE_CHECK_IN_EMAIL,
+    ROUTE_DISPATCH_EMAIL,
+    ROUTE_DISPATCH_STATUS,
+    ROUTE_FORGOT_PIN,
+    ROUTE_INDEX,
+    ROUTE_POSTAL_CODE,
+    ROUTE_RECEIPT_EMAIL,
+    ROUTE_RECEIPT_STATUS,
+    ROUTE_RECOVER_PIN,
+    ROUTE_REGISTER,
+    ROUTE_RESEND_CHECK_IN,
+    ROUTE_RESEND_DISPATCH,
+    ROUTE_RESEND_RECEIPT,
+    ROUTE_REVEAL,
     AppEnv,
+    CheckInPurpose,
+    EmailCampaignKind,
+    EmailDeliveryMode,
+    OrganizerTabKey,
+    ParticipantStatus,
 )
 from backend.database import ManifestStorageError
 from backend.database.repository import RelationalManifestRepository
@@ -36,6 +84,426 @@ GUARD_SECRET_PATH = "/reveal_yourself/admin/superuser"
 GUARD_ADMIN_PIN = "AdminGuard#2026"
 GUARD_MFA_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
 API_HEADERS = {"Origin": "http://testserver", "X-Requested-With": "XMLHttpRequest"}
+
+
+def _run_node_json(script: str) -> dict[str, object]:
+    """Execute a Node module script and decode its JSON object output."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is unavailable in this Python-only environment")
+    completed = subprocess.run(  # noqa: S603
+        [node, "--input-type=module", "-e", script],
+        cwd=PROJECT_ROOT / "frontend",
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    payload = json.loads(completed.stdout)
+    assert isinstance(payload, dict)
+    return cast(dict[str, object], payload)
+
+
+def _mapping(payload: dict[str, object], key: str) -> dict[str, str]:
+    """Read one string-to-string object from decoded Node JSON."""
+    value = payload[key]
+    assert isinstance(value, dict)
+    mapping = cast(dict[str, object], value)
+    assert all(isinstance(item, str) for item in mapping.values())
+    return cast(dict[str, str], mapping)
+
+
+def _string_set(payload: dict[str, object], key: str) -> set[str]:
+    """Read one JavaScript string array or string-valued object as a set."""
+    value = payload[key]
+    if isinstance(value, list):
+        assert all(isinstance(item, str) for item in value)
+        return set(cast(list[str], value))
+    if isinstance(value, dict):
+        mapping = cast(dict[str, object], value)
+        assert all(isinstance(item, str) for item in mapping.values())
+        return set(cast(dict[str, str], mapping).values())
+    raise AssertionError(f"Node output {key!r} is not a string array or object")
+
+
+def _camel_case_name(name: str) -> str:
+    """Convert an enum-style name to the matching JavaScript property name."""
+    words = name.lower().split("_")
+    return words[0] + "".join(word[:1].upper() + word[1:] for word in words[1:])
+
+
+def _assert_cross_runtime_set(
+    contract: str,
+    runtime_values: set[str],
+    owner_values: set[str],
+) -> None:
+    """Report symmetric set mismatches between JavaScript and Python owners."""
+    missing_in_runtime = owner_values - runtime_values
+    extra_in_runtime = runtime_values - owner_values
+    assert not missing_in_runtime, f"{contract} mismatch: missing={sorted(missing_in_runtime)}"
+    assert not extra_in_runtime, f"{contract} mismatch: extra={sorted(extra_in_runtime)}"
+
+
+def _ast_contains_call_name(node: ast.AST | None, names: set[str]) -> bool:
+    """Return whether one AST subtree contains a call with one of the names."""
+    if node is None:
+        return False
+    return any(
+        isinstance(child, ast.Call) and isinstance(child.func, ast.Name) and child.func.id in names
+        for child in ast.walk(node)
+    )
+
+
+def _ast_form_fields(relative_path: str, function_names: set[str]) -> set[str]:
+    """Collect Form and File parameter names from named Python route functions."""
+    tree = ast.parse((PROJECT_ROOT / relative_path).read_text(encoding="utf-8"))
+    fields: set[str] = set()
+
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)):
+            continue
+        if node.name not in function_names:
+            continue
+
+        regular_args = [*node.args.posonlyargs, *node.args.args]
+        regular_defaults = [None] * (len(regular_args) - len(node.args.defaults)) + list(
+            node.args.defaults
+        )
+        for argument, default in zip(regular_args, regular_defaults, strict=True):
+            if (
+                isinstance(default, ast.Call)
+                and isinstance(default.func, ast.Name)
+                and default.func.id in {"Form", "File"}
+            ) or _ast_contains_call_name(argument.annotation, {"File"}):
+                fields.add(argument.arg)
+        for argument, default in zip(
+            node.args.kwonlyargs,
+            node.args.kw_defaults,
+            strict=True,
+        ):
+            if (
+                isinstance(default, ast.Call)
+                and isinstance(default.func, ast.Name)
+                and default.func.id in {"Form", "File"}
+            ) or _ast_contains_call_name(argument.annotation, {"File"}):
+                fields.add(argument.arg)
+
+    return fields
+
+
+def test_guard_cross_runtime_set_helper_detects_one_sided_mismatch() -> None:
+    """Prove the shared set guard fails for an extra JavaScript-only value."""
+    with pytest.raises(AssertionError, match="frontend-only"):
+        _assert_cross_runtime_set(
+            "falsifiable contract",
+            {"PENDING", "frontend-only"},
+            {"PENDING"},
+        )
+
+
+def test_participant_statuses_match_python_owner() -> None:
+    """Guard JavaScript participant status keys and values against ParticipantStatus."""
+    payload = _run_node_json(
+        """
+        const status = await import('./src/features/organizer/status.js')
+        console.log(JSON.stringify({ participantStatus: status.participantStatus }))
+        """
+    )
+    js_status = _mapping(payload, "participantStatus")
+    owner_values = {status.value for status in ParticipantStatus}
+    owner_keys = {_camel_case_name(status.name) for status in ParticipantStatus}
+    _assert_cross_runtime_set(
+        "participant status values",
+        set(js_status.values()),
+        owner_values,
+    )
+    _assert_cross_runtime_set("participant status keys", set(js_status), owner_keys)
+
+
+def test_campaign_and_delivery_values_match_python_owners() -> None:
+    """Guard campaign kinds and delivery modes across JavaScript and Python."""
+    payload = _run_node_json(
+        """
+        const email = await import('./src/features/organizer/email/constants.js')
+        console.log(JSON.stringify({
+          emailCampaignKind: email.emailCampaignKind,
+          emailDeliveryMode: email.emailDeliveryMode,
+        }))
+        """
+    )
+    js_kinds = _mapping(payload, "emailCampaignKind")
+    js_modes = _mapping(payload, "emailDeliveryMode")
+    kind_values = {kind.value for kind in EmailCampaignKind}
+    kind_keys = {_camel_case_name(kind.name) for kind in EmailCampaignKind}
+    mode_values = {mode.value for mode in EmailDeliveryMode}
+    mode_keys = {_camel_case_name(mode.name) for mode in EmailDeliveryMode}
+    _assert_cross_runtime_set("email campaign kind values", set(js_kinds.values()), kind_values)
+    _assert_cross_runtime_set("email campaign kind keys", set(js_kinds), kind_keys)
+    _assert_cross_runtime_set("email delivery mode values", set(js_modes.values()), mode_values)
+    _assert_cross_runtime_set("email delivery mode keys", set(js_modes), mode_keys)
+
+
+def test_check_in_contract_matches_python_specs_and_models() -> None:
+    """Guard check-in purposes, routes, form fields, and response fields."""
+    payload = _run_node_json(
+        """
+        const router = await import('./src/app/router.js')
+        console.log(JSON.stringify({
+          routes: router.routes,
+          reads: router.reads,
+          routeActions: router.actions,
+          checkIns: router.checkIns,
+        }))
+        """
+    )
+
+    js_routes = _mapping(payload, "routes")
+    expected_routes = {
+        "home": ROUTE_INDEX,
+        "register": ROUTE_REGISTER,
+        "forgot": ROUTE_FORGOT_PIN,
+        "resendCheckIn": ROUTE_RESEND_CHECK_IN,
+        "resend": ROUTE_RESEND_DISPATCH,
+        "resendReceipt": ROUTE_RESEND_RECEIPT,
+        "dispatch": ROUTE_DISPATCH_EMAIL,
+        "receipt": ROUTE_RECEIPT_EMAIL,
+        "checkInEmail": ROUTE_CHECK_IN_EMAIL,
+        "recover": ROUTE_RECOVER_PIN,
+    }
+    assert js_routes == expected_routes
+
+    js_reads = _mapping(payload, "reads")
+    assert js_reads == {"postalCode": ROUTE_POSTAL_CODE}
+    js_actions = _mapping(payload, "routeActions")
+    assert js_actions == {
+        "reveal": ROUTE_REVEAL,
+        "dispatchStatus": ROUTE_DISPATCH_STATUS,
+        "receiptStatus": ROUTE_RECEIPT_STATUS,
+    }
+
+    js_check_ins = payload["checkIns"]
+    assert isinstance(js_check_ins, dict)
+    js_check_ins_mapping = cast(dict[str, object], js_check_ins)
+    _assert_cross_runtime_set(
+        "check-in purposes",
+        set(js_check_ins_mapping),
+        {purpose.value for purpose in CheckInPurpose},
+    )
+
+    match_fields = set(Match.model_fields)
+    for purpose, spec in CHECK_IN_SPECS.items():
+        js_spec = js_check_ins_mapping[purpose.value]
+        assert isinstance(js_spec, dict)
+        config = cast(dict[str, object], js_spec)
+
+        expected_config = {
+            "key": purpose.value,
+            "path": spec.email_route,
+            "resendPath": spec.resend_route,
+            "action": spec.status_route,
+            "tokenField": spec.token_form_field,
+            "answerField": spec.answer_form_field,
+            "responseField": spec.status_attr,
+            "visibleField": f"{purpose.value}_visible",
+            "requestField": spec.request_attr,
+            "statusField": spec.status_attr,
+        }
+        for field, expected in expected_config.items():
+            assert config[field] == expected, f"check-in {purpose.value} {field} mismatch"
+
+        assert spec.status_attr in match_fields
+        assert spec.request_attr in match_fields
+        assert f"{purpose.value}_visible" in match_fields
+
+    assert "purposes" in CheckInLink.model_fields
+
+    route_form_fields = set().union(
+        _ast_form_fields(
+            "backend/routes/check_in_email.py",
+            {"check_in_response"},
+        ),
+        _ast_form_fields("backend/routes/dispatch_email.py", {"email_response"}),
+        _ast_form_fields(
+            "backend/routes/pin_recovery.py",
+            {"request_email", "show_pin"},
+        ),
+    )
+
+    jsx_payload = _run_node_json(
+        """
+        import fs from 'node:fs'
+        import { parse } from '@babel/parser'
+
+        const files = [
+          './src/features/dispatch/check-in.jsx',
+          './src/features/recovery/recovery.jsx',
+        ]
+        const formFields = new Set()
+        const objectKeys = new Set()
+
+        function literals(node) {
+          if (!node || typeof node !== 'object') return []
+          if (node.type === 'StringLiteral') return [node.value]
+          const found = []
+          for (const [key, value] of Object.entries(node)) {
+            if (key === 'loc' || key === 'start' || key === 'end') continue
+            if (Array.isArray(value)) {
+              for (const child of value) found.push(...literals(child))
+            } else {
+              found.push(...literals(value))
+            }
+          }
+          return found
+        }
+
+        function collectMatchObjectKeys(node) {
+          if (!node || typeof node !== 'object') return
+          if (node.type === 'ObjectExpression') {
+            for (const property of node.properties) {
+              if (property?.key?.type === 'Identifier') objectKeys.add(property.key.name)
+              if (property?.key?.type === 'StringLiteral') objectKeys.add(property.key.value)
+            }
+          }
+          for (const [key, value] of Object.entries(node)) {
+            if (key === 'loc' || key === 'start' || key === 'end') continue
+            if (Array.isArray(value)) {
+              for (const child of value) collectMatchObjectKeys(child)
+            } else {
+              collectMatchObjectKeys(value)
+            }
+          }
+        }
+
+        function walk(node) {
+          if (!node || typeof node !== 'object') return
+          if (node.type === 'CallExpression') {
+            const method = node.callee?.property?.name
+            if ((method === 'set' || method === 'append') && node.arguments[0]) {
+              for (const value of literals(node.arguments[0])) formFields.add(value)
+            }
+          }
+          if (node.type === 'JSXAttribute' && node.name?.name === 'name') {
+            if (node.value?.type === 'StringLiteral') formFields.add(node.value.value)
+          }
+          if (
+            node.type === 'FunctionDeclaration' &&
+            node.id?.name === 'buildCombinedCheckInMatch'
+          ) {
+            collectMatchObjectKeys(node.body)
+          }
+          for (const [key, value] of Object.entries(node)) {
+            if (key === 'loc' || key === 'start' || key === 'end') continue
+            if (Array.isArray(value)) {
+              for (const child of value) walk(child)
+            } else {
+              walk(value)
+            }
+          }
+        }
+
+        for (const file of files) {
+          const source = fs.readFileSync(file, 'utf8')
+          const ast = parse(source, { sourceType: 'module', plugins: ['jsx'] })
+          walk(ast)
+        }
+
+        console.log(JSON.stringify({
+          formFields: [...formFields],
+          objectKeys: [...objectKeys],
+        }))
+        """
+    )
+
+    js_form_fields = _string_set(jsx_payload, "formFields")
+    backend_common_form_fields = route_form_fields - {"giver_id", "pin", "dispatch_token"}
+    _assert_cross_runtime_set(
+        "check-in form fields",
+        js_form_fields,
+        backend_common_form_fields,
+    )
+
+    js_object_keys = _string_set(jsx_payload, "objectKeys")
+    expected_match_fields = {
+        "dispatched",
+        "dispatch_request",
+        "dispatch_visible",
+        "received",
+        "receipt_request",
+        "receipt_visible",
+    }
+    _assert_cross_runtime_set(
+        "check-in response and status fields",
+        js_object_keys,
+        expected_match_fields,
+    )
+
+
+def test_organizer_pages_tabs_actions_and_exports_match_python_owners() -> None:
+    """Guard organizer page names, subroutes, actions, and exports."""
+    payload = _run_node_json(
+        """
+        const organizer = await import('./src/features/organizer/routes.js')
+        console.log(JSON.stringify({
+          pages: organizer.pages,
+          tabContracts: Object.fromEntries(
+            organizer.organizerTabs.map((tab) => [tab.tab, tab.path]),
+          ),
+          actions: organizer.actions,
+          exportsByKind: organizer.exportsByKind,
+          streams: organizer.streams,
+        }))
+        """
+    )
+
+    assert _mapping(payload, "pages") == {
+        "overview": "",
+        "activity": ADMIN_SUBROUTE_ACTIVITY_PAGE,
+        "setup": ADMIN_SUBROUTE_SETUP_PAGE,
+        "email": ADMIN_SUBROUTE_EMAIL_PAGE,
+        "actions": ADMIN_SUBROUTE_ACTIONS_PAGE,
+        "settings": ADMIN_SUBROUTE_SETTINGS,
+        "board": ADMIN_SUBROUTE_PAIRINGS_PAGE,
+        "editor": ADMIN_SUBROUTE_PAIRING_EDITOR,
+    }
+
+    tab_contracts = _mapping(payload, "tabContracts")
+    assert tab_contracts == {
+        "overview": "",
+        "activity": ADMIN_SUBROUTE_ACTIVITY_PAGE,
+        "setup": ADMIN_SUBROUTE_SETUP_PAGE,
+        "email": ADMIN_SUBROUTE_EMAIL_PAGE,
+        "actions": ADMIN_SUBROUTE_ACTIONS_PAGE,
+        "settings": ADMIN_SUBROUTE_SETTINGS,
+        "pairings": ADMIN_SUBROUTE_PAIRINGS_PAGE,
+        "pairing-editor": ADMIN_SUBROUTE_PAIRING_EDITOR,
+    }
+    _assert_cross_runtime_set(
+        "organizer tab keys",
+        set(tab_contracts),
+        {tab.value for tab in OrganizerTabKey},
+    )
+
+    assert _mapping(payload, "actions") == {
+        "logout": ADMIN_SUBROUTE_LOGOUT,
+        "toggle": ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+        "fromRoster": ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
+        "upload": ADMIN_SUBROUTE_INIT_DRAW,
+        "email": ADMIN_SUBROUTE_EMAIL_ACTION,
+        "review": ADMIN_SUBROUTE_EMAIL_REVIEW,
+        "manual": ADMIN_SUBROUTE_CONFIRM_FALLBACK,
+        "reset": ADMIN_SUBROUTE_RESET_STATUS,
+        "checkInStatus": ADMIN_SUBROUTE_CHECK_IN_STATUS,
+        "settings": ADMIN_SUBROUTE_SETTINGS,
+    }
+    assert _mapping(payload, "exportsByKind") == {
+        "template": ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE,
+        "registrations": ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS,
+        "pending": ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED,
+        "dispatch": ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED,
+        "receipt": ADMIN_SUBROUTE_DOWNLOAD_UNRECEIVED,
+        "board": ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS,
+    }
+    assert _mapping(payload, "streams") == {"events": ADMIN_SUBROUTE_EVENTS}
 
 
 def test_legacy_ssr_package_and_templates_removed() -> None:
