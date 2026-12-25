@@ -1,0 +1,70 @@
+"""Keep GitHub release downloads linked from the published notes."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from urllib.parse import quote
+
+_DOWNLOADS_START = "<!-- secret-santa-downloads:start -->"
+_DOWNLOADS_END = "<!-- secret-santa-downloads:end -->"
+_RELEASE_ASSETS = (
+    ("Windows", "secret-santa-demo-windows.exe"),
+    ("macOS", "secret-santa-demo-macos"),
+    ("Linux", "secret-santa-demo-linux"),
+)
+
+
+def download_section(repository: str, tag: str) -> str:
+    """Build one portable Markdown download section for a release tag."""
+    repository_parts = repository.split("/", maxsplit=1)
+    if len(repository_parts) != 2 or not all(repository_parts):
+        raise ValueError("Repository must use the owner/name format.")
+    if not tag.strip():
+        raise ValueError("Release tag cannot be empty.")
+    encoded_tag = quote(tag, safe="")
+    release_url = f"https://github.com/{repository}/releases/download/{encoded_tag}"
+    asset_links = "\n".join(
+        f"- [{system}]({release_url}/{asset_name})" for system, asset_name in _RELEASE_ASSETS
+    )
+    return (
+        f"{_DOWNLOADS_START}\n"
+        "## Download the Offline Demo\n\n"
+        "Choose the executable for your operating system. This is a self-contained showcase of "
+        "the production experience with fictional in-memory data.\n\n"
+        f"{asset_links}\n\n"
+        f"[View every release asset](https://github.com/{repository}/releases/tag/{encoded_tag})\n"
+        f"{_DOWNLOADS_END}"
+    )
+
+
+def merge_download_section(body: str, repository: str, tag: str) -> str:
+    """Append or replace the marked download links without duplicating them."""
+    section = download_section(repository, tag)
+    start = body.find(_DOWNLOADS_START)
+    end = body.find(_DOWNLOADS_END)
+    if start == -1 and end == -1:
+        return f"{body.rstrip()}\n\n{section}\n"
+    if start == -1 or end == -1 or end < start:
+        raise ValueError("Release body contains incomplete download markers.")
+    end += len(_DOWNLOADS_END)
+    return f"{body[:start].rstrip()}\n\n{section}\n{body[end:].lstrip()}"
+
+
+def main() -> int:
+    """Merge release download links from one file into another."""
+    parser = argparse.ArgumentParser(description="Add demo download links to release notes.")
+    parser.add_argument("--body", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--repository", required=True)
+    parser.add_argument("--tag", required=True)
+    arguments = parser.parse_args()
+    updated = merge_download_section(
+        arguments.body.read_text(encoding="utf-8"), arguments.repository, arguments.tag
+    )
+    arguments.output.write_text(updated, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -211,15 +211,16 @@ def stage_release_tree(
 
 
 def _prepare_output_directory(out_dir: Path) -> Path:
-    """Resolve an output directory under the operating system temporary directory."""
+    """Resolve an output directory under a trusted temporary directory."""
     output = out_dir.resolve()
-    temp_root = Path(tempfile.gettempdir()).resolve()
-    try:
-        output.relative_to(temp_root)
-    except ValueError as exc:
+    trusted_roots = [Path(tempfile.gettempdir()).resolve()]
+    runner_temp = os.environ.get("RUNNER_TEMP")
+    if runner_temp:
+        trusted_roots.append(Path(runner_temp).resolve())
+    if not any(output.is_relative_to(root) for root in trusted_roots):
         raise ReleaseBuildError(
-            "Release artifacts must be written under the system temp directory."
-        ) from exc
+            "Release artifacts must be written under a trusted temporary directory."
+        )
     output.mkdir(parents=True, exist_ok=True)
     return output
 

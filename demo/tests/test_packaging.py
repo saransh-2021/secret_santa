@@ -15,6 +15,7 @@ from demo.packaging import (
     slim_project_text,
     stage_release_tree,
 )
+from demo.release_notes import merge_download_section
 from demo.scenarios import CLIENT_SCENARIO_IDS
 
 
@@ -29,6 +30,39 @@ from demo.scenarios import CLIENT_SCENARIO_IDS
 def test_standalone_release_names_are_unique(system: str, expected: str) -> None:
     """Every supported runner produces a distinct GitHub release asset name."""
     assert packaging._standalone_release_name(system) == expected
+
+
+def test_prepare_output_directory_accepts_runner_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub runner temp may live on a different filesystem root than Python temp."""
+    system_temp = tmp_path / "python-temp"
+    runner_temp = tmp_path / "runner-temp"
+    monkeypatch.setattr("demo.packaging.tempfile.gettempdir", lambda: str(system_temp))
+    monkeypatch.setenv("RUNNER_TEMP", str(runner_temp))
+
+    accepted = packaging._prepare_output_directory(runner_temp / "demo-wheel")
+
+    assert accepted == (runner_temp / "demo-wheel").resolve()
+    with pytest.raises(packaging.ReleaseBuildError, match="trusted temporary directory"):
+        packaging._prepare_output_directory(tmp_path / "untrusted")
+
+
+def test_merge_download_section_adds_current_links_once() -> None:
+    """Release download links use the tag and remain stable across workflow reruns."""
+    body = "## Secret Santa\n\nShowcase release."
+
+    updated = merge_download_section(body, "saransh-2021/secret_santa", "v1.0.0")
+    rerun = merge_download_section(updated, "saransh-2021/secret_santa", "v1.0.0")
+
+    assert rerun == updated
+    assert updated.count("## Download the Offline Demo") == 1
+    assert (
+        "https://github.com/saransh-2021/secret_santa/releases/download/"
+        "v1.0.0/secret-santa-demo-windows.exe"
+    ) in updated
+    assert "/secret-santa-demo-macos" in updated
+    assert "/secret-santa-demo-linux" in updated
 
 
 def test_slim_project_text_removes_only_cloud_and_os_drivers() -> None:
@@ -146,5 +180,11 @@ def test_release_workflow_builds_both_visitor_paths_without_pyinstaller_dependen
     assert "ubuntu-latest" in workflow
     assert "windows-latest" in workflow
     assert "macos-latest" in workflow
+    assert 'node-version: "lts/*"' in workflow
+    assert "actions/checkout@v7" in workflow
+    assert "actions/setup-python@v7" in workflow
+    assert "actions/setup-node@v7" in workflow
+    assert "actions/upload-artifact@v7" in workflow
+    assert "astral-sh/setup-uv@v10" in workflow
     assert "gh release upload" in workflow
     assert "pyinstaller" not in pyproject.lower()
