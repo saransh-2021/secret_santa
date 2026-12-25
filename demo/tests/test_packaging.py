@@ -18,6 +18,19 @@ from demo.packaging import (
 from demo.scenarios import CLIENT_SCENARIO_IDS
 
 
+@pytest.mark.parametrize(
+    ("system", "expected"),
+    [
+        ("Windows", "secret-santa-demo-windows.exe"),
+        ("Darwin", "secret-santa-demo-macos"),
+        ("Linux", "secret-santa-demo-linux"),
+    ],
+)
+def test_standalone_release_names_are_unique(system: str, expected: str) -> None:
+    """Every supported runner produces a distinct GitHub release asset name."""
+    assert packaging._standalone_release_name(system) == expected
+
+
 def test_slim_project_text_removes_only_cloud_and_os_drivers() -> None:
     """The staged wheel keeps the demo runtime but removes cloud/COM packages only."""
     project = Path(__file__).resolve().parents[2]

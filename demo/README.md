@@ -1,16 +1,16 @@
 # Local Secret Santa Demo
 
-Try the real React portal and FastAPI backend on one computer. The launcher uses a fresh direct in-memory database, binds only to `127.0.0.1`, opens a combined dispatch and receipt check-in email, captures demo email in a local inbox, and makes no external requests. Packaged visitor demos show a curated 15-scenario journey; source checkouts show the full 36-scenario developer catalog. No client runtime switch exposes the developer catalog. No hosting account, `.env` file, database server, SQLite driver, mail account, authenticator app, or Docker setup is required.
+This packaged release is a self-contained, offline showcase of the production participant and organizer experience. It is not a production deployment package. It uses the real React portal and FastAPI backend on one computer, with a fresh direct in-memory database. The launcher binds only to `127.0.0.1`, opens a combined dispatch and receipt check-in email, captures demo email in a local inbox, and makes no external requests. Packaged visitor demos show a curated 15-scenario journey; source checkouts show the full 36-scenario developer catalog. No client runtime switch exposes the developer catalog. No hosting account, `.env` file, database server, SQLite driver, mail account, authenticator app, or Docker setup is required.
 
 ## Visitor: 0 commands
 
-Download the `secret-santa-demo` release for your operating system and run it:
+Download the release asset for your operating system and run it:
 
-- Windows: `secret-santa-demo.exe`
-- macOS: `secret-santa-demo`
-- Linux: `secret-santa-demo`
+- Windows: `secret-santa-demo-windows.exe`
+- macOS: `secret-santa-demo-macos`
+- Linux: `secret-santa-demo-linux`
 
-The browser opens `/__demo` automatically. The executable is self-contained, uses the compact client catalog, and keeps every secret, draw, reveal count, PIN and organizer session in process memory only.
+Use the asset built for the same operating system. The browser opens `/__demo` automatically. The executable is self-contained, uses the compact client catalog, and keeps every secret, draw, reveal count, PIN and organizer session in process memory only.
 
 ## Visitor: 1 command
 

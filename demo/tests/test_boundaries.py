@@ -177,7 +177,7 @@ def test_demo_documentation_replaces_legacy_walkthrough_without_losing_preview()
         "0 commands",
         "1 command",
         "uvx",
-        "secret-santa-demo.exe",
+        "secret-santa-demo-windows.exe",
         ".zip",
         "Reset demo",
         "email",

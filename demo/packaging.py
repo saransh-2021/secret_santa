@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -272,6 +273,18 @@ def _install_wheel_for_smoke(wheel: Path, environment: Path) -> Path:
     return environment / "bin" / _PROJECT_SCRIPT
 
 
+def _standalone_release_name(system: str | None = None) -> str:
+    """Return one release-wide unique standalone filename for the target OS."""
+    current = (system or platform.system()).lower()
+    platform_names = {"windows": "windows", "darwin": "macos", "linux": "linux"}
+    try:
+        platform_name = platform_names[current]
+    except KeyError as exc:
+        raise ReleaseBuildError(f"Unsupported standalone release platform: {current}.") from exc
+    extension = ".exe" if current == "windows" else ""
+    return f"{_PROJECT_SCRIPT}-{platform_name}{extension}"
+
+
 def _build_standalone(staging: Path, out_dir: Path, work_root: Path) -> Path:
     """Build a one-file PyInstaller executable in an isolated temporary environment."""
     pyproject = staging / "pyproject.toml"
@@ -323,7 +336,7 @@ def _build_standalone(staging: Path, out_dir: Path, work_root: Path) -> Path:
     built = output_root / executable_name
     if not built.is_file():
         raise ReleaseBuildError("PyInstaller did not produce the standalone executable.")
-    artifact = out_dir / executable_name
+    artifact = out_dir / _standalone_release_name()
     shutil.copy2(built, artifact)
     return artifact
 
