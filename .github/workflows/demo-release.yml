@@ -22,12 +22,12 @@ jobs:
     name: Slim wheel
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.13"
-      - uses: astral-sh/setup-uv@v10
-      - uses: actions/setup-node@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "lts/*"
           cache: npm
@@ -42,7 +42,7 @@ jobs:
           uv sync --extra dev
           uv run python -m demo.packaging --out-dir "${{ runner.temp }}/demo-wheel" --wheel-only
       - name: Upload wheel artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: secret-santa-demo-wheel
           path: ${{ runner.temp }}/demo-wheel/*.whl
@@ -62,12 +62,12 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.13"
-      - uses: astral-sh/setup-uv@v10
-      - uses: actions/setup-node@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "lts/*"
           cache: npm
@@ -84,7 +84,7 @@ jobs:
           uv sync --extra dev
           uv run python -m demo.packaging --out-dir "${{ runner.temp }}/demo-binary" --binary-only
       - name: Upload standalone artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: secret-santa-demo-${{ runner.os }}
           path: ${{ runner.temp }}/demo-binary/secret-santa-demo*
@@ -103,7 +103,7 @@ jobs:
     if: github.event_name == 'release' || inputs.release_tag != ''
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Update release notes with download links
         env:
           GH_TOKEN: ${{ github.token }}

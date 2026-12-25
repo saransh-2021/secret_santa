@@ -8,8 +8,8 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from backend.constants import SECURITY_RESPONSE_HEADERS
-from demo.portal import KULHAD_BUTTON_LINK, KULHAD_URL
 from demo.server import create_demo_app
+from demo.support import KULHAD_FLOATING_LINK, KULHAD_NEW_TAB_ATTRIBUTES, KULHAD_URL
 from demo.tests.helpers import write_portal
 
 
@@ -45,12 +45,13 @@ def test_demo_server_serves_real_portal_and_controls(tmp_path: Path) -> None:
         public = client.get("/")
         assert public.status_code == HTTPStatus.OK
         assert public.text.startswith("<!doctype html>")
-        assert KULHAD_BUTTON_LINK in public.text
+        assert KULHAD_FLOATING_LINK in public.text
+        assert KULHAD_NEW_TAB_ATTRIBUTES in KULHAD_FLOATING_LINK
         assert "button.js" not in public.text
         assert client.head("/register").status_code == HTTPStatus.OK
         session = app.state.demo_session
         organizer = client.get(session.settings.admin_secret_path)
-        assert KULHAD_BUTTON_LINK in organizer.text
+        assert KULHAD_FLOATING_LINK in organizer.text
         assert "button.js" not in organizer.text
         assert '<meta name="organizer-root" content=' in organizer.text
         assert 'rel="modulepreload"' in organizer.text
@@ -65,7 +66,7 @@ def test_demo_server_serves_real_portal_and_controls(tmp_path: Path) -> None:
 
         controls = client.get("/__demo", follow_redirects=False)
         assert controls.status_code == HTTPStatus.OK
-        assert KULHAD_BUTTON_LINK in controls.text
+        assert KULHAD_FLOATING_LINK in controls.text
         assert "button.js" not in controls.text
         assert client.get("/__demo/", follow_redirects=False).status_code == HTTPStatus.NOT_FOUND
         assert "Participant passes" in controls.text

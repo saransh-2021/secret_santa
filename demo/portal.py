@@ -10,20 +10,12 @@ from typing import cast
 from urllib.parse import quote
 
 from backend.container import PageRoutes, spa_route_entries
+from demo.support import KULHAD_FLOATING_LINK
 
 _BUILD_MANIFEST = Path(".vite") / "manifest.json"
 _ORGANIZER_MODULE = "src/features/organizer/organizer.jsx"
 _SAFE_BUNDLE_FILE = re.compile(r"assets/[A-Za-z0-9._-]+\.js")
 _REQUIRED_FILES = (Path("index.html"), _BUILD_MANIFEST, Path("routes.json"))
-KULHAD_URL = "https://kulhad.co/saransh"
-KULHAD_BUTTON_LINK = (
-    f'<a href="{KULHAD_URL}" target="_blank" rel="noopener noreferrer" '
-    'aria-label="Support this project on Kulhad" '
-    'style="position:fixed;right:20px;bottom:20px;z-index:1000;'
-    "padding:10px 14px;border-radius:8px;background:#8E3414;color:#fff;"
-    "font:600 14px/1.2 sans-serif;text-decoration:none;box-shadow:0 2px 10px "
-    'rgba(0,0,0,.18)">Buy me a kulhad</a>'
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,7 +90,7 @@ def inject_kulhad_button(page: str, *, extra_head: str = "") -> str:
     with_head = page
     if extra_head:
         with_head = page.replace("</head>", f"    {extra_head}\n  </head>", 1)
-    return with_head.replace("</body>", f"    {KULHAD_BUTTON_LINK}\n  </body>", 1)
+    return with_head.replace("</body>", f"    {KULHAD_FLOATING_LINK}\n  </body>", 1)
 
 
 def load_portal_assets(root: Path, *, admin_root: str) -> PortalAssets:

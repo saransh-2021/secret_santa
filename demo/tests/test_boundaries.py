@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from demo.support import KULHAD_LABEL, KULHAD_NEW_TAB_ATTRIBUTES, KULHAD_URL
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEMO_ROOT = PROJECT_ROOT / "demo"
 BASE_COMMIT = "7b0a53c"
@@ -158,6 +160,24 @@ def test_production_paths_match_non_demo_base() -> None:
     assert unexpected == set()
 
 
+def test_kulhad_support_values_have_one_python_owner() -> None:
+    """Only the support module may define the Kulhad URL or label in Python source."""
+    support_module = DEMO_ROOT / "support.py"
+    source_files = [PROJECT_ROOT / "cli.py", *(PROJECT_ROOT / "backend").rglob("*.py")]
+    source_files.extend(DEMO_ROOT.rglob("*.py"))
+    duplicates = {
+        path.relative_to(PROJECT_ROOT).as_posix()
+        for path in source_files
+        if path != support_module
+        and (
+            KULHAD_URL in path.read_text(encoding="utf-8")
+            or KULHAD_LABEL in path.read_text(encoding="utf-8")
+        )
+    }
+
+    assert duplicates == set()
+
+
 def test_demo_documentation_replaces_legacy_walkthrough_without_losing_preview() -> None:
     """The root README links to the runnable demo guide and preserves the unwrap preview."""
     root_readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
@@ -170,6 +190,7 @@ def test_demo_documentation_replaces_legacy_walkthrough_without_losing_preview()
     assert "0.%20Unwrap%20Animation%20Demo.gif" in root_readme
     assert "0.%20Unwrap%20Animation%20Demo.gif" in demo_readme
     assert "WALKTHROUGH.md" not in root_readme
+    assert f'<a href="{KULHAD_URL}" {KULHAD_NEW_TAB_ATTRIBUTES}>' in root_readme
     assert "Try locally" in root_readme
     assert "demo/README.md" in root_readme
     assert "demo/" in root_readme

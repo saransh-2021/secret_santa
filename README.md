@@ -627,14 +627,14 @@ Contributions, issues, and feature requests are welcome!
 ---
 
 <p align="center">
-  <strong>This project is free to use. Optional support is always appreciated.</strong><br><br>
+  <strong>Free to use. If it made your Secret Santa easier, a kulhad is a meaningful way to say thanks.</strong><br><br>
   <a href="demo/README.md">
     <img src="Images/try-demo-button.svg"
          alt="Try the demo"
          height="44">
   </a>
   &nbsp;&nbsp;
-  <a href="https://kulhad.co/saransh">
+  <a href="https://kulhad.co/saransh" target="_blank" rel="noopener noreferrer">
     <img src="https://kulhad.co/api/button.png?text=Buy%20me%20a%20kulhad&amp;color=%238E3414"
          alt="Buy me a kulhad"
          height="44">

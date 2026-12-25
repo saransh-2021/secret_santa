@@ -17,6 +17,7 @@ from demo.packaging import (
 )
 from demo.release_notes import merge_download_section
 from demo.scenarios import CLIENT_SCENARIO_IDS
+from demo.support import KULHAD_NEW_TAB_ATTRIBUTES, KULHAD_RELEASE_LINK
 
 
 @pytest.mark.parametrize(
@@ -63,7 +64,8 @@ def test_merge_download_section_adds_current_links_once() -> None:
     ) in updated
     assert "/secret-santa-demo-macos" in updated
     assert "/secret-santa-demo-linux" in updated
-    assert '<a href="https://kulhad.co/saransh">Buy me a kulhad</a>' in updated
+    assert KULHAD_RELEASE_LINK in updated
+    assert KULHAD_NEW_TAB_ATTRIBUTES in KULHAD_RELEASE_LINK
     assert "## Support the Project" not in updated
 
 

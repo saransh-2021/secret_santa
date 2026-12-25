@@ -9,6 +9,7 @@ from urllib.parse import quote
 import pytest
 
 from demo.portal import PortalAssets, discover_portal_root, load_portal_assets
+from demo.support import KULHAD_FLOATING_LINK
 
 
 def _write_portal(root: Path, *, organizer_bundle: str = "assets/organizer-a1.js") -> None:
@@ -33,14 +34,6 @@ def test_organizer_shell_matches_container_injection(tmp_path: Path) -> None:
     _write_portal(root)
     admin_root = "/private/organizer"
     original = (root / "index.html").read_text(encoding="utf-8")
-    support_button = (
-        '<a href="https://kulhad.co/saransh" target="_blank" rel="noopener noreferrer" '
-        'aria-label="Support this project on Kulhad" '
-        'style="position:fixed;right:20px;bottom:20px;z-index:1000;'
-        "padding:10px 14px;border-radius:8px;background:#8E3414;color:#fff;"
-        "font:600 14px/1.2 sans-serif;text-decoration:none;box-shadow:0 2px 10px "
-        'rgba(0,0,0,.18)">Buy me a kulhad</a>'
-    )
     expected_tags = (
         f'<meta name="organizer-root" content="{quote(admin_root, safe="")}">\n'
         '    <link rel="modulepreload" href="/assets/organizer-a1.js">'
@@ -48,10 +41,12 @@ def test_organizer_shell_matches_container_injection(tmp_path: Path) -> None:
 
     portal = load_portal_assets(root, admin_root=admin_root)
 
-    assert portal.public_shell == original.replace("</body>", f"    {support_button}\n  </body>", 1)
+    assert portal.public_shell == original.replace(
+        "</body>", f"    {KULHAD_FLOATING_LINK}\n  </body>", 1
+    )
     assert portal.organizer_shell == original.replace(
         "</head>", f"    {expected_tags}\n  </head>", 1
-    ).replace("</body>", f"    {support_button}\n  </body>", 1)
+    ).replace("</body>", f"    {KULHAD_FLOATING_LINK}\n  </body>", 1)
     assert portal.public_routes == frozenset({"/", "/register", "/reveal"})
     assert portal.organizer_routes == frozenset({"/private/organizer", "/private/organizer/setup"})
 
