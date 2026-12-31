@@ -9,6 +9,7 @@ from backend.cli.admin import (
 )
 from backend.cli.context import (
     DatabaseBuilder,
+    NoActiveDrawError,
     managed_database,
     managed_repository,
     require_manifest,
@@ -19,6 +20,7 @@ from backend.cli.delivery import (
     EmailPluginBuilder,
     OutlookDispatcher,
     ResolvedCliDelivery,
+    announce_consumer_readiness,
     consumer_readiness_hint,
     deliver_campaign_batch,
     resolve_init_draw_delivery,
@@ -41,8 +43,10 @@ __all__ = [
     "EmailPluginBuilder",
     "InitDrawResult",
     "MailRunResult",
+    "NoActiveDrawError",
     "OutlookDispatcher",
     "ResolvedCliDelivery",
+    "announce_consumer_readiness",
     "build_parser",
     "consumer_readiness_hint",
     "deliver_campaign_batch",

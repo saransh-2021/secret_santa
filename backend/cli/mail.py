@@ -18,7 +18,7 @@ from backend.cli.delivery import (
     EmailPluginBuilder,
     OutlookDispatcher,
     ResolvedCliDelivery,
-    consumer_readiness_hint,
+    announce_consumer_readiness,
     deliver_campaign_batch,
     resolve_mail_delivery,
 )
@@ -37,6 +37,7 @@ from backend.database import DatabasePlugin, ManifestRepository
 from backend.email import EmailPlugin, OutlookAppFactory
 from backend.models.domain import DrawManifest, UnrevealedExportRow
 from backend.services.campaigns import (
+    CampaignBatch,
     build_campaign_batch,
     build_retry_batch,
     enforce_receipt_campaign_gate,
@@ -97,7 +98,7 @@ def validate_mail_options(
         raise CliUsageError("--output-dir cannot be combined with queue delivery.")
 
 
-def _resolve_target_ids(
+def _resolve_unrevealed_targets(
     imported_rows: Sequence[UnrevealedExportRow] | None,
     manifest: DrawManifest,
 ) -> tuple[set[str] | None, Sequence[str] | None]:
@@ -107,92 +108,124 @@ def _resolve_target_ids(
     return set(ordered_ids), ordered_ids
 
 
-async def run_mail(
+async def _run_queued_mail(
     *,
     kind: EmailCampaignKind,
     settings: AppSettings,
-    action: CliMailAction | None = None,
-    via: CliMailTransport | None = None,
-    retry: bool = False,
-    arrival_date: str | None = None,
-    include_revealed: bool = False,
-    force: bool = False,
-    unrevealed_excel_path: Path | None = None,
-    invites_dir: Path | None = None,
-    output_dir: Path | None = None,
-    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
-    database: DatabasePlugin | None = None,
-    repository: ManifestRepository | None = None,
-    outlook_app_factory: OutlookAppFactory | None = None,
-    email_plugin: EmailPlugin | None = None,
-    database_builder: DatabaseBuilder | None = None,
-    email_plugin_builder: EmailPluginBuilder | None = None,
-    outlook_dispatcher: OutlookDispatcher | None = None,
+    delivery: ResolvedCliDelivery,
+    retry: bool,
+    arrival_date: str | None,
+    include_revealed: bool,
+    force: bool,
+    imported_rows: Sequence[UnrevealedExportRow] | None,
+    database: DatabasePlugin | None,
+    repository: ManifestRepository | None,
+    database_builder: DatabaseBuilder | None,
 ) -> MailRunResult:
-    """Run one queued or direct campaign against the active draw."""
-    delivery = resolve_mail_delivery(action=action, via=via, settings=settings)
-    effective_action = CliMailAction(delivery.action.value)
-    validate_mail_options(
+    if repository is not None and database is None:
+        raise CliUsageError("Queue delivery requires a full database plugin.")
+    async with managed_database(
+        settings,
+        database,
+        database_builder=database_builder,
+    ) as active_db:
+        manifest = await require_manifest(active_db.manifests, refresh=True)
+        if retry:
+            queued = await retry_queued_campaign(
+                manifest=manifest,
+                queue=active_db.recovery_queue,
+                kind=kind,
+                settings=settings,
+                retry_at=None,
+                force_early=force,
+            )
+        else:
+            candidate_ids, ordered_ids = _resolve_unrevealed_targets(imported_rows, manifest)
+            queued = await enqueue_campaign_for_manifest(
+                manifest=manifest,
+                queue=active_db.recovery_queue,
+                kind=kind,
+                settings=settings,
+                arrival_date=arrival_date,
+                include_revealed=include_revealed,
+                force_early=force,
+                candidate_giver_ids=candidate_ids,
+                ordered_giver_ids=ordered_ids,
+            )
+    announce(f"Queued {queued.queued_count} '{kind.value}' emails.")
+    announce_consumer_readiness(settings)
+    return MailRunResult(
+        draw_id=manifest.draw_id,
         kind=kind,
-        delivery=delivery,
-        retry=retry,
-        arrival_date=arrival_date,
-        include_revealed=include_revealed,
-        force=force,
-        unrevealed_excel_path=unrevealed_excel_path,
-        invites_dir=invites_dir,
-        output_dir=output_dir,
-    )
-    imported_rows = (
-        await asyncio.to_thread(read_unrevealed_excel, unrevealed_excel_path)
-        if unrevealed_excel_path is not None
-        else None
+        action=CliMailAction(delivery.action.value),
+        via=delivery.via,
+        queued_count=queued.queued_count,
+        skipped_count=queued.skipped_count,
     )
 
-    if delivery.is_queue:
-        if repository is not None and database is None:
-            raise CliUsageError("Queue delivery requires a full database plugin.")
-        async with managed_database(
+
+async def _build_direct_mail_batch(
+    *,
+    manifest: DrawManifest,
+    kind: EmailCampaignKind,
+    settings: AppSettings,
+    retry: bool,
+    arrival_date: str | None,
+    include_revealed: bool,
+    imported_rows: Sequence[UnrevealedExportRow] | None,
+    invites_dir: Path | None,
+    pbkdf2_iterations: int,
+) -> CampaignBatch | None:
+    if retry:
+        return await build_retry_batch(
+            manifest,
+            kind,
             settings,
-            database,
-            database_builder=database_builder,
-        ) as active_db:
-            manifest = await require_manifest(active_db.manifests, refresh=True)
-            if retry:
-                queued = await retry_queued_campaign(
-                    manifest=manifest,
-                    queue=active_db.recovery_queue,
-                    kind=kind,
-                    settings=settings,
-                    retry_at=None,
-                    force_early=force,
-                )
-            else:
-                candidate_ids, ordered_ids = _resolve_target_ids(imported_rows, manifest)
-                queued = await enqueue_campaign_for_manifest(
-                    manifest=manifest,
-                    queue=active_db.recovery_queue,
-                    kind=kind,
-                    settings=settings,
-                    arrival_date=arrival_date,
-                    include_revealed=include_revealed,
-                    force_early=force,
-                    candidate_giver_ids=candidate_ids,
-                    ordered_giver_ids=ordered_ids,
-                )
-        announce(f"Queued {queued.queued_count} '{kind.value}' emails.")
-        readiness_hint = consumer_readiness_hint(settings)
-        if readiness_hint is not None:
-            announce(readiness_hint)
-        return MailRunResult(
-            draw_id=manifest.draw_id,
-            kind=kind,
-            action=effective_action,
-            via=delivery.via,
-            queued_count=queued.queued_count,
-            skipped_count=queued.skipped_count,
+            pbkdf2_iterations=pbkdf2_iterations,
         )
+    candidate_ids, ordered_ids = _resolve_unrevealed_targets(imported_rows, manifest)
+    resolved_invites_dir = (
+        invites_dir
+        if invites_dir is not None
+        else (
+            INVITE_DIR if kind in {EmailCampaignKind.INVITES, EmailCampaignKind.REMINDERS} else None
+        )
+    )
+    return await build_campaign_batch(
+        manifest=manifest,
+        kind=kind,
+        settings=settings,
+        arrival_date_label=arrival_date,
+        include_revealed=include_revealed,
+        invites_dir=resolved_invites_dir,
+        candidate_giver_ids=candidate_ids,
+        ordered_giver_ids=ordered_ids,
+        pbkdf2_iterations=pbkdf2_iterations,
+    )
 
+
+async def _run_direct_mail(
+    *,
+    kind: EmailCampaignKind,
+    settings: AppSettings,
+    delivery: ResolvedCliDelivery,
+    retry: bool,
+    arrival_date: str | None,
+    include_revealed: bool,
+    force: bool,
+    imported_rows: Sequence[UnrevealedExportRow] | None,
+    invites_dir: Path | None,
+    output_dir: Path | None,
+    pbkdf2_iterations: int,
+    database: DatabasePlugin | None,
+    repository: ManifestRepository | None,
+    outlook_app_factory: OutlookAppFactory | None,
+    email_plugin: EmailPlugin | None,
+    database_builder: DatabaseBuilder | None,
+    email_plugin_builder: EmailPluginBuilder | None,
+    outlook_dispatcher: OutlookDispatcher | None,
+) -> MailRunResult:
+    effective_action = CliMailAction(delivery.action.value)
     async with managed_repository(
         settings,
         repository,
@@ -211,42 +244,24 @@ async def run_mail(
             if output_dir is not None
             else (RETRY_DRAFTS_DIR if retry else CAMPAIGN_DRAFT_DIRS[kind])
         )
-        if retry:
-            batch = await build_retry_batch(
-                manifest,
-                kind,
-                settings,
-                pbkdf2_iterations=pbkdf2_iterations,
-            )
-            if batch is None:
-                announce("No recorded failures for this campaign.")
-                return MailRunResult(
-                    draw_id=manifest.draw_id,
-                    kind=kind,
-                    action=effective_action,
-                    via=delivery.via,
-                )
-        else:
-            candidate_ids, ordered_ids = _resolve_target_ids(imported_rows, manifest)
-            resolved_invites_dir = (
-                invites_dir
-                if invites_dir is not None
-                else (
-                    INVITE_DIR
-                    if kind in {EmailCampaignKind.INVITES, EmailCampaignKind.REMINDERS}
-                    else None
-                )
-            )
-            batch = await build_campaign_batch(
-                manifest=manifest,
+        batch = await _build_direct_mail_batch(
+            manifest=manifest,
+            kind=kind,
+            settings=settings,
+            retry=retry,
+            arrival_date=arrival_date,
+            include_revealed=include_revealed,
+            imported_rows=imported_rows,
+            invites_dir=invites_dir,
+            pbkdf2_iterations=pbkdf2_iterations,
+        )
+        if batch is None:
+            announce("No recorded failures for this campaign.")
+            return MailRunResult(
+                draw_id=manifest.draw_id,
                 kind=kind,
-                settings=settings,
-                arrival_date_label=arrival_date,
-                include_revealed=include_revealed,
-                invites_dir=resolved_invites_dir,
-                candidate_giver_ids=candidate_ids,
-                ordered_giver_ids=ordered_ids,
-                pbkdf2_iterations=pbkdf2_iterations,
+                action=effective_action,
+                via=delivery.via,
             )
         counts = await deliver_campaign_batch(
             batch,
@@ -274,4 +289,80 @@ async def run_mail(
         outlook_count=counts.outlook_count,
         smtp_count=counts.smtp_count,
         skipped_count=batch.skipped_count,
+    )
+
+
+async def run_mail(
+    *,
+    kind: EmailCampaignKind,
+    settings: AppSettings,
+    action: CliMailAction | None = None,
+    via: CliMailTransport | None = None,
+    retry: bool = False,
+    arrival_date: str | None = None,
+    include_revealed: bool = False,
+    force: bool = False,
+    unrevealed_excel_path: Path | None = None,
+    invites_dir: Path | None = None,
+    output_dir: Path | None = None,
+    pbkdf2_iterations: int = PBKDF2_ITERATIONS,
+    database: DatabasePlugin | None = None,
+    repository: ManifestRepository | None = None,
+    outlook_app_factory: OutlookAppFactory | None = None,
+    email_plugin: EmailPlugin | None = None,
+    database_builder: DatabaseBuilder | None = None,
+    email_plugin_builder: EmailPluginBuilder | None = None,
+    outlook_dispatcher: OutlookDispatcher | None = None,
+) -> MailRunResult:
+    """Run one queued or direct campaign against the active draw."""
+    delivery = resolve_mail_delivery(action=action, via=via, settings=settings)
+    validate_mail_options(
+        kind=kind,
+        delivery=delivery,
+        retry=retry,
+        arrival_date=arrival_date,
+        include_revealed=include_revealed,
+        force=force,
+        unrevealed_excel_path=unrevealed_excel_path,
+        invites_dir=invites_dir,
+        output_dir=output_dir,
+    )
+    imported_rows = (
+        await asyncio.to_thread(read_unrevealed_excel, unrevealed_excel_path)
+        if unrevealed_excel_path is not None
+        else None
+    )
+    if delivery.is_queue:
+        return await _run_queued_mail(
+            kind=kind,
+            settings=settings,
+            delivery=delivery,
+            retry=retry,
+            arrival_date=arrival_date,
+            include_revealed=include_revealed,
+            force=force,
+            imported_rows=imported_rows,
+            database=database,
+            repository=repository,
+            database_builder=database_builder,
+        )
+    return await _run_direct_mail(
+        kind=kind,
+        settings=settings,
+        delivery=delivery,
+        retry=retry,
+        arrival_date=arrival_date,
+        include_revealed=include_revealed,
+        force=force,
+        imported_rows=imported_rows,
+        invites_dir=invites_dir,
+        output_dir=output_dir,
+        pbkdf2_iterations=pbkdf2_iterations,
+        database=database,
+        repository=repository,
+        outlook_app_factory=outlook_app_factory,
+        email_plugin=email_plugin,
+        database_builder=database_builder,
+        email_plugin_builder=email_plugin_builder,
+        outlook_dispatcher=outlook_dispatcher,
     )

@@ -229,3 +229,10 @@ async def deliver_campaign_batch(
 def consumer_readiness_hint(settings: AppSettings) -> str | None:
     """Explain how queued mail can advance, when a consumer is inactive."""
     return resolve_portal_email_state(settings).provider_note
+
+
+def announce_consumer_readiness(settings: AppSettings) -> None:
+    """Announce how queued mail can advance when a consumer is inactive."""
+    hint = consumer_readiness_hint(settings)
+    if hint is not None:
+        announce(hint)

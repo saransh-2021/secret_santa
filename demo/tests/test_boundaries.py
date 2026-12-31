@@ -37,20 +37,40 @@ NEVER_TOUCH_REFACTOR_PATHS = (
 )
 APPROVED_REFACTOR_PATHS = frozenset(
     {
+        ".env.example",
         "Dockerfile",
         "backend/api/organizer.py",
+        "backend/cli/__init__.py",
+        "backend/cli/admin.py",
+        "backend/cli/context.py",
+        "backend/cli/delivery.py",
+        "backend/cli/draw.py",
+        "backend/cli/mail.py",
+        "backend/cli/parser.py",
+        "backend/cli/worker.py",
+        "backend/constants.py",
+        "backend/routes/admin.py",
         "backend/services/campaigns.py",
         "backend/services/environment_settings.py",
         "backend/services/mailer.py",
         "backend/settings.py",
         "backend/tests/api/test_contract.py",
+        "backend/tests/cli/__init__.py",
+        "backend/tests/cli/test_campaign_queue_service.py",
+        "backend/tests/cli/test_cli_mail_and_worker.py",
+        "backend/tests/cli/test_delivery_combinations.py",
         "backend/tests/email/test_email_plugin_contract.py",
+        "backend/tests/test_check_in_spec.py",
         "backend/tests/test_code_health_guards.py",
         "backend/tests/test_deployment_and_e2e.py",
+        "backend/tests/test_email_worker.py",
         "backend/tests/test_environment_settings.py",
         "backend/tests/test_mailer.py",
         "backend/tests/test_matcher_and_proof.py",
+        "backend/tests/test_public_routes.py",
         "backend/tests/test_settings.py",
+        "cli.py",
+        "docs/DEPLOY.md",
         "frontend/scripts/write-route-manifest.mjs",
         "frontend/src/features/organizer/organizer-runtime.jsx",
         "frontend/src/features/organizer/organizer.jsx",
@@ -254,7 +274,7 @@ def test_production_boundary_guard_skips_detached_head(
 
 
 def test_evaluate_rejects_unapproved_tracked_change() -> None:
-    """A tracked protected path outside the stage allowlist is rejected."""
+    """A tracked protected path outside the allowlist is rejected."""
     denied, unapproved = _evaluate_refactor_boundaries(
         {"backend/new_characterization.py"},
         set(),
@@ -265,7 +285,7 @@ def test_evaluate_rejects_unapproved_tracked_change() -> None:
 
 
 def test_evaluate_rejects_unapproved_untracked_file() -> None:
-    """An untracked protected file outside the stage allowlist is rejected."""
+    """An untracked protected file outside the allowlist is rejected."""
     denied, unapproved = _evaluate_refactor_boundaries(
         set(),
         {"frontend/tests/unit/not-approved.test.jsx"},
@@ -297,6 +317,29 @@ def test_evaluate_rejects_never_touch_even_if_approved() -> None:
         "docs/assets/preview.png",
     }
     assert unapproved == set()
+
+
+def test_evaluate_refactor_boundaries_accepts_cli_modules_and_denies_protected_core() -> None:
+    """Approved CLI modules remain accepted while protected core paths remain denied."""
+    cli_paths = {
+        "backend/cli/__init__.py",
+        "backend/cli/admin.py",
+        "backend/cli/context.py",
+        "backend/cli/delivery.py",
+        "backend/cli/draw.py",
+        "backend/cli/mail.py",
+        "backend/cli/parser.py",
+        "backend/cli/worker.py",
+        "cli.py",
+    }
+
+    assert _evaluate_refactor_boundaries(cli_paths, set()) == (set(), set())
+    for protected_path in (
+        "backend/database/interface.py",
+        "backend/security/crypto.py",
+    ):
+        denied, _ = _evaluate_refactor_boundaries({protected_path}, set())
+        assert protected_path in denied
 
 
 def test_kulhad_support_values_have_one_python_owner() -> None:

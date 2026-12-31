@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import ast
 import json
 import logging
@@ -15,6 +16,7 @@ import pyotp
 import pytest
 from pydantic import SecretStr, ValidationError
 
+import cli
 from backend.api.participant import CheckInLink, Match
 from backend.constants import (
     ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
@@ -60,8 +62,13 @@ from backend.constants import (
     ROUTE_REVEAL,
     AppEnv,
     CheckInPurpose,
+    CliInitDrawAction,
+    CliMailAction,
+    CliMailTransport,
     EmailCampaignKind,
     EmailDeliveryMode,
+    EmailWorkerPlugin,
+    OrganizerCommand,
     OrganizerTabKey,
     ParticipantStatus,
 )
@@ -199,6 +206,95 @@ def test_guard_cross_runtime_set_helper_detects_one_sided_mismatch() -> None:
             {"PENDING", "frontend-only"},
             {"PENDING"},
         )
+
+
+def _parser_option_choices(parser: argparse.ArgumentParser, option: str) -> set[str]:
+    """Return normalized choices for one parser option."""
+    action = next(action for action in parser._actions if option in action.option_strings)
+    assert action.choices is not None
+    return {str(choice) for choice in action.choices}
+
+
+def test_cli_parser_matches_single_source_command_and_delivery_enums() -> None:
+    """Guard CLI commands and delivery choices against their enum owners."""
+    parser = cli.build_parser()
+    subparsers = next(
+        action for action in parser._actions if isinstance(action, argparse._SubParsersAction)
+    )
+    expected_commands = {command.value for command in OrganizerCommand}
+    assert len(expected_commands) == 9
+    _assert_cross_runtime_set("CLI commands", set(subparsers.choices), expected_commands)
+
+    init_draw = subparsers.choices[OrganizerCommand.INIT_DRAW.value]
+    _assert_cross_runtime_set(
+        "init-draw action choices",
+        _parser_option_choices(init_draw, "--action"),
+        {action.value for action in CliInitDrawAction},
+    )
+    _assert_cross_runtime_set(
+        "init-draw transport choices",
+        _parser_option_choices(init_draw, "--via"),
+        {transport.value for transport in CliMailTransport},
+    )
+
+    mail = subparsers.choices[OrganizerCommand.MAIL.value]
+    _assert_cross_runtime_set(
+        "mail campaign choices",
+        _parser_option_choices(mail, "--kind"),
+        {kind.value for kind in EmailCampaignKind},
+    )
+    _assert_cross_runtime_set(
+        "mail action choices",
+        _parser_option_choices(mail, "--action"),
+        {action.value for action in CliMailAction},
+    )
+    _assert_cross_runtime_set(
+        "mail transport choices",
+        _parser_option_choices(mail, "--via"),
+        {transport.value for transport in CliMailTransport},
+    )
+
+    worker = subparsers.choices[OrganizerCommand.WORKER.value]
+    _assert_cross_runtime_set(
+        "worker transport choices",
+        _parser_option_choices(worker, "--via"),
+        {plugin.value for plugin in EmailWorkerPlugin},
+    )
+
+
+def test_removed_cli_commands_and_flags_absent_from_active_code_and_compose() -> None:
+    """Reject removed organizer command and delivery flag literals in active sources."""
+    removed_literals = (
+        "send-reminders",
+        "send-dispatch-request",
+        "send-dispatch-reminders",
+        "send-receipt-request",
+        "send-receipt-reminders",
+        "send-unrevealed",
+        "send-campaign",
+        "retry-campaign",
+        "process-email-requests",
+        "watch-email-requests",
+        "--outlook-drafts",
+        "--outlook-send",
+        "--smtp-send",
+        "--draft-only",
+    )
+    active_sources = [CLI_FILE, PROJECT_ROOT / "compose.yaml"]
+    active_sources.extend(
+        py_file
+        for py_file in APP_DIR.rglob("*.py")
+        if not py_file.is_relative_to(APP_DIR / "tests")
+        and py_file != APP_DIR / "models" / "domain.py"
+    )
+
+    violations = [
+        f"{source.relative_to(PROJECT_ROOT).as_posix()}: {literal}"
+        for source in active_sources
+        for literal in removed_literals
+        if literal in source.read_text(encoding="utf-8")
+    ]
+    assert violations == []
 
 
 def test_participant_statuses_match_python_owner() -> None:

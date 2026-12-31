@@ -38,7 +38,7 @@ async def run_worker(
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     database_builder: DatabaseBuilder | None = None,
     email_plugin_builder: EmailPluginBuilder | None = None,
-    sleep: Callable[[float], Awaitable[object]] | None = None,
+    sleep: Callable[[float], Awaitable[None]] | None = None,
 ) -> int:
     """Process queued email and optionally poll for new work until interrupted."""
     if watch and retry_failed:

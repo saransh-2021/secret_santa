@@ -16,7 +16,7 @@ from backend.cli.admin import (
     run_setup_mfa,
 )
 from backend.cli.admin import run_set_check_in as _run_set_check_in
-from backend.cli.context import DatabaseBuilder
+from backend.cli.context import DatabaseBuilder, NoActiveDrawError
 from backend.cli.delivery import (
     CliUsageError,
     EmailPluginBuilder,
@@ -70,7 +70,7 @@ from backend.services.matcher import UnsafeTestSeedError
 from backend.services.progress import announce, cli_progress, report
 from backend.settings import AppSettings, get_settings
 
-Sleep = Callable[[float], Awaitable[object]]
+Sleep = Callable[[float], Awaitable[None]]
 
 
 async def run_init_draw(
@@ -247,6 +247,8 @@ def main(argv: list[str] | None = None) -> int:
             CampaignQueueRetryError,
             CampaignConflictError,
             MissingPinVaultError,
+            NoActiveDrawError,
+            ManifestOverwriteError,
             DatabaseConfigurationError,
             EmailConfigurationError,
             EmailTransportError,
@@ -257,7 +259,6 @@ def main(argv: list[str] | None = None) -> int:
             announce(str(error))
             return 1
         except (
-            ManifestOverwriteError,
             ManifestStorageError,
             QueueUnavailableError,
             ValueError,

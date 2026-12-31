@@ -8,7 +8,8 @@ import io
 import logging
 import sys
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal
 
 import pyotp
 
@@ -50,6 +51,8 @@ from backend.services.progress import announce
 from backend.settings import AppSettings, get_settings
 
 logger = logging.getLogger(__name__)
+
+RuntimeSettingValue = bool | int | str | Decimal | date | None
 
 
 async def run_set_check_in(
@@ -172,7 +175,7 @@ def _print_pairing_preview(
     print(f"  Stop other writers, then apply: --confirm {confirmation} --exclusive")
 
 
-def _display_runtime_value(value: object) -> str:
+def _display_runtime_value(value: RuntimeSettingValue) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     return "not set" if value is None else str(value)

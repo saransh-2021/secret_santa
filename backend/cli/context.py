@@ -11,6 +11,10 @@ from backend.settings import AppSettings
 DatabaseBuilder = Callable[[AppSettings], DatabasePlugin]
 
 
+class NoActiveDrawError(RuntimeError):
+    """Raised when an organizer command requires an active draw that does not exist."""
+
+
 @asynccontextmanager
 async def managed_database(
     settings: AppSettings,
@@ -61,5 +65,5 @@ async def require_manifest(
     """Return the active draw after an optional fresh repository read."""
     manifest = await repository.refresh_if_clean() if refresh else await repository.fetch_manifest()
     if manifest is None:
-        raise RuntimeError("No active DrawManifest found in repository.")
+        raise NoActiveDrawError("No active DrawManifest found in repository.")
     return manifest
