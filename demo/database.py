@@ -38,6 +38,7 @@ from backend.database.interface import (
     EmailRequest,
     QueueSummary,
     RecoveryQueueRepository,
+    StoredRegistrationAuth,
     pin_digest,
     utc_now_milliseconds,
 )
@@ -79,6 +80,7 @@ class DemoCommittedStore(CommittedManifestStore):
         self._thank_you_records: dict[tuple[str, str], EncryptedThankYouRecord] = {}
         self._registrations: list[ParticipantInput] = []
         self._registration_timestamps: dict[str, str] = {}
+        self._registration_pin_verifiers: dict[str, bytes | None] = {}
         self._registration_open: bool | None = None
         self._environment_settings: EnvironmentSettings | None = None
         self._thank_you_queue_sink: object | None = None
@@ -343,36 +345,62 @@ class DemoCommittedStore(CommittedManifestStore):
             self._manifest = updated.model_copy(deep=True)
         self._notify_change(DatabaseChangeDomain.MANIFEST)
 
+    async def read_registration_auth_rows(
+        self,
+    ) -> tuple[list[StoredRegistrationAuth], bool | None]:
+        """Return deep copies of signup rows with private verifier and timestamp state."""
+        async with self._lock:
+            default_registered_at = utc_now_milliseconds()
+            rows = [
+                StoredRegistrationAuth(
+                    participant=participant.model_copy(deep=True),
+                    pin_verifier=(
+                        bytes(verifier)
+                        if (verifier := self._registration_pin_verifiers.get(participant.giver_id))
+                        is not None
+                        else None
+                    ),
+                    registered_at=canonical_storage_datetime(
+                        datetime.fromisoformat(
+                            self._registration_timestamps.get(
+                                participant.giver_id, default_registered_at.isoformat()
+                            )
+                        )
+                    ),
+                )
+                for participant in self._registrations
+            ]
+            return rows, self._registration_open
+
     async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
         """Return independent copies of signup rows and the registration-open flag."""
-        async with self._lock:
-            participants = [
-                participant.model_copy(deep=True) for participant in self._registrations
-            ]
-            return participants, self._registration_open
+        auth_rows, is_open = await self.read_registration_auth_rows()
+        return [row.participant for row in auth_rows], is_open
 
     async def read_registration_metadata(
         self,
-    ) -> tuple[tuple[tuple[str, str], ...], bool | None]:
+    ) -> tuple[tuple[tuple[str, str, str], ...], bool | None]:
         """Return plaintext signup identities and timestamps without decrypting contacts."""
-        async with self._lock:
-            rows = tuple(
-                sorted(
-                    (
-                        participant.giver_id,
-                        self._registration_timestamps.get(participant.giver_id, ""),
-                    )
-                    for participant in self._registrations
+        auth_rows, is_open = await self.read_registration_auth_rows()
+        rows = tuple(
+            sorted(
+                (
+                    row.participant.giver_id,
+                    row.participant.name,
+                    row.registered_at.isoformat(),
                 )
+                for row in auth_rows
             )
-            return rows, self._registration_open
+        )
+        return rows, is_open
 
     async def write_registrations(
         self,
-        participants: Sequence[ParticipantInput],
+        participants: Sequence[ParticipantInput | StoredRegistrationAuth],
         *,
         registration_open: bool,
         expected_updated_at: datetime | None = None,
+        clear_pin_verifiers: bool = False,
     ) -> None:
         """Replace signup rows and registration state against the environment version."""
         async with self._lock:
@@ -395,16 +423,36 @@ class DemoCommittedStore(CommittedManifestStore):
                     desired,
                     expected or current.updated_at,
                 )
-            self._registrations = [
-                participant.model_copy(deep=True) for participant in participants
-            ]
-            registered_at = utc_now_milliseconds().isoformat()
-            self._registration_timestamps = {
-                participant.giver_id: self._registration_timestamps.get(
-                    participant.giver_id, registered_at
+            now = canonical_storage_datetime(datetime.now(UTC))
+            stored_participants: list[ParticipantInput] = []
+            stored_timestamps: dict[str, str] = {}
+            stored_verifiers: dict[str, bytes | None] = {}
+            for item in participants:
+                if isinstance(item, StoredRegistrationAuth):
+                    participant = item.participant
+                    registered_at = canonical_storage_datetime(item.registered_at)
+                    pin_verifier = None if clear_pin_verifiers else item.pin_verifier
+                else:
+                    participant = item
+                    existing_timestamp = self._registration_timestamps.get(item.giver_id)
+                    registered_at = canonical_storage_datetime(
+                        datetime.fromisoformat(existing_timestamp)
+                        if existing_timestamp is not None
+                        else now
+                    )
+                    pin_verifier = (
+                        None
+                        if clear_pin_verifiers
+                        else self._registration_pin_verifiers.get(item.giver_id)
+                    )
+                stored_participants.append(participant.model_copy(deep=True))
+                stored_timestamps[participant.giver_id] = registered_at.isoformat()
+                stored_verifiers[participant.giver_id] = (
+                    bytes(pin_verifier) if pin_verifier is not None else None
                 )
-                for participant in participants
-            }
+            self._registrations = stored_participants
+            self._registration_timestamps = stored_timestamps
+            self._registration_pin_verifiers = stored_verifiers
             self._registration_open = registration_open
         self._notify_change(DatabaseChangeDomain.REGISTRATIONS)
 
@@ -535,6 +583,9 @@ class DemoCommittedStore(CommittedManifestStore):
             "sent_at": sent_at,
             "arrival_date_label": arrival_date_label,
         }
+
+
+DemoManifestStore = DemoCommittedStore
 
 
 @dataclass(slots=True)

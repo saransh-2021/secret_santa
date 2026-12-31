@@ -113,6 +113,15 @@ class EmailRequest:
     include_revealed: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class StoredRegistrationAuth:
+    """One signup row plus its private authentication state and registration time."""
+
+    participant: ParticipantInput
+    pin_verifier: bytes | None
+    registered_at: datetime
+
+
 def pin_digest(token: str) -> str:
     """Digest stored in place of a one-time link token."""
     return hashlib.sha256(token.encode()).hexdigest()
@@ -238,18 +247,25 @@ class CommittedManifestStore(_ChangeBroadcasterMixin, abc.ABC):
         """Read signup rows and the persisted registration-open flag."""
 
     @abc.abstractmethod
+    async def read_registration_auth_rows(
+        self,
+    ) -> tuple[list[StoredRegistrationAuth], bool | None]:
+        """Read signup rows with private verifier state and registration time."""
+
+    @abc.abstractmethod
     async def read_registration_metadata(
         self,
-    ) -> tuple[tuple[tuple[str, str], ...], bool | None]:
-        """Read plaintext (giver_id, registered_at_iso) pairs and open flag without decryption."""
+    ) -> tuple[tuple[tuple[str, str, str], ...], bool | None]:
+        """Read plaintext identity and registration metadata without decryption."""
 
     @abc.abstractmethod
     async def write_registrations(
         self,
-        participants: Sequence[ParticipantInput],
+        participants: Sequence[ParticipantInput | StoredRegistrationAuth],
         *,
         registration_open: bool,
         expected_updated_at: datetime | None = None,
+        clear_pin_verifiers: bool = False,
     ) -> None:
         """Persist signup rows and the registration-open flag against a settings version."""
 
@@ -286,8 +302,8 @@ class ManifestRepository(abc.ABC):
     @abc.abstractmethod
     async def fetch_registration_metadata(
         self,
-    ) -> tuple[tuple[tuple[str, str], ...], bool]:
-        """Return plaintext (giver_id, registered_at_iso) pairs and effective open flag."""
+    ) -> tuple[tuple[tuple[str, str, str], ...], bool]:
+        """Return plaintext signup metadata and the effective open flag."""
 
     @abc.abstractmethod
     async def fetch_registrations(self) -> list[ParticipantInput]:
@@ -298,7 +314,7 @@ class ManifestRepository(abc.ABC):
         """Return True while self-service signup is open."""
 
     @abc.abstractmethod
-    async def set_registration_open(self, is_open: bool) -> bool:
+    async def set_registration_open(self, is_open: bool, *, force_reopen: bool = False) -> bool:
         """Open or close self-service signup and persist the choice."""
 
     @abc.abstractmethod
@@ -311,8 +327,40 @@ class ManifestRepository(abc.ABC):
         phone: str = "",
         interests: str = "",
         please_avoid: str = "",
+        pin_verifier: bytes | None = None,
     ) -> list[ParticipantInput]:
         """Validate and persist one signup while signup is open."""
+
+    @abc.abstractmethod
+    async def fetch_registration_for_edit(self, email: str) -> StoredRegistrationAuth | None:
+        """Return one signup auth row for self-service editing when available."""
+
+    @abc.abstractmethod
+    async def update_registration(
+        self,
+        *,
+        current_email: str,
+        expected_pin_verifier: bytes,
+        name: str,
+        email: str,
+        address: str,
+        phone: str = "",
+        interests: str = "",
+        please_avoid: str = "",
+    ) -> tuple[list[ParticipantInput], ParticipantInput]:
+        """Validate and persist one authenticated self-service signup edit."""
+
+    @abc.abstractmethod
+    async def rename_registration(
+        self, *, giver_id: str, expected_name: str, name: str
+    ) -> tuple[list[ParticipantInput], ParticipantInput]:
+        """Rename one organizer-managed signup while preserving its auth state."""
+
+    @abc.abstractmethod
+    async def delete_registration(
+        self, *, giver_id: str, expected_name: str
+    ) -> tuple[list[ParticipantInput], ParticipantInput]:
+        """Delete one organizer-managed signup and return the removed row."""
 
     @abc.abstractmethod
     async def flush(self) -> bool:
@@ -684,7 +732,7 @@ class OrganizerStateFingerprint:
     """Plaintext storage snapshot used to compute per-tab organizer digests."""
 
     manifest: DrawManifest | None
-    registration_rows: tuple[tuple[str, str], ...]
+    registration_rows: tuple[tuple[str, str, str], ...]
     registration_open: bool
     environment_settings: EnvironmentSettings | None
     queue_summary: QueueSummary | None

@@ -126,6 +126,14 @@ async def insert_draw_rows(
         await conn.execute(_insert(conn, ParticipantRecord).values(list(participants)))
 
 
+async def delete_draw_rows(conn: AsyncConnection, draw_id: str) -> None:
+    """Delete one draw and all dependent rows for an explicit replacement."""
+    await conn.execute(delete(EmailRecord).where(EmailRecord.draw_id == draw_id))
+    await conn.execute(delete(ThankYouRecord).where(ThankYouRecord.draw_id == draw_id))
+    await conn.execute(delete(ParticipantRecord).where(ParticipantRecord.draw_id == draw_id))
+    await conn.execute(delete(DrawRecord).where(DrawRecord.draw_id == draw_id))
+
+
 def _storage_now() -> datetime:
     """Return a canonical timestamp that survives database and domain-model round trips."""
     current = datetime.now(UTC)
@@ -191,15 +199,20 @@ async def read_relational_registrations(conn: AsyncConnection) -> list[dict[str,
     return [dict(row) for row in result.mappings()]
 
 
-async def read_registration_metadata(conn: AsyncConnection) -> list[tuple[str, datetime]]:
-    """Read plaintext signup identifiers and timestamps without sealed contact blobs."""
+async def read_registration_metadata(
+    conn: AsyncConnection,
+) -> list[tuple[str, str, datetime]]:
+    """Read plaintext signup identities and timestamps without sealed contact blobs."""
     result = await conn.execute(
         select(
             RelationalRegistrationRecord.giver_id,
+            RelationalRegistrationRecord.name,
             RelationalRegistrationRecord.registered_at,
         ).order_by(RelationalRegistrationRecord.giver_id)
     )
-    return [(str(giver_id), registered_at) for giver_id, registered_at in result.all()]
+    return [
+        (str(giver_id), str(name), registered_at) for giver_id, name, registered_at in result.all()
+    ]
 
 
 async def replace_relational_registrations(

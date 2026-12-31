@@ -126,6 +126,14 @@ def test_both_plugins_store_the_same_fields_types_and_key(
     assert mongo_fields == sql_fields
 
 
+def test_registration_pin_verifier_is_optional_bytes_in_both_models() -> None:
+    """Both registration models expose the verifier as an optional byte value."""
+    sql_fields, _, _ = _postgres_shape(postgres.RelationalRegistrationRecord)
+    mongo_fields, _, _ = _mongo_shape(mongo.RelationalRegistrationDocument)
+    assert sql_fields["pin_verifier"] == (bytes, True)
+    assert mongo_fields["pin_verifier"] == (bytes, True)
+
+
 @pytest.mark.parametrize("pair", PAIRS, ids=_ids)
 def test_both_plugins_build_the_same_indexes(pair: tuple[type[Any], type[Document]]) -> None:
     """Both plugins create the same set of indexes."""

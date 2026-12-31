@@ -204,6 +204,7 @@ def test_target_schema_has_exact_fields_and_storage_types() -> None:
             "name",
             "email",
             "sealed_contact",
+            "pin_verifier",
             "registered_at",
         ),
         EMAILS_TABLE: (
@@ -237,6 +238,7 @@ def test_target_schema_has_exact_fields_and_storage_types() -> None:
         assert columns.get("image_1_ciphertext", bytes) is bytes
         assert columns.get("image_2_ciphertext", bytes) is bytes
         assert columns.get("sealed_contact", bytes) is bytes
+        assert columns.get("pin_verifier", bytes) is bytes
 
 
 def test_target_schema_checks_domain_enums_and_numeric_bounds() -> None:
@@ -276,7 +278,7 @@ def test_target_schema_preserves_nullable_legacy_fields_only_where_planned() -> 
             "image_2_ciphertext",
             "image_2_content_type",
         },
-        RELATIONAL_REGISTRATIONS_TABLE: set(),
+        RELATIONAL_REGISTRATIONS_TABLE: {"pin_verifier"},
         EMAILS_TABLE: {
             "ready_at",
             "expires_at",

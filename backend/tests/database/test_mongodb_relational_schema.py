@@ -102,7 +102,7 @@ def _target_documents() -> dict[str, Document]:
         id=ParticipantDocumentId(draw_id=DRAW_ID, giver_id=GIVER_ID),
         draw_id=DRAW_ID,
         giver_id=GIVER_ID,
-        name="John Doe",
+        name="johndoe",
         email="johndoe@example.com",
         pairing_for_giver=b"sealed-for-giver",
         pairing_for_organizer=b"sealed-for-organizer",
@@ -115,7 +115,7 @@ def _target_documents() -> dict[str, Document]:
     )
     registration = RelationalRegistrationDocument(
         id=GIVER_ID,
-        name="John Doe",
+        name="johndoe",
         email="johndoe@example.com",
         sealed_contact=b"sealed-contact",
         registered_at=NOW,
@@ -167,6 +167,8 @@ async def test_target_documents_preserve_compound_ids_and_binary_values() -> Non
         assert isinstance(raw["pairing_for_organizer"], bytes)
         assert isinstance(raw["sealed_pin"], bytes)
         assert isinstance(raw["commitment_salt"], bytes)
+        registration_raw = documents[RELATIONAL_REGISTRATIONS_TABLE].model_dump(by_alias=True)
+        assert registration_raw["pin_verifier"] is None
         thank_you_raw = documents[THANK_YOU_TABLE].model_dump(by_alias=True)
         assert isinstance(thank_you_raw["message_ciphertext"], bytes)
         assert isinstance(thank_you_raw["image_1_ciphertext"], bytes)
@@ -176,7 +178,7 @@ async def test_target_documents_preserve_compound_ids_and_binary_values() -> Non
                 id=ParticipantDocumentId(draw_id="another-draw", giver_id=GIVER_ID),
                 draw_id=DRAW_ID,
                 giver_id=GIVER_ID,
-                name="John Doe",
+                name="johndoe",
                 email="johndoe@example.com",
                 pairing_for_giver=b"sealed-for-giver",
                 pairing_for_organizer=b"sealed-for-organizer",
@@ -187,6 +189,36 @@ async def test_target_documents_preserve_compound_ids_and_binary_values() -> Non
                 reveal_count=0,
                 previously_disclosed=False,
             )
+    finally:
+        await driver.close()
+
+
+async def test_registration_document_preserves_optional_pin_verifier_bytes() -> None:
+    """Registration verifiers default to none and remain bytes when present."""
+    driver = mongo_driver(FakeAsyncMongoDatabase())
+    await driver.open()
+    try:
+        without_pin = RelationalRegistrationDocument(
+            id=GIVER_ID,
+            name="johndoe",
+            email="johndoe@example.com",
+            sealed_contact=b"sealed-contact",
+            registered_at=NOW,
+        )
+        assert without_pin.pin_verifier is None
+
+        verifier = b"v" * 48
+        with_pin = RelationalRegistrationDocument(
+            id=GIVER_ID,
+            name="johndoe",
+            email="johndoe@example.com",
+            sealed_contact=b"sealed-contact",
+            pin_verifier=verifier,
+            registered_at=NOW,
+        )
+        raw = with_pin.model_dump(by_alias=True)
+        assert raw["pin_verifier"] == verifier
+        assert isinstance(raw["pin_verifier"], bytes)
     finally:
         await driver.close()
 

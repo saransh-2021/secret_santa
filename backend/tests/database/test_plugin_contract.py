@@ -29,8 +29,11 @@ from backend.database import (
     DatabasePlugin,
     ManifestImmutabilityError,
     ManifestOverwriteError,
+    ManifestStorageError,
     RegistrationClosedError,
+    RegistrationNotFoundError,
     RelationalDatabase,
+    StoredRegistrationAuth,
 )
 from backend.database.mutations import (
     apply_check_in_status_mutation,
@@ -38,7 +41,14 @@ from backend.database.mutations import (
 )
 from backend.database.plugins.postgres import operations as postgres_operations
 from backend.database.plugins.postgres.repository import PostgresDriver
-from backend.models.domain import AutomationStepRecord, EnvironmentSettings, ParticipantInput
+from backend.models.domain import (
+    AutomationStepRecord,
+    DrawManifest,
+    EnvironmentSettings,
+    ParticipantInput,
+    compute_manifest_hash,
+)
+from backend.services.excel_io import ExcelValidationError
 from backend.services.matcher import generate_verified_draw
 from backend.services.pairing_swaps import plan_reroll, prepare_swap
 from backend.settings import AppSettings
@@ -61,6 +71,434 @@ def _make_plugin(driver: DatabaseDriver) -> RelationalDatabase:
 def plugin(driver: DatabaseDriver) -> RelationalDatabase:
     """A direct relational database for the current driver."""
     return _make_plugin(driver)
+
+
+def _manifest_created_at(draw_id: str, created_at: str) -> DrawManifest:
+    """Build a valid manifest whose draw timestamp supports registration cutoff tests."""
+    manifest = sample_manifest(draw_id)
+    return manifest.model_copy(
+        update={
+            "created_at": created_at,
+            "manifest_hash": compute_manifest_hash(
+                draw_id=manifest.draw_id,
+                environment=manifest.environment,
+                created_at=created_at,
+                entries=manifest.entries,
+            ),
+        }
+    )
+
+
+def test_registration_auth_public_contract() -> None:
+    """Registration auth rows and not-found errors have stable public shapes."""
+    participant = ParticipantInput(
+        giver_id="p_001",
+        name="John Doe",
+        email="johndoe@example.com",
+        address="1 Test Street",
+        phone="+91 98765 43210",
+    )
+    registered_at = datetime(2026, 12, 1, 10, tzinfo=UTC)
+    auth = StoredRegistrationAuth(
+        participant=participant,
+        pin_verifier=b"j" * 48,
+        registered_at=registered_at,
+    )
+
+    assert auth.participant == participant
+    assert auth.pin_verifier == b"j" * 48
+    assert auth.registered_at == registered_at
+    assert issubclass(RegistrationNotFoundError, ManifestStorageError)
+    error = RegistrationNotFoundError("Registration not found.")
+    assert error.retryable is False
+
+
+async def test_registration_metadata_includes_name_and_tracks_rename(
+    plugin: RelationalDatabase, driver: DatabaseDriver
+) -> None:
+    """Plain metadata exposes the current name while retaining registration time."""
+    repo = plugin.manifests
+    await repo.add_registration(
+        name="John Doe",
+        email="johndoe@example.com",
+        address="1 Test Street",
+        phone="+91 98765 43210",
+        pin_verifier=b"j" * 48,
+    )
+
+    store_metadata, _ = await driver.committed_store.read_registration_metadata()
+    repo_metadata, _ = await repo.fetch_registration_metadata()
+    assert store_metadata == repo_metadata
+    assert store_metadata == (("p_001", "John Doe", store_metadata[0][2]),)
+    assert store_metadata[0][2]
+    registered_at_iso = store_metadata[0][2]
+
+    await repo.rename_registration(giver_id="p_001", expected_name="John Doe", name="Jane Doe")
+
+    renamed_store_metadata, _ = await driver.committed_store.read_registration_metadata()
+    renamed_repo_metadata, _ = await repo.fetch_registration_metadata()
+    assert renamed_store_metadata == renamed_repo_metadata
+    assert renamed_store_metadata == (("p_001", "Jane Doe", registered_at_iso),)
+
+
+async def test_registration_auth_survives_alphabetical_resorting(
+    plugin: RelationalDatabase,
+) -> None:
+    """Reassigned giver IDs never detach a registration from its auth row."""
+    repo = plugin.manifests
+    await repo.add_registration(
+        name="Zoe Doe",
+        email="zoedoe@example.com",
+        address="1 Test Street",
+        phone="+91 98765 43210",
+        pin_verifier=b"z" * 48,
+    )
+    original_zoe = await repo.fetch_registration_for_edit("zoedoe@example.com")
+    assert original_zoe is not None
+    assert original_zoe.participant.giver_id == "p_001"
+
+    await repo.add_registration(
+        name="Bob Doe",
+        email="bobdoe@example.com",
+        address="2 Test Street",
+        phone="+91 98765 43211",
+        pin_verifier=b"b" * 48,
+    )
+
+    zoe = await repo.fetch_registration_for_edit("zoedoe@example.com")
+    bob = await repo.fetch_registration_for_edit("bobdoe@example.com")
+    assert zoe is not None
+    assert bob is not None
+    assert [(p.giver_id, p.name) for p in await repo.fetch_registrations()] == [
+        ("p_001", "Bob Doe"),
+        ("p_002", "Zoe Doe"),
+    ]
+    assert zoe.participant.giver_id == "p_002"
+    assert zoe.pin_verifier == b"z" * 48
+    assert zoe.registered_at == original_zoe.registered_at
+    assert bob.participant.giver_id == "p_001"
+    assert bob.pin_verifier == b"b" * 48
+
+
+async def test_self_service_registration_edit_preserves_identity_and_validates_changes(
+    plugin: RelationalDatabase,
+) -> None:
+    """Self-service edits support moves and reject duplicate, stale, and closed writes."""
+    repo = plugin.manifests
+    await repo.add_registration(
+        name="Zoe Doe",
+        email="zoedoe@example.com",
+        address="1 Test Street",
+        phone="+91 98765 43210",
+        pin_verifier=b"z" * 48,
+    )
+    await repo.add_registration(
+        name="John Doe",
+        email="johndoe@example.com",
+        address="2 Test Street",
+        phone="+91 98765 43211",
+        pin_verifier=b"j" * 48,
+    )
+    zoe_before = await repo.fetch_registration_for_edit("ZOEDOE@EXAMPLE.COM")
+    john_before = await repo.fetch_registration_for_edit("johndoe@example.com")
+    assert zoe_before is not None
+    assert john_before is not None
+    assert await repo.fetch_registration_for_edit("missing@example.com") is None
+
+    roster, updated = await repo.update_registration(
+        current_email="zoedoe@example.com",
+        expected_pin_verifier=b"z" * 48,
+        name="Jane Doe",
+        email="janedoe@example.com",
+        address="3 Test Street",
+        phone="+91 98765 43212",
+        interests="Board games",
+        please_avoid="Perfume",
+    )
+    assert [(p.giver_id, p.name) for p in roster] == [
+        ("p_001", "Jane Doe"),
+        ("p_002", "John Doe"),
+    ]
+    assert updated.name == "Jane Doe"
+    jane = await repo.fetch_registration_for_edit("JANEDOE@EXAMPLE.COM")
+    john_after = await repo.fetch_registration_for_edit("johndoe@example.com")
+    assert jane is not None
+    assert john_after is not None
+    assert jane.pin_verifier == b"z" * 48
+    assert jane.registered_at == zoe_before.registered_at
+    assert john_after.pin_verifier == b"j" * 48
+    assert john_after.registered_at == john_before.registered_at
+
+    roster, updated = await repo.update_registration(
+        current_email="janedoe@example.com",
+        expected_pin_verifier=b"z" * 48,
+        name="Jane Doe",
+        email="janedoe@example.com",
+        address="4 Test Street",
+        phone="+91 98765 43213",
+        interests="Books",
+        please_avoid="Candy",
+    )
+    assert updated in roster
+    assert updated.address == "4 Test Street"
+    assert updated.interests == "Books"
+
+    with pytest.raises(ExcelValidationError):
+        await repo.update_registration(
+            current_email="janedoe@example.com",
+            expected_pin_verifier=b"z" * 48,
+            name="John Doe",
+            email="janedoe@example.com",
+            address="4 Test Street",
+            phone="+91 98765 43213",
+        )
+    with pytest.raises(ExcelValidationError):
+        await repo.update_registration(
+            current_email="janedoe@example.com",
+            expected_pin_verifier=b"z" * 48,
+            name="Jane Doe",
+            email="johndoe@example.com",
+            address="4 Test Street",
+            phone="+91 98765 43213",
+        )
+    with pytest.raises(ManifestOverwriteError):
+        await repo.update_registration(
+            current_email="janedoe@example.com",
+            expected_pin_verifier=b"x" * 48,
+            name="Jane Doe",
+            email="janedoe@example.com",
+            address="5 Test Street",
+            phone="+91 98765 43214",
+        )
+
+    await repo.set_registration_open(False)
+    with pytest.raises(RegistrationClosedError):
+        await repo.fetch_registration_for_edit("janedoe@example.com")
+    with pytest.raises(RegistrationClosedError):
+        await repo.update_registration(
+            current_email="janedoe@example.com",
+            expected_pin_verifier=b"z" * 48,
+            name="Jane Doe",
+            email="janedoe@example.com",
+            address="6 Test Street",
+            phone="+91 98765 43215",
+        )
+
+
+async def test_draw_initialization_invalidates_registration_pin_verifiers(
+    plugin: RelationalDatabase, driver: DatabaseDriver
+) -> None:
+    """Draw boundaries clear old verifier rows while preserving later authenticated rows."""
+    repo = plugin.manifests
+    await repo.add_registration(
+        name="John Doe",
+        email="johndoe@example.com",
+        address="1 Test Street",
+        phone="+91 98765 43210",
+        pin_verifier=b"j" * 48,
+    )
+    await repo.add_registration(
+        name="Jane Doe",
+        email="janedoe@example.com",
+        address="2 Test Street",
+        phone="+91 98765 43211",
+        pin_verifier=b"n" * 48,
+    )
+    john_before = await repo.fetch_registration_for_edit("johndoe@example.com")
+    jane_before = await repo.fetch_registration_for_edit("janedoe@example.com")
+    assert john_before is not None
+    assert jane_before is not None
+
+    manifest = _manifest_created_at("draw-registration-cutoff", "2020-01-01T00:00:00+00:00")
+    await repo.initialize_manifest(manifest)
+    await repo.set_registration_open(True, force_reopen=True)
+
+    john_after_draw = await repo.fetch_registration_for_edit("johndoe@example.com")
+    jane_after_draw = await repo.fetch_registration_for_edit("janedoe@example.com")
+    assert john_after_draw is not None
+    assert jane_after_draw is not None
+    assert john_after_draw.pin_verifier is None
+    assert jane_after_draw.pin_verifier is None
+    assert john_after_draw.registered_at == john_before.registered_at
+    assert jane_after_draw.registered_at == jane_before.registered_at
+    assert [p.name for p in await repo.fetch_registrations()] == ["Jane Doe", "John Doe"]
+
+    await repo.add_registration(
+        name="Late Comer",
+        email="latecomer@example.com",
+        address="3 Test Street",
+        phone="+91 98765 43212",
+        pin_verifier=b"l" * 48,
+    )
+    late = await repo.fetch_registration_for_edit("latecomer@example.com")
+    assert late is not None
+    assert late.pin_verifier == b"l" * 48
+    assert late.registered_at > datetime.fromisoformat(manifest.created_at)
+    john_still_cleared = await repo.fetch_registration_for_edit("johndoe@example.com")
+    assert john_still_cleared is not None
+    assert john_still_cleared.pin_verifier is None
+
+    await repo.initialize_manifest(manifest, force_reinitialize=True)
+    await repo.set_registration_open(True, force_reopen=True)
+    cleared_late = await repo.fetch_registration_for_edit("latecomer@example.com")
+    assert cleared_late is not None
+    assert cleared_late.pin_verifier is None
+
+    injected = StoredRegistrationAuth(
+        participant=ParticipantInput(
+            giver_id="p_004",
+            name="John Doe",
+            email="johndoe@example.com",
+            address="4 Test Street",
+            phone="+91 98765 43213",
+        ),
+        pin_verifier=b"o" * 48,
+        registered_at=datetime(2019, 12, 31, 23, 59, tzinfo=UTC),
+    )
+    await driver.committed_store.write_registrations([injected], registration_open=True)
+    unsafe = await repo.fetch_registration_for_edit("johndoe@example.com")
+    assert unsafe is not None
+    assert unsafe.pin_verifier is None
+    with pytest.raises(ManifestOverwriteError):
+        await repo.update_registration(
+            current_email="johndoe@example.com",
+            expected_pin_verifier=b"o" * 48,
+            name="John Doe",
+            email="johndoe@example.com",
+            address="5 Test Street",
+            phone="+91 98765 43214",
+        )
+
+
+@pytest.mark.parametrize("registration_open", [True, False])
+async def test_organizer_rename_registration_contract(
+    plugin: RelationalDatabase, registration_open: bool
+) -> None:
+    """Organizer rename works before a draw and preserves auth through re-indexing."""
+    repo = plugin.manifests
+    await repo.add_registration(
+        name="Zoe Doe",
+        email="zoedoe@example.com",
+        address="1 Test Street",
+        phone="+91 98765 43210",
+        pin_verifier=b"z" * 48,
+    )
+    await repo.add_registration(
+        name="Jane Doe",
+        email="janedoe@example.com",
+        address="2 Test Street",
+        phone="+91 98765 43211",
+        pin_verifier=b"j" * 48,
+    )
+    zoe_before = await repo.fetch_registration_for_edit("zoedoe@example.com")
+    jane_before = await repo.fetch_registration_for_edit("janedoe@example.com")
+    assert zoe_before is not None
+    assert jane_before is not None
+    await repo.set_registration_open(registration_open)
+
+    roster, renamed = await repo.rename_registration(
+        giver_id="p_002", expected_name="Zoe Doe", name="Bob Doe"
+    )
+    assert [(p.giver_id, p.name) for p in roster] == [
+        ("p_001", "Bob Doe"),
+        ("p_002", "Jane Doe"),
+    ]
+    assert renamed.name == "Bob Doe"
+    if not registration_open:
+        await repo.set_registration_open(True)
+    bob = await repo.fetch_registration_for_edit("zoedoe@example.com")
+    jane = await repo.fetch_registration_for_edit("janedoe@example.com")
+    assert bob is not None
+    assert jane is not None
+    assert bob.pin_verifier == b"z" * 48
+    assert bob.registered_at == zoe_before.registered_at
+    assert jane.pin_verifier == b"j" * 48
+    assert jane.registered_at == jane_before.registered_at
+
+    with pytest.raises(ExcelValidationError):
+        await repo.rename_registration(giver_id="p_001", expected_name="Bob Doe", name="Jane Doe")
+    with pytest.raises(RegistrationNotFoundError):
+        await repo.rename_registration(giver_id="p_999", expected_name="John Doe", name="John Doe")
+    with pytest.raises(ManifestOverwriteError):
+        await repo.rename_registration(giver_id="p_001", expected_name="Zoe Doe", name="John Doe")
+
+
+@pytest.mark.parametrize("registration_open", [True, False])
+async def test_organizer_delete_registration_contract(
+    plugin: RelationalDatabase, registration_open: bool
+) -> None:
+    """Organizer delete reindexes rows, preserves auth, and supports an empty roster."""
+    repo = plugin.manifests
+    await repo.add_registration(
+        name="Zoe Doe",
+        email="zoedoe@example.com",
+        address="1 Test Street",
+        phone="+91 98765 43210",
+        pin_verifier=b"z" * 48,
+    )
+    await repo.add_registration(
+        name="Bob Doe",
+        email="bobdoe@example.com",
+        address="2 Test Street",
+        phone="+91 98765 43211",
+        pin_verifier=b"b" * 48,
+    )
+    bob_before = await repo.fetch_registration_for_edit("bobdoe@example.com")
+    assert bob_before is not None
+    await repo.set_registration_open(registration_open)
+
+    roster, deleted = await repo.delete_registration(giver_id="p_002", expected_name="Zoe Doe")
+    assert deleted.name == "Zoe Doe"
+    assert [(p.giver_id, p.name) for p in roster] == [("p_001", "Bob Doe")]
+    if not registration_open:
+        await repo.set_registration_open(True)
+    bob = await repo.fetch_registration_for_edit("bobdoe@example.com")
+    assert bob is not None
+    assert bob.pin_verifier == b"b" * 48
+    assert bob.registered_at == bob_before.registered_at
+
+    with pytest.raises(RegistrationNotFoundError):
+        await repo.delete_registration(giver_id="p_999", expected_name="John Doe")
+    with pytest.raises(ManifestOverwriteError):
+        await repo.delete_registration(giver_id="p_001", expected_name="Zoe Doe")
+
+    roster, deleted = await repo.delete_registration(giver_id="p_001", expected_name="Bob Doe")
+    assert deleted.name == "Bob Doe"
+    assert roster == []
+    assert await repo.fetch_registrations() == []
+
+
+async def test_organizer_registration_mutations_require_reopen_during_draw(
+    plugin: RelationalDatabase,
+) -> None:
+    """An active closed draw locks organizer mutations until explicitly reopened."""
+    repo = plugin.manifests
+    await repo.add_registration(
+        name="Zoe Doe",
+        email="zoedoe@example.com",
+        address="1 Test Street",
+        phone="+91 98765 43210",
+        pin_verifier=b"z" * 48,
+    )
+    await repo.add_registration(
+        name="Bob Doe",
+        email="bobdoe@example.com",
+        address="2 Test Street",
+        phone="+91 98765 43211",
+        pin_verifier=b"b" * 48,
+    )
+    await repo.initialize_manifest(sample_manifest())
+
+    with pytest.raises(ManifestOverwriteError):
+        await repo.rename_registration(giver_id="p_002", expected_name="Zoe Doe", name="Jane Doe")
+    with pytest.raises(ManifestOverwriteError):
+        await repo.delete_registration(giver_id="p_001", expected_name="Bob Doe")
+
+    await repo.set_registration_open(True, force_reopen=True)
+    await repo.rename_registration(giver_id="p_002", expected_name="Zoe Doe", name="Jane Doe")
+    roster, deleted = await repo.delete_registration(giver_id="p_001", expected_name="Bob Doe")
+    assert deleted.name == "Bob Doe"
+    assert [(p.giver_id, p.name) for p in roster] == [("p_001", "Jane Doe")]
 
 
 def test_old_manifest_loads_receipt_defaults_without_changing_hash() -> None:
@@ -482,10 +920,13 @@ async def test_registration_closes_on_draw_and_persists(
         await repo.add_registration(
             name="Jane Doe", email="janedoe@example.com", address="2 Test Street"
         )
-    assert await repo.set_registration_open(True)
+    with pytest.raises(ManifestOverwriteError):
+        await repo.set_registration_open(True)
+    assert await repo.set_registration_open(True, force_reopen=True)
     restarted = _make_plugin(driver)
     assert await restarted.manifests.is_registration_open()
     assert [p.name for p in await restarted.manifests.fetch_registrations()] == ["John Doe"]
+    assert not await restarted.manifests.set_registration_open(False)
 
 
 async def test_registration_defaults_closed_when_draw_exists_without_state(

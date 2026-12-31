@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypedDict
 
 import pytest
 from pydantic import SecretStr
@@ -62,8 +62,18 @@ from backend.tests.fakes import (
 )
 from backend.tests.test_matcher_and_proof import _make_participants
 
+
+class _RegistrationFixture(TypedDict):
+    """Typed synthetic registration fields for repository test calls."""
+
+    name: str
+    email: str
+    address: str
+    phone: str
+
+
 FAST_ITERATIONS = 1_000
-TEST_REGISTRATION = {
+TEST_REGISTRATION: _RegistrationFixture = {
     "name": "johndoe",
     "email": "johndoe@example.invalid",
     "address": "opaque address fixture",

@@ -150,6 +150,7 @@ class RelationalRegistrationRecord(Base):
     name: Mapped[str] = mapped_column(Text)
     email: Mapped[str] = mapped_column(Text)
     sealed_contact: Mapped[bytes] = mapped_column(LargeBinary)
+    pin_verifier: Mapped[bytes | None] = mapped_column(LargeBinary)
     registered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 

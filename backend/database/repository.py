@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -20,10 +21,12 @@ from backend.database.exceptions import (
     ManifestOverwriteError,
     ManifestStorageError,
     RegistrationClosedError,
+    RegistrationNotFoundError,
 )
 from backend.database.interface import (
     CommittedManifestStore,
     ManifestRepository,
+    StoredRegistrationAuth,
     recovery_queue_scope,
 )
 from backend.database.mutations import (
@@ -42,8 +45,14 @@ from backend.models.domain import (
     EncryptedThankYouRecord,
     ParticipantInput,
     ThankYouSubmissionResult,
+    canonical_storage_datetime,
 )
-from backend.services.excel_io import validate_and_append_registration
+from backend.services.excel_io import (
+    remove_and_reindex_registration,
+    validate_and_append_registration_with_map,
+    validate_and_rename_registration,
+    validate_and_update_registration,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -89,8 +98,8 @@ class RelationalManifestRepository(ManifestRepository):
 
     async def fetch_registration_metadata(
         self,
-    ) -> tuple[tuple[tuple[str, str], ...], bool]:
-        """Read plaintext signup timestamps and resolve the effective open flag."""
+    ) -> tuple[tuple[tuple[str, str, str], ...], bool]:
+        """Read plaintext signup metadata and resolve the effective open flag."""
         rows, is_open = await self._store.read_registration_metadata()
         if is_open is not None:
             return rows, is_open
@@ -105,13 +114,15 @@ class RelationalManifestRepository(ManifestRepository):
         manifest = await self._verified_manifest()
         return manifest is None and not participants
 
-    async def set_registration_open(self, is_open: bool) -> bool:
+    async def set_registration_open(self, is_open: bool, *, force_reopen: bool = False) -> bool:
         """Open or close registration in the focused settings and registration transaction."""
         async with self._lock:
+            if is_open and not force_reopen and await self._verified_manifest() is not None:
+                raise ManifestOverwriteError("Active DrawManifest already exists.")
             environment = await self._store.read_environment_settings()
-            participants, _ = await self._store.read_registrations()
+            auth_rows, _ = await self._store.read_registration_auth_rows()
             await self._store.write_registrations(
-                participants,
+                auth_rows,
                 registration_open=is_open,
                 expected_updated_at=environment.updated_at if environment is not None else None,
             )
@@ -126,17 +137,20 @@ class RelationalManifestRepository(ManifestRepository):
         phone: str = "",
         interests: str = "",
         please_avoid: str = "",
+        pin_verifier: bytes | None = None,
     ) -> list[ParticipantInput]:
         """Validate and atomically persist one signup while registration is open."""
         async with self._lock:
             environment = await self._store.read_environment_settings()
-            current, is_open = await self._store.read_registrations()
-            if is_open is False:
+            auth_rows, is_open = await self._store.read_registration_auth_rows()
+            if is_open is False or (
+                is_open is None and await self._verified_manifest() is not None
+            ):
                 raise RegistrationClosedError(
                     "Participant registration has been closed by the organizer."
                 )
-            updated = validate_and_append_registration(
-                current,
+            updated, old_to_new, created_giver_id = validate_and_append_registration_with_map(
+                [row.participant for row in auth_rows],
                 name=name,
                 email=email,
                 address=address,
@@ -144,12 +158,197 @@ class RelationalManifestRepository(ManifestRepository):
                 interests=interests,
                 please_avoid=please_avoid,
             )
+            new_to_old = {new_id: old_id for old_id, new_id in old_to_new.items()}
+            auth_by_old = {row.participant.giver_id: row for row in auth_rows}
+            now = canonical_storage_datetime(datetime.now(UTC))
+            next_rows = [
+                StoredRegistrationAuth(
+                    participant=participant,
+                    pin_verifier=pin_verifier,
+                    registered_at=now,
+                )
+                if participant.giver_id == created_giver_id
+                else StoredRegistrationAuth(
+                    participant=participant,
+                    pin_verifier=auth_by_old[new_to_old[participant.giver_id]].pin_verifier,
+                    registered_at=auth_by_old[new_to_old[participant.giver_id]].registered_at,
+                )
+                for participant in updated
+            ]
             await self._store.write_registrations(
-                updated,
+                next_rows,
                 registration_open=True,
                 expected_updated_at=environment.updated_at if environment is not None else None,
             )
             return list(updated)
+
+    async def fetch_registration_for_edit(self, email: str) -> StoredRegistrationAuth | None:
+        """Return one open signup auth row for an email-based self-service edit."""
+        cleaned = email.strip().lower()
+        auth_rows, is_open = await self._store.read_registration_auth_rows()
+        manifest = await self._verified_manifest()
+        if is_open is False or (is_open is None and manifest is not None):
+            raise RegistrationClosedError(
+                "Participant registration has been closed by the organizer."
+            )
+        matched = next((row for row in auth_rows if row.participant.email.lower() == cleaned), None)
+        if matched is None:
+            return None
+        if manifest is not None and canonical_storage_datetime(
+            matched.registered_at
+        ) <= canonical_storage_datetime(datetime.fromisoformat(manifest.created_at)):
+            return StoredRegistrationAuth(
+                participant=matched.participant,
+                pin_verifier=None,
+                registered_at=matched.registered_at,
+            )
+        return matched
+
+    async def update_registration(
+        self,
+        *,
+        current_email: str,
+        expected_pin_verifier: bytes,
+        name: str,
+        email: str,
+        address: str,
+        phone: str = "",
+        interests: str = "",
+        please_avoid: str = "",
+    ) -> tuple[list[ParticipantInput], ParticipantInput]:
+        """Validate and persist an authenticated self-service registration edit."""
+        async with self._lock:
+            environment = await self._store.read_environment_settings()
+            auth_rows, is_open = await self._store.read_registration_auth_rows()
+            manifest = await self._verified_manifest()
+            if is_open is False or (is_open is None and manifest is not None):
+                raise RegistrationClosedError(
+                    "Participant registration has been closed by the organizer."
+                )
+            cleaned = current_email.strip().lower()
+            matched = next(
+                (row for row in auth_rows if row.participant.email.lower() == cleaned), None
+            )
+            if matched is None:
+                raise RegistrationNotFoundError("Participant registration was not found.")
+            registration_predates_draw = manifest is not None and canonical_storage_datetime(
+                matched.registered_at
+            ) <= canonical_storage_datetime(datetime.fromisoformat(manifest.created_at))
+            if (
+                registration_predates_draw
+                or matched.pin_verifier is None
+                or not hmac.compare_digest(matched.pin_verifier, expected_pin_verifier)
+            ):
+                raise ManifestOverwriteError("Registration changed; sign in with your PIN again.")
+            updated, old_to_new, updated_participant = validate_and_update_registration(
+                [row.participant for row in auth_rows],
+                target_giver_id=matched.participant.giver_id,
+                name=name,
+                email=email,
+                address=address,
+                phone=phone,
+                interests=interests,
+                please_avoid=please_avoid,
+            )
+            new_to_old = {new_id: old_id for old_id, new_id in old_to_new.items()}
+            auth_by_old = {row.participant.giver_id: row for row in auth_rows}
+            next_rows = [
+                StoredRegistrationAuth(
+                    participant=participant,
+                    pin_verifier=auth_by_old[new_to_old[participant.giver_id]].pin_verifier,
+                    registered_at=auth_by_old[new_to_old[participant.giver_id]].registered_at,
+                )
+                for participant in updated
+            ]
+            await self._store.write_registrations(
+                next_rows,
+                registration_open=True,
+                expected_updated_at=environment.updated_at if environment is not None else None,
+            )
+            return list(updated), updated_participant
+
+    async def rename_registration(
+        self, *, giver_id: str, expected_name: str, name: str
+    ) -> tuple[list[ParticipantInput], ParticipantInput]:
+        """Rename one organizer-managed signup while preserving auth identity."""
+        async with self._lock:
+            environment = await self._store.read_environment_settings()
+            auth_rows, is_open = await self._store.read_registration_auth_rows()
+            manifest = await self._verified_manifest()
+            effective_open = (
+                is_open if is_open is not None else (manifest is None and not auth_rows)
+            )
+            if manifest is not None and not effective_open:
+                raise ManifestOverwriteError(
+                    "Reopen registration explicitly before editing signups while a draw is active."
+                )
+            target = next((row for row in auth_rows if row.participant.giver_id == giver_id), None)
+            if target is None:
+                raise RegistrationNotFoundError("Participant registration was not found.")
+            if target.participant.name != expected_name.strip():
+                raise ManifestOverwriteError("The signup roster changed. Refresh and try again.")
+            updated, old_to_new, changed = validate_and_rename_registration(
+                [row.participant for row in auth_rows],
+                target_giver_id=giver_id,
+                name=name,
+            )
+            new_to_old = {new_id: old_id for old_id, new_id in old_to_new.items()}
+            auth_by_old = {row.participant.giver_id: row for row in auth_rows}
+            next_rows = [
+                StoredRegistrationAuth(
+                    participant=participant,
+                    pin_verifier=auth_by_old[new_to_old[participant.giver_id]].pin_verifier,
+                    registered_at=auth_by_old[new_to_old[participant.giver_id]].registered_at,
+                )
+                for participant in updated
+            ]
+            await self._store.write_registrations(
+                next_rows,
+                registration_open=effective_open,
+                expected_updated_at=environment.updated_at if environment is not None else None,
+            )
+            return list(updated), changed
+
+    async def delete_registration(
+        self, *, giver_id: str, expected_name: str
+    ) -> tuple[list[ParticipantInput], ParticipantInput]:
+        """Delete one organizer-managed signup while preserving surviving auth rows."""
+        async with self._lock:
+            environment = await self._store.read_environment_settings()
+            auth_rows, is_open = await self._store.read_registration_auth_rows()
+            manifest = await self._verified_manifest()
+            effective_open = (
+                is_open if is_open is not None else (manifest is None and not auth_rows)
+            )
+            if manifest is not None and not effective_open:
+                raise ManifestOverwriteError(
+                    "Reopen registration explicitly before editing signups while a draw is active."
+                )
+            target = next((row for row in auth_rows if row.participant.giver_id == giver_id), None)
+            if target is None:
+                raise RegistrationNotFoundError("Participant registration was not found.")
+            if target.participant.name != expected_name.strip():
+                raise ManifestOverwriteError("The signup roster changed. Refresh and try again.")
+            updated, old_to_new, changed = remove_and_reindex_registration(
+                [row.participant for row in auth_rows],
+                target_giver_id=giver_id,
+            )
+            new_to_old = {new_id: old_id for old_id, new_id in old_to_new.items()}
+            auth_by_old = {row.participant.giver_id: row for row in auth_rows}
+            next_rows = [
+                StoredRegistrationAuth(
+                    participant=participant,
+                    pin_verifier=auth_by_old[new_to_old[participant.giver_id]].pin_verifier,
+                    registered_at=auth_by_old[new_to_old[participant.giver_id]].registered_at,
+                )
+                for participant in updated
+            ]
+            await self._store.write_registrations(
+                next_rows,
+                registration_open=effective_open,
+                expected_updated_at=environment.updated_at if environment is not None else None,
+            )
+            return list(updated), changed
 
     async def flush(self) -> bool:
         """Compatibility no-op; perform no write and always return false."""
@@ -179,9 +378,13 @@ class RelationalManifestRepository(ManifestRepository):
                     "Pass force_reinitialize=True to replace it intentionally."
                 )
             await self._store.create_draw(manifest, force_reinitialize=force_reinitialize)
-            participants, _ = await self._store.read_registrations()
+            auth_rows, _ = await self._store.read_registration_auth_rows()
             try:
-                await self._store.write_registrations(participants, registration_open=False)
+                await self._store.write_registrations(
+                    auth_rows,
+                    registration_open=False,
+                    clear_pin_verifiers=True,
+                )
             except ManifestStorageError:
                 logger.warning(
                     "Unable to persist closed registration state during draw initialization.",

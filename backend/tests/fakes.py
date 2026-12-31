@@ -46,6 +46,7 @@ from backend.database import (
     QueueUnavailableError,
     RecoveryQueueRepository,
     RelationalDatabase,
+    StoredRegistrationAuth,
 )
 from backend.database.exceptions import CLAIM_LOST_MESSAGE, ThankYouAlreadySubmittedError
 from backend.database.interface import EmailJobKind, pin_digest, utc_now_milliseconds
@@ -428,6 +429,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
         self.manifest: DrawManifest | None = None
         self.registrations: list[ParticipantInput] = []
         self.registration_timestamps: dict[str, str] = {}
+        self.registration_pin_verifiers: dict[str, bytes | None] = {}
         self.registration_open: bool | None = None
         self.environment_settings: EnvironmentSettings | None = None
         self.relational_draws: dict[str, DrawManifest] = {}
@@ -683,28 +685,61 @@ class InMemoryCommittedStore(CommittedManifestStore):
             self.manifest = updated.model_copy(deep=True)
         self._notify_change(DatabaseChangeDomain.MANIFEST)
 
+    async def read_registration_auth_rows(
+        self,
+    ) -> tuple[list[StoredRegistrationAuth], bool | None]:
+        """Return independent signup auth rows and the persisted open flag."""
+        default_registered_at = utc_now_milliseconds()
+        rows = [
+            StoredRegistrationAuth(
+                participant=participant.model_copy(deep=True),
+                pin_verifier=(
+                    bytes(verifier)
+                    if (verifier := self.registration_pin_verifiers.get(participant.giver_id))
+                    is not None
+                    else None
+                ),
+                registered_at=canonical_storage_datetime(
+                    datetime.fromisoformat(
+                        self.registration_timestamps.get(
+                            participant.giver_id, default_registered_at.isoformat()
+                        )
+                    )
+                ),
+            )
+            for participant in self.registrations
+        ]
+        return rows, self.registration_open
+
     async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
         """Return independent copies of signup rows and the open flag."""
-        return list(self.registrations), self.registration_open
+        auth_rows, is_open = await self.read_registration_auth_rows()
+        return [row.participant for row in auth_rows], is_open
 
     async def read_registration_metadata(
         self,
-    ) -> tuple[tuple[tuple[str, str], ...], bool | None]:
-        """Return sorted (giver_id, registered_at_iso) pairs and the open flag."""
+    ) -> tuple[tuple[tuple[str, str, str], ...], bool | None]:
+        """Return sorted signup identities and registration timestamps."""
+        auth_rows, is_open = await self.read_registration_auth_rows()
         rows = tuple(
             sorted(
-                (row.giver_id, self.registration_timestamps.get(row.giver_id, ""))
-                for row in self.registrations
+                (
+                    row.participant.giver_id,
+                    row.participant.name,
+                    row.registered_at.isoformat(),
+                )
+                for row in auth_rows
             )
         )
-        return rows, self.registration_open
+        return rows, is_open
 
     async def write_registrations(
         self,
-        participants: Sequence[ParticipantInput],
+        participants: Sequence[ParticipantInput | StoredRegistrationAuth],
         *,
         registration_open: bool,
         expected_updated_at: datetime | None = None,
+        clear_pin_verifiers: bool = False,
     ) -> None:
         """Replace signup rows and the open flag against the environment version."""
         async with self._row_lock:
@@ -729,14 +764,36 @@ class InMemoryCommittedStore(CommittedManifestStore):
                     desired,
                     expected or current.updated_at,
                 )
-            now_iso = utc_now_milliseconds().isoformat()
-            self.registration_timestamps = {
-                participant.giver_id: self.registration_timestamps.get(
-                    participant.giver_id, now_iso
+            now = canonical_storage_datetime(datetime.now(UTC))
+            stored_participants: list[ParticipantInput] = []
+            stored_timestamps: dict[str, str] = {}
+            stored_verifiers: dict[str, bytes | None] = {}
+            for item in participants:
+                if isinstance(item, StoredRegistrationAuth):
+                    participant = item.participant
+                    registered_at = canonical_storage_datetime(item.registered_at)
+                    pin_verifier = None if clear_pin_verifiers else item.pin_verifier
+                else:
+                    participant = item
+                    existing_timestamp = self.registration_timestamps.get(item.giver_id)
+                    registered_at = canonical_storage_datetime(
+                        datetime.fromisoformat(existing_timestamp)
+                        if existing_timestamp is not None
+                        else now
+                    )
+                    pin_verifier = (
+                        None
+                        if clear_pin_verifiers
+                        else self.registration_pin_verifiers.get(item.giver_id)
+                    )
+                stored_participants.append(participant.model_copy(deep=True))
+                stored_timestamps[participant.giver_id] = registered_at.isoformat()
+                stored_verifiers[participant.giver_id] = (
+                    bytes(pin_verifier) if pin_verifier is not None else None
                 )
-                for participant in participants
-            }
-            self.registrations = list(participants)
+            self.registrations = stored_participants
+            self.registration_timestamps = stored_timestamps
+            self.registration_pin_verifiers = stored_verifiers
             self.registration_open = registration_open
             self.registration_writes += 1
         self._notify_change(DatabaseChangeDomain.REGISTRATIONS)

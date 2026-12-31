@@ -180,6 +180,7 @@ class RelationalRegistrationDocument(Document):
     name: str
     email: str
     sealed_contact: bytes
+    pin_verifier: bytes | None = None
     registered_at: datetime
 
     class Settings:

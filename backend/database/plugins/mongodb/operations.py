@@ -162,6 +162,14 @@ async def insert_draw_documents(
         await _collection(ParticipantDocument).insert_one(participant.model_dump(by_alias=True))
 
 
+async def delete_draw_documents(draw_id: str) -> None:
+    """Delete one draw and all dependent documents for an explicit replacement."""
+    await _collection(EmailDocument).delete_many({"draw_id": draw_id})
+    await _collection(ThankYouDocument).delete_many({"draw_id": draw_id})
+    await _collection(ParticipantDocument).delete_many({"draw_id": draw_id})
+    await _collection(DrawDocument).delete_many({_ID: draw_id})
+
+
 async def activate_draw(
     draw_id: str,
     *,
@@ -210,14 +218,14 @@ async def read_relational_registrations() -> list[dict[str, Any]]:
     return [raw async for raw in cursor]
 
 
-async def read_registration_metadata() -> list[tuple[str, datetime]]:
-    """Read plaintext signup identifiers and timestamps without sealed contact blobs."""
+async def read_registration_metadata() -> list[tuple[str, str, datetime]]:
+    """Read plaintext signup identities and timestamps without sealed contact blobs."""
     cursor = (
         _collection(RelationalRegistrationDocument)
-        .find({}, {_ID: 1, "registered_at": 1})
+        .find({}, {_ID: 1, "name": 1, "registered_at": 1})
         .sort([(_ID, ASCENDING)])
     )
-    return [(str(raw[_ID]), raw["registered_at"]) async for raw in cursor]
+    return [(str(raw[_ID]), str(raw["name"]), raw["registered_at"]) async for raw in cursor]
 
 
 async def replace_relational_registrations(
@@ -226,18 +234,12 @@ async def replace_relational_registrations(
     *,
     session: AsyncClientSession | None = None,
 ) -> None:
-    """Upsert the reviewed signup set and remove rows no longer present."""
+    """Replace the complete reviewed signup set inside the caller's transaction."""
+    del giver_ids
     collection = _collection(RelationalRegistrationDocument)
+    await collection.delete_many({}, session=session)
     for document in documents:
-        raw = document.model_dump(by_alias=True)
-        await collection.replace_one({_ID: document.id}, raw, upsert=True, session=session)
-    if giver_ids:
-        await collection.delete_many(
-            {_ID: {"$nin": list(giver_ids)}},
-            session=session,
-        )
-    else:
-        await collection.delete_many({}, session=session)
+        await collection.insert_one(document.model_dump(by_alias=True), session=session)
 
 
 async def replace_relational_registrations_transactional(

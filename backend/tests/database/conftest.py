@@ -26,11 +26,18 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from backend.constants import AppEnv
+from backend.constants import (
+    DATABASE_COMMAND_TIMEOUT_SECONDS,
+    DATABASE_CONNECT_TIMEOUT_SECONDS,
+    AppEnv,
+)
 from backend.database import DatabaseDriver
 from backend.database.plugins.mongodb.connection import create_mongodb_client, database_name
 from backend.database.plugins.mongodb.repository import MongoDriver
-from backend.database.plugins.postgres.connection import create_postgres_engine
+from backend.database.plugins.postgres.connection import (
+    create_postgres_engine,
+    parse_postgres_url,
+)
 from backend.database.plugins.postgres.repository import PostgresDriver
 from backend.tests.fakes import (
     TEST_COOLDOWN_SECONDS,
@@ -42,6 +49,7 @@ from backend.tests.fakes import (
 
 TEST_POSTGRES_URL_ENV = "TEST_POSTGRES_URL"
 TEST_MONGODB_URL_ENV = "TEST_MONGODB_URL"
+TEST_SANDBOX_PREFIX_ENV = "TEST_SANDBOX_PREFIX"
 MEMORY = "memory"
 POSTGRES_OFFLINE = "postgres-sqlite"
 POSTGRES_LIVE = "postgres-live"
@@ -57,28 +65,50 @@ SANDBOX_PREFIX = "ss_pytest_"
 SANDBOX_MAX_AGE_SECONDS = 3600
 SANDBOX_MAX_NAME_BYTES = 38
 _SANDBOX_TOKEN_BYTES = 6
-_SANDBOX_PATTERN = re.compile(rf"^{SANDBOX_PREFIX}(\d+)_[0-9a-f]{{{_SANDBOX_TOKEN_BYTES * 2}}}$")
+_SANDBOX_PREFIX_PATTERN = re.compile(r"^ss_[a-z0-9]{3,16}_$")
 POSTGRES_DEFAULT_SCHEMA = "public"
 # MongoDB "database is being dropped" (215) and "namespace not found" (26): already going away.
 _MONGO_DROP_IN_PROGRESS_OR_GONE = frozenset({215, 26})
 
 
-def new_sandbox_name(*, real_names: set[str], now: float | None = None) -> str:
+def active_sandbox_prefix() -> str:
+    """Return the configured throwaway-prefix, refusing unsafe database names."""
+    prefix = os.environ.get(TEST_SANDBOX_PREFIX_ENV, SANDBOX_PREFIX)
+    if prefix == POSTGRES_DEFAULT_SCHEMA or not _SANDBOX_PREFIX_PATTERN.fullmatch(prefix):
+        raise RuntimeError("Refusing to use an unsafe test sandbox prefix.")
+    return prefix
+
+
+def _sandbox_pattern(prefix: str) -> re.Pattern[str]:
+    """Build the exact sandbox-name pattern for a validated prefix."""
+    if prefix == POSTGRES_DEFAULT_SCHEMA or not _SANDBOX_PREFIX_PATTERN.fullmatch(prefix):
+        raise RuntimeError("Refusing to use an unsafe test sandbox prefix.")
+    return re.compile(rf"^{re.escape(prefix)}(\d+)_[0-9a-f]{{{_SANDBOX_TOKEN_BYTES * 2}}}$")
+
+
+def new_sandbox_name(
+    *,
+    real_names: set[str],
+    now: float | None = None,
+    prefix: str | None = None,
+) -> str:
     """Unique, recognisable name for one test's schema or database; never a real one."""
+    sandbox_prefix = active_sandbox_prefix() if prefix is None else prefix
     stamp = int(time.time() if now is None else now)
-    name = f"{SANDBOX_PREFIX}{stamp}_{secrets.token_hex(_SANDBOX_TOKEN_BYTES)}"
+    name = f"{sandbox_prefix}{stamp}_{secrets.token_hex(_SANDBOX_TOKEN_BYTES)}"
     if (
         name in real_names
         or len(name.encode()) > SANDBOX_MAX_NAME_BYTES
-        or not _SANDBOX_PATTERN.fullmatch(name)
+        or not _sandbox_pattern(sandbox_prefix).fullmatch(name)
     ):
         raise RuntimeError("Refusing to use a non-throwaway schema or database for tests.")
     return name
 
 
-def is_stale_sandbox(name: str, now: float) -> bool:
+def is_stale_sandbox(name: str, now: float, *, prefix: str | None = None) -> bool:
     """True only for sandboxes this suite created that a killed run left behind."""
-    match = _SANDBOX_PATTERN.fullmatch(name)
+    sandbox_prefix = active_sandbox_prefix() if prefix is None else prefix
+    match = _sandbox_pattern(sandbox_prefix).fullmatch(name)
     return match is not None and int(match[1]) < now - SANDBOX_MAX_AGE_SECONDS
 
 
@@ -122,13 +152,21 @@ async def _live_postgres_driver() -> AsyncGenerator[PostgresDriver, None]:
     url = os.environ[TEST_POSTGRES_URL_ENV]
     admin = create_postgres_engine(url)
     schema = new_sandbox_name(real_names={POSTGRES_DEFAULT_SCHEMA, make_url(url).database or ""})
+    assert schema != POSTGRES_DEFAULT_SCHEMA
     try:
         await _drop_stale_postgres_schemas(admin)
         async with admin.begin() as conn:
             await conn.execute(CreateSchema(schema))
-        sandboxed = create_postgres_engine(url).execution_options(
-            schema_translate_map={None: schema}
-        )
+        sandboxed = create_async_engine(
+            parse_postgres_url(url),
+            pool_pre_ping=True,
+            hide_parameters=True,
+            connect_args={
+                "timeout": DATABASE_CONNECT_TIMEOUT_SECONDS,
+                "command_timeout": DATABASE_COMMAND_TIMEOUT_SECONDS,
+                "server_settings": {"search_path": schema},
+            },
+        ).execution_options(schema_translate_map={None: schema})
         yield postgres_driver(sandboxed)
     finally:
         async with admin.begin() as conn:

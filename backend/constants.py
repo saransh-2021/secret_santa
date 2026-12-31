@@ -438,6 +438,23 @@ class RegistrationAction(StrEnum):
     CLOSE = "close"
 
 
+class RegistrationEntryAction(StrEnum):
+    """Organizer actions for one existing registration entry."""
+
+    RENAME = "rename"
+    DELETE = "delete"
+
+
+class AdminPrivilegeAction(StrEnum):
+    """Privileged organizer actions that change draw state."""
+
+    REOPEN_AFTER_DRAW = "reopen_after_draw"
+    REPLACE_ACTIVE_DRAW = "replace_active_draw"
+
+
+DRAW_OVERRIDE_ROLES: frozenset[str] = frozenset({"superadmin", "admin"})
+
+
 class EmailDeliveryMode(StrEnum):
     """Admin portal campaign output delivery mode."""
 
@@ -588,6 +605,7 @@ PBKDF2_ITERATIONS = 210_000
 AES_KEY_BYTES = 32
 AES_NONCE_BYTES = 12
 KDF_SALT_BYTES = 16
+REGISTRATION_PIN_VERIFIER_BYTES = KDF_SALT_BYTES + AES_KEY_BYTES
 COMMITMENT_SALT_BYTES = 16
 PAYLOAD_LENGTH_HEADER_BYTES = 2
 UNIFORM_PAYLOAD_BYTES = 512
@@ -620,6 +638,8 @@ MAX_DOWNLOAD_SLUG_LENGTH = 48
 # Registration-contact settings
 REGISTRATION_CONTACT_AAD = b"secret-santa-registration-contact-v1"
 PIN_VAULT_AAD_SUFFIX = ":pin"
+REGISTRATION_PIN_RATE_LIMIT_MAX_ATTEMPTS = 5
+REGISTRATION_PIN_RATE_LIMIT_WINDOW_SECONDS = 300
 
 # Database plugin storage names
 DEFAULT_DATABASE_NAME = "secret_santa"
@@ -667,6 +687,8 @@ RENDER_EXTERNAL_URL_ENV = "RENDER_EXTERNAL_URL"
 API_PREFIX = "/api"
 ROUTE_INDEX = "/"
 ROUTE_REGISTER = "/register"
+ROUTE_REGISTER_LOOKUP = "/register-lookup"
+ROUTE_REGISTER_EDIT = "/register-edit"
 ROUTE_POSTAL_CODE = "/postal-code"
 ROUTE_REVEAL = "/reveal"
 ROUTE_DISPATCH_STATUS = "/dispatch-status"
@@ -695,6 +717,7 @@ ADMIN_SUBROUTE_ACTIVITY_PAGE = "/activity"
 ADMIN_SUBROUTE_SETTINGS = "/settings"
 ADMIN_SUBROUTE_PAIRINGS_PAGE = "/pairings"
 ADMIN_SUBROUTE_PAIRING_EDITOR = "/pairing-editor"
+ADMIN_SUBROUTE_REGISTRATION_ENTRY = "/registration-entry"
 ADMIN_SUBROUTE_EVENTS = "/events"
 ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED = "/download-unrevealed.xlsx"
 ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED = "/download-undispatched.xlsx"
@@ -715,6 +738,8 @@ FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
     {
         ROUTE_INDEX,
         ROUTE_REGISTER,
+        ROUTE_REGISTER_LOOKUP,
+        ROUTE_REGISTER_EDIT,
         "/admin",
         "/login",
         ADMIN_SUBROUTE_LOGOUT,

@@ -32,6 +32,7 @@ from backend.services.email_worker import EmailQueueWorker
 from demo.database import (
     DemoDatabase,
     DemoDatabaseDriver,
+    DemoManifestStore,
     DemoRecoveryQueue,
     build_demo_database,
 )
@@ -97,6 +98,93 @@ def _manifest(draw_id: str) -> DrawManifest:
     )
 
 
+async def test_demo_registration_auth_survives_mutations_and_clears_on_draw() -> None:
+    """Demo storage preserves registration auth until the first draw boundary."""
+    settings = build_demo_settings(port=54321)
+    driver = DemoDatabaseDriver(settings, pbkdf2_iterations=1_000)
+    store = driver.committed_store
+    assert isinstance(store, DemoManifestStore)
+    database = DemoDatabase(driver, RelationalManifestRepository(store))
+    repo = database.manifests
+
+    await repo.add_registration(
+        name="Zoe Doe",
+        email="zoedoe@example.com",
+        address="1 Test Street",
+        phone="+91 98765 43210",
+        pin_verifier=b"z" * 48,
+    )
+    await repo.add_registration(
+        name="Bob Doe",
+        email="bobdoe@example.com",
+        address="2 Test Street",
+        phone="+91 98765 43211",
+        pin_verifier=b"b" * 48,
+    )
+    zoe_before = await repo.fetch_registration_for_edit("zoedoe@example.com")
+    assert zoe_before is not None
+
+    roster, updated = await repo.update_registration(
+        current_email="zoedoe@example.com",
+        expected_pin_verifier=b"z" * 48,
+        name="Jane Doe",
+        email="janedoe@example.com",
+        address="3 Test Street",
+        phone="+91 98765 43212",
+        interests="Books",
+        please_avoid="Perfume",
+    )
+    assert [(participant.giver_id, participant.name) for participant in roster] == [
+        ("p_001", "Bob Doe"),
+        ("p_002", "Jane Doe"),
+    ]
+    assert updated.name == "Jane Doe"
+    updated_auth = await repo.fetch_registration_for_edit("janedoe@example.com")
+    assert updated_auth is not None
+    assert updated_auth.pin_verifier == b"z" * 48
+    assert updated_auth.registered_at == zoe_before.registered_at
+
+    metadata_before, _ = await store.read_registration_metadata()
+    assert metadata_before == (
+        ("p_001", "Bob Doe", metadata_before[0][2]),
+        ("p_002", "Jane Doe", metadata_before[1][2]),
+    )
+    roster, renamed = await repo.rename_registration(
+        giver_id="p_002", expected_name="Jane Doe", name="John Doe"
+    )
+    assert renamed.name == "John Doe"
+    assert [(participant.giver_id, participant.name) for participant in roster] == [
+        ("p_001", "Bob Doe"),
+        ("p_002", "John Doe"),
+    ]
+    metadata_after, _ = await store.read_registration_metadata()
+    assert metadata_after == (
+        ("p_001", "Bob Doe", metadata_before[0][2]),
+        ("p_002", "John Doe", metadata_before[1][2]),
+    )
+    renamed_auth = await repo.fetch_registration_for_edit("janedoe@example.com")
+    assert renamed_auth is not None
+    assert renamed_auth.pin_verifier == b"z" * 48
+    assert renamed_auth.registered_at == zoe_before.registered_at
+
+    roster, deleted = await repo.delete_registration(giver_id="p_001", expected_name="Bob Doe")
+    assert deleted.name == "Bob Doe"
+    assert [(participant.giver_id, participant.name) for participant in roster] == [
+        ("p_001", "John Doe")
+    ]
+    survivor = await repo.fetch_registration_for_edit("janedoe@example.com")
+    assert survivor is not None
+    assert survivor.pin_verifier == b"z" * 48
+    assert survivor.registered_at == zoe_before.registered_at
+
+    await repo.initialize_manifest(_manifest("draw-demo-registration-auth"))
+    await repo.set_registration_open(True, force_reopen=True)
+    cleared = await repo.fetch_registration_for_edit("janedoe@example.com")
+    assert cleared is not None
+    assert cleared.pin_verifier is None
+    assert cleared.registered_at == zoe_before.registered_at
+
+
 async def test_committed_data_is_direct_and_stale_writes_are_refused() -> None:
     """Direct encrypted rows commit immediately and stale reveals fail closed."""
     settings = build_demo_settings(port=54321)
@@ -151,9 +239,9 @@ async def test_demo_store_supports_live_fingerprint_and_commit_notifications() -
                 manifest, "registration-demo", RecoveryKind.PIN
             )
         metadata, is_open = await driver.committed_store.read_registration_metadata()
-        assert metadata == (("registration-demo", metadata[0][1]),)
+        assert metadata == (("registration-demo", "johndoe", metadata[0][2]),)
         assert is_open is False
-        assert metadata[0][1]
+        assert metadata[0][2]
         assert changes.count(DatabaseChangeDomain.REGISTRATIONS) == 2
         assert changes.count(DatabaseChangeDomain.MANIFEST) == 1
         assert changes.count(DatabaseChangeDomain.QUEUE) == 1

@@ -65,6 +65,14 @@ class RegistrationClosedError(ManifestStorageError):
         super().__init__(message, retryable=False)
 
 
+class RegistrationNotFoundError(ManifestStorageError):
+    """Raised when a requested participant registration does not exist."""
+
+    def __init__(self, message: str) -> None:
+        """Create a non-retryable error with this message."""
+        super().__init__(message, retryable=False)
+
+
 class QueueUnavailableError(RuntimeError):
     """Queue storage could not confirm the requested operation."""
 

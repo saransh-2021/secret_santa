@@ -57,6 +57,7 @@ from backend.database.interface import (
     EmailRequest,
     QueueSummary,
     RecoveryQueueRepository,
+    StoredRegistrationAuth,
     pin_digest,
     utc_now_milliseconds,
 )
@@ -174,6 +175,8 @@ class MongoCommittedStore(CommittedManifestStore):
             expected_active_draw_id = await operations.read_active_draw_id()
             if expected_active_draw_id is not None and not force_reinitialize:
                 raise ManifestOverwriteError("Active DrawManifest already exists.")
+            if force_reinitialize and expected_active_draw_id == manifest.draw_id:
+                await operations.delete_draw_documents(manifest.draw_id)
             await operations.insert_draw_documents(draw_document, participants)
         await self._activate_draw(manifest.draw_id, expected_active_draw_id=expected_active_draw_id)
 
@@ -408,8 +411,10 @@ class MongoCommittedStore(CommittedManifestStore):
             )
         self._notify_change(DatabaseChangeDomain.MANIFEST)
 
-    async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
-        """Read and decrypt relational signup documents plus the persisted open flag."""
+    async def read_registration_auth_rows(
+        self,
+    ) -> tuple[list[StoredRegistrationAuth], bool | None]:
+        """Read and decrypt signup documents with private auth state and timestamps."""
         async with _storage_errors():
             rows = await operations.read_relational_registrations()
             settings_documents = await operations.read_environment_settings()
@@ -426,12 +431,18 @@ class MongoCommittedStore(CommittedManifestStore):
                 for row in rows
             )
         )
-        participants = [
-            ParticipantInput(
-                giver_id=str(row["_id"]),
-                name=str(row["name"]),
-                email=str(row["email"]),
-                **contact.model_dump(),
+        auth_rows = [
+            StoredRegistrationAuth(
+                participant=ParticipantInput(
+                    giver_id=str(row["_id"]),
+                    name=str(row["name"]),
+                    email=str(row["email"]),
+                    **contact.model_dump(),
+                ),
+                pin_verifier=(
+                    bytes(row["pin_verifier"]) if row["pin_verifier"] is not None else None
+                ),
+                registered_at=canonical_storage_datetime(row["registered_at"]),
             )
             for row, contact in zip(rows, contacts, strict=True)
         ]
@@ -442,25 +453,23 @@ class MongoCommittedStore(CommittedManifestStore):
             if settings_documents
             else None
         )
-        return participants, is_open
+        return auth_rows, is_open
+
+    async def read_registrations(self) -> tuple[list[ParticipantInput], bool | None]:
+        """Read and decrypt relational signup documents plus the persisted open flag."""
+        auth_rows, is_open = await self.read_registration_auth_rows()
+        return [row.participant for row in auth_rows], is_open
 
     async def read_registration_metadata(
         self,
-    ) -> tuple[tuple[tuple[str, str], ...], bool | None]:
-        """Read plaintext signup identifiers and timestamps without decrypting contacts."""
+    ) -> tuple[tuple[tuple[str, str, str], ...], bool | None]:
+        """Read plaintext signup identities and timestamps without decrypting contacts."""
         async with _storage_errors():
             rows = await operations.read_registration_metadata()
             settings_documents = await operations.read_environment_settings()
         metadata = tuple(
-            (
-                giver_id,
-                (
-                    registered_at
-                    if registered_at.tzinfo is not None
-                    else registered_at.replace(tzinfo=UTC)
-                ).isoformat(),
-            )
-            for giver_id, registered_at in rows
+            (giver_id, name, canonical_storage_datetime(registered_at).isoformat())
+            for giver_id, name, registered_at in rows
         )
         is_open = (
             assemble_settings(
@@ -473,12 +482,17 @@ class MongoCommittedStore(CommittedManifestStore):
 
     async def write_registrations(
         self,
-        participants: Sequence[ParticipantInput],
+        participants: Sequence[ParticipantInput | StoredRegistrationAuth],
         *,
         registration_open: bool,
         expected_updated_at: datetime | None = None,
+        clear_pin_verifiers: bool = False,
     ) -> None:
         """Replace relational signup documents and persist the open flag."""
+        plain_participants = [
+            item.participant if isinstance(item, StoredRegistrationAuth) else item
+            for item in participants
+        ]
         blobs = await asyncio.gather(
             *(
                 asyncio.to_thread(
@@ -488,25 +502,40 @@ class MongoCommittedStore(CommittedManifestStore):
                     environment=AppEnv(self._environment),
                     iterations=self._pbkdf2_iterations,
                 )
-                for participant in participants
+                for participant in plain_participants
             )
         )
         now = canonical_storage_datetime(datetime.now(UTC))
         async with _storage_errors():
             existing = await operations.read_relational_registrations()
-            registered_at = {str(row["_id"]): row["registered_at"] for row in existing}
-            registration_documents = [
-                RelationalRegistrationDocument(
-                    id=participant.giver_id,
-                    name=participant.name,
-                    email=participant.email,
-                    sealed_contact=bytes.fromhex(
-                        blob.salt_hex + blob.nonce_hex + blob.ciphertext_hex
-                    ),
-                    registered_at=registered_at.get(participant.giver_id, now),
+            existing_registered_at = {str(row["_id"]): row["registered_at"] for row in existing}
+            existing_pin_verifier = {str(row["_id"]): row["pin_verifier"] for row in existing}
+            registration_documents = []
+            for item, participant, blob in zip(
+                participants, plain_participants, blobs, strict=True
+            ):
+                if isinstance(item, StoredRegistrationAuth):
+                    registered_at = canonical_storage_datetime(item.registered_at)
+                    pin_verifier = None if clear_pin_verifiers else item.pin_verifier
+                else:
+                    registered_at = canonical_storage_datetime(
+                        existing_registered_at.get(item.giver_id, now)
+                    )
+                    pin_verifier = (
+                        None if clear_pin_verifiers else existing_pin_verifier.get(item.giver_id)
+                    )
+                registration_documents.append(
+                    RelationalRegistrationDocument(
+                        id=participant.giver_id,
+                        name=participant.name,
+                        email=participant.email,
+                        sealed_contact=bytes.fromhex(
+                            blob.salt_hex + blob.nonce_hex + blob.ciphertext_hex
+                        ),
+                        pin_verifier=pin_verifier,
+                        registered_at=registered_at,
+                    )
                 )
-                for participant, blob in zip(participants, blobs, strict=True)
-            ]
             current_documents = await operations.read_environment_settings()
             current = (
                 assemble_settings(current_documents, environment=AppEnv(self._environment))
@@ -534,7 +563,7 @@ class MongoCommittedStore(CommittedManifestStore):
             ]
             written = await operations.replace_relational_registrations_transactional(
                 documents=registration_documents,
-                giver_ids={participant.giver_id for participant in participants},
+                giver_ids={participant.giver_id for participant in plain_participants},
                 settings_documents=settings_documents,
                 expected_updated_at=prepared.expected_updated_at,
             )

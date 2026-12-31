@@ -11,6 +11,7 @@ from backend.database.exceptions import (
     ManifestStorageError,
     QueueUnavailableError,
     RegistrationClosedError,
+    RegistrationNotFoundError,
     TargetedWriteUnavailableError,
     ThankYouAlreadySubmittedError,
 )
@@ -25,6 +26,7 @@ from backend.database.interface import (
     OrganizerStateFingerprint,
     QueueSummary,
     RecoveryQueueRepository,
+    StoredRegistrationAuth,
     UnsubscribeCallback,
 )
 from backend.database.registry import RelationalDatabase, build_database, validate_plugin_settings
@@ -48,7 +50,9 @@ __all__ = [
     "QueueUnavailableError",
     "RecoveryQueueRepository",
     "RegistrationClosedError",
+    "RegistrationNotFoundError",
     "RelationalDatabase",
+    "StoredRegistrationAuth",
     "TargetedWriteUnavailableError",
     "ThankYouAlreadySubmittedError",
     "UnsubscribeCallback",

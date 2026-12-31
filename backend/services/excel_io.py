@@ -80,6 +80,13 @@ class _NormalizedParticipantFields(NamedTuple):
     please_avoid: str
 
 
+class _SourcedParticipantFields(NamedTuple):
+    """Normalized participant fields associated with their pre-sort registration ID."""
+
+    source_giver_id: str | None
+    fields: _NormalizedParticipantFields
+
+
 def _check_file_bounds(file_path: Path) -> None:
     if not file_path.exists() or not file_path.is_file():
         msg = f"Excel file not found: '{file_path}'."
@@ -282,26 +289,52 @@ def _validate_participant_fields(
     )
 
 
+def _participant_sort_key(record: _NormalizedParticipantFields) -> tuple[str, str]:
+    return _canonical_participant_name(record.name), record.email
+
+
+def _participant_from_fields(
+    giver_id: str,
+    record: _NormalizedParticipantFields,
+) -> ParticipantInput:
+    return ParticipantInput(
+        giver_id=giver_id,
+        name=record.name,
+        email=record.email,
+        address=record.address,
+        phone=record.phone,
+        interests=record.interests,
+        please_avoid=record.please_avoid,
+    )
+
+
 def _build_sorted_participants(
     records: Sequence[_NormalizedParticipantFields],
 ) -> list[ParticipantInput]:
     """Sort normalized participant records deterministically and assign p_001..p_NNN IDs."""
-    sorted_records = sorted(
-        records,
-        key=lambda item: (_canonical_participant_name(item.name), item.email),
-    )
+    sorted_records = sorted(records, key=_participant_sort_key)
     return [
-        ParticipantInput(
-            giver_id=f"p_{idx:03d}",
-            name=rec.name,
-            email=rec.email,
-            address=rec.address,
-            phone=rec.phone,
-            interests=rec.interests,
-            please_avoid=rec.please_avoid,
-        )
-        for idx, rec in enumerate(sorted_records, start=1)
+        _participant_from_fields(f"p_{idx:03d}", record)
+        for idx, record in enumerate(sorted_records, start=1)
     ]
+
+
+def _build_sorted_registration_records(
+    records: Sequence[_SourcedParticipantFields],
+) -> tuple[list[ParticipantInput], dict[str, str], dict[str | None, str]]:
+    sorted_records = sorted(records, key=lambda item: _participant_sort_key(item.fields))
+    participants = [
+        _participant_from_fields(f"p_{idx:03d}", record.fields)
+        for idx, record in enumerate(sorted_records, start=1)
+    ]
+    old_to_new_giver_id_map: dict[str, str] = {}
+    source_to_new_giver_id_map: dict[str | None, str] = {}
+    for source_record, participant in zip(sorted_records, participants, strict=True):
+        source_giver_id = source_record.source_giver_id
+        if source_giver_id is not None:
+            old_to_new_giver_id_map[source_giver_id] = participant.giver_id
+        source_to_new_giver_id_map[source_giver_id] = participant.giver_id
+    return participants, old_to_new_giver_id_map, source_to_new_giver_id_map
 
 
 def read_participants_excel_bytes(
@@ -469,21 +502,26 @@ def _parse_participant_rows(rows: list[tuple[object, ...]]) -> list[ParticipantI
     return _build_sorted_participants(raw_records)
 
 
-def validate_and_append_registration(
-    existing: Sequence[ParticipantInput],
+def _participant_fields(participant: ParticipantInput) -> _NormalizedParticipantFields:
+    return _NormalizedParticipantFields(
+        name=participant.name,
+        email=participant.email,
+        address=participant.address,
+        phone=participant.phone,
+        interests=participant.interests,
+        please_avoid=participant.please_avoid,
+    )
+
+
+def _validate_registration_fields(
     *,
     name: str,
     email: str,
     address: str,
-    phone: str = "",
-    interests: str = "",
-    please_avoid: str = "",
-) -> list[ParticipantInput]:
-    """Validate, sanitize, and append a self-service participant registration."""
-    if len(existing) >= MAX_PARTICIPANTS:
-        msg = f"Participant count exceeds maximum limit of {MAX_PARTICIPANTS}."
-        raise ExcelValidationError(msg)
-
+    phone: str,
+    interests: str,
+    please_avoid: str,
+) -> _NormalizedParticipantFields:
     normalized, field_errors = _validate_participant_fields(
         raw_name=name,
         raw_email=email,
@@ -496,35 +534,186 @@ def validate_and_append_registration(
     )
     if field_errors:
         raise ExcelValidationError(field_errors[0], errors=field_errors)
+    return normalized
 
-    canonical_new_name = _canonical_participant_name(normalized.name)
-    for p in existing:
-        if _canonical_participant_name(p.name) == canonical_new_name:
-            msg = (
-                f"A participant with duplicate {COL_NAME} '{normalized.name}' "
-                "is already registered."
-            )
+
+def _ensure_unique_registration_identity(
+    existing: Sequence[ParticipantInput],
+    *,
+    name: str,
+    email: str | None,
+) -> None:
+    canonical_name = _canonical_participant_name(name)
+    for participant in existing:
+        if _canonical_participant_name(participant.name) == canonical_name:
+            msg = f"A participant with duplicate {COL_NAME} '{name}' is already registered."
             raise ExcelValidationError(msg)
-        if p.email.lower() == normalized.email:
-            msg = (
-                f"A participant with duplicate {COL_EMAIL} '{normalized.email}' "
-                "is already registered."
-            )
+        if email is not None and participant.email.lower() == email:
+            msg = f"A participant with duplicate {COL_EMAIL} '{email}' is already registered."
             raise ExcelValidationError(msg)
 
-    combined = [
-        _NormalizedParticipantFields(
-            name=p.name,
-            email=p.email,
-            address=p.address,
-            phone=p.phone,
-            interests=p.interests,
-            please_avoid=p.please_avoid,
-        )
-        for p in existing
+
+def _sourced_participants(existing: Sequence[ParticipantInput]) -> list[_SourcedParticipantFields]:
+    return [
+        _SourcedParticipantFields(participant.giver_id, _participant_fields(participant))
+        for participant in existing
     ]
-    combined.append(normalized)
-    return _build_sorted_participants(combined)
+
+
+def _find_registration(
+    existing: Sequence[ParticipantInput],
+    target_giver_id: str,
+) -> tuple[int, ParticipantInput]:
+    for index, participant in enumerate(existing):
+        if participant.giver_id == target_giver_id:
+            return index, participant
+    raise KeyError(target_giver_id)
+
+
+def validate_and_append_registration_with_map(
+    existing: Sequence[ParticipantInput],
+    *,
+    name: str,
+    email: str,
+    address: str,
+    phone: str = "",
+    interests: str = "",
+    please_avoid: str = "",
+) -> tuple[list[ParticipantInput], dict[str, str], str]:
+    """Validate and append a registration while returning the old-to-new ID map."""
+    if len(existing) >= MAX_PARTICIPANTS:
+        msg = f"Participant count exceeds maximum limit of {MAX_PARTICIPANTS}."
+        raise ExcelValidationError(msg)
+
+    normalized = _validate_registration_fields(
+        name=name,
+        email=email,
+        address=address,
+        phone=phone,
+        interests=interests,
+        please_avoid=please_avoid,
+    )
+    _ensure_unique_registration_identity(existing, name=normalized.name, email=normalized.email)
+
+    records = _sourced_participants(existing)
+    records.append(_SourcedParticipantFields(None, normalized))
+    participants, old_to_new, source_to_new = _build_sorted_registration_records(records)
+    return participants, old_to_new, source_to_new[None]
+
+
+def validate_and_append_registration(
+    existing: Sequence[ParticipantInput],
+    *,
+    name: str,
+    email: str,
+    address: str,
+    phone: str = "",
+    interests: str = "",
+    please_avoid: str = "",
+) -> list[ParticipantInput]:
+    """Validate, sanitize, and append a self-service participant registration."""
+    participants, _, _ = validate_and_append_registration_with_map(
+        existing,
+        name=name,
+        email=email,
+        address=address,
+        phone=phone,
+        interests=interests,
+        please_avoid=please_avoid,
+    )
+    return participants
+
+
+def validate_and_update_registration(
+    existing: Sequence[ParticipantInput],
+    *,
+    target_giver_id: str,
+    name: str,
+    email: str,
+    address: str,
+    phone: str = "",
+    interests: str = "",
+    please_avoid: str = "",
+) -> tuple[list[ParticipantInput], dict[str, str], ParticipantInput]:
+    """Validate and replace one registration while returning its new participant ID."""
+    target_index, target = _find_registration(existing, target_giver_id)
+    normalized = _validate_registration_fields(
+        name=name,
+        email=email,
+        address=address,
+        phone=phone,
+        interests=interests,
+        please_avoid=please_avoid,
+    )
+    other_participants = [
+        participant for participant in existing if participant.giver_id != target_giver_id
+    ]
+    _ensure_unique_registration_identity(
+        other_participants,
+        name=normalized.name,
+        email=normalized.email,
+    )
+
+    records = _sourced_participants(existing)
+    records[target_index] = _SourcedParticipantFields(target.giver_id, normalized)
+    participants, old_to_new, source_to_new = _build_sorted_registration_records(records)
+    updated_giver_id = source_to_new[target.giver_id]
+    updated = next(
+        participant for participant in participants if participant.giver_id == updated_giver_id
+    )
+    return participants, old_to_new, updated
+
+
+def validate_and_rename_registration(
+    existing: Sequence[ParticipantInput],
+    *,
+    target_giver_id: str,
+    name: str,
+) -> tuple[list[ParticipantInput], dict[str, str], ParticipantInput]:
+    """Rename one registration while preserving its other fields."""
+    target_index, target = _find_registration(existing, target_giver_id)
+    cleaned_name = sanitize_cell_text(name)
+    if not cleaned_name:
+        msg = f"Missing required field '{COL_NAME}'."
+        raise ExcelValidationError(msg)
+
+    other_participants = [
+        participant for participant in existing if participant.giver_id != target_giver_id
+    ]
+    _ensure_unique_registration_identity(
+        other_participants,
+        name=cleaned_name,
+        email=None,
+    )
+    target_fields = _NormalizedParticipantFields(
+        name=cleaned_name,
+        email=target.email,
+        address=target.address,
+        phone=target.phone,
+        interests=target.interests,
+        please_avoid=target.please_avoid,
+    )
+    records = _sourced_participants(existing)
+    records[target_index] = _SourcedParticipantFields(target.giver_id, target_fields)
+    participants, old_to_new, source_to_new = _build_sorted_registration_records(records)
+    renamed_giver_id = source_to_new[target.giver_id]
+    renamed = next(
+        participant for participant in participants if participant.giver_id == renamed_giver_id
+    )
+    return participants, old_to_new, renamed
+
+
+def remove_and_reindex_registration(
+    existing: Sequence[ParticipantInput],
+    *,
+    target_giver_id: str,
+) -> tuple[list[ParticipantInput], dict[str, str], ParticipantInput]:
+    """Remove one registration and reindex the remaining records deterministically."""
+    target_index, removed = _find_registration(existing, target_giver_id)
+    records = _sourced_participants(existing)
+    del records[target_index]
+    participants, old_to_new, _ = _build_sorted_registration_records(records)
+    return participants, old_to_new, removed
 
 
 def _write_safe_string_row(ws: Worksheet, row_index: int, values: tuple[str, ...]) -> None:
