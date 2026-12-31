@@ -50,6 +50,10 @@ from backend.constants import (
     ROUTE_DISPATCH_EMAIL,
     ROUTE_DISPATCH_STATUS,
     ROUTE_FORGOT_PIN,
+    ROUTE_GUESS_GAME_GUESS,
+    ROUTE_GUESS_GAME_HINT,
+    ROUTE_GUESS_GAME_JOIN,
+    ROUTE_GUESS_GAME_STATE,
     ROUTE_INDEX,
     ROUTE_POSTAL_CODE,
     ROUTE_RECEIPT_EMAIL,
@@ -282,6 +286,10 @@ def test_check_in_contract_matches_python_specs_and_models() -> None:
         "reveal": ROUTE_REVEAL,
         "dispatchStatus": ROUTE_DISPATCH_STATUS,
         "receiptStatus": ROUTE_RECEIPT_STATUS,
+        "guessGameJoin": ROUTE_GUESS_GAME_JOIN,
+        "guessGameState": ROUTE_GUESS_GAME_STATE,
+        "guessGameGuess": ROUTE_GUESS_GAME_GUESS,
+        "guessGameHint": ROUTE_GUESS_GAME_HINT,
     }
 
     js_check_ins = payload["checkIns"]

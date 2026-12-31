@@ -134,6 +134,11 @@ test('participant reveal updates the organizer live without reload or overflow',
   await context.route('**/api**', async (route) => {
     const request = route.request()
     const url = new URL(request.url())
+    if (url.pathname === '/api/guess-game/join' || url.pathname === '/api/guess-game/state') {
+      const game = { is_open: false, shown_santa: null, player: null, santa: null, board: null }
+      const json = url.pathname.endsWith('/join') ? { token: 'game-token', game } : game
+      return route.fulfill({ json })
+    }
     if (url.pathname === '/api/reveal') {
       const body = new URLSearchParams(request.postData() ?? '')
       expect(body.get('giver_id')).toBe('p_001')

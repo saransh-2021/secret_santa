@@ -17,6 +17,17 @@ export const actions = {
   reveal: '/reveal',
   dispatchStatus: '/dispatch-status',
   receiptStatus: '/receipt-status',
+  guessGameJoin: '/guess-game/join',
+  guessGameState: '/guess-game/state',
+  guessGameGuess: '/guess-game/guess',
+  guessGameHint: '/guess-game/hint',
+}
+export const guessGameHintMaxLength = 200
+export const guessGameTurnStatus = {
+  active: 'active',
+  solved: 'solved',
+  missed: 'missed',
+  skipped: 'skipped',
 }
 export const checkIns = {
   dispatch: {

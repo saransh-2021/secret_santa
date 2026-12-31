@@ -1443,3 +1443,207 @@
     animation: none !important;
   }
 }
+
+/* Participant guess game */
+@layer components {
+  .guess-game {
+    display: grid;
+    gap: 1.25rem;
+    min-width: 0;
+    text-align: left;
+  }
+  .guess-game-panel,
+  .guess-game-board,
+  .guess-game-reveal {
+    display: grid;
+    gap: 1rem;
+    min-width: 0;
+    padding: 1.15rem;
+    border: 1px solid var(--rule);
+    border-radius: 0.6rem;
+    background: var(--cream);
+  }
+  .guess-game-reveal {
+    justify-items: center;
+    border-color: #b8d0be;
+    background: #edf5ec;
+    color: var(--pine);
+    text-align: center;
+  }
+  .guess-game-reveal > svg {
+    width: 1.75rem;
+    height: 1.75rem;
+  }
+  .guess-game-heading {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.85rem;
+    min-width: 0;
+  }
+  .guess-game-heading > svg {
+    width: 1.45rem;
+    height: 1.45rem;
+    color: var(--pine);
+  }
+  .guess-game-heading h2 {
+    margin-top: 0.12rem;
+    font-size: 1.35rem;
+    text-wrap: pretty;
+  }
+  .guess-game-eyebrow {
+    color: var(--pine);
+    font-size: 0.72rem;
+    font-weight: 750;
+    text-transform: uppercase;
+  }
+  .guess-game-chances {
+    flex: 0 0 auto;
+    padding: 0.3rem 0.55rem;
+    border: 1px solid #c9dbc9;
+    border-radius: 999px;
+    background: #eef6ee;
+    color: var(--pine);
+    font-size: 0.76rem;
+    font-weight: 700;
+    text-align: center;
+  }
+  .guess-game-form {
+    gap: 0.75rem;
+    padding-top: 0.15rem;
+  }
+  .guess-game-form-footer {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    color: var(--muted);
+    font-size: 0.78rem;
+    font-weight: 650;
+  }
+  .guess-game-note {
+    padding: 0.75rem 0.85rem;
+    border-left: 3px solid var(--gold);
+    background: #fff9ec;
+    color: #624b40;
+    font-size: 0.88rem;
+  }
+  .guess-game-hints,
+  .guess-game-history {
+    display: grid;
+    gap: 0.55rem;
+    min-width: 0;
+  }
+  .guess-game-hints h3,
+  .guess-game-history h3 {
+    font-family: inherit;
+    font-size: 0.9rem;
+    font-weight: 750;
+  }
+  .guess-game-hints ul,
+  .guess-game-history ul,
+  .guess-game-board > ul {
+    display: grid;
+    gap: 0.55rem;
+    list-style: none;
+  }
+  .guess-game-hints li {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.55rem;
+    padding: 0.7rem 0.75rem;
+    border-left: 3px solid var(--gold);
+    border-radius: 0.35rem;
+    background: var(--paper);
+    color: #4c372f;
+  }
+  .guess-game-hints li svg {
+    width: 1rem;
+    height: 1rem;
+    margin-top: 0.15rem;
+    color: #9a6c12;
+  }
+  .guess-game-history li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    min-width: 0;
+    padding-top: 0.55rem;
+    border-top: 1px solid var(--rule);
+  }
+  .guess-game-history li > span:first-child {
+    min-width: 0;
+    font-weight: 650;
+  }
+  .guess-game-empty {
+    color: var(--muted);
+    font-size: 0.88rem;
+  }
+  .guess-game-mark {
+    display: inline-grid;
+    width: 1.35rem;
+    height: 1.35rem;
+    flex: 0 0 auto;
+    place-items: center;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+  }
+  .guess-game-mark svg {
+    width: 0.85rem;
+    height: 0.85rem;
+  }
+  .guess-game-mark.is-correct {
+    background: #e8f3e9;
+    color: var(--pine);
+  }
+  .guess-game-mark.is-incorrect {
+    background: #f9e8e6;
+    color: var(--wine);
+  }
+  .guess-game-board > ul > li {
+    display: grid;
+    gap: 0.65rem;
+    padding: 0.8rem 0;
+    border-top: 1px solid var(--rule);
+  }
+  .guess-game-board > ul > li:first-child {
+    border-top: 0;
+  }
+  .guess-game-board > ul > li > div:first-child {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    min-width: 0;
+  }
+  .guess-game-board > ul > li > div:first-child span {
+    color: var(--muted);
+    font-size: 0.78rem;
+    font-weight: 650;
+  }
+  .guess-game-board-progress {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    color: var(--muted);
+    font-size: 0.82rem;
+  }
+  .guess-game-marks {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+  @media (max-width: 540px) {
+    .guess-game-panel,
+    .guess-game-board,
+    .guess-game-reveal {
+      padding: 0.95rem;
+    }
+    .guess-game-heading,
+    .guess-game-board > ul > li > div:first-child {
+      align-items: flex-start;
+    }
+  }
+}
+/* End participant guess game */

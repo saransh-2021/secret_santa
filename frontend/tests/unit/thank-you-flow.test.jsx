@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { ApiProvider } from '../../src/app/providers'
+import { actions } from '../../src/app/router'
 import { CheckIn } from '../../src/features/dispatch/check-in'
 import { Participant } from '../../src/features/participant/portal'
 import { ThankYouDialog } from '../../src/features/participant/thank-you-dialog'
@@ -269,7 +270,19 @@ test('participant portal renders completed receipt and dispatch without caught-u
     draw_id: 'draw',
     commitment_prefix: 'abc',
   }
-  const submit = vi.fn().mockResolvedValue(match)
+  const submit = vi
+    .fn()
+    .mockResolvedValueOnce({
+      token: 'game-token',
+      game: {
+        is_open: false,
+        shown_santa: null,
+        player: null,
+        santa: null,
+        board: null,
+      },
+    })
+    .mockResolvedValueOnce(match)
   render(
     provider(
       { submit },
@@ -286,6 +299,7 @@ test('participant portal renders completed receipt and dispatch without caught-u
   const receipt = await screen.findByRole('heading', { name: 'Gift receipt check-in' })
   const dispatch = screen.getByRole('heading', { name: 'Gift dispatch check-in' })
   expect(receipt.compareDocumentPosition(dispatch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(submit.mock.calls.map(([path]) => path)).toEqual([actions.guessGameJoin, actions.reveal])
   expect(screen.queryByText(/all caught up/i)).toBeNull()
   expect(screen.queryByRole('button', { name: 'Received!' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Dispatched!' })).toBeNull()

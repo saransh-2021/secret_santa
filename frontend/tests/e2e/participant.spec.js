@@ -33,6 +33,13 @@ test.beforeEach(async ({ page }) => {
     (url) => url.pathname.startsWith(API_PREFIX + '/'),
     (route) => route.fulfill({ json: portal }),
   )
+  const game = { is_open: false, shown_santa: null, player: null, santa: null, board: null }
+  await page.route('**' + API_PREFIX + actions.guessGameJoin, (route) =>
+    route.fulfill({ json: { token: 'game-token', game } }),
+  )
+  await page.route('**' + API_PREFIX + actions.guessGameState, (route) =>
+    route.fulfill({ json: game }),
+  )
 })
 test('participant login shows event dates and the configured timeline', async ({ page }) => {
   await page.goto(routes.home)
