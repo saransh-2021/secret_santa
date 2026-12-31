@@ -18,6 +18,7 @@ const Board = lazy(() => import('./reveal-day/board').then((mod) => ({ default: 
 const Editor = lazy(() =>
   import('./pairing-editor/editor').then((mod) => ({ default: mod.Editor })),
 )
+const GuessGame = lazy(() => import('./guess-game').then((mod) => ({ default: mod.GuessGame })))
 const Settings = lazy(() => import('./settings').then((mod) => ({ default: mod.Settings })))
 const loadingState = (
   <div className="grid min-h-52 place-items-center">
@@ -41,12 +42,16 @@ export function useOrganizerLiveSync({
 }) {
   const [draftStale, setDraftStale] = useState(false)
   const editorDraftRef = useRef(false)
+  const guessGameDraftRef = useRef(false)
   const settingsDraftRef = useRef(false)
   const backgroundInFlightRef = useRef(new Set())
   const backgroundPendingRef = useRef(new Set())
   useEffect(() => setDraftStale(false), [path])
   const setEditorDraft = useCallback((draft) => {
     editorDraftRef.current = draft
+  }, [])
+  const setGuessGameDraft = useCallback((draft) => {
+    guessGameDraftRef.current = draft
   }, [])
   const setSettingsDraft = useCallback((draft) => {
     settingsDraftRef.current = draft
@@ -110,6 +115,7 @@ export function useOrganizerLiveSync({
       if (updatedTab !== activeTab) return
       const hasDraft =
         (activeTab === 'pairing-editor' && editorDraftRef.current) ||
+        (activeTab === 'guess-game' && guessGameDraftRef.current) ||
         (activeTab === 'settings' && settingsDraftRef.current)
       if (hasDraft) {
         liveStore.markUnread(activeTab)
@@ -124,6 +130,7 @@ export function useOrganizerLiveSync({
     draftStale,
     setDraftStale,
     setEditorDraft,
+    setGuessGameDraft,
     setSettingsDraft,
   }
 }
@@ -206,6 +213,7 @@ export function OrganizerWorkspace({
   revision,
   root,
   setEditorDraft,
+  setGuessGameDraft,
   setSettingsDraft,
   signIn,
   title,
@@ -233,6 +241,8 @@ export function OrganizerWorkspace({
           onDraftChange={setEditorDraft}
         />
       )
+    } else if (path === pages.guessGame) {
+      content = <GuessGame {...controls} data={activeView} onDraftChange={setGuessGameDraft} />
     } else if (path === pages.setup) content = <Setup {...controls} data={activeView} />
     else if (path === pages.email) content = <Email {...controls} data={activeView} />
     else if (path === pages.actions) content = <Actions {...controls} data={activeView} />
@@ -305,7 +315,9 @@ export function OrganizerWorkspace({
             <p className="mb-5" role="alert">
               {path === pages.editor
                 ? 'Live pairing data changed. Refresh when your swap draft is ready to apply.'
-                : 'Live settings data changed. Refresh when your settings draft is ready to apply.'}
+                : path === pages.guessGame
+                  ? 'Live game data changed. Refresh when your settings draft is ready to apply.'
+                  : 'Live settings data changed. Refresh when your settings draft is ready to apply.'}
             </p>
           )}
           {!activeView && !loadError && loadingState}

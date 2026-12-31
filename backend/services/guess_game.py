@@ -458,8 +458,8 @@ class GuessGameService:
         return await self.view(manifest, viewer)
 
     async def organiser_view(self, manifest: DrawManifest) -> GuessGameView:
-        """Return organizer settings and turn metadata without hints or guessed names."""
-        loaded = await self._load(manifest)
+        """Return fresh organizer settings and metadata without hints or guessed names."""
+        loaded = await self._load(manifest, use_cache=False)
         state = loaded.state
         commitments = _commitments(manifest)
         entries = _entry_by_id(manifest)
@@ -574,7 +574,7 @@ class GuessGameService:
 
     async def show_santa(self, manifest: DrawManifest, player: str) -> GuessGameView:
         """Find and reveal the Santa for one missed turn."""
-        loaded = await self._load(manifest)
+        loaded = await self._load(manifest, use_cache=False)
         commitments = _commitments(manifest)
         turn = _latest_turn(loaded.state, player)
         if turn is None or turn_status(turn, commitments) != GuessTurnStatus.MISSED:
@@ -603,13 +603,14 @@ class GuessGameService:
         return await self.organiser_view(manifest)
 
     async def show_all_santas(self, manifest: DrawManifest) -> GuessGameView:
-        """Reveal Santas for every currently missed turn in one persisted update."""
-        loaded = await self._load(manifest)
+        """Reveal Santas for every missed turn from an earlier group."""
+        loaded = await self._load(manifest, use_cache=False)
         commitments = _commitments(manifest)
         missed_players = {
             turn.player_giver_id
             for turn in loaded.state.turns
-            if turn_status(turn, commitments) == GuessTurnStatus.MISSED
+            if turn.group != loaded.state.group
+            and turn_status(turn, commitments) == GuessTurnStatus.MISSED
         }
         if not missed_players:
             return await self.organiser_view(manifest)

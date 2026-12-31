@@ -11,6 +11,7 @@ function itemIdentity(value, index) {
   if (isObject(value)) {
     if (value.giver_id && value.kind) return `${value.kind}:${value.giver_id}`
     if (value.giver_id) return value.giver_id
+    if (value.player_giver_id) return value.player_giver_id
     if (value.giver) return value.giver
     if (value.kind) return value.kind
   }
@@ -70,4 +71,12 @@ export function reconcileBoard(previous, incoming) {
 export function reconcileEditor(previous, incoming) {
   if (!previous) return incoming
   return reconcileValue(previous, incoming)
+}
+
+export function reconcileGuessGame(previous, incoming) {
+  if (!previous || previous.draw_id !== incoming.draw_id) return incoming
+  return reconcileValue(previous, {
+    ...incoming,
+    submissions: { ...previous.submissions, ...incoming.submissions },
+  })
 }

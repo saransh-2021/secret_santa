@@ -57,12 +57,55 @@ A positive receipt is first-write-wins. A later positive submission cannot repla
 | `/settings` | GET or POST supported runtime fields, `expected_updated_at`, repeated optional `reset_name`, and `confirmed_environment=live` for LIVE | safe settings projection with current/default state and a fresh submission ID; POST conditionally saves selected values or restores named defaults |
 | `/pairings` | GET | independently gated, read-only verified giver/recipient names; before local `reveal_date` midnight returns `locked=true`, empty `pairs`, server time, and UTC/label countdown metadata without decrypting pairings |
 | `/pairing-editor` | GET or POST giver_id, preference=any/shortlist, repeated recipients, optional previous or confirmation | eligible options, exact three-row preview and opaque confirmation; cancel locally, stale requires new preview |
+| `/guess-game` | GET | privacy-safe organizer game view plus one fresh scoped action ID |
+| `/guess-game-action` | POST `submission_id`, `action`, optional `player_giver_id`, `group_size`, `chances` | consume the one-time ID and return the organizer page destination; supported actions are `start`, `settings`, `pick_next`, `add_chance`, `skip`, `show_santa`, `show_all_santas`, and `end` |
+
+A successful Guess game page GET returns:
+
+```json
+{
+  "event": {
+    "event_title": "string",
+    "budget_label": "string",
+    "dispatch_date_label": "string",
+    "arrival_date_label": "string",
+    "reveal_date_label": "string"
+  },
+  "message": null,
+  "draw_id": "string or null",
+  "draw_ready": true,
+  "is_open": false,
+  "group_size": 1,
+  "chances": 3,
+  "group": 0,
+  "max_group": 1,
+  "turns": [
+    {
+      "player_giver_id": "string",
+      "name": "string",
+      "group": 1,
+      "status": "active",
+      "chances_left": 3,
+      "marks": [true],
+      "hint_count": 1,
+      "hints_left": 2,
+      "shown_santa_giver_id": null,
+      "shown_santa_name": null
+    }
+  ],
+  "submissions": {
+    "/guess-game-action": "one-time-string"
+  }
+}
+```
+
+With no active draw, the same GET returns `draw_ready: false`, `draw_id: null`, `message: "No active draw yet."`, closed/default state, and an empty `turns` list. A successful Guess game action returns only `{"destination":"<ADMIN_SECRET_PATH>/guess-game"}`. The frontend follows that destination and uses the new `submissions["/guess-game-action"]` value from the GET for the next action. `show_all_santas` reveals only missed turns from earlier groups, not an active current group. Hint text, guessed participant names, and unrevealed pairing names never appear in the organizer response. A replayed or expired submission is `409`; an unknown action, missing required target, or out-of-range/malformed setting is `422`; a rule conflict is `409`; and storage or state decryption failure is `503`.
 
 Send `submission_id` for setup, settings and action mutations, including manual check-ins and sends, separately from origin protection. IDs are session-bound, consumed once for the exact action. ZIP and XLSX responses preserve attachment name and type. The private editor uses its own bound, single-use confirmation. Assignment rules, shortlist selection and proof verification stay server-side.
 
 The Settings endpoint accepts only the fixed `EnvironmentSettingName` values: worker polling, event name/budget/currency, `dispatch_date`, `arrival_date`, `reveal_date`, `automation_enabled`, `event_timezone`, the nine `*_at` schedule fields, email/recovery limits, and PIN recovery settings. A GET returns the exact `expected_updated_at`, current/default values, and authoritative automation milestone labels. It never returns or writes database URLs, credentials, organizer secrets, hidden paths or provider secrets. A stale or replayed POST returns `409`. Storage failures return `503`, and invalid, ambiguous/DST-gap, or out-of-order schedule values return `400`. LIVE writes require the separate `confirmed_environment=live` field. A successful save preserves unrelated registration, draw, worker, and automation ledger state and refreshes the running process without a restart.
 
-The `/events` stream and silent reads carrying `X-Organizer-Sync: background` validate the organizer cookie without extending idle expiry, consuming notices, or issuing form IDs. Browser keepalives perform no database queries. A foreground tab switch or toolbar Refresh sends a normal GET. Inactive changed tabs display an update dot; the active tab reconciles only changed rows, except an open Pairing Editor draft, which waits for explicit Refresh.
+The `/events` stream and silent reads carrying `X-Organizer-Sync: background` validate the organizer cookie without extending idle expiry, consuming notices, or issuing form IDs. Browser keepalives perform no database queries. A foreground tab switch or toolbar Refresh sends a normal GET. Inactive changed tabs display an update dot; the active tab reconciles only changed rows, except an open Pairing Editor, Settings, or Guess game draft, which waits for explicit Refresh.
 
 Organizer responses preserve stable `registration_ids` alongside display-name `registrations` so refreshed Setup rows keep identity. Overview and Actions responses include `automation_enabled`, `event_timezone`, `automation_timeline`, and authoritative `campaign_labels`. Delivery records include `queued_count`, `sending_count`, `sent`, `failed`, `needs_review`, `skipped_count`, `recorded_at`, `arrival_date_label` and `include_revealed`. Queue payloads also include `reviews` with server-authoritative giver, kind and draw identifiers. Grouped `event_thank_you` is one durable queue message per participant chunk (50 recipients maximum), anchored on an existing participant ID for database foreign-key integrity. `needs_review` means the five-minute claim expired or settlement could not be confirmed. The organizer must inspect provider evidence and choose mark sent or retry; the worker never silently reclaims it. `worker_stale=true` means email work is pending or sending while no fresh queue-consumer heartbeat is active. Apps Script, SMTP and Outlook consumers claim and settle the same durable queue. The legacy `relay` field is retained for injected transports.
 

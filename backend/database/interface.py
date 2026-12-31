@@ -710,6 +710,7 @@ class OrganizerStateFingerprint:
     environment_settings: EnvironmentSettings | None
     queue_summary: QueueSummary | None
     campaign_progress: dict[EmailCampaignKind, dict[str, object]]
+    guess_game_revision: int | None = None
 
 
 class DatabaseDriver(abc.ABC):

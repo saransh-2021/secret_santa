@@ -9,6 +9,7 @@ import { Email } from '../../src/features/organizer/email'
 import {
   reconcileBoard,
   reconcileEditor,
+  reconcileGuessGame,
   reconcileOverview,
 } from '../../src/features/organizer/live-reconcile'
 import { Editor } from '../../src/features/organizer/pairing-editor/editor'
@@ -194,6 +195,29 @@ describe('organizer structural reconciliation', () => {
     const redraw = changed(previous)
     redraw.draw_id = 'draw-2'
     expect(reconcileOverview(previous, redraw)).toBe(redraw)
+  })
+
+  test('preserves unchanged Guess game turns and submission ids', () => {
+    const previous = {
+      draw_id: 'draw-1',
+      group_size: 2,
+      chances: 3,
+      group: 1,
+      turns: [
+        { player_giver_id: 'p_001', name: 'johndoe', group: 1, status: 'active' },
+        { player_giver_id: 'p_002', name: 'janedoe', group: 1, status: 'active' },
+      ],
+      submissions: { '/guess-game-action': 'submission-1' },
+    }
+    const incoming = changed(previous)
+    incoming.turns[1].status = 'solved'
+    incoming.submissions = {}
+
+    const result = reconcileGuessGame(previous, incoming)
+
+    expect(result.turns[0]).toBe(previous.turns[0])
+    expect(result.turns[1]).not.toBe(previous.turns[1])
+    expect(result.submissions).toEqual(previous.submissions)
   })
 
   test('preserves unchanged board, editor, delivery, and review references', () => {

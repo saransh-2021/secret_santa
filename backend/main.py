@@ -170,6 +170,7 @@ def create_app(
         rate_limiter=active_admin_limiter,
         email=email,
         live_hub=organizer_live_hub,
+        guess_game=guess_game,
         pbkdf2_iterations=pbkdf2_iterations,
         sse_heartbeat_seconds=sse_heartbeat_seconds,
         automation_wake=active_automation.wake,

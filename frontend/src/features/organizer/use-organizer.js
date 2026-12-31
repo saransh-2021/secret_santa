@@ -2,16 +2,23 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useApi, useTask } from '../../app/providers'
 import { ApiError, UNAUTHORIZED } from '../../shared/api/client'
 import { tabFor } from './live-store'
-import { reconcileBoard, reconcileEditor, reconcileOverview } from './live-reconcile'
+import {
+  reconcileBoard,
+  reconcileEditor,
+  reconcileGuessGame,
+  reconcileOverview,
+} from './live-reconcile'
 import { useOrganizerLiveSync } from './organizer-runtime'
 import { actions, organizerRouteFor, pages, SAVED_SWAP_QUERY } from './routes'
 
 export const loadBoard = () => import('./reveal-day/board')
 export const loadEditor = () => import('./pairing-editor/editor')
+export const loadGuessGame = () => import('./guess-game')
 export const loadSettings = () => import('./settings')
 const loaders = {
   [pages.board]: loadBoard,
   [pages.editor]: loadEditor,
+  [pages.guessGame]: loadGuessGame,
   [pages.settings]: loadSettings,
 }
 
@@ -62,6 +69,10 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
       if ('pairs' in result) return setView('board', reconcileBoard(viewsRef.current.board, result))
       if ('rows' in result)
         return setView('editor', reconcileEditor(viewsRef.current.editor, result))
+      if (sourcePath === pages.guessGame) {
+        submissionsRef.current = mergeSubmissions(submissionsRef.current, result.submissions)
+        return setView('guess-game', reconcileGuessGame(viewsRef.current['guess-game'], result))
+      }
       if (sourcePath === pages.settings) {
         submissionsRef.current = mergeSubmissions(submissionsRef.current, result.submissions)
         return setView('settings', result)
@@ -73,18 +84,19 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
     },
     [setView],
   )
-  const { draftStale, setDraftStale, setEditorDraft, setSettingsDraft } = useOrganizerLiveSync({
-    api,
-    applyResult,
-    beginRead,
-    currentPathRef,
-    liveStore,
-    login,
-    ownsRead,
-    path,
-    setLoadError,
-    signIn,
-  })
+  const { draftStale, setDraftStale, setEditorDraft, setGuessGameDraft, setSettingsDraft } =
+    useOrganizerLiveSync({
+      api,
+      applyResult,
+      beginRead,
+      currentPathRef,
+      liveStore,
+      login,
+      ownsRead,
+      path,
+      setLoadError,
+      signIn,
+    })
   useEffect(() => {
     if (login) return
     loaders[path]?.()
@@ -250,6 +262,7 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
     prefetchTab,
     refresh,
     setEditorDraft,
+    setGuessGameDraft,
     setSettingsDraft,
   }
 }

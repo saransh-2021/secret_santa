@@ -37,6 +37,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_EMAIL_PAGE,
     ADMIN_SUBROUTE_EMAIL_REVIEW,
     ADMIN_SUBROUTE_EVENTS,
+    ADMIN_SUBROUTE_GUESS_GAME,
     ADMIN_SUBROUTE_INIT_DRAW,
     ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
     ADMIN_SUBROUTE_LOGOUT,
@@ -98,6 +99,7 @@ from backend.email import (
 )
 from backend.event import local_schedule_label, reveal_unlock_at_utc
 from backend.models.domain import CampaignDelivery, DrawManifest, ParticipantInput
+from backend.routes.organizer_guess_game import build_organizer_guess_game_router
 from backend.routes.pairing_editor import build_pairing_editor
 from backend.security.crypto import CryptoDecryptionError
 from backend.security.mfa import AdminAuthenticator, AdminSession
@@ -130,6 +132,7 @@ from backend.services.excel_io import (
     generate_sample_template_bytes,
     read_participants_tabular_bytes,
 )
+from backend.services.guess_game import GuessGameService
 from backend.services.mailer import build_eml_zip_bytes, ensure_mail_allowed, safe_filename_slug
 from backend.services.matcher import (
     SingleCyclePairingError,
@@ -295,6 +298,7 @@ def _build_admin_urls(base_path: str) -> dict[str, str]:
         "activity_page_url": f"{base_path}{ADMIN_SUBROUTE_ACTIVITY_PAGE}",
         "settings_page_url": f"{base_path}{ADMIN_SUBROUTE_SETTINGS}",
         "pairing_editor_url": f"{base_path}{ADMIN_SUBROUTE_PAIRING_EDITOR}",
+        "guess_game_page_url": f"{base_path}{ADMIN_SUBROUTE_GUESS_GAME}",
         "init_draw_url": f"{base_path}{ADMIN_SUBROUTE_INIT_DRAW}",
         "init_from_reg_url": f"{base_path}{ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS}",
         "toggle_registration_url": f"{base_path}{ADMIN_SUBROUTE_TOGGLE_REGISTRATION}",
@@ -315,6 +319,7 @@ def build_admin_routers(
     rate_limiter: SlidingWindowRateLimiter,
     email: EmailPlugin | None,
     live_hub: OrganizerLiveHub,
+    guess_game: GuessGameService,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     sse_heartbeat_seconds: float = ORGANIZER_SSE_HEARTBEAT_SECONDS,
     automation_wake: Callable[[], None] | None = None,
@@ -433,6 +438,18 @@ def build_admin_routers(
                 )
             return manifest
         return await repository.refresh_if_clean()
+
+    api_router.include_router(
+        build_organizer_guess_game_router(
+            settings=settings,
+            service=guess_game,
+            authenticated=_is_authenticated,
+            check_submission=_check_submission,
+            load_manifest=_sync_and_get_live_manifest,
+            page_url=nav_urls["guess_game_page_url"],
+        ),
+        dependencies=[Depends(serialize_assignments)],
+    )
 
     def _reveal_gate() -> tuple[bool, datetime | None, str, datetime]:
         """Return current Reveal Day access state from the latest runtime settings."""

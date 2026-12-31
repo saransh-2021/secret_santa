@@ -34,6 +34,7 @@ test('organizer pages keep their live tab and view ownership', () => {
     ['/settings', 'settings', 'settings'],
     ['/pairings', 'pairings', 'board'],
     ['/pairing-editor', 'pairing-editor', 'editor'],
+    ['/guess-game', 'guess-game', 'guess-game'],
   ])
 })
 

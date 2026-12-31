@@ -12,12 +12,15 @@ from backend.constants import (
     ADMIN_SUBROUTE_CONFIRM_FALLBACK,
     ADMIN_SUBROUTE_EMAIL_ACTION,
     ADMIN_SUBROUTE_EMAIL_REVIEW,
+    ADMIN_SUBROUTE_GUESS_GAME_ACTION,
     ADMIN_SUBROUTE_INIT_DRAW,
     ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
     ADMIN_SUBROUTE_RESET_STATUS,
     ADMIN_SUBROUTE_SETTINGS,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
     AUTOMATION_MILESTONE_LABELS,
+    DEFAULT_GUESS_GAME_CHANCES,
+    DEFAULT_GUESS_GAME_GROUP_SIZE,
     EMAIL_CAMPAIGN_LABELS,
     AppEnv,
     AutomationMilestone,
@@ -40,6 +43,7 @@ from backend.services.environment_settings import (
 from backend.settings import AppSettings
 
 _SETTINGS_SUBMISSION_SUBROUTES: Final[tuple[str, ...]] = (ADMIN_SUBROUTE_SETTINGS,)
+_GUESS_GAME_SUBMISSION_SUBROUTES: Final[tuple[str, ...]] = (ADMIN_SUBROUTE_GUESS_GAME_ACTION,)
 _DASHBOARD_SUBMISSION_SUBROUTES: Final[tuple[str, ...]] = (
     ADMIN_SUBROUTE_INIT_DRAW,
     ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
@@ -124,6 +128,35 @@ class RuntimeSetting(BaseModel):
     is_default: bool
 
 
+class OrganizerGuessTurn(BaseModel):
+    """One privacy-safe turn shown in the organizer Guess game workspace."""
+
+    player_giver_id: str
+    name: str
+    group: int
+    status: str
+    chances_left: int
+    marks: list[bool]
+    hint_count: int
+    hints_left: int
+    shown_santa_giver_id: str | None
+    shown_santa_name: str | None
+
+
+class OrganizerGuessGame(Page):
+    """Organizer Guess game projection with an optional fresh action submission ID."""
+
+    draw_id: str | None
+    draw_ready: bool
+    is_open: bool
+    group_size: int
+    chances: int
+    group: int
+    max_group: int
+    turns: list[OrganizerGuessTurn]
+    submissions: dict[str, str]
+
+
 class OrganizerSettings(Page):
     """Editable runtime values and versions without deployment or secret configuration."""
 
@@ -165,6 +198,40 @@ class Dashboard(Page):
     receipt_min_dispatched_percent: int
     receipt_required_dispatched: int
     relay: bool
+
+
+def organizer_guess_game(
+    settings: AppSettings,
+    session: AdminSession,
+    manifest: DrawManifest | None,
+    view: dict[str, object] | None,
+    *,
+    issue_submissions: bool = True,
+) -> OrganizerGuessGame:
+    """Build one organizer Guess game view, including a scoped action token."""
+    game = view or {
+        "is_open": False,
+        "group_size": DEFAULT_GUESS_GAME_GROUP_SIZE,
+        "chances": DEFAULT_GUESS_GAME_CHANCES,
+        "group": 0,
+        "max_group": 1,
+        "turns": [],
+    }
+    return OrganizerGuessGame.model_validate(
+        {
+            **game,
+            "event": Event.model_validate(settings.for_draw(manifest)),
+            "message": "No active draw yet." if manifest is None else None,
+            "draw_id": manifest.draw_id if manifest is not None else None,
+            "draw_ready": manifest is not None,
+            "submissions": _issue_submissions(
+                session,
+                settings.admin_secret_path,
+                _GUESS_GAME_SUBMISSION_SUBROUTES,
+                enabled=issue_submissions,
+            ),
+        }
+    )
 
 
 def organizer_settings(

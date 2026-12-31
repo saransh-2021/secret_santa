@@ -34,6 +34,44 @@ const rows = entries.map((entry, index) => ({
   recipient_email: `match${index}@example.com`,
   eligible: true,
 }))
+const guessGame = {
+  event: { event_title: 'Secret Santa' },
+  message: null,
+  draw_id: 'sample',
+  draw_ready: true,
+  is_open: true,
+  group_size: 2,
+  chances: 3,
+  group: 2,
+  max_group: 3,
+  turns: [
+    {
+      player_giver_id: 'id0',
+      name: 'Member 0',
+      group: 1,
+      status: 'missed',
+      chances_left: 0,
+      marks: [false, false, false],
+      hint_count: 1,
+      hints_left: 2,
+      shown_santa_giver_id: null,
+      shown_santa_name: null,
+    },
+    {
+      player_giver_id: 'id1',
+      name: 'Member 1',
+      group: 2,
+      status: 'active',
+      chances_left: 2,
+      marks: [false],
+      hint_count: 1,
+      hints_left: 2,
+      shown_santa_giver_id: null,
+      shown_santa_name: null,
+    },
+  ],
+  submissions: { [actions.guessGameAction]: 'guess-game-token' },
+}
 const settings = {
   environment: 'test',
   event: { event_title: 'Secret Santa' },
@@ -188,19 +226,21 @@ async function setup(page, overrides = {}) {
           json: {
             destination:
               root +
-              (suffix === actions.toggle
-                ? pages.setup
-                : [actions.email, actions.review].includes(suffix)
-                  ? pages.email
-                  : [actions.manual, actions.reset].includes(suffix)
-                    ? pages.actions
-                    : suffix === actions.settings
-                      ? pages.settings
-                      : suffix === actions.checkInStatus
-                        ? request.postData()?.includes('name="return_to"\r\n\r\nactivity')
-                          ? pages.activity
-                          : pages.actions
-                        : pages.overview),
+              (suffix === actions.guessGameAction
+                ? pages.guessGame
+                : suffix === actions.toggle
+                  ? pages.setup
+                  : [actions.email, actions.review].includes(suffix)
+                    ? pages.email
+                    : [actions.manual, actions.reset].includes(suffix)
+                      ? pages.actions
+                      : suffix === actions.settings
+                        ? pages.settings
+                        : suffix === actions.checkInStatus
+                          ? request.postData()?.includes('name="return_to"\r\n\r\nactivity')
+                            ? pages.activity
+                            : pages.actions
+                          : pages.overview),
           },
         })
       }
@@ -210,6 +250,7 @@ async function setup(page, overrides = {}) {
           json: overrides.board ?? { locked: false, pairs: rows, draw_ready: true },
         })
       if (suffix === pages.settings) return route.fulfill({ json: settingsSnapshot })
+      if (suffix === pages.guessGame) return route.fulfill({ json: guessGame })
       return route.fulfill({ json: { ...overview, ...overrides, registration_open: open } })
     },
   )
@@ -238,6 +279,25 @@ test('settings tab saves changed values and restores selected defaults', async (
   const reset = page.waitForRequest('**' + api + actions.settings)
   await page.getByRole('button', { name: 'Save settings' }).click()
   expect((await reset).postData()).toContain('name="reset_name"\r\n\r\nevent_name')
+})
+
+test('Guess game confirms Santa reveal and fits the phone layout', async ({ page }) => {
+  const calls = await setup(page)
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto(root + pages.guessGame)
+  await expect(page.getByRole('heading', { name: 'Guess game' })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  )
+
+  await page.getByRole('button', { name: 'Show Santa for Member 0' }).click()
+  await expect(page.getByRole('dialog', { name: 'Show Santa for Member 0' })).toContainText(
+    "This reveals Member 0's Santa in this organizer view and to Member 0.",
+  )
+  expect(calls).toHaveLength(0)
+  await page.getByRole('button', { name: 'Confirm show Santa' }).click()
+
+  await expect.poll(() => calls).toEqual([actions.guessGameAction])
 })
 
 test('settings stale conflict stays on the tab and mobile form has no horizontal overflow', async ({

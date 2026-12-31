@@ -208,8 +208,10 @@ async def test_guess_game_ciphertext_hides_plaintext_and_rejects_wrong_context()
             iterations=TEST_PBKDF2_ITERATIONS,
         )
 
-    replacement = "A" if ciphertext[-1:] != "A" else "B"
-    tampered = ciphertext[:-1] + replacement
+    # A middle character: trailing base64 bits can decode to the same bytes.
+    middle = len(ciphertext) // 2
+    replacement = "A" if ciphertext[middle] != "A" else "B"
+    tampered = ciphertext[:middle] + replacement + ciphertext[middle + 1 :]
     with pytest.raises(CryptoDecryptionError):
         decrypt_game_state(
             tampered,

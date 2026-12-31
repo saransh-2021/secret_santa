@@ -190,6 +190,35 @@ function makeEditor() {
   }
 }
 
+function makeGuessGame() {
+  return {
+    event: { event_title: 'Secret Santa' },
+    message: null,
+    draw_id: 'draw-1',
+    draw_ready: true,
+    is_open: true,
+    group_size: 2,
+    chances: 3,
+    group: 1,
+    max_group: 3,
+    turns: [
+      {
+        player_giver_id: 'p_001',
+        name: 'johndoe',
+        group: 1,
+        status: 'active',
+        chances_left: 2,
+        marks: [false],
+        hint_count: 1,
+        hints_left: 2,
+        shown_santa_giver_id: null,
+        shown_santa_name: null,
+      },
+    ],
+    submissions: { [actions.guessGameAction]: 'guess-game-token' },
+  }
+}
+
 function changed(value) {
   return structuredClone(value)
 }
@@ -829,6 +858,45 @@ describe('organizer live synchronization', () => {
 
     expect(screen.queryByText(/Live pairing data changed/)).toBeNull()
     expect(api.read).toHaveBeenCalledWith(pages.editor, { fresh: true })
+  })
+
+  test('Guess game drafts survive autonomous updates until the organizer saves them', async () => {
+    let data = makeGuessGame()
+    const api = {
+      read: vi.fn(async () => changed(data)),
+      prime: vi.fn(),
+      submit: vi.fn(),
+      download: vi.fn(),
+    }
+    render(<OrganizerHarness api={api} initialPath={pages.guessGame} />)
+    await screen.findByRole('heading', { name: 'Guess game' })
+    const source = await waitFor(() => FakeEventSource.instances[0])
+    source.emit('snapshot', {
+      revisions: INITIAL_REVISIONS,
+      server_time: '2026-12-20T10:00:00+00:00',
+      session_seconds: 900,
+    })
+    await waitFor(() =>
+      expect(api.read).toHaveBeenCalledWith(pages.guessGame, { background: true }),
+    )
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Group size' }), {
+      target: { value: '3' },
+    })
+    const reads = api.read.mock.calls.length
+
+    data = changed(data)
+    data.chances = 5
+    source.emit('update', {
+      revisions: { 'guess-game': 'guess-game-2' },
+      server_time: '2026-12-20T10:00:10+00:00',
+      session_seconds: 890,
+    })
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toContain('Live game data changed'),
+    )
+    expect(api.read).toHaveBeenCalledTimes(reads)
+    expect(screen.getByRole('spinbutton', { name: 'Group size' }).value).toBe('3')
   })
 
   test('active Settings drafts survive autonomous updates until Refresh', async () => {

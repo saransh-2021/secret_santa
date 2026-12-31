@@ -54,6 +54,19 @@ class GuessTurnStatus(StrEnum):
     SKIPPED = "skipped"
 
 
+class GuessGameAction(StrEnum):
+    """Organizer commands that mutate the guessing-game aggregate."""
+
+    START = "start"
+    SETTINGS = "settings"
+    PICK_NEXT = "pick_next"
+    ADD_CHANCE = "add_chance"
+    SKIP = "skip"
+    SHOW_SANTA = "show_santa"
+    SHOW_ALL_SANTAS = "show_all_santas"
+    END = "end"
+
+
 class AutomationMilestone(StrEnum):
     """Ordered lifecycle milestones scheduled by the organizer."""
 
@@ -260,7 +273,7 @@ class DatabaseChangeDomain(StrEnum):
 
 
 class OrganizerTabKey(StrEnum):
-    """Seven organizer workspace views with independent live-update revisions."""
+    """Organizer workspace views with independent live-update revisions."""
 
     OVERVIEW = "overview"
     ACTIVITY = "activity"
@@ -270,6 +283,7 @@ class OrganizerTabKey(StrEnum):
     SETTINGS = "settings"
     PAIRINGS = "pairings"
     PAIRING_EDITOR = "pairing-editor"
+    GUESS_GAME = "guess-game"
 
 
 class EmailCampaignKind(StrEnum):
@@ -719,6 +733,8 @@ ADMIN_SUBROUTE_ACTIVITY_PAGE = "/activity"
 ADMIN_SUBROUTE_SETTINGS = "/settings"
 ADMIN_SUBROUTE_PAIRINGS_PAGE = "/pairings"
 ADMIN_SUBROUTE_PAIRING_EDITOR = "/pairing-editor"
+ADMIN_SUBROUTE_GUESS_GAME = "/guess-game"
+ADMIN_SUBROUTE_GUESS_GAME_ACTION = "/guess-game-action"
 ADMIN_SUBROUTE_EVENTS = "/events"
 ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED = "/download-unrevealed.xlsx"
 ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED = "/download-undispatched.xlsx"

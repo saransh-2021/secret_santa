@@ -78,9 +78,12 @@ class RelationalDatabase(DatabasePlugin):
         environment_settings = await self.environment_settings.read_environment_settings()
         queue_summary: QueueSummary | None = None
         campaign_progress: dict[EmailCampaignKind, dict[str, object]] = {}
+        guess_game_revision: int | None = None
         if manifest is not None:
             campaign_progress = await self.recovery_queue.campaign_progress(manifest)
             queue_summary = await self.recovery_queue.summary(manifest)
+            guess_game = await self._manifests.fetch_guess_game(manifest.draw_id)
+            guess_game_revision = guess_game.revision if guess_game is not None else None
         return OrganizerStateFingerprint(
             manifest=manifest,
             registration_rows=registration_rows,
@@ -88,6 +91,7 @@ class RelationalDatabase(DatabasePlugin):
             environment_settings=environment_settings,
             queue_summary=queue_summary,
             campaign_progress=campaign_progress,
+            guess_game_revision=guess_game_revision,
         )
 
     async def connect(self) -> None:

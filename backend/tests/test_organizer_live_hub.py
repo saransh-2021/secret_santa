@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -31,6 +32,7 @@ from backend.constants import (
 from backend.database import (
     ManifestOverwriteError,
     ManifestStorageError,
+    OrganizerStateFingerprint,
     QueueUnavailableError,
     RelationalDatabase,
 )
@@ -49,6 +51,7 @@ from backend.services.organizer_live import (
     OrganizerLiveUpdate,
     OrganizerStreamLimitError,
     SessionEndedSignal,
+    compute_organizer_tab_digests,
     next_organizer_state_transition_seconds,
 )
 from backend.services.pairing_swaps import confirm_swap, plan_reroll
@@ -113,6 +116,42 @@ def test_active_session_touch_false_validates_without_extending_idle_deadline() 
     assert manager.active_session(token, touch=False) is None
     now = 2_000.0
     assert manager.active_session(token, touch=True) is None
+
+
+def test_guess_game_digest_tracks_draw_and_pairing_identity() -> None:
+    """A reused game revision still refreshes after a redraw or pairing swap."""
+    settings = _live_settings()
+    manifest = sample_manifest("draw-game-digest", count=4)
+    original = OrganizerStateFingerprint(
+        manifest=manifest,
+        registration_rows=(),
+        registration_open=False,
+        environment_settings=None,
+        queue_summary=None,
+        campaign_progress={},
+        guess_game_revision=1,
+    )
+    original_digest = compute_organizer_tab_digests(original, settings=settings)[
+        OrganizerTabKey.GUESS_GAME
+    ]
+
+    redrawn = replace(
+        original,
+        manifest=manifest.model_copy(update={"draw_id": "draw-game-digest-next"}),
+    )
+    swapped = replace(
+        original,
+        manifest=manifest.model_copy(update={"manifest_hash": "f" * 64}),
+    )
+
+    assert (
+        compute_organizer_tab_digests(redrawn, settings=settings)[OrganizerTabKey.GUESS_GAME]
+        != original_digest
+    )
+    assert (
+        compute_organizer_tab_digests(swapped, settings=settings)[OrganizerTabKey.GUESS_GAME]
+        != original_digest
+    )
 
 
 async def test_read_organizer_digest_uses_zero_decryption_across_plugins(

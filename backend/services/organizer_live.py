@@ -177,7 +177,7 @@ def compute_organizer_tab_digests(
     *,
     settings: AppSettings,
 ) -> dict[OrganizerTabKey, str]:
-    """Compute the seven organizer tab digests from plaintext metadata only."""
+    """Compute organizer tab digests from plaintext metadata only."""
     effective_settings = _effective_settings(fingerprint, settings)
 
     manifest = fingerprint.manifest
@@ -365,6 +365,13 @@ def compute_organizer_tab_digests(
                 draw_id,
                 manifest_hash,
                 [[entry.giver_id, entry.swap_eligible] for entry in entries],
+            ]
+        ),
+        OrganizerTabKey.GUESS_GAME: _digest_payload(
+            [
+                draw_id,
+                manifest_hash if fingerprint.guess_game_revision is not None else None,
+                fingerprint.guess_game_revision,
             ]
         ),
     }

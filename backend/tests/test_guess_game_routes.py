@@ -268,8 +268,10 @@ async def test_token_is_invalidated_by_draw_or_commitment_change(tmp_path: Path)
     )
     assert read_guess_game_token(token, settings=settings, manifest=changed_manifest) is None
 
-    replacement = "A" if token[-1] != "A" else "B"
-    tampered = token[:-1] + replacement
+    # A middle character: trailing base64 bits can decode to the same bytes.
+    middle = len(token) // 2
+    replacement = "A" if token[middle] != "A" else "B"
+    tampered = token[:middle] + replacement + token[middle + 1 :]
     assert read_guess_game_token(tampered, settings=settings, manifest=bundle.manifest) is None
 
     check_in_link = create_check_in_update_link(

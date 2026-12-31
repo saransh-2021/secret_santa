@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -13,6 +14,7 @@ from backend.models.domain import (
     EncryptedEntry,
     EncryptedGameRecord,
     GameTurn,
+    GuessAttempt,
     GuessGameState,
     RecipientPayload,
 )
@@ -293,6 +295,98 @@ async def test_view_reuses_cached_state_for_unchanged_revision(
 
     assert first == second
     assert decrypt_count == 1
+
+
+async def test_organiser_view_bypasses_recent_cache_after_external_write(
+    tmp_path: Path,
+) -> None:
+    """Live organiser refreshes observe a participant write inside the cache window."""
+    settings, repository, bundle, _ = await _setup_draw(tmp_path)
+    await _seed_game(repository, bundle.manifest.draw_id, GuessGameState())
+    service = GuessGameService(
+        settings,
+        repository=repository,
+        pbkdf2_iterations=1_000,
+    )
+
+    assert (await service.organiser_view(bundle.manifest))["is_open"] is False
+    updated = GuessGameState(is_open=True, group_size=2, chances=4)
+    record = EncryptedGameRecord(
+        draw_id=bundle.manifest.draw_id,
+        revision=2,
+        state_ciphertext=encrypt_game_state(
+            updated.model_dump_json(),
+            master_key="m" * 40,
+            draw_id=bundle.manifest.draw_id,
+            iterations=1_000,
+        ),
+    )
+    assert await repository.save_guess_game(record, expected_revision=1)
+
+    refreshed = await service.organiser_view(bundle.manifest)
+
+    assert refreshed["is_open"] is True
+    assert refreshed["group_size"] == 2
+    assert refreshed["chances"] == 4
+
+
+async def test_show_all_santas_refreshes_cached_state_before_reveal(tmp_path: Path) -> None:
+    """Bulk reveal sees a newly exhausted earlier turn inside the cache window."""
+    settings, repository, bundle, _ = await _setup_draw(tmp_path)
+    player = bundle.manifest.entries[0]
+    guessed = bundle.manifest.entries[1]
+    await _seed_game(
+        repository,
+        bundle.manifest.draw_id,
+        GuessGameState(
+            is_open=True,
+            group=1,
+            chances=1,
+            turns=(GameTurn(player_giver_id=player.giver_id, group=1, chances=1),),
+        ),
+    )
+    service = GuessGameService(
+        settings,
+        repository=repository,
+        pbkdf2_iterations=1_000,
+    )
+    await service.organiser_view(bundle.manifest)
+
+    exhausted = GuessGameState(
+        is_open=True,
+        group=2,
+        chances=1,
+        turns=(
+            GameTurn(
+                player_giver_id=player.giver_id,
+                group=1,
+                chances=1,
+                guesses=(
+                    GuessAttempt(
+                        guessed_giver_id=guessed.giver_id,
+                        guessed_commitment=guessed.match_commitment_hash,
+                        correct=False,
+                    ),
+                ),
+            ),
+        ),
+    )
+    record = EncryptedGameRecord(
+        draw_id=bundle.manifest.draw_id,
+        revision=2,
+        state_ciphertext=encrypt_game_state(
+            exhausted.model_dump_json(),
+            master_key="m" * 40,
+            draw_id=bundle.manifest.draw_id,
+            iterations=1_000,
+        ),
+    )
+    assert await repository.save_guess_game(record, expected_revision=1)
+
+    view = await service.show_all_santas(bundle.manifest)
+    turns = cast(list[dict[str, object]], view["turns"])
+
+    assert turns[0]["shown_santa_name"] is not None
 
 
 async def test_storage_failures_raise_instead_of_returning_defaults(

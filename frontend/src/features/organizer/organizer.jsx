@@ -27,6 +27,7 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
     prefetchTab,
     refresh,
     setEditorDraft,
+    setGuessGameDraft,
     setSettingsDraft,
   } = useOrganizer({ path, revision, login, navigate, signIn, liveStore })
   useEffect(() => {
@@ -68,6 +69,7 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
       revision={revision}
       root={root}
       setEditorDraft={setEditorDraft}
+      setGuessGameDraft={setGuessGameDraft}
       setSettingsDraft={setSettingsDraft}
       signIn={signIn}
       title={title}

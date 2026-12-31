@@ -10,6 +10,7 @@ export const pages = {
   settings: '/settings',
   board: '/pairings',
   editor: '/pairing-editor',
+  guessGame: '/guess-game',
 }
 export const organizerRoutes = Object.freeze({
   [pages.overview]: { label: 'Overview', tab: 'overview', view: 'overview' },
@@ -20,6 +21,7 @@ export const organizerRoutes = Object.freeze({
   [pages.settings]: { label: 'Settings', tab: 'settings', view: 'settings' },
   [pages.board]: { label: 'Reveal day', tab: 'pairings', view: 'board' },
   [pages.editor]: { label: 'Pairing editor', tab: 'pairing-editor', view: 'editor' },
+  [pages.guessGame]: { label: 'Guess game', tab: 'guess-game', view: 'guess-game' },
 })
 export const organizerTabs = Object.freeze(
   Object.entries(organizerRoutes).map(([path, route]) => Object.freeze({ path, ...route })),
@@ -42,7 +44,18 @@ export const actions = {
   reset: '/reset-status',
   checkInStatus: '/check-in-status',
   settings: pages.settings,
+  guessGameAction: '/guess-game-action',
 }
+export const guessGameActions = Object.freeze({
+  start: 'start',
+  settings: 'settings',
+  pickNext: 'pick_next',
+  addChance: 'add_chance',
+  skip: 'skip',
+  showSanta: 'show_santa',
+  showAllSantas: 'show_all_santas',
+  end: 'end',
+})
 export const exportsByKind = {
   template: '/download-template.xlsx',
   registrations: '/download-registrations.xlsx',

@@ -33,6 +33,8 @@ from backend.constants import (
     ADMIN_SUBROUTE_EMAIL_PAGE,
     ADMIN_SUBROUTE_EMAIL_REVIEW,
     ADMIN_SUBROUTE_EVENTS,
+    ADMIN_SUBROUTE_GUESS_GAME,
+    ADMIN_SUBROUTE_GUESS_GAME_ACTION,
     ADMIN_SUBROUTE_INIT_DRAW,
     ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
     ADMIN_SUBROUTE_LOGOUT,
@@ -62,6 +64,7 @@ from backend.constants import (
     CheckInPurpose,
     EmailCampaignKind,
     EmailDeliveryMode,
+    GuessGameAction,
     OrganizerTabKey,
     ParticipantStatus,
 )
@@ -449,6 +452,7 @@ def test_organizer_pages_tabs_actions_and_exports_match_python_owners() -> None:
             organizer.organizerTabs.map((tab) => [tab.tab, tab.path]),
           ),
           actions: organizer.actions,
+          guessGameActions: organizer.guessGameActions,
           exportsByKind: organizer.exportsByKind,
           streams: organizer.streams,
         }))
@@ -464,6 +468,7 @@ def test_organizer_pages_tabs_actions_and_exports_match_python_owners() -> None:
         "settings": ADMIN_SUBROUTE_SETTINGS,
         "board": ADMIN_SUBROUTE_PAIRINGS_PAGE,
         "editor": ADMIN_SUBROUTE_PAIRING_EDITOR,
+        "guessGame": ADMIN_SUBROUTE_GUESS_GAME,
     }
 
     tab_contracts = _mapping(payload, "tabContracts")
@@ -476,6 +481,7 @@ def test_organizer_pages_tabs_actions_and_exports_match_python_owners() -> None:
         "settings": ADMIN_SUBROUTE_SETTINGS,
         "pairings": ADMIN_SUBROUTE_PAIRINGS_PAGE,
         "pairing-editor": ADMIN_SUBROUTE_PAIRING_EDITOR,
+        "guess-game": ADMIN_SUBROUTE_GUESS_GAME,
     }
     _assert_cross_runtime_set(
         "organizer tab keys",
@@ -494,7 +500,19 @@ def test_organizer_pages_tabs_actions_and_exports_match_python_owners() -> None:
         "reset": ADMIN_SUBROUTE_RESET_STATUS,
         "checkInStatus": ADMIN_SUBROUTE_CHECK_IN_STATUS,
         "settings": ADMIN_SUBROUTE_SETTINGS,
+        "guessGameAction": ADMIN_SUBROUTE_GUESS_GAME_ACTION,
     }
+    js_guess_game_actions = _mapping(payload, "guessGameActions")
+    _assert_cross_runtime_set(
+        "Guess game action values",
+        set(js_guess_game_actions.values()),
+        {action.value for action in GuessGameAction},
+    )
+    _assert_cross_runtime_set(
+        "Guess game action keys",
+        set(js_guess_game_actions),
+        {_camel_case_name(action.name) for action in GuessGameAction},
+    )
     assert _mapping(payload, "exportsByKind") == {
         "template": ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE,
         "registrations": ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS,
