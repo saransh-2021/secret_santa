@@ -7,7 +7,7 @@ import contextlib
 import hashlib
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -634,8 +634,13 @@ class OrganizerLiveHub:
         if not session_token:
             return
         session_key = _session_digest(session_token)
-        for subscriber in tuple(self._by_session.get(session_key, ())):
-            self._enqueue_session_ended(subscriber)
+        self.end_session_digests((session_key,))
+
+    def end_session_digests(self, session_keys: Iterable[bytes]) -> None:
+        """Signal open SSE streams for the supplied session digest keys."""
+        for session_key in session_keys:
+            for subscriber in tuple(self._by_session.get(session_key, ())):
+                self._enqueue_session_ended(subscriber)
 
     async def shutdown(self) -> None:
         """Close all open streams and stop background database listeners on app exit."""

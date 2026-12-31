@@ -17,13 +17,17 @@ from backend.constants import (
     ADMIN_SUBROUTE_RESET_STATUS,
     ADMIN_SUBROUTE_SETTINGS,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+    ADMIN_SUBROUTE_USERS,
     AUTOMATION_MILESTONE_LABELS,
     EMAIL_CAMPAIGN_LABELS,
+    ORGANIZER_ROLE_LABELS,
+    ORGANIZER_ROLE_SUMMARIES,
     AppEnv,
     AutomationMilestone,
     EmailCampaignKind,
     EmailDeliveryMode,
     EnvironmentSettingName,
+    OrganizerRole,
     ParticipantStatus,
     RecoveryKind,
     RecoveryState,
@@ -31,15 +35,24 @@ from backend.constants import (
 from backend.database import QueueSummary
 from backend.models.domain import DrawManifest, ParticipantInput, ProofReport
 from backend.security.mfa import AdminSession
+from backend.security.rbac import (
+    SUBMISSION_SUBROUTE_PERMISSIONS,
+    Permission,
+    role_has_permission,
+    role_home_subroute,
+    role_requires_mfa,
+)
 from backend.services.automation import automation_timeline
 from backend.services.campaigns import required_receipt_dispatched_count
 from backend.services.environment_settings import (
     EnvironmentSettingValue,
     RuntimeEnvironmentSettingsSnapshot,
 )
+from backend.services.organizer_users import OrganizerOnboardingBundle, OrganizerUserSummary
 from backend.settings import AppSettings
 
 _SETTINGS_SUBMISSION_SUBROUTES: Final[tuple[str, ...]] = (ADMIN_SUBROUTE_SETTINGS,)
+_USERS_SUBMISSION_SUBROUTES: Final[tuple[str, ...]] = (ADMIN_SUBROUTE_USERS,)
 _DASHBOARD_SUBMISSION_SUBROUTES: Final[tuple[str, ...]] = (
     ADMIN_SUBROUTE_INIT_DRAW,
     ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
@@ -65,7 +78,96 @@ def _issue_submissions(
     """
     if not enabled:
         return {}
-    return {subroute: session.issue(admin_secret_path + subroute) for subroute in subroutes}
+    return {
+        subroute: session.issue(admin_secret_path + subroute)
+        for subroute in subroutes
+        if role_has_permission(session.role, SUBMISSION_SUBROUTE_PERMISSIONS[subroute])
+    }
+
+
+class ViewerProfile(BaseModel):
+    """Authenticated organizer identity and presentation-safe capabilities."""
+
+    user_id: str
+    username: str
+    role: OrganizerRole
+    role_label: str
+    is_bootstrap: bool
+    permissions: list[Permission]
+    home_path: str
+
+
+class OrganizerUserRow(BaseModel):
+    """One organizer identity projected into the user administration page."""
+
+    model_config = ConfigDict(from_attributes=True)
+    user_id: str
+    username: str
+    role: OrganizerRole
+    role_label: str
+    enabled: bool
+    mfa_required: bool
+    is_bootstrap: bool
+    credential_revision: int
+    created_at: datetime | None
+    updated_at: datetime | None
+
+
+class OrganizerRoleOption(BaseModel):
+    """One role choice shown with its summary and MFA requirement."""
+
+    role: OrganizerRole
+    label: str
+    summary: str
+    mfa_required: bool
+
+
+class OnboardingPassPayload(BaseModel):
+    """One-time organizer credentials safe to expose only to the current session."""
+
+    user_id: str
+    username: str
+    role: OrganizerRole
+    role_label: str
+    portal_path: str
+    pin: str | None
+    mfa_secret: str | None
+    provisioning_uri: str | None
+
+
+def viewer_profile(session: AdminSession) -> ViewerProfile:
+    """Build the identity and permissions projection for one session."""
+    return ViewerProfile(
+        user_id=session.user_id,
+        username=session.username,
+        role=session.role,
+        role_label=ORGANIZER_ROLE_LABELS[session.role],
+        is_bootstrap=session.is_bootstrap,
+        permissions=[
+            permission for permission in Permission if role_has_permission(session.role, permission)
+        ],
+        home_path=role_home_subroute(session.role),
+    )
+
+
+def onboarding_pass_payload(
+    bundle: OrganizerOnboardingBundle,
+    *,
+    portal_path: str,
+) -> OnboardingPassPayload | None:
+    """Build one-time onboarding credentials when the bundle contains any secret."""
+    if bundle.plaintext_pin is None and bundle.mfa_secret is None:
+        return None
+    return OnboardingPassPayload(
+        user_id=bundle.user.user_id,
+        username=bundle.user.username,
+        role=bundle.user.role,
+        role_label=ORGANIZER_ROLE_LABELS[bundle.user.role],
+        portal_path=portal_path,
+        pin=bundle.plaintext_pin,
+        mfa_secret=bundle.mfa_secret,
+        provisioning_uri=bundle.provisioning_uri,
+    )
 
 
 class StatusRow(BaseModel):
@@ -127,6 +229,7 @@ class RuntimeSetting(BaseModel):
 class OrganizerSettings(Page):
     """Editable runtime values and versions without deployment or secret configuration."""
 
+    viewer: ViewerProfile
     environment: AppEnv
     settings: dict[EnvironmentSettingName, RuntimeSetting]
     expected_updated_at: datetime | None
@@ -134,9 +237,21 @@ class OrganizerSettings(Page):
     submissions: dict[str, str]
 
 
+class OrganizerUsersPage(Page):
+    """Organizer identities, role choices, and one-time onboarding credentials."""
+
+    viewer: ViewerProfile
+    environment: AppEnv
+    users: list[OrganizerUserRow]
+    role_options: list[OrganizerRoleOption]
+    onboarding: OnboardingPassPayload | None = None
+    submissions: dict[str, str]
+
+
 class Dashboard(Page):
     """Authenticated organizer response for event, participant, and delivery state."""
 
+    viewer: ViewerProfile
     proof: ProofReport | None
     arrival_label: str
     entries: list[StatusRow]
@@ -180,6 +295,7 @@ def organizer_settings(
     return OrganizerSettings(
         event=Event.model_validate(settings.for_draw(manifest)),
         message=notice,
+        viewer=viewer_profile(session),
         environment=settings.app_env,
         settings={
             name: RuntimeSetting(
@@ -195,6 +311,42 @@ def organizer_settings(
             session,
             settings.admin_secret_path,
             _SETTINGS_SUBMISSION_SUBROUTES,
+            enabled=issue_submissions,
+        ),
+    )
+
+
+def organizer_users_page(
+    settings: AppSettings,
+    session: AdminSession,
+    summaries: Sequence[OrganizerUserSummary],
+    manifest: DrawManifest | None,
+    notice: str | None,
+    *,
+    onboarding: OnboardingPassPayload | None = None,
+    issue_submissions: bool = True,
+) -> OrganizerUsersPage:
+    """Build the organizer identity administration projection."""
+    return OrganizerUsersPage(
+        event=Event.model_validate(settings.for_draw(manifest)),
+        message=notice,
+        viewer=viewer_profile(session),
+        environment=settings.app_env,
+        users=[OrganizerUserRow.model_validate(summary) for summary in summaries],
+        role_options=[
+            OrganizerRoleOption(
+                role=role,
+                label=ORGANIZER_ROLE_LABELS[role],
+                summary=ORGANIZER_ROLE_SUMMARIES[role],
+                mfa_required=role_requires_mfa(role),
+            )
+            for role in OrganizerRole
+        ],
+        onboarding=onboarding,
+        submissions=_issue_submissions(
+            session,
+            settings.admin_secret_path,
+            _USERS_SUBMISSION_SUBROUTES,
             enabled=issue_submissions,
         ),
     )
@@ -247,6 +399,7 @@ def dashboard(
     }
     return Dashboard(
         event=Event.model_validate(event_settings),
+        viewer=viewer_profile(session),
         proof=manifest.proof_report if manifest else None,
         arrival_label=event_settings.target_arrival(),
         message=notice,

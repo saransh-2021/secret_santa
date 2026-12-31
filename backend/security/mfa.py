@@ -223,6 +223,7 @@ class AdminSession:
     is_bootstrap: bool = True
     credential_revision: int = 1
     notices: dict[str, str] = field(default_factory=dict)
+    pending_onboarding: dict[str, object] | None = None
     _forms: dict[str, str] = field(default_factory=dict)
 
     def issue(self, path: str) -> str:
@@ -236,6 +237,12 @@ class AdminSession:
     def consume(self, identifier: str, path: str) -> bool:
         """Claim the form before any asynchronous read or side effect."""
         return self._forms.pop(identifier, None) == path
+
+    def consume_onboarding(self) -> dict[str, object] | None:
+        """Return and clear the one-time organizer onboarding payload."""
+        value = self.pending_onboarding
+        self.pending_onboarding = None
+        return value
 
 
 class AdminSessionManager:

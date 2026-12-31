@@ -4,6 +4,7 @@ from datetime import datetime
 
 from pydantic import BaseModel
 
+from backend.api.organizer import ViewerProfile
 from backend.api.participant import Page
 from backend.services.pairing_swaps import PairingRow
 
@@ -26,6 +27,8 @@ class Board(Page):
     server_now_utc: datetime
     draw_ready: bool
     participant_count: int
+    viewer: ViewerProfile
+    can_export_pairings: bool
 
 
 class Editor(Page):
@@ -35,3 +38,4 @@ class Editor(Page):
     changes: list[tuple[PairingRow, str]]
     confirmation: str | None
     only_option: bool
+    viewer: ViewerProfile

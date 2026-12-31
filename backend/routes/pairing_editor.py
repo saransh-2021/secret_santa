@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from http import HTTPStatus
 from typing import Annotated
 
 from fastapi import APIRouter, Form, Request, Response
 
 from backend.api import completed, failure
+from backend.api.organizer import viewer_profile
 from backend.api.pairing_editor import Editor
 from backend.api.participant import Event
 from backend.constants import (
@@ -25,6 +26,7 @@ from backend.database import (
     RecoveryQueueRepository,
 )
 from backend.security.crypto import CryptoDecryptionError
+from backend.security.mfa import AdminSession
 from backend.services.matcher import ZeroKnowledgeProofError
 from backend.services.pairing_swaps import (
     PairingRow,
@@ -44,7 +46,7 @@ def build_pairing_editor(
     settings: AppSettings,
     repository: ManifestRepository,
     queue: RecoveryQueueRepository,
-    authenticated: Callable[[Request], bool],
+    authorize: Callable[[Request], Awaitable[AdminSession | Response]],
     editor_url: str,
     pbkdf2_iterations: int,
 ) -> APIRouter:
@@ -62,8 +64,10 @@ def build_pairing_editor(
         confirmation: Annotated[str | None, Form()] = None,
     ) -> Response:
         """Require an organizer session, then show, preview, or confirm a swap."""
-        if not authenticated(request):
-            return failure(HTTPStatus.UNAUTHORIZED)
+        authorized = await authorize(request)
+        if isinstance(authorized, Response):
+            return authorized
+        session = authorized
         rows: tuple[PairingRow, ...] = ()
         plan: SwapPlan | None = None
         status = HTTPStatus.OK
@@ -131,6 +135,7 @@ def build_pairing_editor(
             message="Three assignments updated."
             if request.query_params.get("saved") == "1"
             else None,
+            viewer=viewer_profile(session),
         ).response()
 
     return router

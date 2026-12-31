@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -17,7 +18,14 @@ from pydantic import ValidationError
 from starlette.datastructures import FormData
 
 from backend.api import action_path, completed, failure
-from backend.api.organizer import dashboard, organizer_settings
+from backend.api.organizer import (
+    OnboardingPassPayload,
+    dashboard,
+    onboarding_pass_payload,
+    organizer_settings,
+    organizer_users_page,
+    viewer_profile,
+)
 from backend.api.pairing_editor import Board, Pair
 from backend.api.participant import Event
 from backend.constants import (
@@ -46,6 +54,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_SETTINGS,
     ADMIN_SUBROUTE_SETUP_PAGE,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+    ADMIN_SUBROUTE_USERS,
     API_PREFIX,
     ARRIVAL_CAMPAIGN_KINDS,
     HEADER_CACHE_CONTROL,
@@ -69,6 +78,8 @@ from backend.constants import (
     EmailReviewAction,
     EnvironmentSettingName,
     OrganizerCheckInReturnPage,
+    OrganizerRole,
+    OrganizerUserAction,
     ParticipantStatus,
     RecoveryKind,
     RegistrationAction,
@@ -82,6 +93,9 @@ from backend.database import (
     ManifestOverwriteError,
     ManifestRepository,
     ManifestStorageError,
+    OrganizerUserConflictError,
+    OrganizerUserExistsError,
+    OrganizerUserNotFoundError,
     QueueUnavailableError,
     RecoveryQueueRepository,
     ThankYouAlreadySubmittedError,
@@ -102,6 +116,14 @@ from backend.routes.pairing_editor import build_pairing_editor
 from backend.security.crypto import CryptoDecryptionError
 from backend.security.mfa import AdminAuthenticator, AdminSession
 from backend.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
+from backend.security.rbac import (
+    FOLLOWUP_CAMPAIGN_KINDS,
+    Permission,
+    build_admin_route_permission_matrix,
+    filter_tab_revisions_for_role,
+    role_has_permission,
+    role_home_subroute,
+)
 from backend.services.campaigns import (
     MissingPinVaultError,
     ReceiptCampaignGateError,
@@ -117,7 +139,6 @@ from backend.services.environment_settings import (
     EnvironmentSettingsInputError,
     EnvironmentSettingsPermissionError,
     load_runtime_environment_settings,
-    refresh_runtime_settings,
     save_runtime_environment_settings,
 )
 from backend.services.excel_io import (
@@ -143,6 +164,17 @@ from backend.services.organizer_live import (
     OrganizerLiveUpdate,
     OrganizerStreamLimitError,
     SessionEndedSignal,
+)
+from backend.services.organizer_users import (
+    OrganizerSelfLockoutError,
+    OrganizerUserValidationError,
+    change_organizer_user_role,
+    create_organizer_user,
+    delete_organizer_user,
+    list_organizer_users,
+    reset_organizer_user_pin,
+    rotate_organizer_user_mfa,
+    set_organizer_user_enabled,
 )
 from backend.settings import AppSettings
 
@@ -294,6 +326,7 @@ def _build_admin_urls(base_path: str) -> dict[str, str]:
         "actions_page_url": f"{base_path}{ADMIN_SUBROUTE_ACTIONS_PAGE}",
         "activity_page_url": f"{base_path}{ADMIN_SUBROUTE_ACTIVITY_PAGE}",
         "settings_page_url": f"{base_path}{ADMIN_SUBROUTE_SETTINGS}",
+        "users_page_url": f"{base_path}{ADMIN_SUBROUTE_USERS}",
         "pairing_editor_url": f"{base_path}{ADMIN_SUBROUTE_PAIRING_EDITOR}",
         "init_draw_url": f"{base_path}{ADMIN_SUBROUTE_INIT_DRAW}",
         "init_from_reg_url": f"{base_path}{ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS}",
@@ -323,6 +356,7 @@ def build_admin_routers(
     downloads_router = APIRouter()
     api_router = APIRouter()
     nav_urls = _build_admin_urls(settings.admin_secret_path)
+    route_permissions = build_admin_route_permission_matrix(settings.admin_secret_path)
     queue_read_pages = {
         nav_urls["dashboard_url"],
         nav_urls["email_page_url"],
@@ -365,15 +399,66 @@ def build_admin_routers(
             and request.headers.get(HEADER_ORGANIZER_SYNC) == ORGANIZER_SYNC_BACKGROUND_VALUE
         )
 
-    def _is_authenticated(request: Request) -> bool:
-        """Check the session cookie and store the session on the request."""
+    async def _authenticate_session(
+        request: Request,
+        *,
+        touch: bool | None = None,
+    ) -> AdminSession | None:
+        """Revalidate and cache one request's durable organizer session."""
+        if getattr(request.state, "admin_session_checked", False):
+            storage_error = getattr(request.state, "admin_session_storage_error", None)
+            if storage_error is not None:
+                raise storage_error
+            return getattr(request.state, "admin_session", None)
+
         cookie_val = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
-        session = authenticator.sessions.active_session(
-            cookie_val,
-            touch=not _is_non_sliding_sync(request),
-        )
+        request.state.admin_session_checked = True
+        try:
+            session = await authenticator.sessions.revalidate_session(
+                cookie_val,
+                database=database,
+                touch=(not _is_non_sliding_sync(request)) if touch is None else touch,
+            )
+        except ManifestStorageError as exc:
+            request.state.admin_session_storage_error = exc
+            raise
         request.state.admin_session = session
-        return session is not None
+        return session
+
+    async def _authorize_request(
+        request: Request,
+        permission: Permission | None = None,
+    ) -> AdminSession | Response:
+        """Authenticate a request, then enforce its route or capability permission."""
+        try:
+            session = await _authenticate_session(request)
+        except ManifestStorageError:
+            logger.exception("Organizer session revalidation storage read failed.")
+            return _storage_unavailable_json()
+        if session is None:
+            response = _unauthorized_json()
+            if (
+                request.method == "GET"
+                and request.url.path == settings.admin_secret_path + API_PREFIX
+                and ADMIN_SESSION_COOKIE_NAME in request.cookies
+            ):
+                response.delete_cookie(
+                    ADMIN_SESSION_COOKIE_NAME,
+                    path=settings.admin_secret_path,
+                )
+            return response
+
+        required_permission = permission
+        if required_permission is None:
+            required_permission = route_permissions[(request.method.upper(), request.url.path)]
+        if required_permission is not None and not role_has_permission(
+            session.role, required_permission
+        ):
+            return failure(
+                HTTPStatus.FORBIDDEN,
+                "Your organizer role does not permit this action.",
+            )
+        return session
 
     def _success(request: Request, destination: str, message: str) -> Response:
         """Queue a notice for the next page load and send the user there."""
@@ -384,10 +469,11 @@ def build_admin_routers(
     async def _check_submission(
         request: Request, submission_id: str, *, download: bool = False
     ) -> Response | None:
-        """Return an error reply if the login or one-time form id is not valid, else None."""
-        if not _is_authenticated(request):
-            return _unauthorized_json()
-        session: AdminSession = request.state.admin_session
+        """Authorize before consuming the route-scoped one-time form identifier."""
+        authorized = await _authorize_request(request)
+        if isinstance(authorized, Response):
+            return authorized
+        session = authorized
         if download or session.consume(
             submission_id, action_path(request, settings.admin_secret_path)
         ):
@@ -401,8 +487,12 @@ def build_admin_routers(
     assignment_lock = asyncio.Lock()
 
     async def serialize_assignments(request: Request) -> AsyncIterator[None]:
-        """Run organizer POSTs one at a time so pairing changes never overlap."""
-        if request.method == "POST" and _is_authenticated(request):
+        """Run authenticated organizer POSTs one at a time without touching twice."""
+        try:
+            session = await _authenticate_session(request)
+        except ManifestStorageError:
+            session = None
+        if request.method == "POST" and session is not None:
             async with assignment_lock:
                 yield
         else:
@@ -413,7 +503,7 @@ def build_admin_routers(
             settings=settings,
             repository=repository,
             queue=queue,
-            authenticated=_is_authenticated,
+            authorize=lambda request: _authorize_request(request, Permission.EDIT_PAIRINGS),
             editor_url=nav_urls["pairing_editor_url"],
             pbkdf2_iterations=pbkdf2_iterations,
         ),
@@ -614,26 +704,29 @@ def build_admin_routers(
     @api_router.get("")
     async def admin_entry(request: Request) -> Response:
         """Show the organizer dashboard."""
-        if not _is_authenticated(request):
-            response = _unauthorized_json()
-            if ADMIN_SESSION_COOKIE_NAME in request.cookies:
-                response.delete_cookie(ADMIN_SESSION_COOKIE_NAME, path=settings.admin_secret_path)
-            return response
+        authorized = await _authorize_request(request)
+        if isinstance(authorized, Response):
+            return authorized
         return await _dashboard_json(request)
 
     @api_router.get(ADMIN_SUBROUTE_EVENTS)
     async def admin_events(request: Request) -> Response:
-        """Stream opaque organizer tab revisions without polling the database."""
-        if not _is_authenticated(request):
-            return _unauthorized_json()
+        """Stream role-filtered organizer revisions for a valid session."""
+        authorized = await _authorize_request(request)
+        if isinstance(authorized, Response):
+            return authorized
+        session = authorized
         cookie_token = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
         if cookie_token is None:
             return _unauthorized_json()
-        session: AdminSession = request.state.admin_session
         subscription_context = live_hub.subscribe(cookie_token)
         try:
             subscription = await subscription_context.__aenter__()
-            current_session = authenticator.sessions.active_session(cookie_token, touch=False)
+            current_session = await authenticator.sessions.revalidate_session(
+                cookie_token,
+                database=database,
+                touch=False,
+            )
             if current_session is None:
                 await subscription_context.__aexit__(None, None, None)
                 return _unauthorized_json()
@@ -652,10 +745,13 @@ def build_admin_routers(
         async def event_stream() -> AsyncIterator[str]:
             """Yield SSE frames until the client disconnects or the session ends."""
             try:
+                stream_session = session
                 loop = asyncio.get_running_loop()
                 heartbeat_at = loop.time() + sse_heartbeat_seconds
-                expiry_at = loop.time() + authenticator.sessions.remaining_deadline_seconds(session)
-                session_deadline = min(session.idle_until, session.expires)
+                expiry_at = loop.time() + authenticator.sessions.remaining_deadline_seconds(
+                    stream_session
+                )
+                session_deadline = min(stream_session.idle_until, stream_session.expires)
 
                 def frame(event: str, data: dict[str, object]) -> str:
                     """Encode one named SSE event with a JSON payload."""
@@ -665,13 +761,27 @@ def build_admin_routers(
                     """Return rounded-up seconds without extending the session deadline."""
                     return max(
                         0,
-                        math.ceil(authenticator.sessions.remaining_deadline_seconds(session)),
+                        math.ceil(
+                            authenticator.sessions.remaining_deadline_seconds(stream_session)
+                        ),
                     )
 
-                if (
-                    authenticator.sessions.active_session(cookie_token, touch=False) is None
-                    or session_seconds() == 0
-                ):
+                validated_session = await authenticator.sessions.revalidate_session(
+                    cookie_token,
+                    database=database,
+                    touch=False,
+                )
+                if validated_session is None:
+                    yield frame(
+                        "session-expired",
+                        {
+                            "server_time": datetime.now(UTC).isoformat(),
+                            "session_seconds": 0,
+                        },
+                    )
+                    return
+                stream_session = validated_session
+                if session_seconds() == 0:
                     yield frame(
                         "session-expired",
                         {
@@ -683,13 +793,21 @@ def build_admin_routers(
                 yield frame(
                     "snapshot",
                     {
-                        "revisions": subscription.initial.revisions,
+                        "revisions": filter_tab_revisions_for_role(
+                            subscription.initial.revisions,
+                            stream_session.role,
+                        ),
                         "server_time": subscription.initial.server_time,
                         "session_seconds": session_seconds(),
                     },
                 )
                 while True:
-                    if authenticator.sessions.active_session(cookie_token, touch=False) is None:
+                    validated_session = await authenticator.sessions.revalidate_session(
+                        cookie_token,
+                        database=database,
+                        touch=False,
+                    )
+                    if validated_session is None:
                         yield frame(
                             "session-expired",
                             {
@@ -698,17 +816,23 @@ def build_admin_routers(
                             },
                         )
                         return
-                    current_deadline = min(session.idle_until, session.expires)
+                    stream_session = validated_session
+                    current_deadline = min(stream_session.idle_until, stream_session.expires)
                     if current_deadline != session_deadline:
                         session_deadline = current_deadline
                         expiry_at = loop.time() + authenticator.sessions.remaining_deadline_seconds(
-                            session
+                            stream_session
                         )
                     timeout = max(0.0, min(heartbeat_at, expiry_at) - loop.time())
                     try:
                         item = await asyncio.wait_for(subscription.queue.get(), timeout=timeout)
                     except TimeoutError:
-                        if authenticator.sessions.active_session(cookie_token, touch=False) is None:
+                        validated_session = await authenticator.sessions.revalidate_session(
+                            cookie_token,
+                            database=database,
+                            touch=False,
+                        )
+                        if validated_session is None:
                             yield frame(
                                 "session-expired",
                                 {
@@ -717,7 +841,8 @@ def build_admin_routers(
                                 },
                             )
                             return
-                        current_deadline = min(session.idle_until, session.expires)
+                        stream_session = validated_session
+                        current_deadline = min(stream_session.idle_until, stream_session.expires)
                         if current_deadline != session_deadline:
                             continue
                         now = loop.time()
@@ -739,7 +864,12 @@ def build_admin_routers(
                             },
                         )
                         continue
-                    if authenticator.sessions.active_session(cookie_token, touch=False) is None:
+                    validated_session = await authenticator.sessions.revalidate_session(
+                        cookie_token,
+                        database=database,
+                        touch=False,
+                    )
+                    if validated_session is None:
                         yield frame(
                             "session-expired",
                             {
@@ -748,7 +878,8 @@ def build_admin_routers(
                             },
                         )
                         return
-                    current_deadline = min(session.idle_until, session.expires)
+                    stream_session = validated_session
+                    current_deadline = min(stream_session.idle_until, stream_session.expires)
                     if current_deadline == session_deadline and loop.time() >= expiry_at:
                         yield frame(
                             "session-expired",
@@ -777,14 +908,27 @@ def build_admin_routers(
                         )
                         return
                     if isinstance(item, OrganizerLiveUpdate):
-                        yield frame(
-                            "update",
-                            {
-                                "revisions": item.revisions,
-                                "server_time": item.server_time,
-                                "session_seconds": session_seconds(),
-                            },
+                        filtered = filter_tab_revisions_for_role(
+                            item.revisions, stream_session.role
                         )
+                        if filtered:
+                            yield frame(
+                                "update",
+                                {
+                                    "revisions": filtered,
+                                    "server_time": item.server_time,
+                                    "session_seconds": session_seconds(),
+                                },
+                            )
+            except ManifestStorageError:
+                logger.exception("Organizer live session revalidation storage read failed.")
+                yield frame(
+                    "unavailable",
+                    {
+                        "server_time": datetime.now(UTC).isoformat(),
+                        "session_seconds": 0,
+                    },
+                )
             finally:
                 await subscription_context.__aexit__(None, None, None)
 
@@ -803,16 +947,18 @@ def build_admin_routers(
     @api_router.get(ADMIN_SUBROUTE_ACTIVITY_PAGE)
     async def admin_section_page(request: Request) -> Response:
         """Show an authenticated organizer workspace section."""
-        if not _is_authenticated(request):
-            return _unauthorized_json()
+        authorized = await _authorize_request(request)
+        if isinstance(authorized, Response):
+            return authorized
         return await _dashboard_json(request)
 
     @api_router.get(ADMIN_SUBROUTE_SETTINGS)
     async def admin_settings_page(request: Request) -> Response:
         """Return only editable runtime settings plus one fresh scoped submission ID."""
-        if not _is_authenticated(request):
-            return _unauthorized_json()
-        session: AdminSession = request.state.admin_session
+        authorized = await _authorize_request(request)
+        if isinstance(authorized, Response):
+            return authorized
+        session = authorized
         try:
             snapshot = await load_runtime_environment_settings(settings, database)
             manifest = await _sync_and_get_live_manifest()
@@ -834,7 +980,10 @@ def build_admin_routers(
 
     @api_router.post(ADMIN_SUBROUTE_SETTINGS)
     async def admin_settings_save(request: Request) -> Response:
-        """Consume one form ID, then validate and CAS-save a settings batch."""
+        """Authorize, consume one form ID, and CAS-save a settings batch."""
+        authorized = await _authorize_request(request)
+        if isinstance(authorized, Response):
+            return authorized
         form = await request.form()
         submission_id = form.get("submission_id", "")
         if not isinstance(submission_id, str):
@@ -879,14 +1028,207 @@ def build_admin_routers(
             "Runtime settings saved.",
         )
 
-    @api_router.get(ADMIN_SUBROUTE_PAIRINGS_PAGE)
-    async def admin_pairings_page(request: Request) -> Response:
-        """Show every giver and recipient pair to the organizer."""
-        if not _is_authenticated(request):
-            return _unauthorized_json()
+    @api_router.get(ADMIN_SUBROUTE_USERS)
+    async def admin_users_page(request: Request) -> Response:
+        """List organizer identities and any one-time onboarding credentials."""
+        authorized = await _authorize_request(request, Permission.MANAGE_USERS)
+        if isinstance(authorized, Response):
+            return authorized
+        session = authorized
+        try:
+            summaries = await list_organizer_users(settings, database)
+            manifest = await _sync_and_get_live_manifest()
+        except ManifestStorageError:
+            logger.exception("Storage read failed on organizer users page.")
+            return _storage_unavailable_json()
+        background_sync = _is_background_sync(request)
+        notice = None if background_sync else session.notices.pop(nav_urls["users_page_url"], None)
+        raw_onboarding = None if background_sync else session.consume_onboarding()
+        onboarding = (
+            OnboardingPassPayload.model_validate(raw_onboarding)
+            if raw_onboarding is not None
+            else None
+        )
+        return organizer_users_page(
+            settings,
+            session,
+            summaries,
+            manifest,
+            notice,
+            onboarding=onboarding,
+            issue_submissions=not background_sync,
+        ).response()
+
+    @api_router.post(ADMIN_SUBROUTE_USERS, dependencies=[Depends(serialize_assignments)])
+    async def admin_users_save(
+        request: Request,
+        user_action: str = Form(default=""),
+        username: str = Form(default=""),
+        user_id: str = Form(default=""),
+        role: str = Form(default=""),
+        pin: str = Form(default=""),
+        expected_updated_at: str = Form(default=""),
+        confirm_environment: str = Form(default=""),
+        submission_id: str = Form(default=""),
+    ) -> Response:
+        """Authorize and apply one guarded organizer identity lifecycle action."""
+        authorized = await _authorize_request(request, Permission.MANAGE_USERS)
+        if isinstance(authorized, Response):
+            return authorized
+        session = authorized
+        if rejected := await _check_submission(request, submission_id):
+            return rejected
 
         try:
-            await refresh_runtime_settings(settings, database)
+            selected_action = OrganizerUserAction(user_action.strip())
+            confirmed_environment = (
+                AppEnv(confirm_environment.strip().lower()) if confirm_environment.strip() else None
+            )
+            expected_version = None
+            if selected_action is not OrganizerUserAction.CREATE:
+                if not expected_updated_at.strip():
+                    raise ValueError("Missing expected update time.")
+                expected_version = datetime.fromisoformat(
+                    expected_updated_at.strip().replace("Z", "+00:00")
+                )
+            selected_role = (
+                OrganizerRole(role.strip())
+                if selected_action
+                in {
+                    OrganizerUserAction.CREATE,
+                    OrganizerUserAction.SET_ROLE,
+                }
+                else None
+            )
+        except ValueError:
+            return failure(HTTPStatus.BAD_REQUEST, "Check your organizer user fields.")
+
+        target_user_id = user_id.strip()
+        onboarding_bundle = None
+        try:
+            if selected_action is OrganizerUserAction.CREATE:
+                if selected_role is None:
+                    raise OrganizerUserValidationError("Choose an organizer role.")
+                onboarding_bundle = await create_organizer_user(
+                    settings,
+                    database,
+                    username=username,
+                    role=selected_role,
+                    pin=pin or None,
+                    actor_user_id=session.user_id,
+                    confirmed_environment=confirmed_environment,
+                    pbkdf2_iterations=pbkdf2_iterations,
+                )
+            elif selected_action is OrganizerUserAction.SET_ROLE:
+                if expected_version is None or selected_role is None:
+                    raise OrganizerUserValidationError("Check the organizer update fields.")
+                onboarding_bundle = await change_organizer_user_role(
+                    settings,
+                    database,
+                    user_id=target_user_id,
+                    new_role=selected_role,
+                    expected_updated_at=expected_version,
+                    actor_user_id=session.user_id,
+                    confirmed_environment=confirmed_environment,
+                    pbkdf2_iterations=pbkdf2_iterations,
+                )
+            elif selected_action is OrganizerUserAction.RESET_PIN:
+                if expected_version is None:
+                    raise OrganizerUserValidationError("Check the organizer update fields.")
+                onboarding_bundle = await reset_organizer_user_pin(
+                    settings,
+                    database,
+                    user_id=target_user_id,
+                    new_pin=pin or None,
+                    expected_updated_at=expected_version,
+                    actor_user_id=session.user_id,
+                    confirmed_environment=confirmed_environment,
+                    pbkdf2_iterations=pbkdf2_iterations,
+                )
+            elif selected_action is OrganizerUserAction.ROTATE_MFA:
+                if expected_version is None:
+                    raise OrganizerUserValidationError("Check the organizer update fields.")
+                onboarding_bundle = await rotate_organizer_user_mfa(
+                    settings,
+                    database,
+                    user_id=target_user_id,
+                    expected_updated_at=expected_version,
+                    actor_user_id=session.user_id,
+                    confirmed_environment=confirmed_environment,
+                    pbkdf2_iterations=pbkdf2_iterations,
+                )
+            elif selected_action in {
+                OrganizerUserAction.ENABLE,
+                OrganizerUserAction.DISABLE,
+            }:
+                if expected_version is None:
+                    raise OrganizerUserValidationError("Check the organizer update fields.")
+                await set_organizer_user_enabled(
+                    settings,
+                    database,
+                    user_id=target_user_id,
+                    enabled=selected_action is OrganizerUserAction.ENABLE,
+                    expected_updated_at=expected_version,
+                    actor_user_id=session.user_id,
+                    confirmed_environment=confirmed_environment,
+                )
+            elif selected_action is OrganizerUserAction.DELETE:
+                if expected_version is None:
+                    raise OrganizerUserValidationError("Check the organizer update fields.")
+                await delete_organizer_user(
+                    settings,
+                    database,
+                    user_id=target_user_id,
+                    expected_updated_at=expected_version,
+                    actor_user_id=session.user_id,
+                    confirmed_environment=confirmed_environment,
+                )
+        except (OrganizerUserValidationError, ValueError) as exc:
+            return failure(HTTPStatus.BAD_REQUEST, str(exc))
+        except OrganizerUserNotFoundError:
+            return failure(HTTPStatus.NOT_FOUND, "Organizer user was not found.")
+        except (
+            OrganizerUserExistsError,
+            OrganizerUserConflictError,
+            OrganizerSelfLockoutError,
+        ) as exc:
+            return failure(HTTPStatus.CONFLICT, str(exc))
+        except ManifestStorageError:
+            logger.exception("Organizer user mutation storage write failed.")
+            return _storage_unavailable_json()
+
+        if selected_action is not OrganizerUserAction.CREATE:
+            revoked = authenticator.sessions.revoke_user_sessions(target_user_id)
+            live_hub.end_session_digests(revoked)
+        if onboarding_bundle is not None:
+            pass_payload = onboarding_pass_payload(
+                onboarding_bundle,
+                portal_path=settings.admin_secret_path,
+            )
+            session.pending_onboarding = (
+                pass_payload.model_dump(mode="json") if pass_payload is not None else None
+            )
+        else:
+            session.pending_onboarding = None
+        return _success(
+            request,
+            nav_urls["users_page_url"],
+            f"Organizer user action '{selected_action.value}' completed.",
+        )
+
+    @api_router.get(ADMIN_SUBROUTE_PAIRINGS_PAGE)
+    async def admin_pairings_page(request: Request) -> Response:
+        """Show every giver and recipient pair to the authorized organizer."""
+        authorized = await _authorize_request(request, Permission.VIEW_REVEAL_BOARD)
+        if isinstance(authorized, Response):
+            return authorized
+        session = authorized
+        can_export_pairings = role_has_permission(
+            session.role,
+            Permission.EXPORT_PAIRINGS_WORKBOOK,
+        )
+
+        try:
             manifest = await _sync_and_get_live_manifest()
         except ManifestStorageError:
             logger.exception("Storage read failed on admin pairings page.")
@@ -903,6 +1245,8 @@ def build_admin_routers(
                 server_now_utc=server_now,
                 draw_ready=manifest is not None,
                 participant_count=len(manifest.entries) if manifest is not None else 0,
+                viewer=viewer_profile(session),
+                can_export_pairings=can_export_pairings,
             ).response()
 
         try:
@@ -934,37 +1278,68 @@ def build_admin_routers(
             server_now_utc=server_now,
             draw_ready=manifest is not None,
             participant_count=len(manifest.entries) if manifest is not None else 0,
+            viewer=viewer_profile(session),
+            can_export_pairings=can_export_pairings,
         ).response()
 
     @api_router.post("")
     async def admin_login(
         request: Request,
+        username: str | None = Form(default=None),
         admin_pin: str = Form(default=""),
         totp_code: str = Form(default=""),
     ) -> Response:
-        """Sign in the organizer with the admin PIN and authenticator code."""
+        """Authenticate an organizer and apply independent IP and identity limits."""
         client_ip = extract_client_ip(
             request,
             trust_proxy_headers=settings.trust_proxy_headers,
         )
-        rate_key = f"admin_login_ip:{client_ip}"
-        if rate_limiter.is_limited(rate_key):
+        ip_rate_key = f"admin_login_ip:{client_ip}"
+        effective_username = settings.admin_username if username is None else username
+        cleaned_user = effective_username.strip().lower()
+        user_rate_key = (
+            "admin_login_user:" + hashlib.sha256(cleaned_user.encode("utf-8")).hexdigest()
+            if cleaned_user
+            else None
+        )
+        if rate_limiter.is_limited(ip_rate_key) or (
+            user_rate_key is not None and rate_limiter.is_limited(user_rate_key)
+        ):
             return failure(
                 HTTPStatus.TOO_MANY_REQUESTS,
                 "Too many failed organizer login attempts. Try again later.",
             )
 
-        if not authenticator.authenticate(candidate_pin=admin_pin, candidate_totp=totp_code):
-            rate_limiter.record_failure(rate_key)
+        try:
+            authenticated = await authenticator.authenticate_user(
+                username=effective_username,
+                candidate_pin=admin_pin,
+                candidate_totp=totp_code,
+                database=database,
+            )
+        except ManifestStorageError:
+            logger.exception("Organizer identity storage read failed during login.")
+            return _storage_unavailable_json()
+        if authenticated is None:
+            rate_limiter.record_failure(ip_rate_key)
+            if user_rate_key is not None:
+                rate_limiter.record_failure(user_rate_key)
             return failure(
                 HTTPStatus.UNAUTHORIZED,
-                "Invalid Admin PIN or Authenticator TOTP code.",
+                "Invalid organizer credentials or authenticator code.",
             )
 
-        response = completed(settings.admin_secret_path)
+        destination = settings.admin_secret_path + role_home_subroute(authenticated.role)
+        response = completed(destination)
         response.set_cookie(
             key=ADMIN_SESSION_COOKIE_NAME,
-            value=authenticator.sessions.create_session_token(),
+            value=authenticator.sessions.create_session_token(
+                user_id=authenticated.user_id,
+                username=authenticated.username,
+                role=authenticated.role,
+                is_bootstrap=authenticated.is_bootstrap,
+                credential_revision=authenticated.credential_revision,
+            ),
             max_age=ADMIN_SESSION_MAX_AGE_SECONDS,
             httponly=True,
             samesite="strict",
@@ -976,8 +1351,9 @@ def build_admin_routers(
     @downloads_router.get(ADMIN_SUBROUTE_DOWNLOAD_UNREVEALED)
     async def download_unrevealed_xlsx(request: Request) -> Response:
         """Download a workbook of participants who have not revealed yet."""
-        if not _is_authenticated(request):
-            return _unauthorized_json()
+        authorized = await _authorize_request(request)
+        if isinstance(authorized, Response):
+            return authorized
         manifest = await _live_manifest_for_export("unrevealed")
         if isinstance(manifest, Response):
             return manifest
@@ -991,8 +1367,9 @@ def build_admin_routers(
     @downloads_router.get(ADMIN_SUBROUTE_DOWNLOAD_UNDISPATCHED)
     async def download_undispatched_xlsx(request: Request) -> Response:
         """Download a workbook of participants not yet marked as dispatched."""
-        if not _is_authenticated(request):
-            return _unauthorized_json()
+        authorized = await _authorize_request(request)
+        if isinstance(authorized, Response):
+            return authorized
         manifest = await _live_manifest_for_export("undispatched")
         if isinstance(manifest, Response):
             return manifest
@@ -1006,8 +1383,9 @@ def build_admin_routers(
     @downloads_router.get(ADMIN_SUBROUTE_DOWNLOAD_UNRECEIVED)
     async def download_unreceived_xlsx(request: Request) -> Response:
         """Download participants who have not confirmed gift receipt."""
-        if not _is_authenticated(request):
-            return _unauthorized_json()
+        authorized = await _authorize_request(request)
+        if isinstance(authorized, Response):
+            return authorized
         manifest = await _live_manifest_for_export("unreceived")
         if isinstance(manifest, Response):
             return manifest
@@ -1021,13 +1399,9 @@ def build_admin_routers(
     @downloads_router.get(ADMIN_SUBROUTE_DOWNLOAD_PAIRINGS)
     async def download_pairings_xlsx(request: Request) -> Response:
         """Download a workbook of all giver and recipient pairs."""
-        if not _is_authenticated(request):
-            return _unauthorized_json()
-        try:
-            await refresh_runtime_settings(settings, database)
-        except ManifestStorageError:
-            logger.exception("Storage read failed during pairings .xlsx export gate check.")
-            return _storage_unavailable_json()
+        authorized = await _authorize_request(request, Permission.EXPORT_PAIRINGS_WORKBOOK)
+        if isinstance(authorized, Response):
+            return authorized
         manifest = await _live_manifest_for_export("pairings")
         if isinstance(manifest, Response):
             return manifest
@@ -1056,16 +1430,18 @@ def build_admin_routers(
     @downloads_router.get(ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE)
     async def download_sample_template(request: Request) -> Response:
         """Download a sample participant workbook to fill in."""
-        if not _is_authenticated(request):
-            return _unauthorized_json()
+        authorized = await _authorize_request(request)
+        if isinstance(authorized, Response):
+            return authorized
         xlsx_bytes = await asyncio.to_thread(generate_sample_template_bytes)
         return _attachment_response(xlsx_bytes, filename="sample_participants.xlsx")
 
     @downloads_router.get(ADMIN_SUBROUTE_DOWNLOAD_REGISTRATIONS)
     async def download_registrations_xlsx(request: Request) -> Response:
         """Download a workbook of everyone who has registered."""
-        if not _is_authenticated(request):
-            return _unauthorized_json()
+        authorized = await _authorize_request(request)
+        if isinstance(authorized, Response):
+            return authorized
         try:
             registrations = await repository.fetch_registrations()
         except ManifestStorageError:
@@ -1081,6 +1457,9 @@ def build_admin_routers(
         submission_id: str = Form(default=""),
     ) -> Response:
         """Open or close participant registration."""
+        authorized = await _authorize_request(request)
+        if isinstance(authorized, Response):
+            return authorized
         if rejected := await _check_submission(request, submission_id):
             return rejected
         if action not in RegistrationAction:
@@ -1108,9 +1487,21 @@ def build_admin_routers(
         submission_id: str = Form(default=""),
     ) -> Response:
         """Create the draw from the people who registered themselves."""
+        authorized = await _authorize_request(request, Permission.INITIALIZE_DRAW)
+        if isinstance(authorized, Response):
+            return authorized
+        session = authorized
+        force_flag = _form_flag(force_reinitialize)
+        if force_flag and not role_has_permission(
+            session.role,
+            Permission.FORCE_REINITIALIZE_DRAW,
+        ):
+            return failure(
+                HTTPStatus.FORBIDDEN,
+                "Only Super Admin may overwrite an existing draw.",
+            )
         if rejected := await _check_submission(request, submission_id):
             return rejected
-        force_flag = _form_flag(force_reinitialize)
         try:
             registrations = await repository.fetch_registrations()
         except ManifestStorageError:
@@ -1132,6 +1523,19 @@ def build_admin_routers(
         submission_id: str = Form(default=""),
     ) -> Response:
         """Create the draw from an uploaded participant file."""
+        authorized = await _authorize_request(request, Permission.INITIALIZE_DRAW)
+        if isinstance(authorized, Response):
+            return authorized
+        session = authorized
+        force_flag = _form_flag(force_reinitialize)
+        if force_flag and not role_has_permission(
+            session.role,
+            Permission.FORCE_REINITIALIZE_DRAW,
+        ):
+            return failure(
+                HTTPStatus.FORBIDDEN,
+                "Only Super Admin may overwrite an existing draw.",
+            )
         if rejected := await _check_submission(request, submission_id):
             return rejected
         if excel_file is None:
@@ -1153,7 +1557,6 @@ def build_admin_routers(
             )
 
         cleaned_sheet = sheet_name.strip() or None
-        force_flag = _form_flag(force_reinitialize)
 
         try:
             participants = await asyncio.to_thread(
@@ -1185,20 +1588,43 @@ def build_admin_routers(
         submission_id: str = Form(default=""),
     ) -> Response:
         """Send or download an email campaign, or retry the failed recipients."""
-        if rejected := await _check_submission(
-            request, submission_id, download=delivery_mode == EmailDeliveryMode.ZIP
-        ):
-            return rejected
+        authorized = await _authorize_request(request, Permission.SEND_FOLLOWUP_CAMPAIGNS)
+        if isinstance(authorized, Response):
+            return authorized
+        session = authorized
         try:
             selected_mode = EmailDeliveryMode(delivery_mode)
+            parsed_kind = EmailCampaignKind(email_kind.strip())
         except ValueError:
-            return failure(HTTPStatus.BAD_REQUEST, "Unsupported delivery mode.")
+            return failure(HTTPStatus.BAD_REQUEST, "Unsupported campaign mode or email kind.")
+        if selected_mode == EmailDeliveryMode.ZIP and not role_has_permission(
+            session.role,
+            Permission.DOWNLOAD_CAMPAIGN_DRAFTS,
+        ):
+            return failure(
+                HTTPStatus.FORBIDDEN,
+                "Raw email draft downloads require Super Admin access.",
+            )
+        if (
+            parsed_kind not in FOLLOWUP_CAMPAIGN_KINDS or _form_flag(force_early)
+        ) and not role_has_permission(session.role, Permission.SEND_ALL_CAMPAIGNS):
+            return failure(
+                HTTPStatus.FORBIDDEN,
+                "Your organizer role may only send follow-up campaigns.",
+            )
+        if rejected := await _check_submission(
+            request,
+            submission_id,
+            download=selected_mode == EmailDeliveryMode.ZIP,
+        ):
+            return rejected
         email_state = resolve_portal_email_state(settings, injected=email)
-        if selected_mode in {EmailDeliveryMode.WEBHOOK, EmailDeliveryMode.QUEUE}:
+        if selected_mode == EmailDeliveryMode.WEBHOOK:
             try:
                 ensure_mail_allowed(settings)
             except SeedBlocksMailError as exc:
                 return failure(HTTPStatus.CONFLICT, str(exc))
+        if selected_mode in {EmailDeliveryMode.WEBHOOK, EmailDeliveryMode.QUEUE}:
             if email_state.delivery_mode != selected_mode:
                 return failure(
                     HTTPStatus.CONFLICT,
@@ -1226,11 +1652,6 @@ def build_admin_routers(
 
         if manifest is None:
             return failure(HTTPStatus.NOT_FOUND, "No active DrawManifest found.")
-
-        try:
-            parsed_kind = EmailCampaignKind(email_kind.strip())
-        except ValueError:
-            return failure(HTTPStatus.BAD_REQUEST, "Unsupported email_kind.")
 
         include_rev_flag = _form_flag(include_revealed)
         if parsed_kind in RECEIPT_KINDS:
@@ -1305,7 +1726,7 @@ def build_admin_routers(
                 "Unable to decrypt or verify campaign payloads. Check MASTER_ENCRYPTION_KEY.",
             )
 
-        if delivery_mode == EmailDeliveryMode.WEBHOOK:
+        if selected_mode == EmailDeliveryMode.WEBHOOK:
             failed: frozenset[int] = frozenset()
             try:
                 assert email_state.plugin is not None
@@ -1363,6 +1784,9 @@ def build_admin_routers(
         submission_id: str = Form(default=""),
     ) -> Response:
         """Mark an uncertain send complete or explicitly return it to pending."""
+        authorized = await _authorize_request(request)
+        if isinstance(authorized, Response):
+            return authorized
         if rejected := await _check_submission(request, submission_id):
             return rejected
         try:
@@ -1438,6 +1862,9 @@ def build_admin_routers(
         Invalid values return 400, stale or thank-you-locked writes return 409, and storage
         failures return a non-leaking 503 response.
         """
+        authorized = await _authorize_request(request)
+        if isinstance(authorized, Response):
+            return authorized
         if rejected := await _check_submission(request, submission_id):
             return rejected
         cleaned_giver = giver_id.strip()
@@ -1491,6 +1918,9 @@ def build_admin_routers(
         submission_id: str = Form(default=""),
     ) -> Response:
         """Record that a pending participant was sent their result by hand."""
+        authorized = await _authorize_request(request)
+        if isinstance(authorized, Response):
+            return authorized
         if rejected := await _check_submission(request, submission_id):
             return rejected
         try:
@@ -1533,6 +1963,9 @@ def build_admin_routers(
         submission_id: str = Form(default=""),
     ) -> Response:
         """Reset reveal status for one participant, fallback ones or everyone."""
+        authorized = await _authorize_request(request)
+        if isinstance(authorized, Response):
+            return authorized
         if rejected := await _check_submission(request, submission_id):
             return rejected
 

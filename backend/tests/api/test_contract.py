@@ -26,6 +26,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_RESET_STATUS,
     ADMIN_SUBROUTE_SETTINGS,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+    ADMIN_SUBROUTE_USERS,
     API_PREFIX,
     HEADER_ORGANIZER_SYNC,
     ORGANIZER_SYNC_BACKGROUND_VALUE,
@@ -78,6 +79,28 @@ PAIRING_ROW_KEYS = {"giver_id", "giver", "recipient", "eligible"}
 PAIR_KEYS = {"giver", "recipient", "recipient_email"}
 RECIPIENT_KEYS = {"name", "email", "address", "phone", "interests", "please_avoid"}
 REQUEST_KEYS = {"sent_at", "arrival_date_label"}
+VIEWER_KEYS = {
+    "user_id",
+    "username",
+    "role",
+    "role_label",
+    "is_bootstrap",
+    "permissions",
+    "home_path",
+}
+USER_KEYS = {
+    "user_id",
+    "username",
+    "role",
+    "role_label",
+    "enabled",
+    "mfa_required",
+    "is_bootstrap",
+    "credential_revision",
+    "created_at",
+    "updated_at",
+}
+ROLE_OPTION_KEYS = {"role", "label", "summary", "mfa_required"}
 
 
 def _included_api_routes(
@@ -370,6 +393,7 @@ async def test_exact_json_response_contracts(
         login = await client.post(
             ADMIN,
             data={
+                "username": settings.admin_username,
                 "admin_pin": TEST_ADMIN_PIN,
                 "totp_code": pyotp.TOTP(TEST_MFA_SECRET).at(clock[0]),
             },
@@ -409,8 +433,10 @@ async def test_exact_json_response_contracts(
             "receipt_min_dispatched_percent",
             "receipt_required_dispatched",
             "relay",
+            "viewer",
         }
         assert set(dashboard["event"]) == EVENT_KEYS
+        assert set(dashboard["viewer"]) == VIEWER_KEYS
         assert set(dashboard["proof"]) == {
             "participant_count",
             "bijection_verified",
@@ -473,8 +499,10 @@ async def test_exact_json_response_contracts(
             "expected_updated_at",
             "automation_milestone_labels",
             "submissions",
+            "viewer",
         }
         assert set(organizer_settings["event"]) == EVENT_KEYS
+        assert set(organizer_settings["viewer"]) == VIEWER_KEYS
         assert list(organizer_settings["submissions"]) == [ADMIN_SUBROUTE_SETTINGS]
         assert all(
             set(value) == {"value", "default", "is_default"}
@@ -499,8 +527,10 @@ async def test_exact_json_response_contracts(
             "changes",
             "confirmation",
             "only_option",
+            "viewer",
         }
         assert set(editor_page_payload["event"]) == EVENT_KEYS
+        assert set(editor_page_payload["viewer"]) == VIEWER_KEYS
         assert editor_page_payload["rows"]
         assert all(set(row) == PAIRING_ROW_KEYS for row in editor_page_payload["rows"])
 
@@ -511,6 +541,7 @@ async def test_exact_json_response_contracts(
         assert editor.status_code == HTTPStatus.OK, editor.text
         editor_payload = editor.json()
         assert set(editor_payload) == set(editor_page_payload)
+        assert set(editor_payload["viewer"]) == VIEWER_KEYS
         assert editor_payload["changes"]
         assert set(editor_payload["changes"][0][0]) == PAIRING_ROW_KEYS
 
@@ -527,10 +558,40 @@ async def test_exact_json_response_contracts(
             "server_now_utc",
             "draw_ready",
             "participant_count",
+            "viewer",
+            "can_export_pairings",
         }
         assert set(board_payload["event"]) == EVENT_KEYS
+        assert set(board_payload["viewer"]) == VIEWER_KEYS
+        assert board_payload["can_export_pairings"] is True
         assert board_payload["pairs"]
         assert all(set(pair) == PAIR_KEYS for pair in board_payload["pairs"])
+
+        users_page = await client.get(ADMIN + ADMIN_SUBROUTE_USERS)
+        assert users_page.status_code == HTTPStatus.OK
+        users_payload = users_page.json()
+        assert set(users_payload) == {
+            "event",
+            "message",
+            "viewer",
+            "environment",
+            "users",
+            "role_options",
+            "onboarding",
+            "submissions",
+        }
+        assert list(users_payload["submissions"]) == [ADMIN_SUBROUTE_USERS]
+        assert users_payload["onboarding"] is None
+        assert set(users_payload["viewer"]) == VIEWER_KEYS
+        assert set(users_payload["users"][0]) == USER_KEYS
+        assert set(users_payload["role_options"][0]) == ROLE_OPTION_KEYS
+
+        users_sync = await client.get(
+            ADMIN + ADMIN_SUBROUTE_USERS,
+            headers={HEADER_ORGANIZER_SYNC: ORGANIZER_SYNC_BACKGROUND_VALUE},
+        )
+        assert users_sync.status_code == HTTPStatus.OK
+        assert users_sync.json()["submissions"] == {}
     await repo.close()
 
 

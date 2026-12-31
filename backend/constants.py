@@ -52,6 +52,18 @@ ORGANIZER_ROLE_SUMMARIES: dict[OrganizerRole, str] = {
 }
 
 
+class OrganizerUserAction(StrEnum):
+    """Lifecycle actions supported by organizer user administration."""
+
+    CREATE = "create"
+    SET_ROLE = "set_role"
+    RESET_PIN = "reset_pin"
+    ROTATE_MFA = "rotate_mfa"
+    ENABLE = "enable"
+    DISABLE = "disable"
+    DELETE = "delete"
+
+
 class ParticipantStatus(StrEnum):
     """Reveal lifecycle status for each participant entry."""
 
@@ -744,6 +756,7 @@ ADMIN_SUBROUTE_EMAIL_PAGE = "/email"
 ADMIN_SUBROUTE_ACTIONS_PAGE = "/actions"
 ADMIN_SUBROUTE_ACTIVITY_PAGE = "/activity"
 ADMIN_SUBROUTE_SETTINGS = "/settings"
+ADMIN_SUBROUTE_USERS = "/users"
 ADMIN_SUBROUTE_PAIRINGS_PAGE = "/pairings"
 ADMIN_SUBROUTE_PAIRING_EDITOR = "/pairing-editor"
 ADMIN_SUBROUTE_EVENTS = "/events"
