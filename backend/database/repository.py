@@ -153,7 +153,7 @@ class RelationalManifestRepository(ManifestRepository):
     async def fetch_registration_metadata(
         self,
     ) -> tuple[tuple[tuple[str, str, str], ...], bool]:
-        """Read plaintext signup metadata and resolve the effective open flag."""
+        """Read `(giver_id, name, registered_at_iso)` 3-tuples and open state."""
         rows, is_open = await self._store.read_registration_metadata()
         if is_open is not None:
             return rows, is_open
@@ -169,7 +169,7 @@ class RelationalManifestRepository(ManifestRepository):
         return manifest is None and not participants
 
     async def set_registration_open(self, is_open: bool, *, force_reopen: bool = False) -> bool:
-        """Open or close registration in the focused settings and registration transaction."""
+        """Persist open state, with `force_reopen` allowed for an explicit reopen."""
         async with self._lock:
             if is_open and not force_reopen and await self._verified_manifest() is not None:
                 raise ManifestOverwriteError("Active DrawManifest already exists.")
@@ -234,7 +234,7 @@ class RelationalManifestRepository(ManifestRepository):
             return list(updated)
 
     async def fetch_registration_for_edit(self, email: str) -> StoredRegistrationAuth | None:
-        """Return one open signup auth row for an email-based self-service edit."""
+        """Return the open signup auth row matching email, or None when absent."""
         cleaned = email.strip().lower()
         auth_rows, is_open = await self._store.read_registration_auth_rows()
         manifest = await self._verified_manifest()
@@ -265,7 +265,7 @@ class RelationalManifestRepository(ManifestRepository):
         interests: str = "",
         please_avoid: str = "",
     ) -> tuple[list[ParticipantInput], ParticipantInput]:
-        """Validate and persist an authenticated self-service registration edit."""
+        """Validate the PIN and persist one authenticated self-service signup edit."""
         async with self._lock:
             environment = await self._store.read_environment_settings()
             auth_rows, is_open = await self._store.read_registration_auth_rows()

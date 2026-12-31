@@ -74,7 +74,7 @@ def test_verify_registration_pin_accepts_matching_normalized_pin() -> None:
 
 
 def test_verify_registration_pin_rejects_untrusted_pin_and_verifier_values() -> None:
-    """Malformed login input returns false without leaking an exception."""
+    """Malformed or mismatched PIN and verifier values return false safely."""
     verifier = hash_registration_pin(PIN, iterations=FAST_ITERATIONS)
     tampered = verifier[:-1] + bytes([verifier[-1] ^ 1])
     assert verify_registration_pin("L0y3Rn8S", verifier, iterations=FAST_ITERATIONS) is False

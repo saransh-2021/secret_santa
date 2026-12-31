@@ -66,10 +66,10 @@ class RegistrationClosedError(ManifestStorageError):
 
 
 class RegistrationNotFoundError(ManifestStorageError):
-    """Raised when a requested participant registration does not exist."""
+    """Raised when the requested participant signup is absent from the store."""
 
     def __init__(self, message: str) -> None:
-        """Create a non-retryable error with this message."""
+        """Create a non-retryable missing-registration error with this message."""
         super().__init__(message, retryable=False)
 
 

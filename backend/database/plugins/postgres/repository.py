@@ -526,7 +526,7 @@ class PostgresCommittedStore(CommittedManifestStore):
     async def read_registration_metadata(
         self,
     ) -> tuple[tuple[tuple[str, str, str], ...], bool | None]:
-        """Read plaintext signup identities and timestamps without decrypting contacts."""
+        """Read `(giver_id, name, registered_at_iso)` 3-tuples without contact decryption."""
         async with _transaction(self._engine, _storage_errors) as conn:
             rows = await operations.read_registration_metadata(conn)
             settings_rows_value = await operations.read_environment_settings(conn)
@@ -551,7 +551,7 @@ class PostgresCommittedStore(CommittedManifestStore):
         expected_updated_at: datetime | None = None,
         clear_pin_verifiers: bool = False,
     ) -> None:
-        """Replace relational signup rows and persist the open flag in one transaction."""
+        """Replace signup rows and open state, optionally clearing PIN verifiers."""
         plain_participants = registration_write_participants(participants)
         blobs = await asyncio.gather(
             *(
@@ -1187,9 +1187,11 @@ class PostgresDriver(DatabaseDriver):
         stop = asyncio.Event()
 
         def _on_notify(_conn: object, _pid: int, _channel: str, payload: str) -> None:
+            """Forward a parsed PostgreSQL change notification to the listener."""
             callback(_parse_change_domain(payload))
 
         async def _close_listener(conn: Any, terminated_cb: Any) -> None:
+            """Remove listener and termination callbacks, then close the connection."""
             with contextlib.suppress(asyncpg.PostgresError, OSError, TimeoutError):
                 conn.remove_termination_listener(terminated_cb)
             with contextlib.suppress(asyncpg.PostgresError, OSError, TimeoutError):
@@ -1201,12 +1203,14 @@ class PostgresDriver(DatabaseDriver):
                 await conn.close(timeout=DATABASE_CONNECT_TIMEOUT_SECONDS)
 
         async def _supervise() -> None:
+            """Reconnect the listener until stop is requested."""
             reconnected = False
             while not stop.is_set():
                 conn: Any = None
                 terminated = asyncio.Event()
 
                 def _on_terminated(_conn: object, *, event: asyncio.Event = terminated) -> None:
+                    """Signal that the supervised listener connection terminated."""
                     event.set()
 
                 try:

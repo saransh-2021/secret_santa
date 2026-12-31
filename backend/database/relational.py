@@ -51,7 +51,7 @@ def normalize_registration_write_rows(
     now: datetime,
     clear_pin_verifiers: bool,
 ) -> list[StoredRegistrationAuth]:
-    """Normalize provider signup inputs while preserving existing auth state."""
+    """Normalize signups, preserve auth state, and optionally clear PIN verifiers."""
     canonical_now = canonical_storage_datetime(now)
     normalized: list[StoredRegistrationAuth] = []
     for item in participants:

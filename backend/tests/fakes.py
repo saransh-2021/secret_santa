@@ -722,7 +722,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
     async def read_registration_metadata(
         self,
     ) -> tuple[tuple[tuple[str, str, str], ...], bool | None]:
-        """Return sorted signup identities and registration timestamps."""
+        """Return sorted `(giver_id, name, registered_at_iso)` triples and the open flag."""
         auth_rows, is_open = await self.read_registration_auth_rows()
         rows = tuple(
             sorted(

@@ -174,7 +174,7 @@ class ThankYouDocument(Document):
 
 
 class RelationalRegistrationDocument(Document):
-    """One pre-draw signup with encrypted contact details."""
+    """One signup with encrypted contact details and private PIN state."""
 
     id: str  # type: ignore[assignment]
     name: str

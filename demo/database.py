@@ -352,7 +352,7 @@ class DemoCommittedStore(CommittedManifestStore):
     async def read_registration_auth_rows(
         self,
     ) -> tuple[list[StoredRegistrationAuth], bool | None]:
-        """Return deep copies of signup rows with private verifier and timestamp state."""
+        """Return independent signup auth rows and the registration-open flag."""
         async with self._lock:
             default_registered_at = utc_now_milliseconds()
             rows = [
@@ -384,7 +384,7 @@ class DemoCommittedStore(CommittedManifestStore):
     async def read_registration_metadata(
         self,
     ) -> tuple[tuple[tuple[str, str, str], ...], bool | None]:
-        """Return plaintext signup identities and timestamps without decrypting contacts."""
+        """Return `(giver_id, name, registered_at_iso)` triples and the open flag."""
         auth_rows, is_open = await self.read_registration_auth_rows()
         rows = tuple(
             sorted(

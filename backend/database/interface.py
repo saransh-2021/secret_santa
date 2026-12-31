@@ -88,6 +88,7 @@ class _ChangeBroadcasterMixin:
         listeners.add(callback)
 
         def _unsubscribe() -> None:
+            """Remove this listener once the registered disposer is called."""
             listeners.discard(callback)
 
         return _unsubscribe
@@ -115,7 +116,7 @@ class EmailRequest:
 
 @dataclass(frozen=True, slots=True)
 class StoredRegistrationAuth:
-    """One signup row plus its private authentication state and registration time."""
+    """One signup with participant fields, PIN verifier state and registered time."""
 
     participant: ParticipantInput
     pin_verifier: bytes | None
@@ -256,7 +257,7 @@ class CommittedManifestStore(_ChangeBroadcasterMixin, abc.ABC):
     async def read_registration_metadata(
         self,
     ) -> tuple[tuple[tuple[str, str, str], ...], bool | None]:
-        """Read plaintext identity and registration metadata without decryption."""
+        """Read 3-tuples `(giver_id, name, registered_at_iso)` without decryption."""
 
     @abc.abstractmethod
     async def write_registrations(
@@ -267,7 +268,7 @@ class CommittedManifestStore(_ChangeBroadcasterMixin, abc.ABC):
         expected_updated_at: datetime | None = None,
         clear_pin_verifiers: bool = False,
     ) -> None:
-        """Persist signup rows and the registration-open flag against a settings version."""
+        """Persist signups and the open flag, optionally clearing PIN verifiers."""
 
     @abc.abstractmethod
     async def read_environment_settings(self) -> EnvironmentSettings | None:
@@ -303,7 +304,7 @@ class ManifestRepository(abc.ABC):
     async def fetch_registration_metadata(
         self,
     ) -> tuple[tuple[tuple[str, str, str], ...], bool]:
-        """Return plaintext signup metadata and the effective open flag."""
+        """Return 3-tuples `(giver_id, name, registered_at_iso)` and open state."""
 
     @abc.abstractmethod
     async def fetch_registrations(self) -> list[ParticipantInput]:
@@ -315,7 +316,7 @@ class ManifestRepository(abc.ABC):
 
     @abc.abstractmethod
     async def set_registration_open(self, is_open: bool, *, force_reopen: bool = False) -> bool:
-        """Open or close self-service signup and persist the choice."""
+        """Persist signup state, allowing an explicit reopen via `force_reopen`."""
 
     @abc.abstractmethod
     async def add_registration(
@@ -333,7 +334,7 @@ class ManifestRepository(abc.ABC):
 
     @abc.abstractmethod
     async def fetch_registration_for_edit(self, email: str) -> StoredRegistrationAuth | None:
-        """Return one signup auth row for self-service editing when available."""
+        """Return a matching signup auth row for editing, or None if absent."""
 
     @abc.abstractmethod
     async def update_registration(
@@ -729,7 +730,10 @@ class RecoveryQueueRepository(_ChangeBroadcasterMixin, abc.ABC):
 
 @dataclass(frozen=True)
 class OrganizerStateFingerprint:
-    """Plaintext storage snapshot used to compute per-tab organizer digests."""
+    """Plaintext snapshot for digests.
+
+    Registration rows are `(giver_id, name, registered_at_iso)` 3-tuples.
+    """
 
     manifest: DrawManifest | None
     registration_rows: tuple[tuple[str, str, str], ...]

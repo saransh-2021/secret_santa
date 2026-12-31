@@ -65,6 +65,7 @@ class ExcelValidationError(ValueError):
     """Raised when an input or unrevealed Excel file fails header or row validation."""
 
     def __init__(self, message: str, *, errors: list[str] | None = None) -> None:
+        """Initialize a validation error with one or more row-level messages."""
         self.errors: list[str] = errors or [message]
         super().__init__(message)
 
@@ -88,6 +89,7 @@ class _SourcedParticipantFields(NamedTuple):
 
 
 def _check_file_bounds(file_path: Path) -> None:
+    """Raise ExcelValidationError if a workbook path or file size is invalid."""
     if not file_path.exists() or not file_path.is_file():
         msg = f"Excel file not found: '{file_path}'."
         raise ExcelValidationError(msg)
@@ -101,7 +103,11 @@ def _check_file_bounds(file_path: Path) -> None:
 
 
 def _inspect_xlsx_zip_bounds(raw_bytes: bytes, *, label: str = "Excel") -> None:
-    """Reject malformed archives and .xlsx zip bombs before XML decompression."""
+    """Reject empty, oversized, malformed, or excessively expanded XLSX archives.
+
+    Raises:
+        ExcelValidationError: If the archive or its entries exceed validation bounds.
+    """
     if not raw_bytes:
         msg = f"Uploaded {label} file is empty."
         raise ExcelValidationError(msg)
@@ -141,6 +147,7 @@ def _inspect_xlsx_zip_bounds(raw_bytes: bytes, *, label: str = "Excel") -> None:
 
 
 def _extract_header_tuple(row: tuple[object, ...], width: int) -> tuple[str, ...]:
+    """Return a width-padded tuple of trimmed header text."""
     padded = list(row[:width]) + [None] * max(0, width - len(row))
     return tuple("" if cell is None else str(cell).strip() for cell in padded)
 
@@ -151,6 +158,11 @@ def _rows_as_objects(
     max_rows: int = MAX_WORKSHEET_SCAN_ROWS,
     max_cols: int = MAX_WORKSHEET_SCAN_COLS,
 ) -> list[tuple[object, ...]]:
+    """Return worksheet rows within configured row and column bounds.
+
+    Raises:
+        ExcelValidationError: If the bounded row count exceeds the configured maximum.
+    """
     iter_rows_fn = getattr(ws, "iter_rows", None)
     if not callable(iter_rows_fn):
         return []
@@ -168,7 +180,11 @@ def _select_input_worksheet(
     wb: openpyxl.Workbook,
     sheet_name: str | None,
 ) -> list[tuple[object, ...]]:
-    """Select requested or matching worksheet and materialize bounded rows."""
+    """Select the requested or matching worksheet and return bounded row tuples.
+
+    Raises:
+        ExcelValidationError: If the named sheet or readable worksheet cannot be selected.
+    """
     if sheet_name is not None:
         if sheet_name not in wb.sheetnames:
             msg = f"Worksheet '{sheet_name}' not found in workbook (available: {wb.sheetnames})."
@@ -199,10 +215,12 @@ def _select_input_worksheet(
 
 
 def _is_blank_value(value: object) -> bool:
+    """Return whether a worksheet cell value is None or whitespace-only."""
     return value is None or str(value).strip() == ""
 
 
 def _canonical_participant_name(name: str) -> str:
+    """Return a normalized lowercase name used for duplicate-name checks."""
     return name.lstrip("'").strip().lower()
 
 
@@ -217,7 +235,11 @@ def _validate_participant_fields(
     row_num: int | None = None,
     require_phone: bool = False,
 ) -> tuple[_NormalizedParticipantFields, list[str]]:
-    """Sanitize and validate a single participant record, returning normalized fields + errors."""
+    """Return normalized participant fields and accumulated validation errors.
+
+    Raises:
+        No documented exceptions; invalid input is represented in the returned error list.
+    """
     errors: list[str] = []
     name = sanitize_cell_text(raw_name)
     interests = sanitize_cell_text(raw_interests)
@@ -290,6 +312,7 @@ def _validate_participant_fields(
 
 
 def _participant_sort_key(record: _NormalizedParticipantFields) -> tuple[str, str]:
+    """Return the canonical name and email tuple used for deterministic sorting."""
     return _canonical_participant_name(record.name), record.email
 
 
@@ -297,6 +320,7 @@ def _participant_from_fields(
     giver_id: str,
     record: _NormalizedParticipantFields,
 ) -> ParticipantInput:
+    """Return a participant record assembled from an assigned giver ID and fields."""
     return ParticipantInput(
         giver_id=giver_id,
         name=record.name,
@@ -322,6 +346,7 @@ def _build_sorted_participants(
 def _build_sorted_registration_records(
     records: Sequence[_SourcedParticipantFields],
 ) -> tuple[list[ParticipantInput], dict[str, str], dict[str | None, str]]:
+    """Return sorted participants plus old-ID and source-ID remapping dictionaries."""
     sorted_records = sorted(records, key=lambda item: _participant_sort_key(item.fields))
     participants = [
         _participant_from_fields(f"p_{idx:03d}", record.fields)
@@ -342,7 +367,11 @@ def read_participants_excel_bytes(
     *,
     sheet_name: str | None = None,
 ) -> list[ParticipantInput]:
-    """Read and validate participant records from raw .xlsx bytes."""
+    """Return validated participants parsed from raw XLSX bytes.
+
+    Raises:
+        ExcelValidationError: If archive, worksheet, header, or participant validation fails.
+    """
     _inspect_xlsx_zip_bounds(raw_bytes, label="Excel")
 
     try:
@@ -365,7 +394,11 @@ def read_participants_excel_bytes(
 
 
 def read_participants_csv_bytes(raw_bytes: bytes) -> list[ParticipantInput]:
-    """Read and validate participant records from UTF-8 CSV bytes."""
+    """Return validated participants parsed from UTF-8 CSV bytes.
+
+    Raises:
+        ExcelValidationError: If encoding, bounds, header, or participant validation fails.
+    """
     if not raw_bytes:
         msg = "Uploaded CSV file is empty."
         raise ExcelValidationError(msg)
@@ -400,7 +433,11 @@ def read_participants_tabular_bytes(
     filename: str = "",
     sheet_name: str | None = None,
 ) -> list[ParticipantInput]:
-    """Read and validate participant records from either .xlsx or .csv bytes."""
+    """Return validated participants parsed from XLSX or CSV bytes.
+
+    Raises:
+        ExcelValidationError: If the selected format or participant data fails validation.
+    """
     lower_name = filename.strip().lower()
     if lower_name.endswith(".csv") or (
         not raw_bytes.startswith(XLSX_ZIP_MAGIC_PREFIX) and not lower_name.endswith(".xlsx")
@@ -414,7 +451,12 @@ def read_participants_excel(
     *,
     sheet_name: str | None = None,
 ) -> list[ParticipantInput]:
-    """Read and validate participant records from a single combined Excel or CSV file."""
+    """Return validated participants read from a combined XLSX or CSV file.
+
+    Raises:
+        ExcelValidationError: If the path, file bounds, format, or participant
+            data fails validation.
+    """
     _check_file_bounds(file_path)
     return read_participants_tabular_bytes(
         file_path.read_bytes(),
@@ -424,6 +466,12 @@ def read_participants_excel(
 
 
 def _parse_participant_rows(rows: list[tuple[object, ...]]) -> list[ParticipantInput]:
+    """Return sorted participants from tabular rows.
+
+    Raises:
+        ExcelValidationError: If headers, bounds, duplicates, required fields,
+            or counts are invalid.
+    """
     if not rows:
         msg = "Excel worksheet is empty; expected header row."
         raise ExcelValidationError(msg)
@@ -503,6 +551,7 @@ def _parse_participant_rows(rows: list[tuple[object, ...]]) -> list[ParticipantI
 
 
 def _participant_fields(participant: ParticipantInput) -> _NormalizedParticipantFields:
+    """Return normalized field storage extracted from a participant record."""
     return _NormalizedParticipantFields(
         name=participant.name,
         email=participant.email,
@@ -522,6 +571,11 @@ def _validate_registration_fields(
     interests: str,
     please_avoid: str,
 ) -> _NormalizedParticipantFields:
+    """Return normalized registration fields or raise the first aggregate validation error.
+
+    Raises:
+        ExcelValidationError: If required fields or registration field formats are invalid.
+    """
     normalized, field_errors = _validate_participant_fields(
         raw_name=name,
         raw_email=email,
@@ -544,6 +598,11 @@ def _ensure_unique_registration_identity(
     email: str | None,
     exclude_giver_id: str | None = None,
 ) -> None:
+    """Raise ExcelValidationError if name or email duplicates an existing registration.
+
+    Raises:
+        ExcelValidationError: If the canonical name or email is already registered.
+    """
     canonical_name = _canonical_participant_name(name)
     for participant in existing:
         if participant.giver_id == exclude_giver_id:
@@ -557,6 +616,7 @@ def _ensure_unique_registration_identity(
 
 
 def _sourced_participants(existing: Sequence[ParticipantInput]) -> list[_SourcedParticipantFields]:
+    """Return registration records tagged with their existing giver IDs."""
     return [
         _SourcedParticipantFields(participant.giver_id, _participant_fields(participant))
         for participant in existing
@@ -567,6 +627,11 @@ def _find_registration(
     existing: Sequence[ParticipantInput],
     target_giver_id: str,
 ) -> tuple[int, ParticipantInput]:
+    """Return a registration's index and record, or raise KeyError for an unknown ID.
+
+    Raises:
+        KeyError: If target_giver_id is not present in existing.
+    """
     for index, participant in enumerate(existing):
         if participant.giver_id == target_giver_id:
             return index, participant
@@ -583,7 +648,11 @@ def validate_and_append_registration_with_map(
     interests: str = "",
     please_avoid: str = "",
 ) -> tuple[list[ParticipantInput], dict[str, str], str]:
-    """Validate and append a registration while returning the old-to-new ID map."""
+    """Return sorted records, old-to-new ID mappings, and the appended giver ID.
+
+    Raises:
+        ExcelValidationError: If the participant limit or registration fields are invalid.
+    """
     if len(existing) >= MAX_PARTICIPANTS:
         msg = f"Participant count exceeds maximum limit of {MAX_PARTICIPANTS}."
         raise ExcelValidationError(msg)
@@ -618,7 +687,11 @@ def validate_and_append_registration(
     interests: str = "",
     please_avoid: str = "",
 ) -> list[ParticipantInput]:
-    """Validate, sanitize, and append a self-service participant registration."""
+    """Return sorted records after validating and appending a self-service registration.
+
+    Raises:
+        ExcelValidationError: If the participant limit or registration fields are invalid.
+    """
     participants, _, _ = validate_and_append_registration_with_map(
         existing,
         name=name,
@@ -642,7 +715,12 @@ def validate_and_update_registration(
     interests: str = "",
     please_avoid: str = "",
 ) -> tuple[list[ParticipantInput], dict[str, str], ParticipantInput]:
-    """Validate and replace one registration while returning its new participant ID."""
+    """Return sorted records, ID mappings, and the updated participant record.
+
+    Raises:
+        KeyError: If the target giver ID does not exist.
+        ExcelValidationError: If fields or registration uniqueness are invalid.
+    """
     target_index, target = _find_registration(existing, target_giver_id)
     normalized = _validate_registration_fields(
         name=name,
@@ -675,7 +753,12 @@ def validate_and_rename_registration(
     target_giver_id: str,
     name: str,
 ) -> tuple[list[ParticipantInput], dict[str, str], ParticipantInput]:
-    """Rename one registration while preserving its other fields."""
+    """Return sorted records, ID mappings, and the renamed participant record.
+
+    Raises:
+        KeyError: If the target giver ID does not exist.
+        ExcelValidationError: If the name is missing or duplicates another registration.
+    """
     target_index, target = _find_registration(existing, target_giver_id)
     cleaned_name = sanitize_cell_text(name)
     if not cleaned_name:
@@ -711,7 +794,11 @@ def remove_and_reindex_registration(
     *,
     target_giver_id: str,
 ) -> tuple[list[ParticipantInput], dict[str, str], ParticipantInput]:
-    """Remove one registration and reindex the remaining records deterministically."""
+    """Return reindexed records, old-to-new ID mappings, and the removed record.
+
+    Raises:
+        KeyError: If the target giver ID does not exist.
+    """
     target_index, removed = _find_registration(existing, target_giver_id)
     records = _sourced_participants(existing)
     del records[target_index]
@@ -814,7 +901,11 @@ def export_unrevealed_excel_bytes(
 def export_check_in_excel_bytes(
     manifest: DrawManifest, purpose: CheckInPurpose = CheckInPurpose.DISPATCH
 ) -> bytes:
-    """Export participants without a confirmed positive check-in answer."""
+    """Return an XLSX export of participants without a positive check-in answer.
+
+    Raises:
+        KeyError: If purpose is not a configured check-in purpose.
+    """
     spec = CHECK_IN_SPECS[purpose]
     answers = [cast(bool | None, getattr(entry, spec.status_attr)) for entry in manifest.entries]
     return _build_safe_workbook_bytes(
@@ -872,7 +963,11 @@ def export_pairings_excel_bytes(
 
 
 def read_unrevealed_excel(file_path: Path) -> list[UnrevealedExportRow]:
-    """Read and validate the downloaded unrevealed .xlsx file for targeted fallback runs."""
+    """Return validated unrevealed rows read from a downloaded XLSX file.
+
+    Raises:
+        ExcelValidationError: If file, archive, header, status, or row metadata is invalid.
+    """
     _check_file_bounds(file_path)
     raw_bytes = file_path.read_bytes()
     _inspect_xlsx_zip_bounds(raw_bytes, label="Unrevealed Excel")

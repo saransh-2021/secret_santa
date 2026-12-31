@@ -202,7 +202,7 @@ async def read_relational_registrations(conn: AsyncConnection) -> list[dict[str,
 async def read_registration_metadata(
     conn: AsyncConnection,
 ) -> list[tuple[str, str, datetime]]:
-    """Read plaintext signup identities and timestamps without sealed contact blobs."""
+    """Read `(giver_id, name, registered_at)` 3-tuples without sealed contacts."""
     result = await conn.execute(
         select(
             RelationalRegistrationRecord.giver_id,

@@ -465,7 +465,7 @@ class MongoCommittedStore(CommittedManifestStore):
     async def read_registration_metadata(
         self,
     ) -> tuple[tuple[tuple[str, str, str], ...], bool | None]:
-        """Read plaintext signup identities and timestamps without decrypting contacts."""
+        """Read `(giver_id, name, registered_at_iso)` 3-tuples without contact decryption."""
         async with _storage_errors():
             rows = await operations.read_registration_metadata()
             settings_documents = await operations.read_environment_settings()
@@ -490,7 +490,7 @@ class MongoCommittedStore(CommittedManifestStore):
         expected_updated_at: datetime | None = None,
         clear_pin_verifiers: bool = False,
     ) -> None:
-        """Replace relational signup documents and persist the open flag."""
+        """Replace signup documents and open state, optionally clearing PIN verifiers."""
         plain_participants = registration_write_participants(participants)
         blobs = await asyncio.gather(
             *(
@@ -1089,6 +1089,7 @@ class MongoDriver(DatabaseDriver):
         stop = asyncio.Event()
 
         async def _watch_loop() -> None:
+            """Watch change streams and reconnect until stop is requested."""
             reconnected = False
             while not stop.is_set():
                 try:

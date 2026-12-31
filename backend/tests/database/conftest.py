@@ -1,9 +1,7 @@
 """Drivers every contract test runs against; live servers join when TEST_*_URL is set.
 
-Live runs never touch the app's real tables: each test gets its own PostgreSQL schema or
-MongoDB database named ss_pytest_<unix time>_<12 hex>, dropped when the test ends.
-A fresh name per test never meets a drop still running on the server, so nothing is dropped
-before the test.
+Live runs use throwaway PostgreSQL schemas or MongoDB databases isolated from real app data.
+Each test receives a fresh sandbox name and cleanup is completed before the test ends.
 """
 
 from __future__ import annotations
@@ -72,7 +70,7 @@ _MONGO_DROP_IN_PROGRESS_OR_GONE = frozenset({215, 26})
 
 
 def active_sandbox_prefix() -> str:
-    """Return the configured throwaway-prefix, refusing unsafe database names."""
+    """Return the configured sandbox prefix after rejecting unsafe names."""
     prefix = os.environ.get(TEST_SANDBOX_PREFIX_ENV, SANDBOX_PREFIX)
     if prefix == POSTGRES_DEFAULT_SCHEMA or not _SANDBOX_PREFIX_PATTERN.fullmatch(prefix):
         raise RuntimeError("Refusing to use an unsafe test sandbox prefix.")
@@ -92,7 +90,7 @@ def new_sandbox_name(
     now: float | None = None,
     prefix: str | None = None,
 ) -> str:
-    """Unique, recognisable name for one test's schema or database; never a real one."""
+    """Create a unique throwaway name for one test's schema or database."""
     sandbox_prefix = active_sandbox_prefix() if prefix is None else prefix
     stamp = int(time.time() if now is None else now)
     name = f"{sandbox_prefix}{stamp}_{secrets.token_hex(_SANDBOX_TOKEN_BYTES)}"
@@ -106,7 +104,7 @@ def new_sandbox_name(
 
 
 def is_stale_sandbox(name: str, now: float, *, prefix: str | None = None) -> bool:
-    """True only for sandboxes this suite created that a killed run left behind."""
+    """Return whether a named sandbox matches this suite and exceeds the cleanup age."""
     sandbox_prefix = active_sandbox_prefix() if prefix is None else prefix
     match = _sandbox_pattern(sandbox_prefix).fullmatch(name)
     return match is not None and int(match[1]) < now - SANDBOX_MAX_AGE_SECONDS
@@ -237,7 +235,7 @@ async def sandboxed_driver(kind: str, tmp_path: Path) -> AsyncGenerator[Database
 
 @pytest.fixture(params=DRIVER_KINDS)
 async def driver(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator[DatabaseDriver]:
-    """Run each test once per driver kind, with the driver opened and closed around it."""
+    """Run each test with an opened and closed driver for every configured kind."""
     async with sandboxed_driver(request.param, tmp_path) as built:
         await built.open()
         try:

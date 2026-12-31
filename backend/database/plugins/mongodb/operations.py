@@ -118,6 +118,7 @@ async def write_environment_settings(
     """Atomically replace every setting row, or fail clearly without transaction support."""
 
     async def commit(session: AsyncClientSession | None) -> None:
+        """Apply the complete settings replacement in the transaction session."""
         await _apply_environment_settings(
             documents,
             expected_updated_at=expected_updated_at,
@@ -219,7 +220,7 @@ async def read_relational_registrations() -> list[dict[str, Any]]:
 
 
 async def read_registration_metadata() -> list[tuple[str, str, datetime]]:
-    """Read plaintext signup identities and timestamps without sealed contact blobs."""
+    """Read `(giver_id, name, registered_at)` 3-tuples without sealed contacts."""
     cursor = (
         _collection(RelationalRegistrationDocument)
         .find({}, {_ID: 1, "name": 1, "registered_at": 1})
@@ -252,6 +253,7 @@ async def replace_relational_registrations_transactional(
     """Replace signups and the registration setting in one MongoDB transaction."""
 
     async def commit(session: AsyncClientSession | None) -> None:
+        """Persist settings then replace all signup documents transactionally."""
         try:
             await _apply_environment_settings(
                 settings_documents,
@@ -332,6 +334,7 @@ async def swap_pairings_transactional(
     """Run the four-write swap in one Mongo transaction, or fail clearly if unavailable."""
 
     async def commit(session: AsyncClientSession | None) -> None:
+        """Apply the pairing swap and draw seal in the transaction session."""
         await _apply_pairing_swap(
             draw_id=draw_id,
             expected_manifest_hash=expected_manifest_hash,
@@ -546,6 +549,7 @@ async def record_positive_receipt_thank_you(
     created = False
 
     async def commit(session: AsyncClientSession | None) -> None:
+        """Commit positive receipt, thank-you and queue writes transactionally."""
         nonlocal created
         created = await _apply_positive_receipt_thank_you(
             draw_id=draw_id,
@@ -724,6 +728,7 @@ async def record_campaign_result_transactional(
     recorded_at = datetime.fromisoformat(delivery.recorded_at)
 
     async def commit(session: AsyncClientSession | None) -> None:
+        """Record the acknowledged campaign result in the transaction session."""
         if not await participant_ids_exist(draw_id, giver_ids, session=session):
             raise TargetedWriteUnavailableError("Relational participant documents are unavailable.")
         if previous is not None and not await campaign_result_matches_previous(

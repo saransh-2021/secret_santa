@@ -141,7 +141,7 @@ class ThankYouRecord(Base):
 
 
 class RelationalRegistrationRecord(Base):
-    """One pre-draw signup with encrypted contact details."""
+    """One signup with encrypted contact details and private PIN state."""
 
     __tablename__ = RELATIONAL_REGISTRATIONS_TABLE
     __table_args__ = (UniqueConstraint("email", name="uq_registrations_email"),)

@@ -61,13 +61,13 @@ class Portal(Page):
 
 
 class RegistrationCreated(Portal):
-    """Registration result that privately returns the newly created registration PIN."""
+    """Successful registration projection containing the newly issued private PIN."""
 
     registration_pin: str
 
 
 class RegistrationEditable(BaseModel):
-    """Editable registration fields returned after PIN authentication."""
+    """Participant-editable fields exposed only after successful PIN authentication."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -80,7 +80,7 @@ class RegistrationEditable(BaseModel):
 
 
 class RegistrationDraft(Page):
-    """Authenticated registration draft for lookup and edit responses."""
+    """PIN-authenticated lookup or edit response for one registration draft."""
 
     registration: RegistrationEditable
 

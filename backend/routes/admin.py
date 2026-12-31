@@ -219,7 +219,7 @@ def _form_flag(value: str) -> bool:
 
 
 def authorize_draw_override(session: object, action: AdminPrivilegeAction) -> Response | None:
-    """Authorize an explicit organizer override of an active draw."""
+    """Allow missing roles or admin/superadmin roles; return HTTP 403 for every other role."""
     if not isinstance(action, AdminPrivilegeAction):
         raise TypeError("action must be an AdminPrivilegeAction")
     raw_role = getattr(session, "role", None)
@@ -1114,7 +1114,7 @@ def build_admin_routers(
         force_reopen: str = Form(default=""),
         submission_id: str = Form(default=""),
     ) -> Response:
-        """Open or close participant registration."""
+        """Open or close registration; return HTTP 400, 401, 403, 409, or 503 on failures."""
         if rejected := await _check_submission(request, submission_id):
             return rejected
         try:
@@ -1167,7 +1167,7 @@ def build_admin_routers(
         name: str = Form(default=""),
         submission_id: str = Form(default=""),
     ) -> Response:
-        """Rename or delete one existing self-service registration."""
+        """Rename or delete a registration; return HTTP 400, 401, 404, 409, or 503 on failures."""
         if rejected := await _check_submission(request, submission_id):
             return rejected
         try:

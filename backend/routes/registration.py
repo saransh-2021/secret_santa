@@ -53,7 +53,7 @@ _INVALID_REGISTRATION_AUTH_MESSAGE = "Invalid registered email or registration P
 
 
 class PortalSchedule(TypedDict):
-    """Shared participant timeline projection for portal responses."""
+    """Authoritative event timezone, registration cutoff, and timeline data."""
 
     event_timezone: str
     registration_closes_at_utc: str | None
@@ -72,7 +72,7 @@ def build_registration_router(
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     automation_wake: Callable[[], None] | None = None,
 ) -> APIRouter:
-    """Mount self-service signup and PIN-authenticated registration editing routes."""
+    """Mount public registration creation, lookup, and PIN-authenticated edit routes."""
     router = APIRouter()
     ip_limiter = SlidingWindowRateLimiter(
         max_attempts=REGISTRATION_PIN_RATE_LIMIT_MAX_ATTEMPTS,
@@ -84,14 +84,14 @@ def build_registration_router(
     )
 
     def registration_unavailable() -> Response:
-        """Return the privacy-safe storage-unavailable response."""
+        """Return HTTP 503 when the registration vault cannot be accessed."""
         return failure(
             HTTPStatus.SERVICE_UNAVAILABLE,
             "Registration vault is temporarily unreachable. Try again.",
         )
 
     def log_storage_failure(message: str, exc: ManifestStorageError) -> None:
-        """Log storage traceback context without reproducing its exception message."""
+        """Log a storage traceback without exposing its exception text or secrets."""
         safe_exc = ManifestStorageError("Registration storage unavailable.")
         logger.error(
             message,
@@ -99,7 +99,7 @@ def build_registration_router(
         )
 
     async def verify_dummy_registration_pin() -> None:
-        """Run the same PBKDF2 work as an unknown registration verifier."""
+        """Run fixed PBKDF2 work to reduce timing differences for unknown accounts."""
         await asyncio.to_thread(
             verify_registration_pin,
             "",
@@ -113,7 +113,7 @@ def build_registration_router(
         raw_email: str,
         pin: str,
     ) -> RegistrationAuthentication | Response:
-        """Authenticate one registration request with IP and account rate limits."""
+        """Verify one email/PIN pair and return HTTP 429, 401, 403, or 503 failures."""
         cleaned_email = raw_email.strip().lower()
         ip_key = extract_client_ip(request, trust_proxy_headers=settings.trust_proxy_headers)
         email_key = hashlib.sha256(cleaned_email.encode()).hexdigest()
@@ -179,7 +179,7 @@ def build_registration_router(
 
     @router.get(ROUTE_REGISTER)
     async def register_page() -> Response:
-        """Show public registration state without private participant details."""
+        """Return public registration state; fail with HTTP 503 if storage is unavailable."""
         try:
             manifest = await repository.fetch_manifest()
             registrations = await repository.fetch_registrations()
@@ -211,7 +211,10 @@ def build_registration_router(
         interests: str = Form(default=""),
         please_avoid: str = Form(default=""),
     ) -> Response:
-        """Create one registration and privately return its new PIN."""
+        """Create a registration.
+
+        Return HTTP 400, 403, or 503 on failure and the private PIN on success.
+        """
         registration_pin = generate_registration_pin()
         pin_verifier = await asyncio.to_thread(
             hash_registration_pin,
@@ -259,7 +262,7 @@ def build_registration_router(
         email: str = Form(default=""),
         pin: str = Form(default=""),
     ) -> Response:
-        """Return one registration draft after email and PIN authentication."""
+        """Return an authenticated draft or HTTP 429, 401, 403, or 503 auth/storage failure."""
         authenticated = await authenticate_registration(request, raw_email=email, pin=pin)
         if isinstance(authenticated, Response):
             return authenticated
@@ -282,7 +285,7 @@ def build_registration_router(
         interests: str = Form(default=""),
         please_avoid: str = Form(default=""),
     ) -> Response:
-        """Update one registration after checking its PIN and expected verifier."""
+        """Edit a registration; return HTTP 401, 429, 400, 403, 409, or 503 on failures."""
         authenticated = await authenticate_registration(
             request,
             raw_email=current_email,
