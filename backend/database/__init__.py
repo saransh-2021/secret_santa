@@ -9,6 +9,9 @@ from backend.database.exceptions import (
     ManifestNotFoundError,
     ManifestOverwriteError,
     ManifestStorageError,
+    OrganizerUserConflictError,
+    OrganizerUserExistsError,
+    OrganizerUserNotFoundError,
     QueueUnavailableError,
     RegistrationClosedError,
     TargetedWriteUnavailableError,
@@ -23,9 +26,11 @@ from backend.database.interface import (
     EmailRequest,
     ManifestRepository,
     OrganizerStateFingerprint,
+    OrganizerUserRepository,
     QueueSummary,
     RecoveryQueueRepository,
     UnsubscribeCallback,
+    next_organizer_user_timestamp,
 )
 from backend.database.registry import RelationalDatabase, build_database, validate_plugin_settings
 
@@ -44,6 +49,10 @@ __all__ = [
     "ManifestRepository",
     "ManifestStorageError",
     "OrganizerStateFingerprint",
+    "OrganizerUserConflictError",
+    "OrganizerUserExistsError",
+    "OrganizerUserNotFoundError",
+    "OrganizerUserRepository",
     "QueueSummary",
     "QueueUnavailableError",
     "RecoveryQueueRepository",
@@ -53,5 +62,6 @@ __all__ = [
     "ThankYouAlreadySubmittedError",
     "UnsubscribeCallback",
     "build_database",
+    "next_organizer_user_timestamp",
     "validate_plugin_settings",
 ]

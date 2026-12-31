@@ -30,8 +30,10 @@ from backend.models.domain import (
     EncryptedEntry,
     EncryptedThankYouRecord,
     EnvironmentSettings,
+    OrganizerUser,
     ParticipantInput,
     ThankYouSubmissionResult,
+    canonical_storage_datetime,
 )
 
 if TYPE_CHECKING:
@@ -122,6 +124,63 @@ def utc_now_milliseconds() -> datetime:
     """Return UTC now rounded to the precision persisted by domain timestamp models."""
     now = datetime.now(UTC)
     return now.replace(microsecond=(now.microsecond // 1000) * 1000)
+
+
+def next_organizer_user_timestamp(previous: datetime) -> datetime:
+    """Return a monotonic millisecond timestamp for an organizer-user update."""
+    canonical_previous = canonical_storage_datetime(previous)
+    return max(
+        utc_now_milliseconds(),
+        canonical_previous + timedelta(milliseconds=1),
+    )
+
+
+class OrganizerUserRepository(_ChangeBroadcasterMixin, abc.ABC):
+    """Durable authenticated organizer-user operations with optimistic concurrency."""
+
+    @abc.abstractmethod
+    async def list_users(self) -> list[OrganizerUser]:
+        """Return all organizer users ordered by creation time and username."""
+
+    @abc.abstractmethod
+    async def get_by_id(self, user_id: str) -> OrganizerUser | None:
+        """Return one organizer user by identifier, if present."""
+
+    @abc.abstractmethod
+    async def get_by_username(self, username: str) -> OrganizerUser | None:
+        """Return one organizer user by canonical username, if present."""
+
+    @abc.abstractmethod
+    async def create_user(self, user: OrganizerUser) -> OrganizerUser:
+        """Create one organizer user while enforcing identity uniqueness."""
+
+    @abc.abstractmethod
+    async def update_user(
+        self,
+        user: OrganizerUser,
+        *,
+        expected_updated_at: datetime,
+    ) -> OrganizerUser:
+        """Replace one organizer user only from its expected current version."""
+
+    @abc.abstractmethod
+    async def delete_user(
+        self,
+        user_id: str,
+        *,
+        expected_updated_at: datetime,
+    ) -> None:
+        """Delete one organizer user only from its expected current version."""
+
+    @abc.abstractmethod
+    async def advance_totp_counter(
+        self,
+        user_id: str,
+        *,
+        matched_counter: int,
+        expected_credential_revision: int,
+    ) -> bool:
+        """Atomically persist a newer TOTP counter for a current enabled identity."""
 
 
 def recovery_queue_scope(manifest: DrawManifest) -> str:
@@ -701,6 +760,11 @@ class DatabaseDriver(abc.ABC):
 
     @property
     @abc.abstractmethod
+    def organizer_users(self) -> OrganizerUserRepository:
+        """Return the organizer-user repository."""
+
+    @property
+    @abc.abstractmethod
     def recovery_queue(self) -> RecoveryQueueRepository:
         """Return the participant email queue."""
 
@@ -731,6 +795,11 @@ class DatabasePlugin(abc.ABC):
     @abc.abstractmethod
     def environment_settings(self) -> CommittedManifestStore:
         """Return the durable runtime settings store."""
+
+    @property
+    @abc.abstractmethod
+    def organizer_users(self) -> OrganizerUserRepository:
+        """Return the organizer-user repository."""
 
     @property
     @abc.abstractmethod

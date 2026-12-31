@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -32,11 +33,16 @@ from backend.constants import (
     MAX_RECOVERY_REQUESTS_PER_CLIENT,
     MAX_THANK_YOU_IMAGES,
     MIN_EMAIL_WORKER_POLL_SECONDS,
+    ORGANIZER_PIN_VERIFIER_BYTES,
+    ORGANIZER_USERNAME_MAX_LENGTH,
+    ORGANIZER_USERNAME_MIN_LENGTH,
+    ORGANIZER_USERNAME_PATTERN,
     AppEnv,
     AutomationMilestone,
     AutomationStepStatus,
     EmailCampaignKind,
     EmailWorkerPlugin,
+    OrganizerRole,
     ParticipantStatus,
     ThankYouImageMediaType,
 )
@@ -49,6 +55,55 @@ def canonical_storage_datetime(value: datetime) -> datetime:
     """Normalize one database version timestamp to timezone-aware millisecond precision."""
     normalized = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
     return normalized.replace(microsecond=(normalized.microsecond // 1000) * 1000)
+
+
+class OrganizerUser(BaseModel):
+    """Validated durable identity and credentials for one organizer account."""
+
+    model_config = ConfigDict(frozen=True)
+
+    user_id: str = Field(min_length=4, max_length=64)
+    username: str = Field(
+        min_length=ORGANIZER_USERNAME_MIN_LENGTH,
+        max_length=ORGANIZER_USERNAME_MAX_LENGTH,
+    )
+    role: OrganizerRole
+    pin_verifier: bytes = Field(
+        min_length=ORGANIZER_PIN_VERIFIER_BYTES,
+        max_length=ORGANIZER_PIN_VERIFIER_BYTES,
+    )
+    sealed_mfa_secret: bytes | None = None
+    last_totp_counter: int | None = Field(default=None, ge=0)
+    enabled: bool = True
+    credential_revision: int = Field(default=1, ge=1)
+    created_at: datetime
+    updated_at: datetime
+
+    @field_validator("created_at", "updated_at", mode="before")
+    @classmethod
+    def normalize_timestamps(cls, value: object) -> object:
+        """Normalize persisted organizer timestamps to database precision."""
+        return canonical_storage_datetime(value) if isinstance(value, datetime) else value
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, value: str) -> str:
+        """Accept only canonical lowercase organizer usernames."""
+        if re.fullmatch(ORGANIZER_USERNAME_PATTERN, value) is None:
+            raise ValueError("Organizer username contains unsupported characters or structure.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_identity_state(self) -> Self:
+        """Require role-appropriate MFA state and an ordered version timestamp."""
+        if self.role is OrganizerRole.REVEALER:
+            if self.sealed_mfa_secret is not None or self.last_totp_counter is not None:
+                raise ValueError("Reveal-host users cannot store MFA state.")
+        elif self.sealed_mfa_secret is None or len(self.sealed_mfa_secret) == 0:
+            raise ValueError("Organizer roles requiring MFA must store a sealed secret.")
+        if self.updated_at < self.created_at:
+            raise ValueError("Organizer user updated_at must not precede created_at.")
+        return self
 
 
 class RegistrationContact(BaseModel):

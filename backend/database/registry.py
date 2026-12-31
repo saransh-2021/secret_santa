@@ -17,6 +17,7 @@ from backend.database.interface import (
     DatabasePluginSpec,
     ManifestRepository,
     OrganizerStateFingerprint,
+    OrganizerUserRepository,
     QueueSummary,
     RecoveryQueueRepository,
 )
@@ -48,6 +49,11 @@ class RelationalDatabase(DatabasePlugin):
         return self._driver.committed_store
 
     @property
+    def organizer_users(self) -> OrganizerUserRepository:
+        """Return the organizer-user repository from the active driver."""
+        return self._driver.organizer_users
+
+    @property
     def recovery_queue(self) -> RecoveryQueueRepository:
         """Return the participant email queue."""
         return self._driver.recovery_queue
@@ -57,6 +63,7 @@ class RelationalDatabase(DatabasePlugin):
         """Subscribe to in-process store/queue commits and driver-level notifications."""
         disposers = [
             self._driver.committed_store.add_change_listener(callback),
+            self._driver.organizer_users.add_change_listener(callback),
             self._driver.recovery_queue.add_change_listener(callback),
         ]
         if (

@@ -49,6 +49,33 @@ class ManifestImmutabilityError(ManifestStorageError):
         super().__init__(message, retryable=False)
 
 
+class OrganizerUserExistsError(ManifestStorageError):
+    """Raised when an organizer identity or username is already stored."""
+
+    def __init__(
+        self,
+        message: str = "An organizer user with that identity or username already exists.",
+    ) -> None:
+        """Create a non-retryable uniqueness error."""
+        super().__init__(message, retryable=False)
+
+
+class OrganizerUserNotFoundError(ManifestStorageError):
+    """Raised when an organizer user required for a write does not exist."""
+
+    def __init__(self, message: str = "Organizer user was not found.") -> None:
+        """Create a non-retryable missing-user error."""
+        super().__init__(message, retryable=False)
+
+
+class OrganizerUserConflictError(ManifestStorageError):
+    """Raised when an organizer user changed before a conditional write."""
+
+    def __init__(self, message: str = "Organizer user changed before the write.") -> None:
+        """Create a non-retryable compare-and-set error."""
+        super().__init__(message, retryable=False)
+
+
 class ThankYouAlreadySubmittedError(ManifestStorageError):
     """Raised when an existing thank-you submission locks receipt status at Yes."""
 

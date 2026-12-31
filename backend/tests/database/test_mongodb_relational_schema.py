@@ -14,6 +14,8 @@ from pydantic import ValidationError
 from backend.constants import (
     DRAWS_TABLE,
     EMAILS_TABLE,
+    ORGANIZER_PIN_VERIFIER_BYTES,
+    ORGANIZER_USERS_TABLE,
     PARTICIPANTS_TABLE,
     RELATIONAL_REGISTRATIONS_TABLE,
     SETTINGS_REVISION_KEY,
@@ -21,6 +23,7 @@ from backend.constants import (
     THANK_YOU_TABLE,
     AppEnv,
     EmailCampaignKind,
+    OrganizerRole,
     ParticipantStatus,
     RecoveryState,
 )
@@ -29,6 +32,7 @@ from backend.database.plugins.mongodb.models import (
     EmailDocument,
     EmailDocumentId,
     EnvironmentDocument,
+    OrganizerUserDocument,
     ParticipantDocument,
     ParticipantDocumentId,
     RelationalRegistrationDocument,
@@ -143,6 +147,18 @@ def _target_documents() -> dict[str, Document]:
         sent_at=NOW,
         updated_at=NOW,
     )
+    organizer_user = OrganizerUserDocument(
+        id="org_admin_001",
+        username="johndoe",
+        role=OrganizerRole.ADMIN.value,
+        pin_verifier=b"p" * ORGANIZER_PIN_VERIFIER_BYTES,
+        sealed_mfa_secret=b"sealed-mfa-secret",
+        last_totp_counter=100,
+        enabled=True,
+        credential_revision=1,
+        created_at=NOW,
+        updated_at=NOW,
+    )
     return {
         SETTINGS_TABLE: environment,
         DRAWS_TABLE: draw,
@@ -150,6 +166,7 @@ def _target_documents() -> dict[str, Document]:
         THANK_YOU_TABLE: thank_you,
         RELATIONAL_REGISTRATIONS_TABLE: registration,
         EMAILS_TABLE: email,
+        ORGANIZER_USERS_TABLE: organizer_user,
     }
 
 
@@ -187,6 +204,33 @@ async def test_target_documents_preserve_compound_ids_and_binary_values() -> Non
                 reveal_count=0,
                 previously_disclosed=False,
             )
+
+        with pytest.raises(ValidationError):
+            OrganizerUserDocument(
+                id="org_revealer_001",
+                username="johndoe_revealer",
+                role=OrganizerRole.REVEALER.value,
+                pin_verifier=b"p" * ORGANIZER_PIN_VERIFIER_BYTES,
+                sealed_mfa_secret=b"sealed-mfa-secret",
+                last_totp_counter=None,
+                enabled=True,
+                credential_revision=1,
+                created_at=NOW,
+                updated_at=NOW,
+            )
+        with pytest.raises(ValidationError):
+            OrganizerUserDocument(
+                id="org_admin_002",
+                username="johndoe_admin",
+                role=OrganizerRole.ADMIN.value,
+                pin_verifier=b"p" * ORGANIZER_PIN_VERIFIER_BYTES,
+                sealed_mfa_secret=None,
+                last_totp_counter=None,
+                enabled=True,
+                credential_revision=1,
+                created_at=NOW,
+                updated_at=NOW,
+            )
     finally:
         await driver.close()
 
@@ -212,6 +256,9 @@ async def test_target_collections_create_rows_and_indexes_in_local_mongodb() -> 
                 RELATIONAL_REGISTRATIONS_TABLE
             ].index_information()
             email_indexes = await driver._database[EMAILS_TABLE].index_information()
+            organizer_user_indexes = await driver._database[
+                ORGANIZER_USERS_TABLE
+            ].index_information()
             assert any(
                 index["key"] == [("draw_id", 1), ("email", 1)] and index["unique"] is True
                 for index in participant_indexes.values()
@@ -219,6 +266,10 @@ async def test_target_collections_create_rows_and_indexes_in_local_mongodb() -> 
             assert any(
                 index["key"] == [("email", 1)] and index["unique"] is True
                 for index in registration_indexes.values()
+            )
+            assert any(
+                index["key"] == [("username", 1)] and index["unique"] is True
+                for index in organizer_user_indexes.values()
             )
             assert {
                 tuple(index["key"]) for name, index in email_indexes.items() if name != "_id_"

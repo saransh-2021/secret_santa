@@ -60,6 +60,7 @@ from backend.database.interface import (
 from backend.database.plugins.postgres import operations
 from backend.database.plugins.postgres.connection import connect_postgres_listener
 from backend.database.plugins.postgres.models import Base
+from backend.database.plugins.postgres.users import PostgresOrganizerUserRepository
 from backend.database.relational import (
     assemble_entry,
     assemble_manifest,
@@ -1130,6 +1131,7 @@ class PostgresDriver(DatabaseDriver):
             master_encryption_key=master_encryption_key,
             pbkdf2_iterations=pbkdf2_iterations,
         )
+        self._users = PostgresOrganizerUserRepository(engine, environment)
         self._queue = PostgresRecoveryQueue(
             engine,
             environment=environment,
@@ -1141,6 +1143,11 @@ class PostgresDriver(DatabaseDriver):
     def committed_store(self) -> PostgresCommittedStore:
         """Return the store that holds the draw and signups."""
         return self._store
+
+    @property
+    def organizer_users(self) -> PostgresOrganizerUserRepository:
+        """Return the organizer-user repository."""
+        return self._users
 
     @property
     def recovery_queue(self) -> PostgresRecoveryQueue:

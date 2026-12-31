@@ -42,6 +42,8 @@ from backend.tests.fakes import (
 
 TEST_POSTGRES_URL_ENV = "TEST_POSTGRES_URL"
 TEST_MONGODB_URL_ENV = "TEST_MONGODB_URL"
+TEST_SANDBOX_PREFIX_ENV = "TEST_SANDBOX_PREFIX"
+DEFAULT_SANDBOX_PREFIX = "ss_pytest_"
 MEMORY = "memory"
 POSTGRES_OFFLINE = "postgres-sqlite"
 POSTGRES_LIVE = "postgres-live"
@@ -53,32 +55,54 @@ if os.environ.get(TEST_POSTGRES_URL_ENV):
 if os.environ.get(TEST_MONGODB_URL_ENV):
     DRIVER_KINDS.append(MONGODB_LIVE)
 
-SANDBOX_PREFIX = "ss_pytest_"
 SANDBOX_MAX_AGE_SECONDS = 3600
 SANDBOX_MAX_NAME_BYTES = 38
 _SANDBOX_TOKEN_BYTES = 6
-_SANDBOX_PATTERN = re.compile(rf"^{SANDBOX_PREFIX}(\d+)_[0-9a-f]{{{_SANDBOX_TOKEN_BYTES * 2}}}$")
+_SANDBOX_PREFIX_PATTERN = re.compile(r"^ss_[a-z0-9]{2,12}_$")
+
+
+def _validate_sandbox_prefix(prefix: str) -> str:
+    """Return a prefix that can never identify an application schema or database."""
+    if _SANDBOX_PREFIX_PATTERN.fullmatch(prefix) is None:
+        raise RuntimeError(f"Invalid {TEST_SANDBOX_PREFIX_ENV}; expected ss_<name>_.")
+    return prefix
+
+
+def _sandbox_pattern(prefix: str) -> re.Pattern[str]:
+    """Build the exact throwaway-name pattern for one validated prefix."""
+    validated = _validate_sandbox_prefix(prefix)
+    return re.compile(rf"^{re.escape(validated)}(\d+)_[0-9a-f]{{{_SANDBOX_TOKEN_BYTES * 2}}}$")
+
+
+SANDBOX_PREFIX = _validate_sandbox_prefix(
+    os.environ.get(TEST_SANDBOX_PREFIX_ENV, DEFAULT_SANDBOX_PREFIX)
+)
+_SANDBOX_PATTERN = _sandbox_pattern(SANDBOX_PREFIX)
 POSTGRES_DEFAULT_SCHEMA = "public"
 # MongoDB "database is being dropped" (215) and "namespace not found" (26): already going away.
 _MONGO_DROP_IN_PROGRESS_OR_GONE = frozenset({215, 26})
 
 
-def new_sandbox_name(*, real_names: set[str], now: float | None = None) -> str:
+def new_sandbox_name(
+    *, real_names: set[str], now: float | None = None, prefix: str | None = None
+) -> str:
     """Unique, recognisable name for one test's schema or database; never a real one."""
+    selected_prefix = _validate_sandbox_prefix(SANDBOX_PREFIX if prefix is None else prefix)
     stamp = int(time.time() if now is None else now)
-    name = f"{SANDBOX_PREFIX}{stamp}_{secrets.token_hex(_SANDBOX_TOKEN_BYTES)}"
+    name = f"{selected_prefix}{stamp}_{secrets.token_hex(_SANDBOX_TOKEN_BYTES)}"
     if (
         name in real_names
         or len(name.encode()) > SANDBOX_MAX_NAME_BYTES
-        or not _SANDBOX_PATTERN.fullmatch(name)
+        or not _sandbox_pattern(selected_prefix).fullmatch(name)
     ):
         raise RuntimeError("Refusing to use a non-throwaway schema or database for tests.")
     return name
 
 
-def is_stale_sandbox(name: str, now: float) -> bool:
+def is_stale_sandbox(name: str, now: float, *, prefix: str | None = None) -> bool:
     """True only for sandboxes this suite created that a killed run left behind."""
-    match = _SANDBOX_PATTERN.fullmatch(name)
+    selected_prefix = _validate_sandbox_prefix(SANDBOX_PREFIX if prefix is None else prefix)
+    match = _sandbox_pattern(selected_prefix).fullmatch(name)
     return match is not None and int(match[1]) < now - SANDBOX_MAX_AGE_SECONDS
 
 

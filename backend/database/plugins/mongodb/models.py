@@ -20,6 +20,8 @@ from backend.constants import (
     EMAIL_KIND_VALUES,
     EMAIL_STATE_VALUES,
     EMAILS_TABLE,
+    ORGANIZER_ROLE_VALUES,
+    ORGANIZER_USERS_TABLE,
     PARTICIPANT_STATUS_VALUES,
     PARTICIPANTS_TABLE,
     RECOVERY_QUEUE_TABLE,
@@ -27,6 +29,7 @@ from backend.constants import (
     RELATIONAL_REGISTRATIONS_TABLE,
     SETTINGS_TABLE,
     THANK_YOU_TABLE,
+    OrganizerRole,
 )
 
 
@@ -243,6 +246,59 @@ class EmailDocument(Document):
         ]
 
 
+class OrganizerUserDocument(Document):
+    """One organizer identity and its sealed authentication credentials."""
+
+    id: str  # type: ignore[assignment]
+    username: str
+    role: str
+    pin_verifier: bytes
+    sealed_mfa_secret: bytes | None = None
+    last_totp_counter: int | None = None
+    enabled: bool
+    credential_revision: int
+    created_at: datetime
+    updated_at: datetime
+
+    @field_validator("role")
+    @classmethod
+    def validate_role(cls, value: str) -> str:
+        """Accept only supported organizer roles."""
+        return _choice(value, ORGANIZER_ROLE_VALUES, "role")
+
+    @field_validator("credential_revision")
+    @classmethod
+    def validate_credential_revision(cls, value: int) -> int:
+        """Require a positive credential version."""
+        if value < 1:
+            raise ValueError("Invalid credential revision.")
+        return value
+
+    @field_validator("last_totp_counter")
+    @classmethod
+    def validate_last_totp_counter(cls, value: int | None) -> int | None:
+        """Reject negative replay counters."""
+        if value is not None and value < 0:
+            raise ValueError("Invalid last TOTP counter.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_role_mfa(self) -> Self:
+        """Require MFA state that agrees with the organizer role."""
+        if self.role == OrganizerRole.REVEALER.value:
+            if self.sealed_mfa_secret is not None or self.last_totp_counter is not None:
+                raise ValueError("Revealer accounts cannot store MFA state.")
+        elif self.sealed_mfa_secret is None or not self.sealed_mfa_secret:
+            raise ValueError("Non-revealer accounts require an MFA secret.")
+        return self
+
+    class Settings:
+        """Beanie collection settings and the username invariant."""
+
+        name = ORGANIZER_USERS_TABLE
+        indexes: ClassVar[list[IndexModel]] = [IndexModel([("username", ASCENDING)], unique=True)]
+
+
 class RecoveryRequestDocument(Document):
     """A queued participant email request; stores no mailbox, PIN or link."""
 
@@ -287,6 +343,7 @@ DOCUMENT_MODELS: list[type[Document]] = [
     ThankYouDocument,
     RelationalRegistrationDocument,
     EmailDocument,
+    OrganizerUserDocument,
     RecoveryRequestDocument,
     RecoveryWorkerDocument,
 ]

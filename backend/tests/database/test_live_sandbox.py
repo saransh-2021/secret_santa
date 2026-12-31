@@ -9,8 +9,12 @@ import pytest
 from pymongo.errors import OperationFailure
 
 from backend.tests.database.conftest import (
+    DEFAULT_SANDBOX_PREFIX,
     SANDBOX_MAX_AGE_SECONDS,
+    SANDBOX_MAX_NAME_BYTES,
     SANDBOX_PREFIX,
+    TEST_SANDBOX_PREFIX_ENV,
+    _validate_sandbox_prefix,
     drop_mongo_database_quietly,
     is_stale_sandbox,
     new_sandbox_name,
@@ -18,6 +22,7 @@ from backend.tests.database.conftest import (
 
 NOW = 2_000_000_000.0
 REAL = {"public", "secret_santa"}
+CUSTOM_SANDBOX_PREFIX = "ss_rbac_"
 
 
 def test_new_names_are_unique_and_not_yet_stale() -> None:
@@ -27,6 +32,51 @@ def test_new_names_are_unique_and_not_yet_stale() -> None:
     assert first != second
     assert re.fullmatch(rf"{SANDBOX_PREFIX}{int(NOW)}_[0-9a-f]{{12}}", first)
     assert not is_stale_sandbox(first, NOW)
+
+
+def test_custom_prefix_names_are_valid_unique_and_isolated() -> None:
+    """A custom prefix creates only names owned by that prefix."""
+    first = new_sandbox_name(real_names=REAL, now=NOW, prefix=CUSTOM_SANDBOX_PREFIX)
+    second = new_sandbox_name(real_names=REAL, now=NOW, prefix=CUSTOM_SANDBOX_PREFIX)
+
+    assert first != second
+    assert re.fullmatch(rf"{CUSTOM_SANDBOX_PREFIX}{int(NOW)}_[0-9a-f]{{12}}", first)
+    assert len(first.encode()) <= SANDBOX_MAX_NAME_BYTES
+    assert not first.startswith(DEFAULT_SANDBOX_PREFIX)
+    assert first not in REAL
+    assert not is_stale_sandbox(first, NOW)
+    assert is_stale_sandbox(
+        first,
+        NOW + SANDBOX_MAX_AGE_SECONDS + 1,
+        prefix=CUSTOM_SANDBOX_PREFIX,
+    )
+
+
+def test_custom_prefix_configuration_is_explicit() -> None:
+    """The supported prefix override and safe default have one public definition."""
+    assert TEST_SANDBOX_PREFIX_ENV == "TEST_SANDBOX_PREFIX"
+    assert DEFAULT_SANDBOX_PREFIX == "ss_pytest_"
+    assert _validate_sandbox_prefix(CUSTOM_SANDBOX_PREFIX) == CUSTOM_SANDBOX_PREFIX
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "",
+        "public",
+        "secret_santa",
+        "ss_",
+        "ss_a_",
+        "ss_rbac",
+        "SS_rbac_",
+        "ss-rbac_",
+        "ss_abcdefghijklmn_",
+    ],
+)
+def test_rejects_unsafe_sandbox_prefixes(prefix: str) -> None:
+    """Prefixes outside the constrained throwaway namespace are rejected."""
+    with pytest.raises(RuntimeError, match=TEST_SANDBOX_PREFIX_ENV):
+        _validate_sandbox_prefix(prefix)
 
 
 def test_old_sandboxes_are_stale() -> None:

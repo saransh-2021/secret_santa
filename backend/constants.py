@@ -15,6 +15,43 @@ class AppEnv(StrEnum):
     LIVE = "live"
 
 
+class OrganizerRole(StrEnum):
+    """Authenticated organizer roles with distinct platform capabilities."""
+
+    SUPERADMIN = "superadmin"
+    ADMIN = "admin"
+    COORDINATOR = "coordinator"
+    REVEALER = "revealer"
+
+
+class UserRole(StrEnum):
+    """All authenticated identities supported by the platform."""
+
+    SUPERADMIN = OrganizerRole.SUPERADMIN.value
+    ADMIN = OrganizerRole.ADMIN.value
+    COORDINATOR = OrganizerRole.COORDINATOR.value
+    REVEALER = OrganizerRole.REVEALER.value
+    PARTICIPANT = "participant"
+
+
+ORGANIZER_ROLE_VALUES = tuple(role.value for role in OrganizerRole)
+ORGANIZER_ROLE_LABELS: dict[OrganizerRole, str] = {
+    OrganizerRole.SUPERADMIN: "Super Admin",
+    OrganizerRole.ADMIN: "Event Admin",
+    OrganizerRole.COORDINATOR: "Coordinator",
+    OrganizerRole.REVEALER: "Reveal Host",
+}
+USER_ROLE_LABELS: dict[UserRole, str] = {
+    UserRole(role.value): label for role, label in ORGANIZER_ROLE_LABELS.items()
+} | {UserRole.PARTICIPANT: "Participant"}
+ORGANIZER_ROLE_SUMMARIES: dict[OrganizerRole, str] = {
+    OrganizerRole.SUPERADMIN: "Full platform administration and organizer management.",
+    OrganizerRole.ADMIN: "Event setup, delivery, follow-up, and status administration.",
+    OrganizerRole.COORDINATOR: "Monitoring, follow-up delivery, and participant status updates.",
+    OrganizerRole.REVEALER: "Read-only access to the organizer reveal board.",
+}
+
+
 class ParticipantStatus(StrEnum):
     """Reveal lifecycle status for each participant entry."""
 
@@ -247,6 +284,7 @@ class DatabaseChangeDomain(StrEnum):
     REGISTRATIONS = "registrations"
     SETTINGS = "settings"
     QUEUE = "queue"
+    USERS = "users"
 
 
 class OrganizerTabKey(StrEnum):
@@ -588,6 +626,7 @@ PBKDF2_ITERATIONS = 210_000
 AES_KEY_BYTES = 32
 AES_NONCE_BYTES = 12
 KDF_SALT_BYTES = 16
+ORGANIZER_PIN_VERIFIER_BYTES = KDF_SALT_BYTES + AES_KEY_BYTES
 COMMITMENT_SALT_BYTES = 16
 PAYLOAD_LENGTH_HEADER_BYTES = 2
 UNIFORM_PAYLOAD_BYTES = 512
@@ -630,6 +669,17 @@ PARTICIPANTS_TABLE = "participants"
 RELATIONAL_REGISTRATIONS_TABLE = "registrations"
 EMAILS_TABLE = "emails"
 DRAW_ID_MAX_LENGTH = 64
+ORGANIZER_USERS_TABLE = "organizer_users"
+DEFAULT_ADMIN_USERNAME = "superadmin"
+BOOTSTRAP_ORGANIZER_USER_ID = "org_bootstrap"
+ORGANIZER_USER_ID_PREFIX = "org_"
+ORGANIZER_USER_ID_HEX_BYTES = 10
+ORGANIZER_USERNAME_MIN_LENGTH = 3
+ORGANIZER_USERNAME_MAX_LENGTH = 32
+ORGANIZER_USERNAME_PATTERN = r"^[a-z0-9][a-z0-9._-]{1,30}[a-z0-9]$"
+ORGANIZER_PIN_MIN_LENGTH = 8
+ORGANIZER_PIN_MAX_LENGTH = 128
+ORGANIZER_MFA_AAD = b"secret-santa-organizer-mfa-v1"
 MIN_WEBHOOK_SECRET_LENGTH = 16
 DEFAULT_SMTP_PORT = 587
 ALLOWED_LIVE_SMTP_PORTS: frozenset[int] = frozenset({465, 587})
@@ -792,6 +842,7 @@ WATCHED_MONGO_COLLECTIONS: tuple[str, ...] = (
     SETTINGS_TABLE,
     RECOVERY_QUEUE_TABLE,
     RECOVERY_WORKER_TABLE,
+    ORGANIZER_USERS_TABLE,
 )
 MAX_EMAIL_WORKER_POLL_SECONDS = 3600
 DEFAULT_EMAIL_WORKER_POLL_SECONDS = 60

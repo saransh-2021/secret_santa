@@ -13,6 +13,7 @@ from sqlalchemy.engine import Connection
 from backend.constants import (
     DRAWS_TABLE,
     EMAILS_TABLE,
+    ORGANIZER_USERS_TABLE,
     PARTICIPANTS_TABLE,
     RELATIONAL_REGISTRATIONS_TABLE,
     SETTINGS_TABLE,
@@ -23,6 +24,7 @@ from backend.database.plugins.postgres.models import (
     DrawRecord,
     EmailRecord,
     EnvironmentRecord,
+    OrganizerUserRecord,
     ParticipantRecord,
     RelationalRegistrationRecord,
     ThankYouRecord,
@@ -36,6 +38,7 @@ TARGET_MODELS = {
     THANK_YOU_TABLE: ThankYouRecord,
     RELATIONAL_REGISTRATIONS_TABLE: RelationalRegistrationRecord,
     EMAILS_TABLE: EmailRecord,
+    ORGANIZER_USERS_TABLE: OrganizerUserRecord,
 }
 
 
@@ -124,10 +127,12 @@ def test_target_schema_primary_keys_and_unique_rules_match_the_plan() -> None:
         THANK_YOU_TABLE: ("draw_id", "recipient_giver_id"),
         RELATIONAL_REGISTRATIONS_TABLE: ("giver_id",),
         EMAILS_TABLE: ("draw_id", "giver_id", "kind"),
+        ORGANIZER_USERS_TABLE: ("user_id",),
     }
     assert {name: _primary_key(model) for name, model in TARGET_MODELS.items()} == expected_keys
     assert _unique_sets(ParticipantRecord) == {("draw_id", "email")}
     assert _unique_sets(RelationalRegistrationRecord) == {("email",)}
+    assert _unique_sets(OrganizerUserRecord) == {("username",)}
     for model in (EnvironmentRecord, DrawRecord, ThankYouRecord, EmailRecord):
         assert _unique_sets(model) == set()
 
@@ -222,6 +227,18 @@ def test_target_schema_has_exact_fields_and_storage_types() -> None:
             "sent_at",
             "updated_at",
         ),
+        ORGANIZER_USERS_TABLE: (
+            "user_id",
+            "username",
+            "role",
+            "pin_verifier",
+            "sealed_mfa_secret",
+            "last_totp_counter",
+            "enabled",
+            "credential_revision",
+            "created_at",
+            "updated_at",
+        ),
     }
     assert {name: _columns(model) for name, model in TARGET_MODELS.items()} == expected_columns
     for table_name in (PARTICIPANTS_TABLE, THANK_YOU_TABLE, RELATIONAL_REGISTRATIONS_TABLE):
@@ -237,6 +254,11 @@ def test_target_schema_has_exact_fields_and_storage_types() -> None:
         assert columns.get("image_1_ciphertext", bytes) is bytes
         assert columns.get("image_2_ciphertext", bytes) is bytes
         assert columns.get("sealed_contact", bytes) is bytes
+    organizer_columns = {
+        column.name: column.type.python_type for column in OrganizerUserRecord.__table__.columns
+    }
+    assert organizer_columns["pin_verifier"] is bytes
+    assert organizer_columns["sealed_mfa_secret"] is bytes
 
 
 def test_target_schema_checks_domain_enums_and_numeric_bounds() -> None:
@@ -247,6 +269,25 @@ def test_target_schema_checks_domain_enums_and_numeric_bounds() -> None:
     assert any(
         "pending" in check and "sending" in check and "skipped" in check
         for check in _checks(EmailRecord)
+    )
+    organizer_checks = _checks(OrganizerUserRecord)
+    assert any(
+        "admin" in check
+        and "coordinator" in check
+        and "superadmin" in check
+        and "revealer" in check
+        for check in organizer_checks
+    )
+    assert any("credential_revision>=1" in check for check in organizer_checks)
+    assert any(
+        "role=revealer" in check
+        and "sealed_mfa_secretisnull" in check
+        and "last_totp_counterisnull" in check
+        for check in organizer_checks
+    )
+    assert any(
+        "role!=revealer" in check and "sealed_mfa_secretisnotnull" in check
+        for check in organizer_checks
     )
     assert _checks(EnvironmentRecord) == set()
 
@@ -286,6 +327,7 @@ def test_target_schema_preserves_nullable_legacy_fields_only_where_planned() -> 
             "arrival_date_label",
             "sent_at",
         },
+        ORGANIZER_USERS_TABLE: {"sealed_mfa_secret", "last_totp_counter"},
     }
     actual = {
         name: {column.name for column in model.__table__.columns if column.nullable}

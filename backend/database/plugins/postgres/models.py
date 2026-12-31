@@ -28,6 +28,8 @@ from backend.constants import (
     EMAIL_KIND_VALUES,
     EMAIL_STATE_VALUES,
     EMAILS_TABLE,
+    ORGANIZER_ROLE_VALUES,
+    ORGANIZER_USERS_TABLE,
     PARTICIPANT_STATUS_VALUES,
     PARTICIPANTS_TABLE,
     RECOVERY_QUEUE_TABLE,
@@ -191,6 +193,43 @@ class EmailRecord(Base):
     arrival_date_label: Mapped[str | None] = mapped_column(Text)
     include_revealed: Mapped[bool] = mapped_column(Boolean, default=False)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class OrganizerUserRecord(Base):
+    """One organizer identity and its sealed authentication credentials."""
+
+    __tablename__ = ORGANIZER_USERS_TABLE
+    __table_args__ = (
+        UniqueConstraint("username", name="uq_organizer_users_username"),
+        CheckConstraint(
+            "role IN (" + ", ".join(f"'{value}'" for value in ORGANIZER_ROLE_VALUES) + ")",
+            name="ck_organizer_users_role",
+        ),
+        CheckConstraint(
+            "credential_revision >= 1",
+            name="ck_organizer_users_credential_revision_positive",
+        ),
+        CheckConstraint(
+            "last_totp_counter IS NULL OR last_totp_counter >= 0",
+            name="ck_organizer_users_totp_counter_nonnegative",
+        ),
+        CheckConstraint(
+            "(role = 'revealer' AND sealed_mfa_secret is null AND last_totp_counter is null) "
+            "OR (role != 'revealer' AND sealed_mfa_secret is not null)",
+            name="ck_organizer_users_role_mfa",
+        ),
+    )
+
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    username: Mapped[str] = mapped_column(String(64))
+    role: Mapped[str] = mapped_column(String(32))
+    pin_verifier: Mapped[bytes] = mapped_column(LargeBinary)
+    sealed_mfa_secret: Mapped[bytes | None] = mapped_column(LargeBinary)
+    last_totp_counter: Mapped[int | None] = mapped_column(BigInteger)
+    enabled: Mapped[bool] = mapped_column(Boolean)
+    credential_revision: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 

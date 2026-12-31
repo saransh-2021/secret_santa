@@ -20,6 +20,7 @@ from backend.constants import (
     EmailCampaignKind,
     EmailReviewAction,
     EmailWorkerPlugin,
+    OrganizerRole,
     RecoveryKind,
     RecoveryState,
 )
@@ -28,6 +29,9 @@ from backend.database.exceptions import (
     CampaignConflictError,
     ManifestOverwriteError,
     ManifestStorageError,
+    OrganizerUserConflictError,
+    OrganizerUserExistsError,
+    OrganizerUserNotFoundError,
     QueueUnavailableError,
     ThankYouAlreadySubmittedError,
 )
@@ -36,8 +40,10 @@ from backend.database.interface import (
     DatabaseDriver,
     EmailJobKind,
     EmailRequest,
+    OrganizerUserRepository,
     QueueSummary,
     RecoveryQueueRepository,
+    next_organizer_user_timestamp,
     pin_digest,
     utc_now_milliseconds,
 )
@@ -59,6 +65,7 @@ from backend.models.domain import (
     EncryptedEntry,
     EncryptedThankYouRecord,
     EnvironmentSettings,
+    OrganizerUser,
     ParticipantInput,
     ThankYouSubmissionResult,
     canonical_storage_datetime,
@@ -1067,6 +1074,119 @@ class DemoRecoveryQueue(RecoveryQueueRepository):
         return None
 
 
+class DemoOrganizerUserRepository(OrganizerUserRepository):
+    """Atomic organizer-user storage owned by one disposable demo process."""
+
+    def __init__(self) -> None:
+        """Start with no organizer identities and one mutation lock."""
+        self._users: dict[str, OrganizerUser] = {}
+        self._lock = asyncio.Lock()
+
+    async def list_users(self) -> list[OrganizerUser]:
+        """Return independent copies ordered by creation time and username."""
+        async with self._lock:
+            ordered = sorted(self._users.values(), key=lambda row: (row.created_at, row.username))
+            return [row.model_copy(deep=True) for row in ordered]
+
+    async def get_by_id(self, user_id: str) -> OrganizerUser | None:
+        """Return one independent organizer-user value by identifier."""
+        async with self._lock:
+            row = self._users.get(user_id)
+            return row.model_copy(deep=True) if row is not None else None
+
+    async def get_by_username(self, username: str) -> OrganizerUser | None:
+        """Return one independent organizer-user value by username."""
+        async with self._lock:
+            row = next((item for item in self._users.values() if item.username == username), None)
+            return row.model_copy(deep=True) if row is not None else None
+
+    async def create_user(self, user: OrganizerUser) -> OrganizerUser:
+        """Create one unique organizer user and emit the users domain."""
+        canonical = OrganizerUser.model_validate(user.model_dump())
+        async with self._lock:
+            username_exists = any(
+                row.username == canonical.username for row in self._users.values()
+            )
+            if canonical.user_id in self._users or username_exists:
+                raise OrganizerUserExistsError()
+            stored = canonical.model_copy(deep=True)
+            self._users[stored.user_id] = stored
+        self._notify_change(DatabaseChangeDomain.USERS)
+        return stored.model_copy(deep=True)
+
+    async def update_user(
+        self,
+        user: OrganizerUser,
+        *,
+        expected_updated_at: datetime,
+    ) -> OrganizerUser:
+        """Conditionally replace one organizer user with a monotonic version."""
+        canonical = OrganizerUser.model_validate(user.model_dump())
+        expected = canonical_storage_datetime(expected_updated_at)
+        async with self._lock:
+            current = self._users.get(canonical.user_id)
+            if current is None:
+                raise OrganizerUserNotFoundError()
+            if current.updated_at != expected:
+                raise OrganizerUserConflictError()
+            username_exists = any(
+                row.user_id != canonical.user_id and row.username == canonical.username
+                for row in self._users.values()
+            )
+            if username_exists:
+                raise OrganizerUserExistsError()
+            stored = OrganizerUser.model_validate(
+                canonical.model_dump() | {"updated_at": next_organizer_user_timestamp(expected)}
+            )
+            self._users[stored.user_id] = stored.model_copy(deep=True)
+        self._notify_change(DatabaseChangeDomain.USERS)
+        return stored.model_copy(deep=True)
+
+    async def delete_user(
+        self,
+        user_id: str,
+        *,
+        expected_updated_at: datetime,
+    ) -> None:
+        """Conditionally delete one organizer user and emit the users domain."""
+        expected = canonical_storage_datetime(expected_updated_at)
+        async with self._lock:
+            current = self._users.get(user_id)
+            if current is None:
+                raise OrganizerUserNotFoundError()
+            if current.updated_at != expected:
+                raise OrganizerUserConflictError()
+            del self._users[user_id]
+        self._notify_change(DatabaseChangeDomain.USERS)
+
+    async def advance_totp_counter(
+        self,
+        user_id: str,
+        *,
+        matched_counter: int,
+        expected_credential_revision: int,
+    ) -> bool:
+        """Atomically store a newer counter without changing the user version."""
+        async with self._lock:
+            current = self._users.get(user_id)
+            if (
+                current is None
+                or not current.enabled
+                or current.role is OrganizerRole.REVEALER
+                or current.credential_revision != expected_credential_revision
+                or matched_counter < 0
+                or (
+                    current.last_totp_counter is not None
+                    and current.last_totp_counter >= matched_counter
+                )
+            ):
+                return False
+            self._users[user_id] = current.model_copy(
+                update={"last_totp_counter": matched_counter}, deep=True
+            )
+            return True
+
+
 class DemoDatabaseDriver(DatabaseDriver):
     """Own the direct committed store and email queue for one demo process."""
 
@@ -1074,6 +1194,7 @@ class DemoDatabaseDriver(DatabaseDriver):
         """Create one disposable in-memory store and queue."""
         self._store = DemoCommittedStore(settings, pbkdf2_iterations=pbkdf2_iterations)
         self._queue = DemoRecoveryQueue(settings, self._store)
+        self._organizer_users = DemoOrganizerUserRepository()
         self.closed = False
 
     @property
@@ -1085,6 +1206,11 @@ class DemoDatabaseDriver(DatabaseDriver):
     def recovery_queue(self) -> DemoRecoveryQueue:
         """Return the in-memory email request queue."""
         return self._queue
+
+    @property
+    def organizer_users(self) -> DemoOrganizerUserRepository:
+        """Return the in-memory organizer-user repository."""
+        return self._organizer_users
 
     async def open(self) -> None:
         """Open the disposable in-memory driver."""

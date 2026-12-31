@@ -25,6 +25,7 @@ PAIRS = [
     (postgres.EmailRecord, mongo.EmailDocument),
     (postgres.RecoveryRequestRecord, mongo.RecoveryRequestDocument),
     (postgres.RecoveryWorkerRecord, mongo.RecoveryWorkerDocument),
+    (postgres.OrganizerUserRecord, mongo.OrganizerUserDocument),
 ]
 MONGO_KEY = "id"
 TARGET_COMPOSITE_ID_DOCUMENTS = {

@@ -22,6 +22,7 @@ from backend.constants import (
     MONGO_CHANGE_STREAM_MAX_AWAIT_MS,
     MONGO_CHANGE_STREAM_RECONNECT_SECONDS,
     MONGO_CHANGE_STREAM_UNSUPPORTED_CODES,
+    ORGANIZER_USERS_TABLE,
     RECOVERY_BATCH_SIZE,
     RECOVERY_CLAIM_SECONDS,
     RECOVERY_QUEUE_TABLE,
@@ -75,6 +76,7 @@ from backend.database.plugins.mongodb.models import (
     ThankYouDocumentId,
     request_id,
 )
+from backend.database.plugins.mongodb.users import MongoOrganizerUserRepository
 from backend.database.relational import (
     assemble_entry,
     assemble_manifest,
@@ -1011,6 +1013,8 @@ class MongoRecoveryQueue(RecoveryQueueRepository):
 
 def _collection_change_domain(collection_name: object) -> DatabaseChangeDomain:
     """Map a watched MongoDB collection name to its coarse change domain."""
+    if collection_name == ORGANIZER_USERS_TABLE:
+        return DatabaseChangeDomain.USERS
     if collection_name == RELATIONAL_REGISTRATIONS_TABLE:
         return DatabaseChangeDomain.REGISTRATIONS
     if collection_name == SETTINGS_TABLE:
@@ -1046,6 +1050,7 @@ class MongoDriver(DatabaseDriver):
             master_encryption_key=master_encryption_key,
             pbkdf2_iterations=pbkdf2_iterations,
         )
+        self._users = MongoOrganizerUserRepository()
         self._queue = MongoRecoveryQueue(
             environment=environment,
             cooldown_seconds=cooldown_seconds,
@@ -1125,6 +1130,11 @@ class MongoDriver(DatabaseDriver):
     def committed_store(self) -> MongoCommittedStore:
         """Return the store that holds the draw and signups."""
         return self._store
+
+    @property
+    def organizer_users(self) -> MongoOrganizerUserRepository:
+        """Return the organizer-user repository."""
+        return self._users
 
     @property
     def recovery_queue(self) -> MongoRecoveryQueue:
