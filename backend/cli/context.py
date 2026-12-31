@@ -1,4 +1,4 @@
-"""Async ownership boundaries for organizer CLI storage access."""
+"""Async database and manifest access with explicit resource ownership."""
 
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
@@ -12,7 +12,7 @@ DatabaseBuilder = Callable[[AppSettings], DatabasePlugin]
 
 
 class NoActiveDrawError(RuntimeError):
-    """Raised when an organizer command requires an active draw that does not exist."""
+    """Raised when an organizer command requires a missing active draw."""
 
 
 @asynccontextmanager
@@ -22,7 +22,7 @@ async def managed_database(
     *,
     database_builder: DatabaseBuilder | None = None,
 ) -> AsyncGenerator[DatabasePlugin, None]:
-    """Yield one caller-owned or configured database and close only the latter."""
+    """Yield a supplied database unchanged or connect and close a configured one."""
     if database is not None:
         yield database
         return
@@ -44,7 +44,7 @@ async def managed_repository(
     database: DatabasePlugin | None = None,
     database_builder: DatabaseBuilder | None = None,
 ) -> AsyncGenerator[ManifestRepository, None]:
-    """Yield a supplied repository or the manifest repository of one managed database."""
+    """Yield a supplied repository or the repository owned by a managed database."""
     if repository is not None:
         yield repository
         return
@@ -62,7 +62,7 @@ async def require_manifest(
     *,
     refresh: bool = False,
 ) -> DrawManifest:
-    """Return the active draw after an optional fresh repository read."""
+    """Return the active draw, optionally refreshing, or raise when none exists."""
     manifest = await repository.refresh_if_clean() if refresh else await repository.fetch_manifest()
     if manifest is None:
         raise NoActiveDrawError("No active DrawManifest found in repository.")

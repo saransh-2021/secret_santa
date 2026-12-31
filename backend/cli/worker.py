@@ -1,4 +1,4 @@
-"""Long-lived or one-shot local email queue worker command."""
+"""One-shot and polling organizer command for the durable email queue."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ async def run_worker(
     email_plugin_builder: EmailPluginBuilder | None = None,
     sleep: Callable[[float], Awaitable[None]] | None = None,
 ) -> int:
-    """Process queued email and optionally poll for new work until interrupted."""
+    """Process queued email once or keep polling, then return a command exit status."""
     if watch and retry_failed:
         raise CliUsageError("--retry-failed cannot be combined with --watch.")
     ensure_mail_allowed(settings)

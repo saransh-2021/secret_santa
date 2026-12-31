@@ -448,7 +448,7 @@ Free cloud hosts can block outbound SMTP, so [Code.gs](Code.gs) polls the hosted
 
 ### 3. Local SMTP or Outlook Queue Consumers
 
-The portal queues mail even before a consumer has started. Configure `SMTP_*` on the sender machine and run `python cli.py watch-email-requests --smtp-send` (Windows/macOS/Linux). Apps Script and SMTP support JPEG attachments. Classic Outlook cannot attach the in-memory encrypted thank-you payload without creating a temporary file, so thank-you image jobs fail explicitly on Outlook instead of silently dropping attachments; use Apps Script or SMTP for receipt thank-you delivery. All consumers claim the same durable queue. `process-email-requests` handles one available batch and exits; Docker can run the SMTP consumer with `docker compose --profile email-worker up`.
+The portal queues mail even before a consumer has started. Configure `SMTP_*` on the sender machine and run `python cli.py worker --via smtp --watch` (Windows/macOS/Linux) for continuous processing. Apps Script and SMTP support JPEG attachments. Classic Outlook cannot attach the in-memory encrypted thank-you payload without creating a temporary file, so thank-you image jobs fail explicitly on Outlook instead of silently dropping attachments; use Apps Script or SMTP for receipt thank-you delivery. All consumers claim the same durable queue. `python cli.py worker --via smtp` handles one available batch and exits; add `--retry-failed` when that batch should also retry failed jobs. Docker can run the SMTP consumer with `docker compose --profile email-worker up`.
 
 ### 4. Participant recovery and check-in resend
 
@@ -487,34 +487,36 @@ The React pages for these live at the same paths without `/api` (`/`, `/register
 
 ### Organizer mail sequence and CLI
 
-The first email after a draw is the invitation. It contains the participant's private PIN and match-reveal entry point:
+`init-draw` combines draw initialization with one invitation action:
 
 ```powershell
-python cli.py init-draw --excel "team_participants.xlsx" --draft-only
-python cli.py init-draw --excel "team_participants.xlsx" --outlook-drafts
-python cli.py init-draw --excel "team_participants.xlsx" --outlook-send
+python cli.py init-draw --excel "team_participants.xlsx" --action draft
+python cli.py init-draw --excel "team_participants.xlsx" --action draft --via outlook
+python cli.py init-draw --excel "team_participants.xlsx" --action send --via outlook
+python cli.py init-draw --excel "team_participants.xlsx" --action queue
 ```
 
-Choose one delivery mode. Use `send-reminders` for later reveal/order reminders to unrevealed participants; add `--include-revealed` when the ordering message should also reach people who already revealed:
+Use `--action send --via smtp` for TLS SMTP delivery. Use `--action none` to initialize the draw without creating invitation mail.
+
+`mail` combines `--kind` (`invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `receipt_request`, `receipt_reminders`, `unrevealed_fallback`, `reveal_day`, `event_thank_you`) with `--action {draft,send,queue}` and `--via {local,outlook,smtp}`:
 
 ```powershell
-python cli.py send-reminders --arrival-date "24th Dec" --draft-only
-python cli.py send-reminders --arrival-date "24th Dec" --outlook-send --include-revealed
+python cli.py mail --kind reminders --arrival-date "24th Dec" --action draft
+python cli.py mail --kind reminders --arrival-date "24th Dec" --action send --via outlook --include-revealed
+python cli.py mail --kind dispatch_request --action queue
+python cli.py mail --kind dispatch_reminders --action draft
+python cli.py mail --kind receipt_request --action queue --force
+python cli.py mail --kind receipt_reminders --action send --via smtp
+python cli.py mail --kind unrevealed_fallback --action send --via outlook
+python cli.py mail --kind reveal_day --action queue
+python cli.py mail --kind event_thank_you --action draft
+python cli.py mail --kind receipt_request --retry --action queue
+python cli.py mail --kind receipt_request --retry --action send --via outlook
 ```
 
-Dispatch and receipt check-ins are separate campaigns:
+`--action queue` schedules or enqueues campaign and retry rows directly in the database queue with zero local decryption. Apps Script, the Docker `email-worker`, or `python cli.py worker --via {smtp,outlook}` can then consume them. `--action draft` creates local `.eml` files; add `--via outlook` for Classic Outlook drafts. `--action send --via {outlook,smtp}` sends immediately through Classic Outlook or TLS SMTP.
 
-```powershell
-python cli.py send-dispatch-request --draft-only
-python cli.py send-dispatch-reminders --draft-only
-python cli.py send-receipt-request --draft-only
-python cli.py send-receipt-reminders --draft-only
-python cli.py send-campaign --kind reveal_day --draft-only
-python cli.py send-campaign --kind event_thank_you --draft-only
-python cli.py retry-campaign --kind receipt_request --outlook-send
-```
-
-Replace `--draft-only` with `--outlook-drafts` to populate Classic Outlook drafts or `--outlook-send` to send immediately. Receipt links use `RECEIPT_EMAIL_MAX_AGE_SECONDS` (default seven days). The first receipt request or reminder is gated until `RECEIPT_MIN_DISPATCHED_PERCENT` of participants have confirmed dispatch (default 30% in this branch). Use `--force` or the organizer's **Send early anyway** option only for an explicitly approved early send.
+Receipt links use `RECEIPT_EMAIL_MAX_AGE_SECONDS` (default seven days). The first receipt request or reminder is gated until `RECEIPT_MIN_DISPATCHED_PERCENT` of participants have confirmed dispatch (default 30% in this branch). Use `--force` or the organizer's **Send early anyway** option only for an explicitly approved early send.
 
 For offline confirmations, click a Dispatched or Received pill in **Activity**, or use **Actions > Manual check-in status**. The organizer can choose **Yes**, **No**, or **Unanswered** without sending a participant email. The same command is available locally:
 
@@ -523,7 +525,7 @@ python cli.py set-check-in --giver-id p_001 --purpose dispatch --status yes
 python cli.py set-check-in --giver-id p_001 --purpose receipt --status unanswered
 ```
 
-A plain manual receipt `Yes` updates status only: it does not invent thank-you content or queue a thank-you email. Once a participant submits a real thank-you, receipt status remains locked at `Yes`. Initial requests and reminders skip participants already confirmed `Yes` at both selection time and worker send time. Draft, ZIP and manual campaign sends do not open the portal check-in panel; a confirmed relay or Outlook send records the request. See [DEPLOY.md](docs/DEPLOY.md#15-send-reminders-or-direct-matches-to-unrevealed-participants) for gate and retry details.
+A plain manual receipt `Yes` updates status only: it does not invent thank-you content or queue a thank-you email. Once a participant submits a real thank-you, receipt status remains locked at `Yes`. Initial requests and reminders skip participants already confirmed `Yes` at both selection time and worker send time. Draft, ZIP and manual campaign sends do not open the portal check-in panel; a confirmed relay or Outlook send records the request. See [DEPLOY.md](docs/DEPLOY.md#15-send-reminders-check-ins-queue-campaigns-or-direct-matches) for gate and retry details.
 
 ### Probes (no prefix)
 | Method | Endpoint | Description |

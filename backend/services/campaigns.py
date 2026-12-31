@@ -66,12 +66,12 @@ NO_FAILED_RECIPIENTS_MESSAGE = "No failed recipients remain."
 
 
 class CampaignQueueRetryError(RuntimeError):
-    """A queue retry is stale or has no confirmed failures to requeue."""
+    """Raised when a campaign retry is stale or has no confirmed failures to requeue."""
 
 
 @dataclass(frozen=True, slots=True)
 class QueuedCampaignResult:
-    """Typed result from enqueueing a campaign or retrying its failed recipients."""
+    """Queue counts and campaign metadata returned after enqueueing or retrying."""
 
     draw_id: str
     kind: EmailCampaignKind
@@ -210,7 +210,7 @@ async def enqueue_campaign_for_manifest(
     candidate_giver_ids: set[str] | None = None,
     ordered_giver_ids: Sequence[str] | None = None,
 ) -> QueuedCampaignResult:
-    """Select and enqueue one campaign without decrypting participant secrets."""
+    """Validate and enqueue eligible recipients, returning queue and skip counts."""
     ensure_mail_allowed(settings)
     if kind in RECEIPT_KINDS:
         enforce_receipt_campaign_gate(
@@ -257,7 +257,7 @@ async def retry_queued_campaign(
     expected_draw_id: str | None = None,
     force_early: bool = False,
 ) -> QueuedCampaignResult:
-    """Conditionally requeue only confirmed campaign failures."""
+    """Requeue confirmed failures, raising for stale campaign state or an empty retry."""
     ensure_mail_allowed(settings)
     if kind in RECEIPT_KINDS:
         enforce_receipt_campaign_gate(

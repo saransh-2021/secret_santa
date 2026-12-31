@@ -1,4 +1,4 @@
-"""Organizer administration commands."""
+"""Organizer check-in, pairing, settings, and MFA administration commands."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ async def run_set_check_in(
     status: AdminCheckInState,
     database_builder: DatabaseBuilder | None = None,
 ) -> EncryptedEntry:
-    """Persist one organizer-confirmed tri-state check-in status."""
+    """Persist and return one organizer-confirmed participant check-in status."""
     async with managed_repository(
         settings,
         repository,
@@ -89,7 +89,7 @@ async def run_pairings(
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     database_builder: DatabaseBuilder | None = None,
 ) -> int:
-    """List pairings, or preview and confirm a three-way swap."""
+    """List pairings or perform a previewed swap, returning its command exit status."""
     if args.reroll is None and (
         args.recipients or args.again is not None or args.confirm is not None
     ):
@@ -187,7 +187,7 @@ async def run_settings_command(
     *,
     database_builder: DatabaseBuilder | None = None,
 ) -> int:
-    """Run settings show, set, and delete operations through the typed CAS service."""
+    """Run a settings operation with typed validation and revision-checked writes."""
     selected_environment = AppEnv(args.env) if args.env is not None else None
     if settings.is_live and selected_environment != AppEnv.LIVE:
         announce("LIVE settings changes require --env live.")
@@ -248,7 +248,7 @@ def print_settings_report(
     settings_loader: Callable[[], AppSettings] = get_settings,
     database_builder: DatabaseBuilder | None = None,
 ) -> int:
-    """Print bootstrap and database settings, returning one for unsafe configuration."""
+    """Print configuration diagnostics, returning one when unsafe or unavailable."""
     try:
         found = asyncio.run(_load_settings_report(settings_loader, database_builder))
     except (DatabaseConfigurationError, ManifestStorageError):
@@ -261,7 +261,7 @@ def print_settings_report(
 
 
 def run_setup_mfa(account: str) -> int:
-    """Generate and print a fresh TOTP secret and provisioning URI."""
+    """Print fresh TOTP setup details for an account and return zero on success."""
     secret = pyotp.random_base32()
     uri = pyotp.totp.TOTP(secret).provisioning_uri(
         name=account,

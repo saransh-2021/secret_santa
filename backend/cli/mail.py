@@ -1,4 +1,4 @@
-"""Organizer campaign delivery from an existing verified draw."""
+"""Queued and direct campaign delivery for an existing verified draw."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ from backend.settings import AppSettings
 
 @dataclass(frozen=True, slots=True)
 class MailRunResult:
-    """Result of one organizer campaign run."""
+    """Campaign identity and draft, send, queue, and skip counts for one run."""
 
     draw_id: str
     kind: EmailCampaignKind
@@ -77,7 +77,7 @@ def validate_mail_options(
     invites_dir: Path | None = None,
     output_dir: Path | None = None,
 ) -> None:
-    """Reject options that do not apply to the resolved campaign delivery."""
+    """Raise when campaign, retry, path, or delivery options are incompatible."""
     if arrival_date is not None and (kind not in ARRIVAL_CAMPAIGN_KINDS or retry):
         raise CliUsageError("--arrival-date is not valid for this campaign.")
     if include_revealed and (kind != EmailCampaignKind.REMINDERS or retry):
@@ -314,7 +314,7 @@ async def run_mail(
     email_plugin_builder: EmailPluginBuilder | None = None,
     outlook_dispatcher: OutlookDispatcher | None = None,
 ) -> MailRunResult:
-    """Run one queued or direct campaign against the active draw."""
+    """Run one queued or direct campaign and return its delivery counts."""
     delivery = resolve_mail_delivery(action=action, via=via, settings=settings)
     validate_mail_options(
         kind=kind,

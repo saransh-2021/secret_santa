@@ -1,4 +1,4 @@
-"""Root entrypoint and public compatibility surface for the organizer CLI."""
+"""Organizer CLI entry point and compatibility wrappers for public commands."""
 
 from __future__ import annotations
 
@@ -91,7 +91,7 @@ async def run_init_draw(
     email_plugin_builder: EmailPluginBuilder | None = None,
     outlook_dispatcher: OutlookDispatcher | None = None,
 ) -> InitDrawResult:
-    """Run draw initialization with the root module's current dependency hooks."""
+    """Initialize a draw through root dependency hooks and return delivery counts."""
     iterations = PBKDF2_ITERATIONS if pbkdf2_iterations is None else pbkdf2_iterations
     return await _run_init_draw(
         excel_path=excel_path,
@@ -134,7 +134,7 @@ async def run_mail(
     email_plugin_builder: EmailPluginBuilder | None = None,
     outlook_dispatcher: OutlookDispatcher | None = None,
 ) -> MailRunResult:
-    """Run one campaign with the root module's current dependency hooks."""
+    """Run one campaign through root dependency hooks and return delivery counts."""
     iterations = PBKDF2_ITERATIONS if pbkdf2_iterations is None else pbkdf2_iterations
     return await _run_mail(
         kind=kind,
@@ -172,7 +172,7 @@ async def run_worker(
     email_plugin_builder: EmailPluginBuilder | None = None,
     sleep: Sleep | None = None,
 ) -> int:
-    """Run the email worker with the root module's current dependency hooks."""
+    """Run the queue worker through root dependency hooks and return an exit status."""
     iterations = PBKDF2_ITERATIONS if pbkdf2_iterations is None else pbkdf2_iterations
     return await _run_worker(
         settings,
@@ -197,7 +197,7 @@ async def run_set_check_in(
     status: AdminCheckInState,
     database_builder: DatabaseBuilder | None = None,
 ) -> EncryptedEntry:
-    """Update one check-in with the root module's current database hook."""
+    """Update one participant check-in through the root database hook."""
     return await _run_set_check_in(
         settings=settings,
         repository=repository,
@@ -209,7 +209,7 @@ async def run_set_check_in(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run one organizer CLI command."""
+    """Parse one organizer command, report expected failures, and return its exit status."""
     args = build_parser().parse_args(argv)
     if args.command == OrganizerCommand.SETUP_MFA:
         return run_setup_mfa(args.account)
@@ -269,6 +269,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _dispatch(args: argparse.Namespace, settings: AppSettings) -> int:
+    """Run the parsed command and return its process exit status."""
     if args.command == OrganizerCommand.PAIRINGS:
         return asyncio.run(
             run_pairings(

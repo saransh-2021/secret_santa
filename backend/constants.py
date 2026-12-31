@@ -24,7 +24,7 @@ class ParticipantStatus(StrEnum):
 
 
 class OutlookMode(StrEnum):
-    """Desktop Outlook COM automation mode for the local organizer CLI."""
+    """Outlook delivery behavior for local draft, send, and no-mail flows."""
 
     NONE = "none"
     DRAFTS = "drafts"
@@ -171,7 +171,7 @@ class EmailReviewAction(StrEnum):
 
 
 class EmailWorkerPlugin(StrEnum):
-    """Email transports that may run as an active local worker."""
+    """Transport plugins accepted by the durable email queue worker."""
 
     SMTP = "smtp"
     OUTLOOK = "outlook"
@@ -263,7 +263,7 @@ class OrganizerTabKey(StrEnum):
 
 
 class EmailCampaignKind(StrEnum):
-    """Supported organizer email campaign types."""
+    """Stable campaign identities shared by CLI, automation, and portal delivery."""
 
     INVITES = "invites"
     REMINDERS = "reminders"
@@ -326,7 +326,7 @@ ARRIVAL_CAMPAIGN_KINDS = frozenset(
 
 
 class OrganizerCommand(StrEnum):
-    """Organizer commands used by the parser and entry point."""
+    """Top-level subcommands accepted by the organizer CLI parser."""
 
     INIT_DRAW = "init-draw"
     MAIL = "mail"
@@ -340,7 +340,7 @@ class OrganizerCommand(StrEnum):
 
 
 class CliMailAction(StrEnum):
-    """Organizer mail command delivery action."""
+    """Campaign actions for direct drafts, immediate sends, or durable queueing."""
 
     DRAFT = "draft"
     SEND = "send"
@@ -348,7 +348,7 @@ class CliMailAction(StrEnum):
 
 
 class CliInitDrawAction(StrEnum):
-    """Organizer draw initialization delivery action."""
+    """Invitation actions for draw initialization, including explicit no-mail setup."""
 
     DRAFT = "draft"
     SEND = "send"
@@ -357,7 +357,7 @@ class CliInitDrawAction(StrEnum):
 
 
 class CliMailTransport(StrEnum):
-    """Organizer mail delivery transport."""
+    """Transport choices for explicit draft and immediate-send delivery."""
 
     LOCAL = "local"
     OUTLOOK = "outlook"

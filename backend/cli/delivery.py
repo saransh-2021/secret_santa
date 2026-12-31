@@ -1,4 +1,4 @@
-"""Resolve and execute organizer CLI email delivery choices."""
+"""Resolve organizer delivery choices and execute direct campaign batches."""
 
 import asyncio
 from collections.abc import Callable, Sequence
@@ -33,7 +33,7 @@ EmailPluginBuilder = Callable[[EmailPluginName, AppSettings], EmailPlugin]
 
 
 class OutlookDispatcher(Protocol):
-    """Dispatch prepared messages through a configured Outlook application."""
+    """Dispatch prepared messages through configured Outlook automation."""
 
     async def __call__(
         self,
@@ -46,12 +46,12 @@ class OutlookDispatcher(Protocol):
 
 
 class CliUsageError(ValueError):
-    """Invalid CLI option combination rejected before mutating state."""
+    """Raised for an invalid CLI option combination before state changes."""
 
 
 @dataclass(frozen=True, slots=True)
 class ResolvedCliDelivery:
-    """Normalized delivery choice used by organizer CLI commands."""
+    """Normalized action, transport, and Outlook mode for one CLI delivery."""
 
     action: CliMailAction | CliInitDrawAction
     via: CliMailTransport | None
@@ -78,7 +78,7 @@ class ResolvedCliDelivery:
 
 @dataclass(frozen=True, slots=True)
 class DirectDeliveryCounts:
-    """Counts produced by one direct campaign delivery run."""
+    """Draft, Outlook, and SMTP counts returned by one direct delivery."""
 
     drafted_count: int = 0
     outlook_count: int = 0
@@ -144,7 +144,7 @@ def resolve_mail_delivery(
     via: CliMailTransport | None,
     settings: AppSettings,
 ) -> ResolvedCliDelivery:
-    """Resolve one mail command's action and immediate transport."""
+    """Resolve campaign delivery or raise for an incompatible action and transport."""
     if action is None:
         if via is not None:
             raise CliUsageError("Specify --action when providing --via.")
@@ -158,7 +158,7 @@ def resolve_init_draw_delivery(
     via: CliMailTransport | None,
     settings: AppSettings,
 ) -> ResolvedCliDelivery:
-    """Resolve init-draw's action, including the explicit no-mail choice."""
+    """Resolve invitation delivery, including the explicit no-mail draw path."""
     if action is None:
         if via is not None:
             raise CliUsageError("Specify --action when providing --via.")
@@ -179,7 +179,7 @@ async def deliver_campaign_batch(
     email_plugin_builder: EmailPluginBuilder | None = None,
     outlook_dispatcher: OutlookDispatcher | None = None,
 ) -> DirectDeliveryCounts:
-    """Write audit drafts, then optionally send and record the campaign outcome."""
+    """Write audit drafts, send when selected, record outcomes, and return counts."""
     if not batch.named_emails:
         if batch.previous is not None:
             await batch.record_delivery(repository, draw_id, 0)
@@ -227,12 +227,12 @@ async def deliver_campaign_batch(
 
 
 def consumer_readiness_hint(settings: AppSettings) -> str | None:
-    """Explain how queued mail can advance, when a consumer is inactive."""
+    """Return queue-consumer guidance when configured, otherwise return none."""
     return resolve_portal_email_state(settings).provider_note
 
 
 def announce_consumer_readiness(settings: AppSettings) -> None:
-    """Announce how queued mail can advance when a consumer is inactive."""
+    """Announce queue-consumer guidance when the active configuration provides it."""
     hint = consumer_readiness_hint(settings)
     if hint is not None:
         announce(hint)

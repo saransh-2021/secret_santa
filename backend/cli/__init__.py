@@ -1,4 +1,4 @@
-"""Public organizer CLI APIs."""
+"""Stable public API for organizer CLI commands and shared helpers."""
 
 from backend.cli.admin import (
     print_settings_report,

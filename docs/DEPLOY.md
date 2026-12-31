@@ -122,24 +122,35 @@ Every `init-draw` run:
 1. Validates the Excel sheet and normalizes phone/email fields.
 2. Pairs everyone into a single closed loop and runs the **Pre-Flight Zero-Knowledge Self-Test** in memory.
 3. Encrypts per-participant assignment, PIN and registration fields with `MASTER_ENCRYPTION_KEY`, then saves focused rows or documents to the active database (`PostgreSQL` or `MongoDB`).
-4. Writes double-clickable `.eml` files (`X-Unsent: 1`) into a new run folder under `drafts\invites\<draw-id>\`.
+4. Performs the selected email action: writes local `.eml` files, submits through the selected direct transport, enqueues messages, or defers invite generation.
 
-Choose **any** of the 3 email delivery workflows below (works with MFA-enabled corporate Desktop Classic Outlook, or you can initialize and send everything online from the hosted organizer console):
+Choose the action and optional transport for the invite workflow (works with MFA-enabled corporate Desktop Classic Outlook, or you can initialize and send everything online from the hosted organizer console):
 
 - **Mode A — `.eml` Files Only (Double-Click in Explorer -> Click Send in Outlook)**:
   ```powershell
-  python cli.py init-draw --excel "team_participants.xlsx" --draft-only
+  python cli.py init-draw --excel "team_participants.xlsx" --action draft
   ```
 - **Mode B — `.eml` Files + Populate Desktop Outlook `Drafts` Folder Automatically**:
   *(Make sure Classic Desktop Outlook is open and signed in, then run:)*
   ```powershell
-  python cli.py init-draw --excel "team_participants.xlsx" --outlook-drafts
+  python cli.py init-draw --excel "team_participants.xlsx" --action draft --via outlook
   ```
    Review the cards inside Outlook **Drafts**, or open the `.eml` files in the exact directory printed by the CLI. Do not send both copies.
-- **Mode C — `.eml` Files + Auto-Send All Invite Emails via Desktop Outlook**:
+- **Mode C — Auto-Send All Invite Emails via Desktop Outlook or SMTP**:
   ```powershell
-  python cli.py init-draw --excel "team_participants.xlsx" --outlook-send
+  python cli.py init-draw --excel "team_participants.xlsx" --action send --via outlook
+  # SMTP alternative:
+  python cli.py init-draw --excel "team_participants.xlsx" --action send --via smtp
   ```
+- **Mode D — Queue Invites or Defer Invite Generation**:
+  ```powershell
+  # Initialize the draw and enqueue invite emails for Apps Script or the CLI worker:
+  python cli.py init-draw --excel "team_participants.xlsx" --action queue
+
+  # Initialize the draw and defer invite generation:
+  python cli.py init-draw --excel "team_participants.xlsx" --action none
+  ```
+  `--action queue` cannot be combined with `--via`. The active queue consumer determines the transport; use one consumer at a time.
 
 *(Safety Lock: Re-running `init-draw` against an already-populated database is blocked by default so an active draw can never be overwritten accidentally. Pass `--force-reinitialize` only when intentionally replacing a draw.)*
 
@@ -168,32 +179,42 @@ In TEST, email links default to `http://127.0.0.1:8000`, which has no pages; set
 
 ---
 
-### 1.5 Send Reminders or Direct Matches to Unrevealed Participants
+### 1.5 Send Reminders, Check-Ins, Queue Campaigns, or Direct Matches
 
-1. **Reveal / Ordering Reminders (`send-reminders`)** *(the first invitation/PIN email is already created by `init-draw`)*:
+Use `python cli.py mail --kind <kind> --action <draft|send|queue> [--via <local|outlook|smtp>]` for organizer mail campaigns. The `queue` action needs no `--via`; the active consumer determines transport.
+
+1. **Reveal / Ordering Reminders** *(the first invitation/PIN email is already created by `init-draw`)*:
    ```powershell
-   python cli.py send-reminders --arrival-date "20th Dec" --outlook-send
+   python cli.py mail --kind reminders --arrival-date "20th Dec" --action send --via outlook
    ```
-2. **Gift Dispatch Reminders (`send-dispatch-reminders`)** *(emails only participants who answered **No** or haven't confirmed gift dispatch yet)*:
+2. **Gift Dispatch Requests and Reminders** *(requests reach eligible participants; reminders include participants who answered **No** or have not confirmed gift dispatch)*:
    ```powershell
-   python cli.py send-dispatch-reminders --arrival-date "18th Dec" --outlook-send
+   python cli.py mail --kind dispatch_request --action queue
+   python cli.py mail --kind dispatch_reminders --arrival-date "18th Dec" --action send --via outlook
    ```
 3. **Gift Receipt Requests and Reminders** *(requests and reminders skip already-confirmed `Yes`; `No` and unanswered participants remain eligible)*:
    ```powershell
-   python cli.py send-receipt-request --arrival-date "24th Dec" --draft-only
-   python cli.py send-receipt-reminders --arrival-date "24th Dec" --outlook-send
+   python cli.py mail --kind receipt_request --arrival-date "24th Dec" --action draft
+   python cli.py mail --kind receipt_reminders --arrival-date "24th Dec" --action send --via outlook
+
+   # Use only when the organizer has explicitly approved an early receipt send:
+   python cli.py mail --kind receipt_request --arrival-date "24th Dec" --action draft --force
    ```
    The first receipt request or reminder is blocked until the configured `RECEIPT_MIN_DISPATCHED_PERCENT` has confirmed dispatch. Add `--force` only when the organizer has explicitly approved an early send. Once a receipt campaign has recorded successful delivery, later reminders and retries remain unlocked.
 
    When a participant confirms by chat or another offline channel, use a status pill in **Activity** or **Actions > Manual check-in status**. Choose `Yes`, `No`, or `Unanswered`; the same trusted command is available as `python cli.py set-check-in --giver-id p_001 --purpose receipt --status yes`. Manual `Yes` does not create a thank-you. After a participant submits a real thank-you, receipt cannot be cleared or set to `No`.
-4. **Deadline Direct Reveal Fallback (`send-unrevealed`)**:
+4. **Deadline Direct Reveal Fallback**:
    ```powershell
-   # Populate Desktop Outlook Drafts + write .eml files ONLY for still-PENDING participants:
-   python cli.py send-unrevealed --unrevealed-file "$HOME\Downloads\unrevealed_<draw_id>.xlsx" --outlook-drafts
+   # Select still-PENDING participants directly from the active database and send by Outlook:
+   python cli.py mail --kind unrevealed_fallback --action send --via outlook
 
-   # Or auto-send immediately via Desktop Outlook:
-   python cli.py send-unrevealed --unrevealed-file "$HOME\Downloads\unrevealed_<draw_id>.xlsx" --outlook-send
+   # Target an exported list and enqueue the same fallback campaign:
+   python cli.py mail --kind unrevealed_fallback --unrevealed-file "$HOME\Downloads\unrevealed_<draw_id>.xlsx" --action queue
+
+   # Target an exported list and populate Desktop Outlook Drafts:
+   python cli.py mail --kind unrevealed_fallback --unrevealed-file "$HOME\Downloads\unrevealed_<draw_id>.xlsx" --action draft --via outlook
    ```
+   - `--unrevealed-file` is optional because `cli.py` can select `PENDING` participants directly from the active database. Keep the file option for targeted exports; it remains supported with queued, direct and draft actions.
    - If someone revealed online a second before you ran the command, `cli.py` re-checks the live draw state and **skips** them automatically.
    - Only acknowledged sends mark recipients `FALLBACK_SENT`. A ZIP, `.eml` or Outlook draft leaves them `PENDING`. After sending a direct reveal yourself, use **Reveal tools > Manual direct reveal**, select the participant, tick the confirmation and choose **Record manual send**. This records the send without sending another message.
    - Unwrap reminders include only `PENDING` participants. `--include-revealed` also sends ordering reminders to `REVEALED` participants. Neither mode targets `FALLBACK_SENT`.
@@ -208,24 +229,32 @@ Each nonempty CLI campaign writes to `<output-dir>/<draw-id>/<campaign>_<UTC tim
 
 Focused `emails` rows store the latest acknowledged recipient result for each campaign. A normal campaign replaces the previous result for that type; it is **not** a retry. Apps Script, SMTP and Outlook settle failures into the same durable queue.
 
-After checking Sent Items and Outbox, use **Retry failed** under **Latest results** on the **Email** tab, or retry through Classic Outlook or SMTP:
+After checking Sent Items and Outbox, use **Retry failed** under **Latest results** on the **Email** tab, or retry failed recipients through the same `mail` command:
 
 ```powershell
-python cli.py retry-campaign --kind dispatch_request --outlook-send
-# SMTP alternative:
-python cli.py retry-campaign --kind dispatch_request --smtp-send
+# Queue retry for Apps Script or a worker:
+python cli.py mail --kind dispatch_request --retry --action queue
+
+# Direct retry through Classic Outlook:
+python cli.py mail --kind dispatch_request --retry --action send --via outlook
+
+# Direct SMTP or local draft alternatives:
+python cli.py mail --kind dispatch_request --retry --action send --via smtp
+python cli.py mail --kind dispatch_request --retry --action draft
 ```
 
 Kinds: `invites`, `reminders`, `dispatch_request`, `dispatch_reminders`, `receipt_request`, `receipt_reminders`, `unrevealed_fallback`, `reveal_day`, `event_thank_you`. The retry rebuilds messages for failed participants who are still eligible. `reveal_day` is one pairing-free announcement per participant; `event_thank_you` is one shared `To:` thread chunked at 50 participants and anchored on existing participant IDs in the email queue.
 
-New manual campaigns are also available without the retry command:
+Manual Reveal Day and closing campaigns use the same command:
 
 ```powershell
-python cli.py send-campaign --kind reveal_day --draft-only
-python cli.py send-campaign --kind event_thank_you --outlook-drafts
+python cli.py mail --kind reveal_day --action draft
+python cli.py mail --kind reveal_day --action queue
+python cli.py mail --kind event_thank_you --action draft --via outlook
+python cli.py mail --kind event_thank_you --action queue
 ```
 
-Replace `--draft-only` with `--outlook-send` or `--smtp-send` for confirmed local delivery. It never initializes another draw. Use one consumer at a time. A provider acknowledgement means submission, not inbox delivery. If the process stops mid-send or settlement fails, the queue marks the ticket for organizer review after its lease expires. Check sent mail before choosing mark sent or retry.
+Use `--action send` with `--via outlook` or `--via smtp` for confirmed direct delivery. The command never initializes another draw. Use one consumer at a time. A provider acknowledgement means submission, not inbox delivery. If the process stops mid-send or settlement fails, the queue marks the ticket for organizer review after its lease expires. Check sent mail before choosing mark sent or retry.
 
 Sending a new campaign, replaying a queue item and consuming a one-time PIN are not idempotent external actions. Organizer forms, settlement receipts and CAS versions prevent an exact stale request from being replayed silently, but a successful provider send must still be treated as an accepted external effect. If storage conflicts after delivery, read the latest draw, campaign or settings state and reconcile it from provider or Sent Items evidence; do not resend merely to complete persistence.
 
@@ -242,7 +271,7 @@ The independent receipt and dispatch sections appear above the gift after PIN en
 Use a synthetic TEST draw. Point `PORTAL_BASE_URL` at the test web server and use the same `ADMIN_SESSION_SECRET` on the CLI and server. Deploy the confirmation page before distributing links.
 
 ```powershell
-python cli.py send-dispatch-request --draft-only --output-dir drafts/check-in-preview
+python cli.py mail --kind dispatch_request --action draft --output-dir drafts/check-in-preview
 ```
 
 1. Open one `.eml` in the target mail client. Check one `/check-in-confirm#...` URL. The URL and token must not reveal an answer, purpose, pairing, note or image; neither body should include a PIN or match details.
@@ -281,20 +310,22 @@ The portal exposes one participant action, **Resend check-in email**. The partic
 
 1. Keep the same `DATABASE_PLUGIN`, `DATABASE_URL`, active environment, encryption and signing settings, `PORTAL_BASE_URL` and link lifetimes on the portal and sender. The queue stores only draw, giver, kind, state and timing/options, never PINs, addresses or pairings.
 2. For SMTP on Windows, macOS or Linux, set `SMTP_HOST`, `SMTP_PORT` (`587` STARTTLS or `465` implicit TLS), `SMTP_SENDER_EMAIL` and `SMTP_APP_PASSWORD` only on the machine/container that sends mail. Keep these values blank on Render. Apps Script and SMTP support `THANK_YOU` JPEG attachments. Classic Outlook cannot receive attachment bytes without temporary filesystem storage, so the application explicitly fails that transport for image-bearing jobs rather than dropping attachments. Start or retry the queue with Apps Script or SMTP for receipt thank-you delivery.
-3. Start one `process-email-requests` or `watch-email-requests` command with `--smtp-send`. `--outlook-send` remains available for ordinary queue mail. Each worker registers its transport, refreshes the queue heartbeat on every pass and clears only its local heartbeat on graceful shutdown.
+3. Start one `worker` command with `--via smtp` or `--via outlook`. One-shot runs may include `--retry-failed`; add `--watch` for a continuous worker. Each worker registers its transport, refreshes the queue heartbeat on every pass and clears only its local heartbeat on graceful shutdown.
 
 ```powershell
-# One batch of up to 50 requests
-python cli.py process-email-requests --smtp-send
+# One batch of up to 50 requests:
+python cli.py worker --via smtp
 # Windows Classic Outlook alternative:
-python cli.py process-email-requests --outlook-send
+python cli.py worker --via outlook
+# Optional one-shot retry for confirmed failed requests:
+python cli.py worker --via smtp --retry-failed
 
-# Continuous worker until Ctrl+C
-python cli.py watch-email-requests --smtp-send
+# Continuous worker until Ctrl+C:
+python cli.py worker --via smtp --watch
 # Windows Classic Outlook alternative:
-python cli.py watch-email-requests --outlook-send
+python cli.py worker --via outlook --watch
 
-# Self-hosted Docker profile (same image, SMTP credentials from .env)
+# Self-hosted Docker profile (same image, SMTP credentials from .env):
 docker compose --profile email-worker up
 ```
 

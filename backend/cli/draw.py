@@ -1,4 +1,4 @@
-"""Organizer draw creation and initial invitation delivery."""
+"""Draw initialization and initial invitation delivery for organizer commands."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from backend.settings import AppSettings
 
 @dataclass(frozen=True, slots=True)
 class InitDrawResult:
-    """Result of one verified draw initialization."""
+    """Draw identity, size, and delivery counts returned after initialization."""
 
     draw_id: str
     manifest_hash: str
@@ -50,7 +50,7 @@ def validate_init_draw_options(
     delivery: ResolvedCliDelivery,
     output_dir: Path | None,
 ) -> None:
-    """Reject an output directory that the resolved action cannot use."""
+    """Raise for an output directory incompatible with queue or no-mail delivery."""
     if output_dir is not None and (delivery.is_queue or delivery.is_none):
         raise CliUsageError("--output-dir cannot be combined with queue or none delivery.")
 
@@ -168,7 +168,7 @@ async def run_init_draw(
     email_plugin_builder: EmailPluginBuilder | None = None,
     outlook_dispatcher: OutlookDispatcher | None = None,
 ) -> InitDrawResult:
-    """Create and verify a draw, then apply the selected invitation delivery."""
+    """Create a verified draw, apply invitation delivery, and return resulting counts."""
     delivery = resolve_init_draw_delivery(action=action, via=via, settings=settings)
     participants = await asyncio.to_thread(
         read_participants_excel,
@@ -224,7 +224,7 @@ async def run_init_draw(
 
 
 def run_generate_template(out_path: Path) -> Path:
-    """Write the participant workbook template and return its path."""
+    """Write the participant workbook template and return the written path."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(generate_sample_template_bytes())
     announce(f"Participant template: {out_path}")
