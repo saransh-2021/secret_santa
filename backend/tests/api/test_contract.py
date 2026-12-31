@@ -23,12 +23,16 @@ from backend.constants import (
     ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
     ADMIN_SUBROUTE_PAIRING_EDITOR,
     ADMIN_SUBROUTE_PAIRINGS_PAGE,
+    ADMIN_SUBROUTE_REGISTRATION_ENTRY,
     ADMIN_SUBROUTE_RESET_STATUS,
     ADMIN_SUBROUTE_SETTINGS,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
     API_PREFIX,
     HEADER_ORGANIZER_SYNC,
     ORGANIZER_SYNC_BACKGROUND_VALUE,
+    ROUTE_REGISTER,
+    ROUTE_REGISTER_EDIT,
+    ROUTE_REGISTER_LOOKUP,
     DispatchAnswer,
     EmailCampaignKind,
 )
@@ -42,6 +46,7 @@ from backend.tests import (
     PUBLIC_ROUTES_JS,
     browser_route_table,
 )
+from backend.tests.fakes import InMemoryDriver
 from backend.tests.test_admin_routes import (
     TEST_ADMIN_PIN,
     TEST_MFA_SECRET,
@@ -78,6 +83,20 @@ PAIRING_ROW_KEYS = {"giver_id", "giver", "recipient", "eligible"}
 PAIR_KEYS = {"giver", "recipient", "recipient_email"}
 RECIPIENT_KEYS = {"name", "email", "address", "phone", "interests", "please_avoid"}
 REQUEST_KEYS = {"sent_at", "arrival_date_label"}
+PORTAL_KEYS = {
+    "event",
+    "message",
+    "participants",
+    "draw_ready",
+    "registration_open",
+    "registered_count",
+    "event_timezone",
+    "registration_closes_at_utc",
+    "registration_closes_label",
+    "timeline",
+}
+REGISTRATION_KEYS = {"name", "email", "address", "phone", "interests", "please_avoid"}
+REGISTRATION_DRAFT_KEYS = {"event", "message", "registration"}
 
 
 def _included_api_routes(
@@ -349,23 +368,67 @@ async def test_exact_json_response_contracts(
         portal = await client.get(f"{API_PREFIX}/")
         assert portal.status_code == HTTPStatus.OK
         portal_payload = portal.json()
-        assert set(portal_payload) == {
-            "event",
-            "message",
-            "participants",
-            "draw_ready",
-            "registration_open",
-            "registered_count",
-            "event_timezone",
-            "registration_closes_at_utc",
-            "registration_closes_label",
-            "timeline",
-        }
+        assert set(portal_payload) == PORTAL_KEYS
         assert set(portal_payload["event"]) == EVENT_KEYS
         assert portal_payload["participants"]
         assert set(portal_payload["participants"][0]) == {"giver_id", "name"}
         assert portal_payload["timeline"]
         assert all(set(step) == TIMELINE_STEP_KEYS for step in portal_payload["timeline"])
+
+        registration_repo = InMemoryDriver().fresh_repository()
+        registration_app = create_app(
+            settings=settings,
+            database=_database(registration_repo),
+            pbkdf2_iterations=1_000,
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=registration_app),
+            base_url=ORIGIN,
+            headers=HEADERS,
+        ) as registration_client:
+            created = await registration_client.post(
+                API_PREFIX + ROUTE_REGISTER,
+                data={
+                    "name": "johndoe",
+                    "email": "johndoe@example.com",
+                    "address": "101 Maple Street",
+                    "phone": "+91 98765 43210",
+                    "interests": "Chess",
+                    "please_avoid": "Peanuts",
+                },
+            )
+            assert created.status_code == HTTPStatus.OK
+            assert set(created.json()) == PORTAL_KEYS | {"registration_pin"}
+            registration_pin = created.json()["registration_pin"]
+
+            lookup = await registration_client.post(
+                API_PREFIX + ROUTE_REGISTER_LOOKUP,
+                data={
+                    "email": "johndoe@example.com",
+                    "pin": registration_pin,
+                },
+            )
+            assert lookup.status_code == HTTPStatus.OK
+            assert set(lookup.json()) == REGISTRATION_DRAFT_KEYS
+            assert set(lookup.json()["registration"]) == REGISTRATION_KEYS
+
+            edit = await registration_client.post(
+                API_PREFIX + ROUTE_REGISTER_EDIT,
+                data={
+                    "current_email": "johndoe@example.com",
+                    "pin": registration_pin,
+                    "name": "johndoe",
+                    "email": "johndoe@example.com",
+                    "address": "101 Maple Street",
+                    "phone": "+91 98765 43210",
+                    "interests": "Chess and books",
+                    "please_avoid": "Peanuts",
+                },
+            )
+            assert edit.status_code == HTTPStatus.OK
+            assert set(edit.json()) == REGISTRATION_DRAFT_KEYS
+            assert set(edit.json()["registration"]) == REGISTRATION_KEYS
+        await registration_repo.close()
 
         login = await client.post(
             ADMIN,
@@ -455,6 +518,7 @@ async def test_exact_json_response_contracts(
             ADMIN_SUBROUTE_INIT_DRAW,
             ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
             ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+            ADMIN_SUBROUTE_REGISTRATION_ENTRY,
             ADMIN_SUBROUTE_EMAIL_ACTION,
             ADMIN_SUBROUTE_EMAIL_REVIEW,
             ADMIN_SUBROUTE_RESET_STATUS,

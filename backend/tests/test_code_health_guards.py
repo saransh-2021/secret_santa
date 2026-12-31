@@ -38,6 +38,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_LOGOUT,
     ADMIN_SUBROUTE_PAIRING_EDITOR,
     ADMIN_SUBROUTE_PAIRINGS_PAGE,
+    ADMIN_SUBROUTE_REGISTRATION_ENTRY,
     ADMIN_SUBROUTE_RESET_STATUS,
     ADMIN_SUBROUTE_SETTINGS,
     ADMIN_SUBROUTE_SETUP_PAGE,
@@ -54,6 +55,8 @@ from backend.constants import (
     ROUTE_RECEIPT_STATUS,
     ROUTE_RECOVER_PIN,
     ROUTE_REGISTER,
+    ROUTE_REGISTER_EDIT,
+    ROUTE_REGISTER_LOOKUP,
     ROUTE_RESEND_CHECK_IN,
     ROUTE_RESEND_DISPATCH,
     ROUTE_RESEND_RECEIPT,
@@ -64,6 +67,7 @@ from backend.constants import (
     EmailDeliveryMode,
     OrganizerTabKey,
     ParticipantStatus,
+    RegistrationEntryAction,
 )
 from backend.database import ManifestStorageError
 from backend.database.repository import RelationalManifestRepository
@@ -279,6 +283,8 @@ def test_check_in_contract_matches_python_specs_and_models() -> None:
         "reveal": ROUTE_REVEAL,
         "dispatchStatus": ROUTE_DISPATCH_STATUS,
         "receiptStatus": ROUTE_RECEIPT_STATUS,
+        "registerLookup": ROUTE_REGISTER_LOOKUP,
+        "registerEdit": ROUTE_REGISTER_EDIT,
     }
 
     js_check_ins = payload["checkIns"]
@@ -486,6 +492,7 @@ def test_organizer_pages_tabs_actions_and_exports_match_python_owners() -> None:
     assert _mapping(payload, "actions") == {
         "logout": ADMIN_SUBROUTE_LOGOUT,
         "toggle": ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+        "registrationEntry": ADMIN_SUBROUTE_REGISTRATION_ENTRY,
         "fromRoster": ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
         "upload": ADMIN_SUBROUTE_INIT_DRAW,
         "email": ADMIN_SUBROUTE_EMAIL_ACTION,
@@ -746,6 +753,22 @@ async def test_failure_is_not_empty_503_on_outage_and_zero_str_exc_leaks() -> No
         assert toggle_resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
         for marker in leak_markers:
             assert marker not in toggle_resp.text
+
+        registration_entry_resp = await client.post(
+            f"{GUARD_SECRET_PATH}/api{ADMIN_SUBROUTE_REGISTRATION_ENTRY}",
+            data={
+                "action": RegistrationEntryAction.RENAME,
+                "giver_id": "p_001",
+                "expected_name": "johndoe",
+                "name": "alexroe",
+                "submission_id": session.issue(
+                    f"{GUARD_SECRET_PATH}{ADMIN_SUBROUTE_REGISTRATION_ENTRY}"
+                ),
+            },
+        )
+        assert registration_entry_resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        for marker in leak_markers:
+            assert marker not in registration_entry_resp.text
 
         init_reg_resp = await client.post(
             f"{GUARD_SECRET_PATH}/api/init-draw-from-registrations",

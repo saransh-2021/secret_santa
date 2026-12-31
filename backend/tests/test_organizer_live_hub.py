@@ -207,6 +207,25 @@ async def test_tab_digests_isolate_registrations_reveals_receipt_gate_worker_and
     d1 = await hub.read_organizer_digest()
     assert _changed(d0, d1) == {OrganizerTabKey.OVERVIEW, OrganizerTabKey.SETUP}
 
+    await database.manifests.rename_registration(
+        giver_id="p_001",
+        expected_name="johndoe",
+        name="alexroe",
+    )
+    after_rename = await hub.read_organizer_digest()
+    assert after_rename[OrganizerTabKey.OVERVIEW] == d1[OrganizerTabKey.OVERVIEW]
+    assert _changed(d1, after_rename) == {OrganizerTabKey.SETUP}
+
+    await database.manifests.delete_registration(
+        giver_id="p_001",
+        expected_name="alexroe",
+    )
+    after_delete = await hub.read_organizer_digest()
+    assert _changed(after_rename, after_delete) == {
+        OrganizerTabKey.OVERVIEW,
+        OrganizerTabKey.SETUP,
+    }
+
     # Initialize a real 4-person verified draw so swaps and check-ins can be exercised.
     bundle = generate_verified_draw(
         _make_participants(4), settings, pbkdf2_iterations=FAST_ITERATIONS

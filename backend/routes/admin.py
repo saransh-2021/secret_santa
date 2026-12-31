@@ -42,12 +42,14 @@ from backend.constants import (
     ADMIN_SUBROUTE_LOGOUT,
     ADMIN_SUBROUTE_PAIRING_EDITOR,
     ADMIN_SUBROUTE_PAIRINGS_PAGE,
+    ADMIN_SUBROUTE_REGISTRATION_ENTRY,
     ADMIN_SUBROUTE_RESET_STATUS,
     ADMIN_SUBROUTE_SETTINGS,
     ADMIN_SUBROUTE_SETUP_PAGE,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
     API_PREFIX,
     ARRIVAL_CAMPAIGN_KINDS,
+    DRAW_OVERRIDE_ROLES,
     HEADER_CACHE_CONTROL,
     HEADER_ORGANIZER_SYNC,
     HEADER_X_ACCEL_BUFFERING,
@@ -62,6 +64,7 @@ from backend.constants import (
     SSE_CACHE_CONTROL_VALUE,
     TRUTHY_FORM_VALUES,
     AdminCheckInState,
+    AdminPrivilegeAction,
     AppEnv,
     CheckInPurpose,
     EmailCampaignKind,
@@ -72,6 +75,7 @@ from backend.constants import (
     ParticipantStatus,
     RecoveryKind,
     RegistrationAction,
+    RegistrationEntryAction,
     ResetScope,
 )
 from backend.database import (
@@ -84,6 +88,7 @@ from backend.database import (
     ManifestStorageError,
     QueueUnavailableError,
     RecoveryQueueRepository,
+    RegistrationNotFoundError,
     ThankYouAlreadySubmittedError,
 )
 from backend.email import (
@@ -211,6 +216,20 @@ def _attachment_response(
 def _form_flag(value: str) -> bool:
     """Read a checkbox-style form value as true or false."""
     return value.strip().lower() in TRUTHY_FORM_VALUES
+
+
+def authorize_draw_override(session: object, action: AdminPrivilegeAction) -> Response | None:
+    """Authorize an explicit organizer override of an active draw."""
+    if not isinstance(action, AdminPrivilegeAction):
+        raise TypeError("action must be an AdminPrivilegeAction")
+    raw_role = getattr(session, "role", None)
+    role = str(raw_role).strip().lower() if raw_role is not None else "superadmin"
+    if role not in DRAW_OVERRIDE_ROLES:
+        return failure(
+            HTTPStatus.FORBIDDEN,
+            "Only an admin or superadmin may override an active draw.",
+        )
+    return None
 
 
 def _settings_text_value(form: FormData, name: str) -> str:
@@ -577,6 +596,13 @@ def build_admin_routers(
         source_label: str,
     ) -> Response:
         """Create a verified draw from the roster, save it and report the result."""
+        if force_flag and (
+            denied := authorize_draw_override(
+                request.state.admin_session,
+                AdminPrivilegeAction.REPLACE_ACTIVE_DRAW,
+            )
+        ):
+            return denied
         try:
             bundle = await asyncio.to_thread(
                 generate_verified_draw,
@@ -1074,10 +1100,14 @@ def build_admin_routers(
         xlsx_bytes = await asyncio.to_thread(export_registrations_excel_bytes, registrations)
         return _attachment_response(xlsx_bytes, filename="registered_participants.xlsx")
 
-    @api_router.post(ADMIN_SUBROUTE_TOGGLE_REGISTRATION)
+    @api_router.post(
+        ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+        dependencies=[Depends(serialize_assignments)],
+    )
     async def admin_toggle_registration(
         request: Request,
         action: str = Form(default=""),
+        force_reopen: str = Form(default=""),
         submission_id: str = Form(default=""),
     ) -> Response:
         """Open or close participant registration."""
@@ -1086,8 +1116,26 @@ def build_admin_routers(
         if action not in RegistrationAction:
             return failure(HTTPStatus.BAD_REQUEST, "Choose open or close registration.")
         want_open = action.strip().lower() == RegistrationAction.OPEN
+        force_flag = _form_flag(force_reopen)
+        if (
+            want_open
+            and force_flag
+            and (
+                denied := authorize_draw_override(
+                    request.state.admin_session,
+                    AdminPrivilegeAction.REOPEN_AFTER_DRAW,
+                )
+            )
+        ):
+            return denied
         try:
-            is_open = await repository.set_registration_open(want_open)
+            await repository.is_registration_open()
+            is_open = await repository.set_registration_open(
+                want_open,
+                force_reopen=force_flag,
+            )
+        except ManifestOverwriteError as exc:
+            return failure(HTTPStatus.CONFLICT, str(exc))
         except ManifestStorageError:
             logger.exception("Failed to toggle registration lock state.")
             return failure(
@@ -1100,6 +1148,62 @@ def build_admin_routers(
             else "Participant registration is now CLOSED (roster locked for the draw)."
         )
         return _success(request, nav_urls["setup_page_url"], state_msg)
+
+    @api_router.post(
+        ADMIN_SUBROUTE_REGISTRATION_ENTRY,
+        dependencies=[Depends(serialize_assignments)],
+    )
+    async def admin_registration_entry(
+        request: Request,
+        action: str = Form(default=""),
+        giver_id: str = Form(default=""),
+        expected_name: str = Form(default=""),
+        name: str = Form(default=""),
+        submission_id: str = Form(default=""),
+    ) -> Response:
+        """Rename or delete one existing self-service registration."""
+        if rejected := await _check_submission(request, submission_id):
+            return rejected
+        try:
+            selected_action = RegistrationEntryAction(action.strip().lower())
+        except ValueError:
+            return failure(
+                HTTPStatus.BAD_REQUEST,
+                "Choose rename or delete registration.",
+            )
+        cleaned_giver_id = giver_id.strip()
+        cleaned_expected_name = expected_name.strip()
+        if not cleaned_giver_id or not cleaned_expected_name:
+            return failure(HTTPStatus.BAD_REQUEST, "Select a valid registration entry.")
+        try:
+            if selected_action == RegistrationEntryAction.RENAME:
+                await repository.rename_registration(
+                    giver_id=cleaned_giver_id,
+                    expected_name=cleaned_expected_name,
+                    name=name,
+                )
+                notice = "Registration renamed."
+            else:
+                await repository.delete_registration(
+                    giver_id=cleaned_giver_id,
+                    expected_name=cleaned_expected_name,
+                )
+                notice = "Registration deleted."
+        except ExcelValidationError as exc:
+            return failure(HTTPStatus.BAD_REQUEST, str(exc))
+        except RegistrationNotFoundError as exc:
+            return failure(HTTPStatus.NOT_FOUND, str(exc))
+        except ManifestOverwriteError as exc:
+            return failure(HTTPStatus.CONFLICT, str(exc))
+        except ManifestStorageError:
+            logger.exception(
+                "Failed registration entry update for giver_id=%s",
+                cleaned_giver_id,
+            )
+            return _storage_unavailable_json()
+        if automation_wake is not None:
+            automation_wake()
+        return _success(request, nav_urls["setup_page_url"], notice)
 
     @api_router.post(ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS)
     async def admin_init_draw_from_registrations(

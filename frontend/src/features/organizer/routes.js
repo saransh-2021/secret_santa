@@ -34,6 +34,7 @@ export const SAVED_SWAP_QUERY = '?saved=1'
 export const actions = {
   logout: '/logout',
   toggle: '/toggle-registration',
+  registrationEntry: '/registration-entry',
   fromRoster: '/init-draw-from-registrations',
   upload: '/init-draw',
   email: '/email-action',

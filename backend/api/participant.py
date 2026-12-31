@@ -60,6 +60,31 @@ class Portal(Page):
     timeline: list[TimelineStep] = Field(default_factory=list)
 
 
+class RegistrationCreated(Portal):
+    """Registration result that privately returns the newly created registration PIN."""
+
+    registration_pin: str
+
+
+class RegistrationEditable(BaseModel):
+    """Editable registration fields returned after PIN authentication."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    name: str
+    email: str
+    address: str
+    phone: str
+    interests: str = ""
+    please_avoid: str = ""
+
+
+class RegistrationDraft(Page):
+    """Authenticated registration draft for lookup and edit responses."""
+
+    registration: RegistrationEditable
+
+
 class Match(Page):
     """PIN-authorized match and independent dispatch/receipt visibility state."""
 

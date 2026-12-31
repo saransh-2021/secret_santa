@@ -17,6 +17,8 @@ export const actions = {
   reveal: '/reveal',
   dispatchStatus: '/dispatch-status',
   receiptStatus: '/receipt-status',
+  registerLookup: '/register-lookup',
+  registerEdit: '/register-edit',
 }
 export const checkIns = {
   dispatch: {

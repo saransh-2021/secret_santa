@@ -9,13 +9,13 @@ import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from http import HTTPStatus
-from typing import TypedDict, cast
+from typing import cast
 
 from fastapi import APIRouter, Form, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from backend.api import failure
-from backend.api.participant import Choice, Event, Match, Portal, SantaThankYou, TimelineStep
+from backend.api.participant import Choice, Event, Match, Portal, SantaThankYou
 from backend.constants import (
     CHECK_IN_SPECS,
     COMMITMENT_DISPLAY_PREFIX_LENGTH,
@@ -27,19 +27,13 @@ from backend.constants import (
     ROUTE_INDEX,
     ROUTE_PING,
     ROUTE_POSTAL_CODE,
-    ROUTE_REGISTER,
     ROUTE_REVEAL,
     ROUTE_THANK_YOU_IMAGE,
     ROUTE_THANK_YOU_VIEW,
     CheckInPurpose,
     DispatchAnswer,
 )
-from backend.database import (
-    ManifestRepository,
-    ManifestStorageError,
-    RecoveryQueueRepository,
-    RegistrationClosedError,
-)
+from backend.database import ManifestRepository, ManifestStorageError, RecoveryQueueRepository
 from backend.email import EmailPlugin
 from backend.event import parse_local_schedule
 from backend.models.domain import (
@@ -51,6 +45,7 @@ from backend.models.domain import (
 from backend.routes.check_in_email import build_check_in_update_router
 from backend.routes.dispatch_email import build_check_in_email_router
 from backend.routes.pin_recovery import build_pin_recovery_router
+from backend.routes.registration import PortalSchedule, build_registration_router
 from backend.security.crypto import (
     CryptoDecryptionError,
     build_entry_aad,
@@ -61,21 +56,11 @@ from backend.security.mfa import parse_check_in_token
 from backend.security.participant import authenticate_pin_match
 from backend.security.thank_you import decrypt_thank_you_content
 from backend.services.automation import automation_timeline, registration_closes_label
-from backend.services.excel_io import ExcelValidationError
 from backend.services.postal_code import PostalCodeLookupError, lookup_india_postal_code
 from backend.services.recovery import RecoveryMailer
 from backend.settings import AppSettings
 
 logger = logging.getLogger(__name__)
-
-
-class PortalSchedule(TypedDict):
-    """Shared participant timeline projection for every portal response."""
-
-    event_timezone: str
-    registration_closes_at_utc: str | None
-    registration_closes_label: str | None
-    timeline: list[TimelineStep]
 
 
 def _portal_schedule(settings: AppSettings) -> PortalSchedule:
@@ -134,6 +119,15 @@ def build_public_api_router(
     """Create participant JSON API router mounted under /api."""
     router = APIRouter()
     recovery = RecoveryMailer(settings, recovery_queue, email=email)
+    router.include_router(
+        build_registration_router(
+            settings=settings,
+            repository=repository,
+            portal_schedule=_portal_schedule,
+            pbkdf2_iterations=pbkdf2_iterations,
+            automation_wake=automation_wake,
+        )
+    )
     router.include_router(
         build_check_in_update_router(
             repository=repository,
@@ -272,34 +266,6 @@ def build_public_api_router(
             **_portal_schedule(settings),
         ).response()
 
-    @router.get(ROUTE_REGISTER)
-    async def register_page() -> Response:
-        """Show the registration page data."""
-        try:
-            manifest = await repository.fetch_manifest()
-            registrations = await repository.fetch_registrations()
-            registration_open = await repository.is_registration_open()
-        except ManifestStorageError:
-            logger.exception("Registration vault read failed on GET /api/register")
-            return failure(
-                HTTPStatus.SERVICE_UNAVAILABLE,
-                "Registration vault is temporarily unreachable. Try again.",
-            )
-
-        effective_count = (
-            len(registrations)
-            if registrations
-            else (len(manifest.entries) if manifest is not None else 0)
-        )
-        return Portal(
-            event=Event.model_validate(settings.for_draw(manifest)),
-            registration_open=registration_open,
-            registered_count=effective_count,
-            draw_ready=manifest is not None,
-            participants=[],
-            **_portal_schedule(settings),
-        ).response()
-
     @router.get(ROUTE_POSTAL_CODE)
     async def postal_code_lookup(pin_code: str) -> Response:
         """Resolve district, state and country for one valid Indian PIN code."""
@@ -323,51 +289,6 @@ def build_public_api_router(
                 "country": location.country,
             },
         )
-
-    @router.post(ROUTE_REGISTER)
-    async def submit_registration(
-        name: str = Form(default=""),
-        email: str = Form(default=""),
-        address: str = Form(default=""),
-        phone: str = Form(default=""),
-        interests: str = Form(default=""),
-        please_avoid: str = Form(default=""),
-    ) -> Response:
-        """Register a participant for the draw."""
-        try:
-            updated_roster = await repository.add_registration(
-                name=name,
-                email=email,
-                address=address,
-                phone=phone,
-                interests=interests,
-                please_avoid=please_avoid,
-            )
-        except RegistrationClosedError as exc:
-            return failure(HTTPStatus.FORBIDDEN, str(exc))
-        except ExcelValidationError as exc:
-            return failure(HTTPStatus.BAD_REQUEST, str(exc))
-        except ManifestStorageError:
-            logger.exception("Registration vault write failed on POST /api/register")
-            return failure(
-                HTTPStatus.SERVICE_UNAVAILABLE,
-                "Registration vault is temporarily unreachable. Try again.",
-            )
-
-        if automation_wake is not None:
-            automation_wake()
-        return Portal(
-            event=Event.model_validate(settings),
-            message=(
-                f"You are registered, {name.strip()}! "
-                f"({len(updated_roster)} participant(s) in the encrypted vault)."
-            ),
-            registration_open=True,
-            registered_count=len(updated_roster),
-            draw_ready=False,
-            participants=[],
-            **_portal_schedule(settings),
-        ).response()
 
     @router.post(ROUTE_REVEAL)
     async def reveal_match(

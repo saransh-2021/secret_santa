@@ -369,7 +369,11 @@ async def test_sse_streams_snapshot_heartbeats_and_autonomous_updates_with_zero_
             toggle_id = setup_get.json()["submissions"]["/toggle-registration"]
             toggle_resp = await client.post(
                 ADMIN_API + "/toggle-registration",
-                data={"action": "open", "submission_id": toggle_id},
+                data={
+                    "action": "open",
+                    "force_reopen": "true",
+                    "submission_id": toggle_id,
+                },
             )
             assert toggle_resp.status_code == HTTPStatus.OK
             toggle_update = await _next_update()
@@ -538,7 +542,11 @@ async def test_background_sync_preserves_idle_deadline_notices_and_form_ids(
         assert MAX_PENDING_ADMIN_FORMS == 64
         toggle_resp = await client.post(
             ADMIN_API + "/toggle-registration",
-            data={"action": "open", "submission_id": toggle_form_id},
+            data={
+                "action": "open",
+                "force_reopen": "true",
+                "submission_id": toggle_form_id,
+            },
         )
         assert toggle_resp.status_code == HTTPStatus.OK
 

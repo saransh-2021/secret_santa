@@ -21,19 +21,25 @@ import cli
 from backend.constants import (
     ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
     API_PREFIX,
+    BASE62_PIN_LENGTH,
     CHECK_IN_SPECS,
     HEADER_CACHE_CONTROL,
     HEADER_CSP,
     HEADER_REFERRER_POLICY,
     HEADER_X_CONTENT_TYPE_OPTIONS,
     HEADER_X_FRAME_OPTIONS,
+    MAX_CREDENTIAL_INPUT_LENGTH,
     RECOVERY_POLL_SECONDS,
+    REGISTRATION_PIN_RATE_LIMIT_MAX_ATTEMPTS,
     ROUTE_CHECK_IN_EMAIL,
     ROUTE_DISPATCH_EMAIL,
     ROUTE_DISPATCH_STATUS,
     ROUTE_FORGOT_PIN,
     ROUTE_RECEIPT_EMAIL,
     ROUTE_RECEIPT_STATUS,
+    ROUTE_REGISTER,
+    ROUTE_REGISTER_EDIT,
+    ROUTE_REGISTER_LOOKUP,
     ROUTE_RESEND_CHECK_IN,
     ROUTE_RESEND_DISPATCH,
     ROUTE_RESEND_RECEIPT,
@@ -1752,9 +1758,9 @@ async def test_registration_wakes_automation_scheduler() -> None:
         response = await client.post(
             "/api/register",
             data={
-                "name": "John Doe",
+                "name": "johndoe",
                 "email": "johndoe@example.com",
-                "address": "101 Evergreen Terrace",
+                "address": "101 Maple Street",
                 "phone": "+91 98765 43210",
             },
         )
@@ -1764,11 +1770,398 @@ async def test_registration_wakes_automation_scheduler() -> None:
 
 
 async def test_self_service_participant_registration_form() -> None:
-    """Verify GET /api/register and POST /api/register store signups and block dupes."""
+    """Verify signup returns a private PIN that public state and storage never expose."""
     master_key = "m" * 40
     settings = AppSettings(
         app_env=AppEnv.TEST,
         master_encryption_key=SecretStr(master_key),
+    )
+    repo = InMemoryDriver().fresh_repository()
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    portal_keys = {
+        "event",
+        "message",
+        "participants",
+        "draw_ready",
+        "registration_open",
+        "registered_count",
+        "event_timezone",
+        "registration_closes_at_utc",
+        "registration_closes_label",
+        "timeline",
+    }
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        get_register = await client.get(API_PREFIX + ROUTE_REGISTER)
+        get_home = await client.get(f"{API_PREFIX}/")
+        assert get_register.status_code == HTTPStatus.OK
+        assert get_home.status_code == HTTPStatus.OK
+        assert set(get_register.json()) == portal_keys
+        assert set(get_home.json()) == portal_keys
+        assert "registration_pin" not in get_register.text
+        assert "registration_pin" not in get_home.text
+        assert get_register.json()["registration_open"] is True
+        assert get_register.json()["registered_count"] == 0
+
+        r1 = await client.post(
+            API_PREFIX + ROUTE_REGISTER,
+            data={
+                "name": "johndoe",
+                "email": "johndoe@example.com",
+                "address": "101 Maple Street",
+                "phone": "+91 98765 43210",
+                "interests": "Chess",
+                "please_avoid": "Peanuts",
+            },
+        )
+        assert r1.status_code == HTTPStatus.OK
+        r1_payload = r1.json()
+        assert set(r1_payload) == portal_keys | {"registration_pin"}
+        pin_1 = r1_payload["registration_pin"]
+        assert len(pin_1) == BASE62_PIN_LENGTH
+        assert pin_1.isascii()
+        assert pin_1.isalnum()
+        assert r1_payload["message"] == (
+            "You are registered, johndoe! (1 participant(s) in the encrypted vault)."
+        )
+        assert r1_payload["registered_count"] == 1
+
+        r2 = await client.post(
+            API_PREFIX + ROUTE_REGISTER,
+            data={
+                "name": "janedoe",
+                "email": "janedoe@example.com",
+                "address": "202 Cedar Avenue",
+                "phone": "+91 98765 43211",
+                "interests": "Books",
+                "please_avoid": "",
+            },
+        )
+        assert r2.status_code == HTTPStatus.OK
+        pin_2 = r2.json()["registration_pin"]
+        assert set(r2.json()) == portal_keys | {"registration_pin"}
+
+        for public_response in (
+            await client.get(API_PREFIX + ROUTE_REGISTER),
+            await client.get(f"{API_PREFIX}/"),
+        ):
+            assert public_response.status_code == HTTPStatus.OK
+            assert set(public_response.json()) == portal_keys
+            assert "registration_pin" not in public_response.text
+            assert pin_1 not in public_response.text
+            assert pin_2 not in public_response.text
+
+        missing_phone_resp = await client.post(
+            API_PREFIX + ROUTE_REGISTER,
+            data={
+                "name": "alexroe",
+                "email": "alexroe@example.com",
+                "address": "303 Pine Boulevard",
+                "phone": "",
+            },
+        )
+        assert missing_phone_resp.status_code == HTTPStatus.BAD_REQUEST
+        assert "phone number" in missing_phone_resp.json()["detail"].lower()
+
+        dup_resp = await client.post(
+            API_PREFIX + ROUTE_REGISTER,
+            data={
+                "name": "johndoe",
+                "email": "other@example.com",
+                "address": "303 Pine Boulevard",
+                "phone": "+91 98765 43212",
+            },
+        )
+        assert dup_resp.status_code == HTTPStatus.BAD_REQUEST
+        assert "duplicate" in dup_resp.json()["detail"].lower()
+
+        loaded_regs = await repo.fetch_registrations()
+        auth_rows, _ = await repo.committed_store.read_registration_auth_rows()
+        assert len(loaded_regs) == 2
+        assert [registration.name for registration in loaded_regs] == ["janedoe", "johndoe"]
+        assert pin_1 not in repr(auth_rows)
+        assert pin_2 not in repr(auth_rows)
+        assert all(row.pin_verifier is not None for row in auth_rows)
+        assert all(
+            pin.encode() not in row.pin_verifier
+            for pin in (pin_1, pin_2)
+            for row in auth_rows
+            if row.pin_verifier is not None
+        )
+
+
+async def test_registration_lookup_auth_contract_and_rate_limit() -> None:
+    """Registration lookup is exact, private, non-enumerating, and rate limited."""
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        master_encryption_key=SecretStr("m" * 40),
+    )
+    repo = InMemoryDriver().fresh_repository()
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    registration_keys = {"name", "email", "address", "phone", "interests", "please_avoid"}
+    invalid_detail = "Invalid registered email or registration PIN."
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        created = await client.post(
+            API_PREFIX + ROUTE_REGISTER,
+            data={
+                "name": "johndoe",
+                "email": "johndoe@example.com",
+                "address": "101 Maple Street",
+                "phone": "+91 98765 43210",
+                "interests": "Chess",
+                "please_avoid": "Peanuts",
+            },
+        )
+        assert created.status_code == HTTPStatus.OK
+        registration_pin = created.json()["registration_pin"]
+        await repo.add_registration(
+            name="alexroe",
+            email="alexroe@example.com",
+            address="303 Pine Boulevard",
+            phone="+91 98765 43212",
+            pin_verifier=None,
+        )
+
+        valid = await client.post(
+            API_PREFIX + ROUTE_REGISTER_LOOKUP,
+            data={
+                "email": "JOHNDOE@EXAMPLE.COM",
+                "pin": f"  {registration_pin}\n",
+            },
+        )
+        assert valid.status_code == HTTPStatus.OK
+        assert set(valid.json()) == {"event", "message", "registration"}
+        assert set(valid.json()["registration"]) == registration_keys
+        assert valid.json()["registration"]["email"] == "johndoe@example.com"
+
+        invalid_attempts = [
+            {"email": "johndoe@example.com", "pin": "BadPin00"},
+            {"email": "unknown@example.com", "pin": registration_pin},
+            {"email": "johndoe@example.com", "pin": ""},
+            {
+                "email": "johndoe@example.com",
+                "pin": "x" * (MAX_CREDENTIAL_INPUT_LENGTH + 1),
+            },
+            {"email": "alexroe@example.com", "pin": registration_pin},
+        ]
+        assert len(invalid_attempts) == REGISTRATION_PIN_RATE_LIMIT_MAX_ATTEMPTS
+        for attempt in invalid_attempts:
+            response = await client.post(API_PREFIX + ROUTE_REGISTER_LOOKUP, data=attempt)
+            assert response.status_code == HTTPStatus.UNAUTHORIZED
+            assert response.json() == {"detail": invalid_detail, "renewable": False}
+
+        limited = await client.post(
+            API_PREFIX + ROUTE_REGISTER_LOOKUP,
+            data={"email": "johndoe@example.com", "pin": "BadPin00"},
+        )
+        assert limited.status_code == HTTPStatus.TOO_MANY_REQUESTS
+
+    assert await repo.set_registration_open(False) is False
+    closed_app = create_app(
+        settings=settings,
+        database=_database(repo),
+        pbkdf2_iterations=1_000,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=closed_app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        closed = await client.post(
+            API_PREFIX + ROUTE_REGISTER_LOOKUP,
+            data={"email": "johndoe@example.com", "pin": registration_pin},
+        )
+        assert closed.status_code == HTTPStatus.FORBIDDEN
+        assert "closed" in closed.json()["detail"].lower()
+
+
+async def test_registration_edit_preserves_pin_through_roster_reindex(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Authenticated edits preserve identity through duplicate checks and ID reindexing."""
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        master_encryption_key=SecretStr("m" * 40),
+    )
+    repo = InMemoryDriver().fresh_repository()
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    draft_keys = {"event", "message", "registration"}
+    registration_keys = {"name", "email", "address", "phone", "interests", "please_avoid"}
+    invalid_detail = "Invalid registered email or registration PIN."
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        john = await client.post(
+            API_PREFIX + ROUTE_REGISTER,
+            data={
+                "name": "johndoe",
+                "email": "johndoe@example.com",
+                "address": "101 Maple Street",
+                "phone": "+91 98765 43210",
+                "interests": "Chess",
+                "please_avoid": "Peanuts",
+            },
+        )
+        jane = await client.post(
+            API_PREFIX + ROUTE_REGISTER,
+            data={
+                "name": "janedoe",
+                "email": "janedoe@example.com",
+                "address": "202 Cedar Avenue",
+                "phone": "+91 98765 43211",
+                "interests": "Books",
+                "please_avoid": "",
+            },
+        )
+        assert john.status_code == HTTPStatus.OK
+        assert jane.status_code == HTTPStatus.OK
+        registration_pin = john.json()["registration_pin"]
+
+        unchanged = {
+            "current_email": "johndoe@example.com",
+            "pin": registration_pin,
+            "name": "johndoe",
+            "email": "johndoe@example.com",
+            "address": "101 Maple Street",
+            "phone": "+91 98765 43210",
+            "interests": "Chess",
+            "please_avoid": "Peanuts",
+        }
+        own_edit = await client.post(API_PREFIX + ROUTE_REGISTER_EDIT, data=unchanged)
+        assert own_edit.status_code == HTTPStatus.OK
+        assert set(own_edit.json()) == draft_keys
+        assert set(own_edit.json()["registration"]) == registration_keys
+
+        duplicate_name = await client.post(
+            API_PREFIX + ROUTE_REGISTER_EDIT,
+            data={**unchanged, "name": "janedoe"},
+        )
+        assert duplicate_name.status_code == HTTPStatus.BAD_REQUEST
+        duplicate_email = await client.post(
+            API_PREFIX + ROUTE_REGISTER_EDIT,
+            data={**unchanged, "email": "janedoe@example.com"},
+        )
+        assert duplicate_email.status_code == HTTPStatus.BAD_REQUEST
+
+        wrong_pin = await client.post(
+            API_PREFIX + ROUTE_REGISTER_EDIT,
+            data={**unchanged, "pin": "BadPin00"},
+        )
+        assert wrong_pin.status_code == HTTPStatus.UNAUTHORIZED
+        assert wrong_pin.json() == {"detail": invalid_detail, "renewable": False}
+        unknown_email = await client.post(
+            API_PREFIX + ROUTE_REGISTER_EDIT,
+            data={**unchanged, "current_email": "unknown@example.com"},
+        )
+        assert unknown_email.status_code == HTTPStatus.UNAUTHORIZED
+        assert unknown_email.json() == {"detail": invalid_detail, "renewable": False}
+
+        before = await repo.fetch_registrations()
+        assert [(row.giver_id, row.name) for row in before] == [
+            ("p_001", "janedoe"),
+            ("p_002", "johndoe"),
+        ]
+        reordered = {
+            "current_email": "johndoe@example.com",
+            "pin": registration_pin,
+            "name": "alexroe",
+            "email": "alexroe@example.com",
+            "address": "303 Pine Boulevard",
+            "phone": "+91 98765 43212",
+            "interests": "Tea",
+            "please_avoid": "Scented candles",
+        }
+        changed = await client.post(API_PREFIX + ROUTE_REGISTER_EDIT, data=reordered)
+        assert changed.status_code == HTTPStatus.OK
+        assert set(changed.json()) == draft_keys
+        assert changed.json()["registration"] == {
+            "name": "alexroe",
+            "email": "alexroe@example.com",
+            "address": "303 Pine Boulevard",
+            "phone": "+91 98765 43212",
+            "interests": "Tea",
+            "please_avoid": "Scented candles",
+        }
+        after = await repo.fetch_registrations()
+        assert [(row.giver_id, row.name) for row in after] == [
+            ("p_001", "alexroe"),
+            ("p_002", "janedoe"),
+        ]
+
+        new_email_lookup = await client.post(
+            API_PREFIX + ROUTE_REGISTER_LOOKUP,
+            data={"email": "ALEXROE@EXAMPLE.COM", "pin": f" {registration_pin} "},
+        )
+        assert new_email_lookup.status_code == HTTPStatus.OK
+        assert set(new_email_lookup.json()) == draft_keys
+        new_email_edit = await client.post(
+            API_PREFIX + ROUTE_REGISTER_EDIT,
+            data={
+                **reordered,
+                "current_email": "alexroe@example.com",
+                "interests": "Tea and books",
+            },
+        )
+        assert new_email_edit.status_code == HTTPStatus.OK
+        assert new_email_edit.json()["registration"]["interests"] == "Tea and books"
+
+        sensitive_dsn = "postgresql://johndoe:secret@127.0.0.1/secret_santa"
+
+        async def unavailable_update(
+            **kwargs: object,
+        ) -> tuple[list[ParticipantInput], ParticipantInput]:
+            """Raise a storage failure carrying text that must never reach the client."""
+            raise ManifestStorageError(sensitive_dsn)
+
+        monkeypatch.setattr(repo, "update_registration", unavailable_update)
+        unavailable = await client.post(
+            API_PREFIX + ROUTE_REGISTER_EDIT,
+            data={
+                **reordered,
+                "current_email": "alexroe@example.com",
+                "interests": "Tea and chess",
+            },
+        )
+        assert unavailable.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        assert sensitive_dsn not in unavailable.text
+
+    monkeypatch.undo()
+    assert await repo.set_registration_open(False) is False
+    closed_app = create_app(
+        settings=settings,
+        database=_database(repo),
+        pbkdf2_iterations=1_000,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=closed_app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        closed = await client.post(
+            API_PREFIX + ROUTE_REGISTER_EDIT,
+            data={**reordered, "current_email": "alexroe@example.com"},
+        )
+        assert closed.status_code == HTTPStatus.FORBIDDEN
+        assert "closed" in closed.json()["detail"].lower()
+
+
+async def test_registration_pins_are_permanently_cut_off_at_draw_boundaries() -> None:
+    """Draw initialization invalidates signup PINs without affecting reveal PINs."""
+    settings = AppSettings(
+        app_env=AppEnv.TEST,
+        master_encryption_key=SecretStr("m" * 40),
     )
     repo = InMemoryDriver().fresh_repository()
     app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
@@ -1778,75 +2171,155 @@ async def test_self_service_participant_registration_form() -> None:
         base_url="http://testserver",
         headers=API_HEADERS,
     ) as client:
-        get_resp = await client.get("/api/register")
-        assert get_resp.status_code == 200
-        assert get_resp.json()["registration_open"] is True
-        assert get_resp.json()["registered_count"] == 0
-
-        r1 = await client.post(
-            "/api/register",
+        john = await client.post(
+            API_PREFIX + ROUTE_REGISTER,
             data={
-                "name": "John Doe",
+                "name": "johndoe",
                 "email": "johndoe@example.com",
-                "address": "Some amazing address that has a lovely house",
+                "address": "101 Maple Street",
                 "phone": "+91 98765 43210",
-                "interests": "Mountain climbing",
-                "please_avoid": "Allergic to peanuts",
             },
         )
-        assert r1.status_code == HTTPStatus.OK
-        expected = get_resp.json()
-        expected.update(
-            {
-                "message": (
-                    "You are registered, John Doe! (1 participant(s) in the encrypted vault)."
-                ),
-                "registered_count": 1,
-            }
-        )
-        assert r1.json() == expected
-
-        r2 = await client.post(
-            "/api/register",
+        jane = await client.post(
+            API_PREFIX + ROUTE_REGISTER,
             data={
-                "name": "Jane Smith",
-                "email": "janesmith@example.com",
-                "address": "202 Pine St",
+                "name": "janedoe",
+                "email": "janedoe@example.com",
+                "address": "202 Cedar Avenue",
                 "phone": "+91 98765 43211",
-                "interests": "Tea",
-                "please_avoid": "",
             },
         )
-        assert r2.status_code == 200
+        assert john.status_code == HTTPStatus.OK
+        assert jane.status_code == HTTPStatus.OK
+        pin_1 = john.json()["registration_pin"]
+        pin_2 = jane.json()["registration_pin"]
+        registrations = await repo.fetch_registrations()
+        bundle = generate_verified_draw(registrations, settings, pbkdf2_iterations=1_000)
+        await repo.initialize_manifest(bundle.manifest)
+        john_giver_id = next(
+            row.giver_id for row in registrations if row.email == "johndoe@example.com"
+        )
 
-        missing_phone_resp = await client.post(
-            "/api/register",
+        old_pin_reveal = await client.post(
+            API_PREFIX + ROUTE_REVEAL,
+            data={"giver_id": john_giver_id, "pin": pin_1},
+        )
+        assert old_pin_reveal.status_code in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN)
+        draw_pin_reveal = await client.post(
+            API_PREFIX + ROUTE_REVEAL,
             data={
-                "name": "Alex Smith",
-                "email": "alexsmith@example.com",
-                "address": "303 Elm St",
-                "phone": "",
+                "giver_id": john_giver_id,
+                "pin": bundle.pins_by_giver_id[john_giver_id],
             },
         )
-        assert missing_phone_resp.status_code == HTTPStatus.BAD_REQUEST
-        assert "phone number" in missing_phone_resp.json()["detail"].lower()
+        assert draw_pin_reveal.status_code == HTTPStatus.OK
 
-        dup_resp = await client.post(
-            "/api/register",
+        assert await repo.set_registration_open(True, force_reopen=True)
+        for email, pin in (
+            ("johndoe@example.com", pin_1),
+            ("janedoe@example.com", pin_2),
+        ):
+            lookup = await client.post(
+                API_PREFIX + ROUTE_REGISTER_LOOKUP,
+                data={"email": email, "pin": pin},
+            )
+            assert lookup.status_code == HTTPStatus.UNAUTHORIZED
+            edit = await client.post(
+                API_PREFIX + ROUTE_REGISTER_EDIT,
+                data={
+                    "current_email": email,
+                    "pin": pin,
+                    "name": email.split("@", 1)[0],
+                    "email": email,
+                    "address": "401 Oak Street",
+                    "phone": "+91 98765 43213",
+                    "interests": "Books",
+                    "please_avoid": "",
+                },
+            )
+            assert edit.status_code == HTTPStatus.UNAUTHORIZED
+
+        reveal_after_reopen = await client.post(
+            API_PREFIX + ROUTE_REVEAL,
             data={
-                "name": "John Doe",
-                "email": "other@example.com",
-                "address": "303 Elm St",
+                "giver_id": john_giver_id,
+                "pin": bundle.pins_by_giver_id[john_giver_id],
+            },
+        )
+        assert reveal_after_reopen.status_code == HTTPStatus.OK
+
+        late = await client.post(
+            API_PREFIX + ROUTE_REGISTER,
+            data={
+                "name": "alexroe",
+                "email": "alexroe@example.com",
+                "address": "303 Pine Boulevard",
                 "phone": "+91 98765 43212",
+                "interests": "Tea",
+                "please_avoid": "Peanuts",
             },
         )
-        assert dup_resp.status_code == 400
-        assert "duplicate" in dup_resp.json()["detail"].lower()
+        assert late.status_code == HTTPStatus.OK
+        assert late.json()["draw_ready"] is True
+        assert late.json()["registration_open"] is True
+        pin_3 = late.json()["registration_pin"]
+        late_lookup = await client.post(
+            API_PREFIX + ROUTE_REGISTER_LOOKUP,
+            data={"email": "alexroe@example.com", "pin": pin_3},
+        )
+        assert late_lookup.status_code == HTTPStatus.OK
+        late_edit = await client.post(
+            API_PREFIX + ROUTE_REGISTER_EDIT,
+            data={
+                "current_email": "alexroe@example.com",
+                "pin": pin_3,
+                "name": "alexroe",
+                "email": "alexroe@example.com",
+                "address": "303 Pine Boulevard",
+                "phone": "+91 98765 43212",
+                "interests": "Tea and books",
+                "please_avoid": "Peanuts",
+            },
+        )
+        assert late_edit.status_code == HTTPStatus.OK
 
-        loaded_regs = await repo.fetch_registrations()
-        assert len(loaded_regs) == 2
-        assert loaded_regs[0].name == "Jane Smith"
-        assert loaded_regs[1].name == "John Doe"
+        replacement = generate_verified_draw(
+            await repo.fetch_registrations(),
+            settings,
+            pbkdf2_iterations=1_000,
+        )
+        await repo.initialize_manifest(replacement.manifest, force_reinitialize=True)
+        assert await repo.set_registration_open(True, force_reopen=True)
+
+    replacement_app = create_app(
+        settings=settings,
+        database=_database(repo),
+        pbkdf2_iterations=1_000,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=replacement_app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        invalid_lookup = await client.post(
+            API_PREFIX + ROUTE_REGISTER_LOOKUP,
+            data={"email": "alexroe@example.com", "pin": pin_3},
+        )
+        assert invalid_lookup.status_code == HTTPStatus.UNAUTHORIZED
+        invalid_edit = await client.post(
+            API_PREFIX + ROUTE_REGISTER_EDIT,
+            data={
+                "current_email": "alexroe@example.com",
+                "pin": pin_3,
+                "name": "alexroe",
+                "email": "alexroe@example.com",
+                "address": "303 Pine Boulevard",
+                "phone": "+91 98765 43212",
+                "interests": "Tea",
+                "please_avoid": "Peanuts",
+            },
+        )
+        assert invalid_edit.status_code == HTTPStatus.UNAUTHORIZED
 
 
 async def test_gift_dispatch_yes_no_confirmation_and_anti_idor(tmp_path: Path) -> None:

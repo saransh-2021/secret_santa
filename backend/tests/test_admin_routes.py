@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import zipfile
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from email import policy
 from email.parser import BytesParser
@@ -40,6 +41,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_LOGOUT,
     ADMIN_SUBROUTE_PAIRING_EDITOR,
     ADMIN_SUBROUTE_PAIRINGS_PAGE,
+    ADMIN_SUBROUTE_REGISTRATION_ENTRY,
     ADMIN_SUBROUTE_RESET_STATUS,
     ADMIN_SUBROUTE_SETTINGS,
     ADMIN_SUBROUTE_SETUP_PAGE,
@@ -58,6 +60,7 @@ from backend.constants import (
     ROUTE_REGISTER,
     ROUTE_REVEAL,
     AdminCheckInState,
+    AdminPrivilegeAction,
     AppEnv,
     AutomationMilestone,
     CheckInPurpose,
@@ -72,6 +75,7 @@ from backend.constants import (
     RecoveryKind,
     RecoveryState,
     RegistrationAction,
+    RegistrationEntryAction,
     ResetScope,
 )
 from backend.database import ManifestRepository, ManifestStorageError
@@ -82,7 +86,7 @@ from backend.models.domain import (
     EnvironmentSettings,
     ParticipantInput,
 )
-from backend.security.mfa import AdminAuthenticator, AdminSessionManager
+from backend.security.mfa import AdminAuthenticator, AdminSession, AdminSessionManager
 from backend.services.excel_io import read_unrevealed_excel
 from backend.services.matcher import (
     DrawGenerationBundle,
@@ -188,6 +192,7 @@ async def _submission_id(client: httpx.AsyncClient, action: str) -> str:
             if subroute
             in {
                 ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+                ADMIN_SUBROUTE_REGISTRATION_ENTRY,
                 ADMIN_SUBROUTE_INIT_DRAW,
                 ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS,
             }
@@ -2519,10 +2524,29 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
         assert closed_attempt.status_code == HTTPStatus.FORBIDDEN
         assert "closed" in closed_attempt.json()["detail"].lower()
 
+        close_with_draw_resp = await client.post(
+            toggle_reg_api,
+            data={
+                "action": RegistrationAction.CLOSE,
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_TOGGLE_REGISTRATION),
+            },
+        )
+        assert close_with_draw_resp.status_code == HTTPStatus.OK
+
+        reopen_without_confirmation = await client.post(
+            toggle_reg_api,
+            data={
+                "action": RegistrationAction.OPEN,
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_TOGGLE_REGISTRATION),
+            },
+        )
+        assert reopen_without_confirmation.status_code == HTTPStatus.CONFLICT
+
         reopen_resp = await client.post(
             toggle_reg_api,
             data={
                 "action": RegistrationAction.OPEN,
+                "force_reopen": "true",
                 "submission_id": await _submission_id(client, ADMIN_SUBROUTE_TOGGLE_REGISTRATION),
             },
         )
@@ -2683,6 +2707,450 @@ async def test_online_admin_init_draw_email_center_and_status_reset() -> None:
             eml_raw = zf.read(names[0]).decode("utf-8", errors="replace")
             assert "Urgent Gift Dispatch Reminder" in eml_raw
             assert "18th Dec" in eml_raw
+
+
+@dataclass(slots=True)
+class _RoleSession(AdminSession):
+    """Test session subclass carrying a future multi-user role claim."""
+
+    role: str = "superadmin"
+
+
+@pytest.mark.parametrize(
+    "action",
+    [AdminPrivilegeAction.REOPEN_AFTER_DRAW, AdminPrivilegeAction.REPLACE_ACTIVE_DRAW],
+)
+@pytest.mark.parametrize("role", [None, "superadmin", "admin"])
+def test_draw_override_authorization_allows_bootstrap_and_privileged_roles(
+    action: AdminPrivilegeAction, role: str | None
+) -> None:
+    """Bootstrap, superadmin, and admin sessions may perform explicit draw overrides."""
+    from backend.routes.admin import authorize_draw_override
+
+    session: AdminSession = (
+        AdminSession(expires=2.0, idle_until=1.0)
+        if role is None
+        else _RoleSession(expires=2.0, idle_until=1.0, role=role)
+    )
+
+    assert authorize_draw_override(session, action) is None
+
+
+@pytest.mark.parametrize(
+    "action",
+    [AdminPrivilegeAction.REOPEN_AFTER_DRAW, AdminPrivilegeAction.REPLACE_ACTIVE_DRAW],
+)
+@pytest.mark.parametrize("role", ["coordinator", "auditor", "revealer"])
+def test_draw_override_authorization_forbids_limited_roles(
+    action: AdminPrivilegeAction, role: str
+) -> None:
+    """Limited organizer roles cannot perform privileged active-draw overrides."""
+    from backend.routes.admin import authorize_draw_override
+
+    session = _RoleSession(expires=2.0, idle_until=1.0, role=role)
+
+    response = authorize_draw_override(session, action)
+
+    assert response is not None
+    assert response.status_code == HTTPStatus.FORBIDDEN
+
+
+@pytest.mark.parametrize(
+    ("role", "expected_status"),
+    [
+        ("coordinator", HTTPStatus.FORBIDDEN),
+        ("admin", HTTPStatus.OK),
+        ("superadmin", HTTPStatus.OK),
+    ],
+)
+async def test_draw_override_role_gate_applies_over_http(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    role: str,
+    expected_status: HTTPStatus,
+) -> None:
+    """HTTP draw overrides enforce the session role before changing storage."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    await repo.set_registration_open(True, force_reopen=True)
+    await repo.add_registration(
+        name="johndoe",
+        email="johndoe@example.invalid",
+        address="opaque address fixture",
+        phone="+10000000001",
+    )
+    await repo.add_registration(
+        name="janedoe",
+        email="janedoe@example.invalid",
+        address="opaque address fixture",
+        phone="+10000000002",
+    )
+    await repo.set_registration_open(False)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=_database(repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    toggle_url = f"{ADMIN_API}{ADMIN_SUBROUTE_TOGGLE_REGISTRATION}"
+    init_url = f"{ADMIN_API}{ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS}"
+
+    async with _admin_client(app) as client:
+        token = auth.sessions.create_session_token()
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, token)
+        base_session = auth.sessions.active_session(token, touch=False)
+        assert base_session is not None
+        role_session = _RoleSession(
+            expires=base_session.expires,
+            idle_until=base_session.idle_until,
+            role=role,
+        )
+        original_active = auth.sessions.active_session
+
+        def _active_with_role(cookie_val: str | None, *, touch: bool = True) -> AdminSession | None:
+            resolved = original_active(cookie_val, touch=touch)
+            if resolved is None:
+                return None
+            role_session.expires = resolved.expires
+            role_session.idle_until = resolved.idle_until
+            return role_session
+
+        monkeypatch.setattr(auth.sessions, "active_session", _active_with_role)
+
+        toggle_response = await client.post(
+            toggle_url,
+            data={
+                "action": RegistrationAction.OPEN,
+                "force_reopen": "true",
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_TOGGLE_REGISTRATION),
+            },
+        )
+        assert toggle_response.status_code == expected_status
+
+        init_response = await client.post(
+            init_url,
+            data={
+                "force_reinitialize": "true",
+                "submission_id": await _submission_id(
+                    client, ADMIN_SUBROUTE_INIT_DRAW_FROM_REGISTRATIONS
+                ),
+            },
+        )
+        assert init_response.status_code == expected_status
+
+
+async def test_registration_toggle_requires_no_force_before_a_draw(tmp_path: Path) -> None:
+    """Opening and closing registration before a draw needs no override confirmation."""
+    settings, _, _ = await _build_admin_env(tmp_path)
+    repo = InMemoryDriver().fresh_repository()
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(settings=settings, database=_database(repo), admin_authenticator=auth)
+    url = f"{ADMIN_API}{ADMIN_SUBROUTE_TOGGLE_REGISTRATION}"
+
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        for action, expected_open in (
+            (RegistrationAction.OPEN, True),
+            (RegistrationAction.CLOSE, False),
+        ):
+            response = await client.post(
+                url,
+                data={
+                    "action": action,
+                    "submission_id": await _submission_id(
+                        client, ADMIN_SUBROUTE_TOGGLE_REGISTRATION
+                    ),
+                },
+            )
+            assert response.status_code == HTTPStatus.OK
+            assert await repo.is_registration_open() is expected_open
+
+
+@pytest.mark.parametrize("registration_open", [True, False])
+async def test_admin_registration_entry_pre_draw_contract(
+    tmp_path: Path, registration_open: bool
+) -> None:
+    """Organizer registration edits validate input, replay, sorting, and reindexing."""
+    settings, _, _ = await _build_admin_env(tmp_path)
+    repo = InMemoryDriver().fresh_repository()
+    await repo.add_registration(
+        name="janedoe",
+        email="janedoe@example.invalid",
+        address="opaque address fixture",
+        phone="+10000000001",
+    )
+    await repo.add_registration(
+        name="johndoe",
+        email="johndoe@example.invalid",
+        address="opaque address fixture",
+        phone="+10000000002",
+    )
+    await repo.set_registration_open(registration_open)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(settings=settings, database=_database(repo), admin_authenticator=auth)
+    url = f"{ADMIN_API}{ADMIN_SUBROUTE_REGISTRATION_ENTRY}"
+    setup_url = f"{ADMIN_API}{ADMIN_SUBROUTE_SETUP_PAGE}"
+
+    async with _admin_client(app) as client:
+        unauthenticated = await client.post(url, data={})
+        assert unauthenticated.status_code == HTTPStatus.UNAUTHORIZED
+
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        missing_submission = await client.post(
+            url,
+            data={
+                "action": RegistrationEntryAction.RENAME,
+                "giver_id": "p_003",
+                "expected_name": "johndoe",
+                "name": "alexroe",
+                "submission_id": "",
+            },
+        )
+        assert missing_submission.status_code == HTTPStatus.CONFLICT
+
+        replay_id = await _submission_id(client, ADMIN_SUBROUTE_REGISTRATION_ENTRY)
+        invalid_action_data = {
+            "action": "unknown",
+            "giver_id": "p_003",
+            "expected_name": "johndoe",
+            "name": "alexroe",
+            "submission_id": replay_id,
+        }
+        invalid_action = await client.post(url, data=invalid_action_data)
+        assert invalid_action.status_code == HTTPStatus.BAD_REQUEST
+        replayed = await client.post(url, data=invalid_action_data)
+        assert replayed.status_code == HTTPStatus.CONFLICT
+
+        await repo.set_registration_open(True)
+        stale_submission_id = await _submission_id(client, ADMIN_SUBROUTE_REGISTRATION_ENTRY)
+        await repo.add_registration(
+            name="alexroe",
+            email="alexroe@example.invalid",
+            address="opaque address fixture",
+            phone="+10000000003",
+        )
+        await repo.set_registration_open(registration_open)
+
+        invalid_fields = (
+            {
+                "action": RegistrationEntryAction.RENAME,
+                "giver_id": "",
+                "expected_name": "johndoe",
+                "name": "alexroe",
+            },
+            {
+                "action": RegistrationEntryAction.RENAME,
+                "giver_id": "p_003",
+                "expected_name": "",
+                "name": "alexroe",
+            },
+            {
+                "action": RegistrationEntryAction.DELETE,
+                "giver_id": "",
+                "expected_name": "johndoe",
+            },
+            {
+                "action": RegistrationEntryAction.DELETE,
+                "giver_id": "p_003",
+                "expected_name": "",
+            },
+            {
+                "action": RegistrationEntryAction.RENAME,
+                "giver_id": "p_003",
+                "expected_name": "johndoe",
+                "name": "",
+            },
+            {
+                "action": RegistrationEntryAction.RENAME,
+                "giver_id": "p_001",
+                "expected_name": "alexroe",
+                "name": "janedoe",
+            },
+        )
+        for fields in invalid_fields:
+            response = await client.post(
+                url,
+                data={
+                    **fields,
+                    "submission_id": await _submission_id(
+                        client, ADMIN_SUBROUTE_REGISTRATION_ENTRY
+                    ),
+                },
+            )
+            assert response.status_code == HTTPStatus.BAD_REQUEST, fields
+
+        unknown = await client.post(
+            url,
+            data={
+                "action": RegistrationEntryAction.RENAME,
+                "giver_id": "p_999",
+                "expected_name": "johndoe",
+                "name": "alexroe",
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_REGISTRATION_ENTRY),
+            },
+        )
+        assert unknown.status_code == HTTPStatus.NOT_FOUND
+
+        before_stale = await repo.fetch_registrations()
+        stale = await client.post(
+            url,
+            data={
+                "action": RegistrationEntryAction.RENAME,
+                "giver_id": "p_002",
+                "expected_name": "johndoe",
+                "name": "alexroe",
+                "submission_id": stale_submission_id,
+            },
+        )
+        assert stale.status_code == HTTPStatus.CONFLICT
+        assert await repo.fetch_registrations() == before_stale
+
+        deleted = await client.post(
+            url,
+            data={
+                "action": RegistrationEntryAction.DELETE,
+                "giver_id": "p_001",
+                "expected_name": "alexroe",
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_REGISTRATION_ENTRY),
+            },
+        )
+        assert deleted.status_code == HTTPStatus.OK
+        assert deleted.json() == {"destination": f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_SETUP_PAGE}"}
+        assert [(row.giver_id, row.name) for row in await repo.fetch_registrations()] == [
+            ("p_001", "janedoe"),
+            ("p_002", "johndoe"),
+        ]
+
+        renamed = await client.post(
+            url,
+            data={
+                "action": RegistrationEntryAction.RENAME,
+                "giver_id": "p_002",
+                "expected_name": "johndoe",
+                "name": "alexroe",
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_REGISTRATION_ENTRY),
+            },
+        )
+        assert renamed.status_code == HTTPStatus.OK
+        assert renamed.json() == {"destination": f"{TEST_SECRET_PATH}{ADMIN_SUBROUTE_SETUP_PAGE}"}
+        setup = await client.get(setup_url)
+        assert setup.status_code == HTTPStatus.OK
+        assert setup.json()["message"]
+        assert setup.json()["registrations"] == ["alexroe", "janedoe"]
+        assert setup.json()["registration_ids"] == ["p_001", "p_002"]
+        assert [(row.giver_id, row.name) for row in await repo.fetch_registrations()] == [
+            ("p_001", "alexroe"),
+            ("p_002", "janedoe"),
+        ]
+
+
+async def test_admin_registration_entry_requires_reopen_during_active_draw(
+    tmp_path: Path,
+) -> None:
+    """An active closed draw locks signup edits until registration is explicitly reopened."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    await repo.set_registration_open(True, force_reopen=True)
+    await repo.add_registration(
+        name="johndoe",
+        email="johndoe@example.invalid",
+        address="opaque address fixture",
+        phone="+10000000001",
+    )
+    await repo.add_registration(
+        name="janedoe",
+        email="janedoe@example.invalid",
+        address="opaque address fixture",
+        phone="+10000000002",
+    )
+    await repo.set_registration_open(False)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(settings=settings, database=_database(repo), admin_authenticator=auth)
+    entry_url = f"{ADMIN_API}{ADMIN_SUBROUTE_REGISTRATION_ENTRY}"
+
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        for action in (RegistrationEntryAction.RENAME, RegistrationEntryAction.DELETE):
+            response = await client.post(
+                entry_url,
+                data={
+                    "action": action,
+                    "giver_id": "p_002",
+                    "expected_name": "johndoe",
+                    "name": "alexroe",
+                    "submission_id": await _submission_id(
+                        client, ADMIN_SUBROUTE_REGISTRATION_ENTRY
+                    ),
+                },
+            )
+            assert response.status_code == HTTPStatus.CONFLICT
+
+        reopened = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_TOGGLE_REGISTRATION}",
+            data={
+                "action": RegistrationAction.OPEN,
+                "force_reopen": "true",
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_TOGGLE_REGISTRATION),
+            },
+        )
+        assert reopened.status_code == HTTPStatus.OK
+
+        renamed = await client.post(
+            entry_url,
+            data={
+                "action": RegistrationEntryAction.RENAME,
+                "giver_id": "p_002",
+                "expected_name": "johndoe",
+                "name": "alexroe",
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_REGISTRATION_ENTRY),
+            },
+        )
+        assert renamed.status_code == HTTPStatus.OK
+
+        deleted = await client.post(
+            entry_url,
+            data={
+                "action": RegistrationEntryAction.DELETE,
+                "giver_id": "p_002",
+                "expected_name": "janedoe",
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_REGISTRATION_ENTRY),
+            },
+        )
+        assert deleted.status_code == HTTPStatus.OK
+        assert [(row.giver_id, row.name) for row in await repo.fetch_registrations()] == [
+            ("p_001", "alexroe")
+        ]
+
+
+async def test_admin_registration_entry_storage_failure_does_not_leak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registration-entry storage outage returns 503 without exposing internal details."""
+    settings, _, _ = await _build_admin_env(tmp_path)
+    repo = InMemoryDriver().fresh_repository()
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(settings=settings, database=_database(repo), admin_authenticator=auth)
+    leak = "postgres://db_admin:SuperSecretDbPass99@internal-pg.corp.local:5432"
+    monkeypatch.setattr(
+        repo,
+        "rename_registration",
+        AsyncMock(side_effect=ManifestStorageError(leak, retryable=True)),
+    )
+
+    async with _admin_client(app) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        response = await client.post(
+            f"{ADMIN_API}{ADMIN_SUBROUTE_REGISTRATION_ENTRY}",
+            data={
+                "action": RegistrationEntryAction.RENAME,
+                "giver_id": "p_001",
+                "expected_name": "johndoe",
+                "name": "alexroe",
+                "submission_id": await _submission_id(client, ADMIN_SUBROUTE_REGISTRATION_ENTRY),
+            },
+        )
+        assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        assert response.json()["detail"]
+        assert leak not in response.text
 
 
 async def test_reset_all_returns_every_participant_to_pending(tmp_path: Path) -> None:
