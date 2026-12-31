@@ -10,7 +10,9 @@ export function ExchangeStageRail({ stages, className = '' }) {
           const beforeConnector = step.state === exchangeStageState.upcoming ? 'dashed' : 'solid'
           const afterConnector =
             index === stages.length - 1
-              ? 'tail'
+              ? step.state === exchangeStageState.upcoming
+                ? 'dashed'
+                : 'solid'
               : stages[index + 1]?.state === exchangeStageState.upcoming
                 ? 'dashed'
                 : 'solid'

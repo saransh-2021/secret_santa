@@ -84,7 +84,16 @@ describe('public event timeline', () => {
       )
 
       const rail = await screen.findByLabelText('Exchange stages')
+      expect(container.querySelector('.public-header')?.classList.contains('max-w-5xl')).toBe(true)
+      expect(container.querySelector('.public-sheet')?.classList.contains('max-w-5xl')).toBe(true)
       const items = Array.from(rail.querySelectorAll('.exchange-stage-item'))
+      const endConnectors = Array.from(items, (item) =>
+        item.querySelector('.exchange-stage-line-after'),
+      )
+      expect(endConnectors).toHaveLength(5)
+      expect(
+        endConnectors.filter((connector) => connector.dataset.connector === 'tail'),
+      ).toHaveLength(0)
       expect(Array.from(items, (item) => item.textContent)).toEqual([
         'Registration',
         'Match & Unwrap',

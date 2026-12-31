@@ -15,6 +15,13 @@ const INITIAL_REVISIONS = {
 function makeOverview() {
   return {
     event: { event_title: 'Secret Santa' },
+    exchange_stages: [
+      { stage: 'registration', label: 'Registration', state: 'completed' },
+      { stage: 'matching', label: 'Match & Unwrap', state: 'current' },
+      { stage: 'dispatch', label: 'Send Gift', state: 'upcoming' },
+      { stage: 'delivery', label: 'Receive Gift', state: 'upcoming' },
+      { stage: 'reveal_day', label: 'Reveal Day', state: 'upcoming' },
+    ],
     draw_id: 'draw-live',
     manifest_hash: 'a'.repeat(64),
     integrity_ok: true,
@@ -127,6 +134,7 @@ test('participant reveal updates the organizer live without reload or overflow',
   page,
   context,
 }) => {
+  test.slow()
   await installLiveSource(context)
   let overview = makeOverview()
   const adminReads = []

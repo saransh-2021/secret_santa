@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { Gift } from '../../src/features/participant/gift'
 
@@ -31,8 +31,24 @@ test('an initially open gift renders organized recipient details immediately', (
   render(<Gift recipient={recipient} initiallyOpen />)
 
   expect(screen.queryByRole('button', { name: /unwrap/i })).toBeNull()
-  expect(screen.getByRole('heading', { name: 'What they like' })).toBeTruthy()
-  expect(screen.getByRole('heading', { name: 'Where to ship' })).toBeTruthy()
+  const preferences = screen
+    .getByRole('heading', { name: 'What they like' })
+    .closest('.recipient-group')
+  const delivery = screen
+    .getByRole('heading', { name: 'Where to ship' })
+    .closest('.recipient-group')
+  expect(within(preferences).queryByRole('button')).toBeNull()
+  expect(within(delivery).getByRole('button', { name: 'Copy address' })).toBeTruthy()
+  expect(within(delivery).getByRole('button', { name: 'Copy email' })).toBeTruthy()
+  expect(within(delivery).getByRole('button', { name: 'Copy phone' })).toBeTruthy()
+})
+
+test('does not render copy controls for empty delivery fields', () => {
+  render(<Gift recipient={{ ...recipient, email: '', phone: '' }} initiallyOpen />)
+
+  expect(screen.getByRole('button', { name: 'Copy address' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Copy email' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Copy phone' })).toBeNull()
 })
 
 test('calls onOpened after the unwrap animation finishes', async () => {
@@ -47,13 +63,22 @@ test('calls onOpened after the unwrap animation finishes', async () => {
   expect(screen.getByText('Delivery address')).toBeTruthy()
 })
 
-test('copies the delivery address and confirms the copy', async () => {
+test('copies only the selected delivery field and resets confirmation after 2000ms', async () => {
+  vi.useFakeTimers()
   const writeText = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
-  render(<Gift recipient={recipient} initiallyOpen />)
+  render(<Gift recipient={{ ...recipient, address: '221B Baker St' }} initiallyOpen />)
 
-  fireEvent.click(screen.getByRole('button', { name: 'Copy address' }))
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Copy address' }))
+    await Promise.resolve()
+  })
 
-  await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('Delivery address'))
-  expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy()
+  expect(writeText).toHaveBeenCalledWith('221B Baker St')
+  expect(screen.getByRole('button', { name: 'Copied address' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Copy email' })).toBeTruthy()
+
+  await act(async () => vi.advanceTimersByTimeAsync(2000))
+
+  expect(screen.getByRole('button', { name: 'Copy address' })).toBeTruthy()
 })

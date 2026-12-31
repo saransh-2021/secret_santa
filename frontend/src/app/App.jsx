@@ -144,13 +144,13 @@ export function App({ path, token, revision, navigate }) {
     <main className="public min-h-dvh px-4 pt-8 pb-20 text-center sm:pt-14">
       <Snowfall />
       {stale && <div role="progressbar" aria-label="Loading page" className="page-progress" />}
-      <header className="mx-auto max-w-3xl text-cream">
+      <header className="public-header mx-auto w-full max-w-5xl text-cream">
         <BrandMark className="mx-auto" />
         <h1 className="mt-3 mb-6 text-4xl text-inherit sm:text-6xl">
           {event?.event_title ?? 'Secret Santa'}
         </h1>
         {event && (
-          <ul className="dates mx-auto mb-8 flex max-w-xl justify-center text-sm">
+          <ul className="dates mx-auto mb-7 flex max-w-3xl justify-center text-sm">
             <li>
               <Present />
               Budget <strong>{event.budget_label}</strong>
@@ -195,11 +195,7 @@ export function App({ path, token, revision, navigate }) {
           </section>
         )}
       </header>
-      <div
-        className={`sheet mx-auto bg-paper px-5 py-6 sm:p-8 ${
-          path === routes.register ? 'registration-sheet' : 'max-w-[30rem]'
-        }`}
-      >
+      <div className="sheet public-sheet mx-auto w-full max-w-5xl bg-paper px-5 py-6 sm:p-9">
         {error && <p role="alert">{error.message}</p>}
         {pending && !stale && (
           <p role="status" className="loading-state">

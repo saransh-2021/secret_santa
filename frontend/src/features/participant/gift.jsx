@@ -4,7 +4,7 @@ import { Check, Copy, Sparkles } from 'lucide-react'
 export function Gift({ recipient, initiallyOpen = false, onOpened }) {
   const [opening, setOpening] = useState(false)
   const [opened, setOpened] = useState(Boolean(initiallyOpen))
-  const [copied, setCopied] = useState(false)
+  const [copiedField, setCopiedField] = useState(null)
 
   useEffect(() => {
     if (!opening || opened) return
@@ -16,10 +16,10 @@ export function Gift({ recipient, initiallyOpen = false, onOpened }) {
   }, [opening, opened, onOpened])
 
   useEffect(() => {
-    if (!copied) return
-    const timer = setTimeout(() => setCopied(false), 2000)
+    if (copiedField === null) return
+    const timer = setTimeout(() => setCopiedField(null), 2000)
     return () => clearTimeout(timer)
-  }, [copied])
+  }, [copiedField])
 
   const preferenceEntries = [
     ['Interests', recipient.interests],
@@ -31,10 +31,10 @@ export function Gift({ recipient, initiallyOpen = false, onOpened }) {
     ['Phone', recipient.phone],
   ].filter(([, value]) => value)
 
-  async function handleCopyAddress() {
+  async function handleCopyField(label, value) {
     try {
-      await navigator.clipboard?.writeText?.(recipient.address)
-      setCopied(true)
+      await navigator.clipboard?.writeText?.(value)
+      setCopiedField(label)
     } catch {
       // Clipboard unavailable.
     }
@@ -60,22 +60,29 @@ export function Gift({ recipient, initiallyOpen = false, onOpened }) {
         )}
         {deliveryEntries.length > 0 && (
           <div className="recipient-group">
-            <div className="recipient-group-header">
-              <h3>Where to ship</h3>
-              {recipient.address && (
-                <button type="button" className="copy-address-btn" onClick={handleCopyAddress}>
-                  {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-                  {copied ? 'Copied' : 'Copy address'}
-                </button>
-              )}
-            </div>
+            <h3>Where to ship</h3>
             <dl>
-              {deliveryEntries.map(([label, value]) => (
-                <div key={label}>
-                  <dt>{label}</dt>
-                  <dd>{value}</dd>
-                </div>
-              ))}
+              {deliveryEntries.map(([label, value]) => {
+                const isCopied = copiedField === label
+                const lower = label.toLowerCase()
+                return (
+                  <div key={label} className="recipient-copy-row">
+                    <div className="min-w-0">
+                      <dt>{label}</dt>
+                      <dd>{value}</dd>
+                    </div>
+                    <button
+                      type="button"
+                      className={`recipient-copy-btn ${isCopied ? 'is-copied' : ''}`.trim()}
+                      aria-label={isCopied ? `Copied ${lower}` : `Copy ${lower}`}
+                      title={isCopied ? 'Copied' : `Copy ${lower}`}
+                      onClick={() => void handleCopyField(label, value)}
+                    >
+                      {isCopied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+                    </button>
+                  </div>
+                )
+              })}
             </dl>
           </div>
         )}

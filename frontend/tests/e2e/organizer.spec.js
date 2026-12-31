@@ -328,8 +328,30 @@ test('exchange stages and organizer navigation stay stable at desktop and mobile
     ['solid', 'solid'],
     ['solid', 'dashed'],
     ['dashed', 'dashed'],
-    ['dashed', 'tail'],
+    ['dashed', 'dashed'],
   ])
+
+  const railGeometry = await rail.evaluate((section) => {
+    const railElement = section.querySelector('.exchange-stage-rail')
+    const items = [...railElement.querySelectorAll('.exchange-stage-item')]
+    const firstConnector = items[0].querySelector('.exchange-stage-line-before')
+    const lastConnector = items.at(-1).querySelector('.exchange-stage-line-after')
+    const railRect = railElement.getBoundingClientRect()
+    const firstRect = firstConnector.getBoundingClientRect()
+    const lastRect = lastConnector.getBoundingClientRect()
+
+    return {
+      railLeft: railRect.left,
+      railRight: railRect.right,
+      firstLeft: firstRect.left,
+      firstWidth: firstRect.width,
+      lastRight: lastRect.right,
+      lastWidth: lastRect.width,
+    }
+  })
+  expect(Math.abs(railGeometry.firstLeft - railGeometry.railLeft)).toBeLessThanOrEqual(2)
+  expect(Math.abs(railGeometry.lastRight - railGeometry.railRight)).toBeLessThanOrEqual(2)
+  expect(Math.abs(railGeometry.firstWidth - railGeometry.lastWidth)).toBeLessThanOrEqual(2)
 
   expect(stageLayout[2].dotCurrentClass).toBe(true)
   expect(stageLayout[2].dotAnimation).not.toBe('none')

@@ -117,8 +117,30 @@ test('exchange stages stay connected on participant and signed-link pages', asyn
       ['solid', 'solid'],
       ['solid', 'dashed'],
       ['dashed', 'dashed'],
-      ['dashed', 'tail'],
+      ['dashed', 'dashed'],
     ])
+
+    const railGeometry = await rail.evaluate((section) => {
+      const railElement = section.querySelector('.exchange-stage-rail')
+      const items = [...railElement.querySelectorAll('.exchange-stage-item')]
+      const firstConnector = items[0].querySelector('.exchange-stage-line-before')
+      const lastConnector = items.at(-1).querySelector('.exchange-stage-line-after')
+      const railRect = railElement.getBoundingClientRect()
+      const firstRect = firstConnector.getBoundingClientRect()
+      const lastRect = lastConnector.getBoundingClientRect()
+
+      return {
+        railLeft: railRect.left,
+        railRight: railRect.right,
+        firstLeft: firstRect.left,
+        firstWidth: firstRect.width,
+        lastRight: lastRect.right,
+        lastWidth: lastRect.width,
+      }
+    })
+    expect(Math.abs(railGeometry.firstLeft - railGeometry.railLeft)).toBeLessThanOrEqual(2)
+    expect(Math.abs(railGeometry.lastRight - railGeometry.railRight)).toBeLessThanOrEqual(2)
+    expect(Math.abs(railGeometry.firstWidth - railGeometry.lastWidth)).toBeLessThanOrEqual(2)
     expect(stageLayout.map(({ dotCurrentClass }) => dotCurrentClass)).toEqual([
       false,
       false,
@@ -134,6 +156,20 @@ test('exchange stages stay connected on participant and signed-link pages', asyn
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
     ).toBe(true)
   }
+
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto(routes.home)
+  const desktopLayout = await page.evaluate(() => ({
+    innerWidth: window.innerWidth,
+    publicSheetWidth: document.querySelector('.public-sheet')?.getBoundingClientRect().width ?? 0,
+  }))
+  if (desktopLayout.innerWidth >= 1280) {
+    expect(desktopLayout.publicSheetWidth).toBeGreaterThanOrEqual(900)
+  }
+
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto(routes.home)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
 test('background snow falls without blocking controls and respects reduced motion', async ({
@@ -269,6 +305,7 @@ test('Santa thank-you replaces dispatch and tears down cleanly', async ({ page }
         recipient: {
           name: 'Recipient',
           address: '221B Baker St',
+          email: 'recipient@example.com',
           interests: 'Books',
         },
         dispatched: true,
@@ -314,8 +351,20 @@ test('Santa thank-you replaces dispatch and tears down cleanly', async ({ page }
   await expect(photo).toHaveAttribute('src', /^blob:/)
   const photoUrl = await photo.getAttribute('src')
 
-  await page.getByRole('button', { name: 'Copy address' }).click()
-  await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible()
+  const copyAddress = page.getByRole('button', { name: 'Copy address' })
+  const copyEmail = page.getByRole('button', { name: 'Copy email' })
+  await expect(copyAddress).toBeVisible()
+  await expect(copyEmail).toBeVisible()
+
+  for (const copyButton of [copyAddress, copyEmail]) {
+    const buttonRect = await copyButton.boundingBox()
+    expect(buttonRect).not.toBeNull()
+    expect(buttonRect.width).toBe(36)
+    expect(buttonRect.height).toBe(36)
+  }
+
+  await copyAddress.click()
+  await expect(page.getByRole('button', { name: 'Copied address' })).toBeVisible()
   await page.getByRole('button', { name: 'Hide match' }).click()
   await expect(page.getByLabel('Private PIN')).toBeVisible()
   await expect(page.getByLabel('Private PIN')).toHaveValue('')

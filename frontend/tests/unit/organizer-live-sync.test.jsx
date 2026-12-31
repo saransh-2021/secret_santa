@@ -475,12 +475,35 @@ describe('organizer live synchronization', () => {
       ['solid', 'solid'],
       ['solid', 'dashed'],
       ['dashed', 'dashed'],
-      ['dashed', 'tail'],
+      ['dashed', 'dashed'],
     ])
     expect(rail.querySelectorAll('.exchange-stage-dot-current')).toHaveLength(1)
     expect(screen.queryByText('Completed')).toBeNull()
     expect(screen.queryByText('Active')).toBeNull()
     expect(screen.queryByText('Upcoming')).toBeNull()
+  })
+
+  test('ExchangeStageRail completes the final rail when Reveal Day is current', async () => {
+    const data = makeOverview()
+    data.exchange_stages = data.exchange_stages.map((step) =>
+      step.stage === 'reveal_day' ? { ...step, state: 'current' } : { ...step, state: 'completed' },
+    )
+    const api = {
+      read: vi.fn(async () => changed(data)),
+      prime: vi.fn(),
+      submit: vi.fn(),
+      download: vi.fn(),
+    }
+    const { container } = render(<OrganizerHarness api={api} />)
+    await screen.findByRole('heading', { name: 'Draw overview' })
+
+    const rail = container.querySelector('[aria-label="Exchange stages"]')
+    const lastItem = rail.querySelector('[data-stage="reveal_day"]')
+    expect(
+      Array.from(lastItem.querySelectorAll('[data-connector]'), (connector) =>
+        connector.getAttribute('data-connector'),
+      ),
+    ).toEqual(['solid', 'solid'])
   })
 
   test('direct Email loads render the dedicated workspace', async () => {

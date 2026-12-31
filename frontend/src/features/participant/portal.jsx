@@ -112,6 +112,7 @@ export function Participant({ page, navigate }) {
       <form
         aria-busy={busy || undefined}
         autoComplete="off"
+        className="mx-auto w-full max-w-xl"
         onSubmit={(event) => {
           event.preventDefault()
           const form = new FormData(event.currentTarget)
