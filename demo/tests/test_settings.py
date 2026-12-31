@@ -18,7 +18,6 @@ from backend.constants import (
     DEFAULT_RECOVERY_IP_MAX_REQUESTS,
     AppEnv,
 )
-from demo.settings import build_demo_settings
 
 
 def test_demo_settings_ignore_environment_and_dotenv(
@@ -58,6 +57,8 @@ def test_demo_settings_ignore_environment_and_dotenv(
     for name, value in hostile_values.items():
         monkeypatch.setenv(name, value)
 
+    from demo.settings import build_demo_settings
+
     settings = build_demo_settings(port=54321)
 
     assert settings.app_env is AppEnv.TEST
@@ -88,6 +89,8 @@ def test_demo_settings_ignore_environment_and_dotenv(
 
 def test_demo_sessions_get_fresh_authentication_material() -> None:
     """Every session rotates the secrets and organizer route that authorize writes."""
+    from demo.settings import build_demo_settings
+
     first = build_demo_settings(port=54321)
     second = build_demo_settings(port=54321)
 

@@ -35,7 +35,7 @@ from demo.release.metadata import (
     parse_session,
 )
 from demo.release_notes import download_section, merge_download_section
-from demo.scenarios import CLIENT_SCENARIO_IDS
+from demo.constants import CLIENT_SCENARIO_IDS
 from demo.support import (
     KULHAD_BUTTON_URL,
     KULHAD_LABEL,

@@ -216,6 +216,7 @@ def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict
         "__COPY_ICON__": _COPY_ICON_HTML,
         "__EMAIL_COUNT__": str(payload["email_count"]),
         "__EXTENSION_CARDS__": "".join(_render_card(card) for card in session.hooks.cards),
+        "__ORGANIZER_USERNAME__": html.escape(organizer["username"]),
         "__ORGANIZER_PIN__": html.escape(organizer["pin"]),
         "__ORGANIZER_TOTP__": html.escape(organizer["totp"]),
         "__TOTP_SECONDS__": str(organizer["seconds_remaining"]),

@@ -79,10 +79,11 @@ class RelationalDatabase(DatabasePlugin):
                 dispose()
 
     async def read_organizer_state_fingerprint(self) -> OrganizerStateFingerprint:
-        """Read plaintext draw, registration, settings, and queue state without decryption."""
+        """Read plaintext organizer state without decrypting protected participant data."""
         manifest = await self._manifests.refresh_if_clean()
         registration_rows, registration_open = await self._manifests.fetch_registration_metadata()
         environment_settings = await self.environment_settings.read_environment_settings()
+        users = await self.organizer_users.list_users()
         queue_summary: QueueSummary | None = None
         campaign_progress: dict[EmailCampaignKind, dict[str, object]] = {}
         if manifest is not None:
@@ -95,6 +96,17 @@ class RelationalDatabase(DatabasePlugin):
             environment_settings=environment_settings,
             queue_summary=queue_summary,
             campaign_progress=campaign_progress,
+            organizer_user_rows=tuple(
+                (
+                    user.user_id,
+                    user.username,
+                    user.role.value,
+                    user.enabled,
+                    user.credential_revision,
+                    user.updated_at.isoformat(),
+                )
+                for user in users
+            ),
         )
 
     async def connect(self) -> None:

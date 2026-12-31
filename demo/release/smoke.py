@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Sequence
+from dataclasses import dataclass
 from http import HTTPStatus
 from http.client import HTTPResponse
 from pathlib import Path
@@ -33,9 +34,9 @@ from demo.release import (
     wait_for_launch_url,
 )
 from demo.release import link_href as _link_href
-from demo.release.metadata import HealthResponse, ReleaseBuildError, _nonempty
-from demo.release.metadata import parse_session as _parse_session
-from demo.scenarios import CLIENT_SCENARIO_IDS
+from demo.release.metadata import HealthResponse, ParticipantPass, ReleaseBuildError, _nonempty
+from demo.release.metadata import parse_session as _parse_release_session
+from demo.constants import CLIENT_SCENARIO_IDS
 
 _PROCESS_START_TIMEOUT_SECONDS: Final[int] = 45
 _SERVER_READY_TIMEOUT_SECONDS: Final[int] = 180
@@ -61,6 +62,38 @@ _POISON_ENV: Final[dict[str, str]] = {
     "DETERMINISTIC_SEED": "7",
     "RENDER_EXTERNAL_URL": "https://external.invalid",
 }
+
+
+@dataclass(frozen=True, slots=True)
+class _OrganizerCredentialRecord:
+    """Validated organizer credentials used by release smoke requests."""
+
+    username: str
+    pin: str
+    totp: str
+
+
+@dataclass(frozen=True, slots=True)
+class _DemoSessionRecord:
+    """Typed helper data needed by release smoke requests."""
+
+    participant_passes: tuple[ParticipantPass, ...]
+    organizer: _OrganizerCredentialRecord
+
+
+def _parse_session(payload: dict[str, object]) -> _DemoSessionRecord:
+    """Validate helper data while retaining the organizer username for login."""
+    parsed = _parse_release_session(payload)
+    raw_organizer = payload.get("organizer")
+    username = raw_organizer.get("username") if isinstance(raw_organizer, dict) else None
+    return _DemoSessionRecord(
+        participant_passes=parsed.participant_passes,
+        organizer=_OrganizerCredentialRecord(
+            username=username if isinstance(username, str) else "",
+            pin=parsed.organizer.pin,
+            totp=parsed.organizer.totp,
+        ),
+    )
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -150,6 +183,7 @@ def _smoke_requests(base_url: str, process: PolledProcess) -> None:
         base_url,
         href + "/api",
         {
+            "username": session.organizer.username,
             "admin_pin": session.organizer.pin,
             "totp_code": session.organizer.totp,
         },

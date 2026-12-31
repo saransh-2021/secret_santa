@@ -42,6 +42,7 @@ from demo.settings import DemoSettings, build_demo_settings
 class OrganizerPass(TypedDict):
     """Organizer credentials for the current disposable session."""
 
+    username: str
     pin: str
     totp: str
     seconds_remaining: int
@@ -221,6 +222,7 @@ class DemoSession:
             "email_count": mail.message_count if mail is not None else 0,
             "scenario_action_path": self.scenario_action_path(),
             "organizer": {
+                "username": self.settings.admin_username,
                 "pin": self.settings.admin_pin.get_secret_value(),
                 "totp": totp.at(now),
                 "seconds_remaining": TOTP_INTERVAL_SECONDS - (now % TOTP_INTERVAL_SECONDS),

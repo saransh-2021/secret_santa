@@ -8,6 +8,7 @@ import {
   checkInStates,
   stateForAnswer,
 } from '../check-in-status'
+import { hasPermission, organizerPermission } from '../permissions'
 import { actions } from '../routes'
 import { participantStatus } from '../status'
 
@@ -114,64 +115,70 @@ export function Actions({ data, submit }) {
 
   return (
     <div className="grid items-start gap-6 lg:grid-cols-3">
-      <ManualCheckInForm entries={data.entries} draw={draw} submit={submit} />
-      <form
-        className="organizer-card content-start"
-        onSubmit={(event) => {
-          event.preventDefault()
-          submit(actions.manual, new FormData(event.currentTarget))
-        }}
-      >
-        <div className="space-y-0.5">
-          <h3>Manual direct reveal</h3>
-          <p className="text-xs text-(--organizer-muted)">
-            Mark a pending participant after sharing their match outside the app.
-          </p>
-        </div>
-        <input type="hidden" name="draw_id" value={draw} />
-        <ParticipantSelect entries={pending} />
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" name="confirmed" value="yes" required />I sent this participant
-          their match outside the app.
-        </label>
-        <button disabled={!pending.length} className="secondary">
-          Record manual send
-        </button>
-      </form>
-      <form
-        className="organizer-card content-start"
-        onSubmit={(event) => {
-          event.preventDefault()
-          submit(actions.reset, new FormData(event.currentTarget))
-        }}
-      >
-        <div className="space-y-0.5">
-          <h3>Reset reveal status</h3>
-          <p className="text-xs text-(--organizer-muted)">
-            Reset reveal badges without changing pairings or PINs.
-          </p>
-        </div>
-        <label>
-          Reset scope
-          <select
-            name="reset_scope"
-            required
-            value={scope}
-            onChange={(event) => setScope(event.target.value)}
-          >
-            <option disabled value="">
-              Select scope
-            </option>
-            {Object.entries(scopes).map(([key, title]) => (
-              <option key={key} value={key}>
-                {title}
+      {hasPermission(data.viewer, organizerPermission.updateCheckInStatus) && (
+        <ManualCheckInForm entries={data.entries} draw={draw} submit={submit} />
+      )}
+      {hasPermission(data.viewer, organizerPermission.confirmDirectReveal) && (
+        <form
+          className="organizer-card content-start"
+          onSubmit={(event) => {
+            event.preventDefault()
+            submit(actions.manual, new FormData(event.currentTarget))
+          }}
+        >
+          <div className="space-y-0.5">
+            <h3>Manual direct reveal</h3>
+            <p className="text-xs text-(--organizer-muted)">
+              Mark a pending participant after sharing their match outside the app.
+            </p>
+          </div>
+          <input type="hidden" name="draw_id" value={draw} />
+          <ParticipantSelect entries={pending} />
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" name="confirmed" value="yes" required />I sent this participant
+            their match outside the app.
+          </label>
+          <button disabled={!pending.length} className="secondary">
+            Record manual send
+          </button>
+        </form>
+      )}
+      {hasPermission(data.viewer, organizerPermission.resetParticipantStatus) && (
+        <form
+          className="organizer-card content-start"
+          onSubmit={(event) => {
+            event.preventDefault()
+            submit(actions.reset, new FormData(event.currentTarget))
+          }}
+        >
+          <div className="space-y-0.5">
+            <h3>Reset reveal status</h3>
+            <p className="text-xs text-(--organizer-muted)">
+              Reset reveal badges without changing pairings or PINs.
+            </p>
+          </div>
+          <label>
+            Reset scope
+            <select
+              name="reset_scope"
+              required
+              value={scope}
+              onChange={(event) => setScope(event.target.value)}
+            >
+              <option disabled value="">
+                Select scope
               </option>
-            ))}
-          </select>
-        </label>
-        {scope === resetScope.single && <ParticipantSelect entries={data.entries} />}
-        <button className="secondary">Reset status</button>
-      </form>
+              {Object.entries(scopes).map(([key, title]) => (
+                <option key={key} value={key}>
+                  {title}
+                </option>
+              ))}
+            </select>
+          </label>
+          {scope === resetScope.single && <ParticipantSelect entries={data.entries} />}
+          <button className="secondary">Reset status</button>
+        </form>
+      )}
     </div>
   )
 }

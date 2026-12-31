@@ -22,13 +22,14 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
     draftStale,
     busy,
     error,
+    viewer,
     controls,
     invalidate,
     prefetchTab,
     refresh,
     setEditorDraft,
     setSettingsDraft,
-  } = useOrganizer({ path, revision, login, navigate, signIn, liveStore })
+  } = useOrganizer({ root, path, revision, login, navigate, signIn, liveStore })
   useEffect(() => {
     liveStore.setActiveTab(tabFor(path))
   }, [liveStore, path])
@@ -71,6 +72,7 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
       setSettingsDraft={setSettingsDraft}
       signIn={signIn}
       title={title}
+      viewer={viewer}
     />
   )
 }

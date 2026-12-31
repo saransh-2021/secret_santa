@@ -11,10 +11,12 @@ import { Dashboard } from './dashboard'
 import { Email } from './email'
 import { LiveStatusBar } from './live-status'
 import { tabFor, useLiveTabUnread } from './live-store'
+import { visibleOrganizerTabs } from './permissions'
 import { actions, organizerTabs, pages } from './routes'
 import { Setup } from './setup'
 
 const Board = lazy(() => import('./reveal-day/board').then((mod) => ({ default: mod.Board })))
+const Users = lazy(() => import('./users').then((mod) => ({ default: mod.Users })))
 const Editor = lazy(() =>
   import('./pairing-editor/editor').then((mod) => ({ default: mod.Editor })),
 )
@@ -36,6 +38,7 @@ export function useOrganizerLiveSync({
   login,
   ownsRead,
   path,
+  redirectForbidden,
   setLoadError,
   signIn,
 }) {
@@ -82,6 +85,7 @@ export function useOrganizerLiveSync({
                 signIn()
                 return
               }
+              if (redirectForbidden(refreshError, requestedPath)) return
               if (
                 ownsRead(requestedPath, requestId) &&
                 revisionEpoch === liveStore?.getRevisionEpoch(activeTab)
@@ -100,7 +104,17 @@ export function useOrganizerLiveSync({
         }
       })()
     },
-    [api, applyResult, beginRead, currentPathRef, liveStore, ownsRead, setLoadError, signIn],
+    [
+      api,
+      applyResult,
+      beginRead,
+      currentPathRef,
+      liveStore,
+      ownsRead,
+      redirectForbidden,
+      setLoadError,
+      signIn,
+    ],
   )
   useEffect(() => {
     if (!liveStore || login) return undefined
@@ -173,12 +187,16 @@ export function OrganizerSignIn({ busy, controls, error }) {
         <ShieldCheck className="mx-auto size-9 text-wine" />
         <h2>Organizer sign in</h2>
         <label>
+          Username
+          <input required name="username" maxLength={32} autoCapitalize="none" spellCheck={false} />
+        </label>
+        <label>
           Organizer PIN
           <SecretInput required name="admin_pin" maxLength={128} />
         </label>
         <label>
           Authenticator code
-          <input required name="totp_code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} />
+          <input name="totp_code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} />
         </label>
         {error && <p role="alert">{error.message}</p>}
         <button disabled={busy}>Sign in</button>
@@ -209,7 +227,9 @@ export function OrganizerWorkspace({
   setSettingsDraft,
   signIn,
   title,
+  viewer,
 }) {
+  const visibleTabs = new Set(visibleOrganizerTabs(viewer))
   let content
   if (activeView) {
     if (path === pages.board) {
@@ -236,6 +256,7 @@ export function OrganizerWorkspace({
     } else if (path === pages.setup) content = <Setup {...controls} data={activeView} />
     else if (path === pages.email) content = <Email {...controls} data={activeView} />
     else if (path === pages.actions) content = <Actions {...controls} data={activeView} />
+    else if (path === pages.users) content = <Users {...controls} data={activeView} />
     else if (path === pages.activity) content = <Activity {...controls} data={activeView} />
     else if (path === pages.settings) {
       content = (
@@ -266,24 +287,32 @@ export function OrganizerWorkspace({
       >
         <div className="organizer-toolbar flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 sm:px-6">
           <nav aria-label="Organizer" className="organizer-nav gap-2">
-            {organizerTabs.map(({ path: url, tab, label }) => (
-              <OrganizerTabButton
-                store={liveStore}
-                tab={tab}
-                label={label}
-                active={path === url}
-                disabled={busy}
-                key={url}
-                onPrefetch={() => prefetchTab(url)}
-                onActivate={() => {
-                  if (path === url) return
-                  liveStore.activateTab(tab)
-                  navigate(root + url)
-                }}
-              />
-            ))}
+            {activeView &&
+              organizerTabs
+                .filter(({ tab }) => visibleTabs.has(tab))
+                .map(({ path: url, tab, label }) => (
+                  <OrganizerTabButton
+                    store={liveStore}
+                    tab={tab}
+                    label={label}
+                    active={path === url}
+                    disabled={busy}
+                    key={url}
+                    onPrefetch={() => prefetchTab(url)}
+                    onActivate={() => {
+                      if (path === url) return
+                      liveStore.activateTab(tab)
+                      navigate(root + url)
+                    }}
+                  />
+                ))}
           </nav>
           <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+            {viewer?.role_label && (
+              <span className="rounded-md border border-cream/25 px-2.5 py-1 text-xs">
+                {viewer.role_label}
+              </span>
+            )}
             <LiveStatusBar store={liveStore} onRefresh={refresh} />
             <button
               className="secondary min-h-10 shrink-0 rounded-lg px-3.5 py-2 text-sm"

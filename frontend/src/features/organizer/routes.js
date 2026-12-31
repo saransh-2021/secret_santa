@@ -10,6 +10,7 @@ export const pages = {
   settings: '/settings',
   board: '/pairings',
   editor: '/pairing-editor',
+  users: '/users',
 }
 export const organizerRoutes = Object.freeze({
   [pages.overview]: { label: 'Overview', tab: 'overview', view: 'overview' },
@@ -20,6 +21,7 @@ export const organizerRoutes = Object.freeze({
   [pages.settings]: { label: 'Settings', tab: 'settings', view: 'settings' },
   [pages.board]: { label: 'Reveal day', tab: 'pairings', view: 'board' },
   [pages.editor]: { label: 'Pairing editor', tab: 'pairing-editor', view: 'editor' },
+  [pages.users]: { label: 'Users', tab: 'users', view: 'users' },
 })
 export const organizerTabs = Object.freeze(
   Object.entries(organizerRoutes).map(([path, route]) => Object.freeze({ path, ...route })),
@@ -42,6 +44,7 @@ export const actions = {
   reset: '/reset-status',
   checkInStatus: '/check-in-status',
   settings: pages.settings,
+  users: pages.users,
 }
 export const exportsByKind = {
   template: '/download-template.xlsx',

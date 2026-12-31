@@ -42,6 +42,7 @@ from backend.constants import (
     ADMIN_SUBROUTE_SETTINGS,
     ADMIN_SUBROUTE_SETUP_PAGE,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
+    ADMIN_SUBROUTE_USERS,
     CHECK_IN_SPECS,
     MAX_EXCEL_FILE_BYTES,
     ROUTE_CHECK_IN_EMAIL,
@@ -62,6 +63,7 @@ from backend.constants import (
     CheckInPurpose,
     EmailCampaignKind,
     EmailDeliveryMode,
+    OrganizerRole,
     OrganizerTabKey,
     ParticipantStatus,
 )
@@ -72,6 +74,7 @@ from backend.main import create_app
 from backend.models.domain import DrawManifest, EncryptedEntry, ParticipantInput
 from backend.security.mfa import AdminAuthenticator
 from backend.security.rate_limit import extract_client_ip
+from backend.security.rbac import FOLLOWUP_CAMPAIGN_KINDS, TAB_PERMISSIONS, Permission
 from backend.security.sanitize import validate_https_webhook_url
 from backend.services.mailer import dispatch_messages_via_google_script, prepare_invite_pin_email
 from backend.services.matcher import generate_verified_draw
@@ -438,6 +441,34 @@ def test_check_in_contract_matches_python_specs_and_models() -> None:
     )
 
 
+def test_organizer_roles_and_permissions_match_python_owners() -> None:
+    """Guard JavaScript organizer roles, permissions, tabs, and followup kinds."""
+    payload = _run_node_json(
+        """
+        const permissions = await import('./src/features/organizer/permissions.js')
+        console.log(JSON.stringify({
+          organizerRole: permissions.organizerRole,
+          organizerPermission: permissions.organizerPermission,
+          tabPermissions: permissions.tabPermissions,
+          followupCampaignKinds: permissions.followupCampaignKinds,
+        }))
+        """
+    )
+
+    assert _mapping(payload, "organizerRole") == {
+        _camel_case_name(role.name): role.value for role in OrganizerRole
+    }
+    assert _mapping(payload, "organizerPermission") == {
+        _camel_case_name(permission.name): permission.value for permission in Permission
+    }
+    assert _mapping(payload, "tabPermissions") == {
+        tab.value: permission.value for tab, permission in TAB_PERMISSIONS.items()
+    }
+    assert _string_set(payload, "followupCampaignKinds") == {
+        kind.value for kind in FOLLOWUP_CAMPAIGN_KINDS
+    }
+
+
 def test_organizer_pages_tabs_actions_and_exports_match_python_owners() -> None:
     """Guard organizer page names, subroutes, actions, and exports."""
     payload = _run_node_json(
@@ -464,6 +495,7 @@ def test_organizer_pages_tabs_actions_and_exports_match_python_owners() -> None:
         "settings": ADMIN_SUBROUTE_SETTINGS,
         "board": ADMIN_SUBROUTE_PAIRINGS_PAGE,
         "editor": ADMIN_SUBROUTE_PAIRING_EDITOR,
+        "users": ADMIN_SUBROUTE_USERS,
     }
 
     tab_contracts = _mapping(payload, "tabContracts")
@@ -476,6 +508,7 @@ def test_organizer_pages_tabs_actions_and_exports_match_python_owners() -> None:
         "settings": ADMIN_SUBROUTE_SETTINGS,
         "pairings": ADMIN_SUBROUTE_PAIRINGS_PAGE,
         "pairing-editor": ADMIN_SUBROUTE_PAIRING_EDITOR,
+        "users": ADMIN_SUBROUTE_USERS,
     }
     _assert_cross_runtime_set(
         "organizer tab keys",
@@ -494,6 +527,7 @@ def test_organizer_pages_tabs_actions_and_exports_match_python_owners() -> None:
         "reset": ADMIN_SUBROUTE_RESET_STATUS,
         "checkInStatus": ADMIN_SUBROUTE_CHECK_IN_STATUS,
         "settings": ADMIN_SUBROUTE_SETTINGS,
+        "users": ADMIN_SUBROUTE_USERS,
     }
     assert _mapping(payload, "exportsByKind") == {
         "template": ADMIN_SUBROUTE_DOWNLOAD_TEMPLATE,

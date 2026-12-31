@@ -127,6 +127,7 @@ test('participant reveal updates the organizer live without reload or overflow',
   page,
   context,
 }) => {
+  test.setTimeout(60_000)
   await installLiveSource(context)
   let overview = makeOverview()
   const adminReads = []

@@ -114,6 +114,7 @@ def test_demo_server_serves_real_portal_and_controls(tmp_path: Path) -> None:
                 "X-Requested-With": "XMLHttpRequest",
             },
             data={
+                "username": payload["organizer"]["username"],
                 "admin_pin": payload["organizer"]["pin"],
                 "totp_code": payload["organizer"]["totp"],
             },

@@ -15,8 +15,8 @@ from demo.constants import (
     LOOPBACK_HOST,
     MAX_PORT,
     MIN_PORT,
+    ScenarioCatalog,
 )
-from demo.scenarios import ScenarioCatalog
 
 
 class _Timer:

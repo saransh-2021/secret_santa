@@ -2,6 +2,7 @@ import { memo, useDeferredValue, useState } from 'react'
 import { Copy, Download, ExternalLink, Upload } from 'lucide-react'
 import { routes } from '../../app/router'
 import { StatusPill } from '../../shared/ui/status-pill'
+import { hasPermission, organizerPermission } from './permissions'
 import { actions, exportsByKind } from './routes'
 import { useUpdateHighlight } from './update-highlight'
 
@@ -21,6 +22,8 @@ export function Setup({ data, download, submit, busy }) {
   const deferredQuery = useDeferredValue(query)
   const link = new URL(routes.register, location.origin).href
   const hasSignups = data.registrations.length > 0
+  const canReplaceDraw = hasPermission(data.viewer, organizerPermission.forceReinitializeDraw)
+  const activeDrawBlocked = Boolean(data.draw_id) && !canReplaceDraw
   const rosterSource = hasSignups
     ? data.registrations.map((name, index) => ({
         key: data.registration_ids?.[index] ?? `${index}:${name}`,
@@ -30,7 +33,7 @@ export function Setup({ data, download, submit, busy }) {
   const filtered = rosterSource
     .map((item, index) => ({ ...item, number: index + 1 }))
     .filter((item) => item.name.toLowerCase().includes(deferredQuery.trim().toLowerCase()))
-  const force = data.draw_id && (
+  const force = data.draw_id && canReplaceDraw && (
     <label className="flex items-center gap-2 text-sm">
       <input type="checkbox" name="force_reinitialize" value="true" />
       Replace active draw ({data.draw_id})
@@ -132,7 +135,9 @@ export function Setup({ data, download, submit, busy }) {
           }}
         >
           {force}
-          <button disabled={busy || !hasSignups}>Initialize from registrations</button>
+          <button disabled={busy || !hasSignups || activeDrawBlocked}>
+            Initialize from registrations
+          </button>
         </form>
       </section>
       <section className="organizer-card space-y-4">
@@ -169,7 +174,7 @@ export function Setup({ data, download, submit, busy }) {
             </label>
           </details>
           {force}
-          <button disabled={busy}>
+          <button disabled={busy || activeDrawBlocked}>
             <Upload />
             Initialize from file
           </button>

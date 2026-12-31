@@ -7,10 +7,15 @@ import socket
 import sys
 import threading
 import webbrowser
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import uvicorn
+from fastapi import FastAPI
+
+if TYPE_CHECKING:
+    from demo.session import SessionHooks
 
 from demo.constants import (
     DEMO_LAUNCH_PREFIX,
@@ -19,11 +24,34 @@ from demo.constants import (
     LOOPBACK_HOST,
     MAX_PORT,
     MIN_PORT,
+    ScenarioCatalog,
 )
-from demo.scenarios import ScenarioCatalog
-from demo.server import create_demo_app
 
 _BROWSER_DELAY_SECONDS = 0.75
+
+
+def create_demo_app(
+    *,
+    portal_root: Path | None = None,
+    port: int = 0,
+    scenario_id: str = "ready-to-unwrap",
+    scenario_catalog: ScenarioCatalog = ScenarioCatalog.CLIENT,
+    pbkdf2_iterations: int | None = None,
+    hooks: SessionHooks | None = None,
+    hooks_factory: Callable[[], SessionHooks] | None = None,
+) -> FastAPI:
+    """Create the demo app without eagerly loading its backend import cycle."""
+    from demo.server import create_demo_app as server_create_demo_app
+
+    return server_create_demo_app(
+        portal_root=portal_root,
+        port=port,
+        scenario_id=scenario_id,
+        scenario_catalog=scenario_catalog,
+        pbkdf2_iterations=pbkdf2_iterations,
+        hooks=hooks,
+        hooks_factory=hooks_factory,
+    )
 
 
 def _reserve_port() -> int:

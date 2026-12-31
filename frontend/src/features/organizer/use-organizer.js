@@ -9,10 +9,12 @@ import { actions, organizerRouteFor, pages, SAVED_SWAP_QUERY } from './routes'
 export const loadBoard = () => import('./reveal-day/board')
 export const loadEditor = () => import('./pairing-editor/editor')
 export const loadSettings = () => import('./settings')
+export const loadUsers = () => import('./users')
 const loaders = {
   [pages.board]: loadBoard,
   [pages.editor]: loadEditor,
   [pages.settings]: loadSettings,
+  [pages.users]: loadUsers,
 }
 
 export function viewFor(path) {
@@ -27,7 +29,7 @@ function mergeSubmissions(previous, incoming) {
   return { ...previous, ...incoming }
 }
 
-export function useOrganizer({ path, revision, login, navigate, signIn, liveStore }) {
+export function useOrganizer({ root, path, revision, login, navigate, signIn, liveStore }) {
   const api = useApi()
   const { busy, error, clearError, run } = useTask()
   const [views, setViews] = useState({})
@@ -42,6 +44,16 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
   const pendingRead = useRef(null)
   const readSequenceRef = useRef(0)
   const latestReadByViewRef = useRef(new Map())
+  const activeView = views[viewFor(path)]
+  const viewer =
+    activeView?.viewer ??
+    views.overview?.viewer ??
+    views.board?.viewer ??
+    views.users?.viewer ??
+    views.settings?.viewer ??
+    views.editor?.viewer
+  const viewerRef = useRef(viewer)
+  viewerRef.current = viewer
   const beginRead = useCallback((readPath) => {
     const requestId = ++readSequenceRef.current
     latestReadByViewRef.current.set(viewFor(readPath), requestId)
@@ -56,6 +68,31 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
     viewsRef.current = { ...viewsRef.current, [key]: value }
     setViews(viewsRef.current)
   }, [])
+  const clearSession = useCallback(() => {
+    viewsRef.current = {}
+    setViews({})
+    submissionsRef.current = {}
+    emailsLoadedRef.current = false
+    dirtyRef.current = false
+    latestReadByViewRef.current.clear()
+    pendingRead.current = null
+  }, [])
+  const clearSessionAndSignIn = useCallback(() => {
+    clearSession()
+    return signIn()
+  }, [clearSession, signIn])
+  const redirectForbidden = useCallback(
+    (reason, readPath) => {
+      const homePath = viewerRef.current?.home_path
+      if (reason?.status !== 403 || homePath === undefined || homePath === readPath) return false
+      navigate(root + homePath, true)
+      return true
+    },
+    [navigate, root],
+  )
+  useEffect(() => {
+    if (login) clearSession()
+  }, [clearSession, login])
   const applyResult = useCallback(
     (result, sourcePath, { showNotice = true } = {}) => {
       if (showNotice) setNotice(result.message)
@@ -65,6 +102,10 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
       if (sourcePath === pages.settings) {
         submissionsRef.current = mergeSubmissions(submissionsRef.current, result.submissions)
         return setView('settings', result)
+      }
+      if (sourcePath === pages.users) {
+        submissionsRef.current = mergeSubmissions(submissionsRef.current, result.submissions)
+        return setView('users', result)
       }
       if (sourcePath === pages.overview || sourcePath === pages.email)
         emailsLoadedRef.current = true
@@ -82,8 +123,9 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
     login,
     ownsRead,
     path,
+    redirectForbidden,
     setLoadError,
-    signIn,
+    signIn: clearSessionAndSignIn,
   })
   useEffect(() => {
     if (login) return
@@ -125,7 +167,8 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
         },
         (reason) => {
           if (!current) return
-          if (reason.status === UNAUTHORIZED) return signIn()
+          if (reason.status === UNAUTHORIZED) return clearSessionAndSignIn()
+          if (redirectForbidden(reason, path)) return
           setView(key, undefined)
           setLoadError(reason.message)
         },
@@ -143,11 +186,12 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
     liveStore,
     login,
     ownsRead,
+    clearSessionAndSignIn,
     path,
+    redirectForbidden,
     revision,
     setDraftStale,
     setView,
-    signIn,
   ])
   const invalidate = useCallback(() => {
     dirtyRef.current = true
@@ -161,7 +205,8 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
           await operation()
         } catch (reason) {
           if (reason instanceof ApiError && !login) {
-            if (reason.status === UNAUTHORIZED) return signIn()
+            if (reason.status === UNAUTHORIZED) return clearSessionAndSignIn()
+            if (redirectForbidden(reason, path)) return
             if (viewsRef.current.overview) {
               try {
                 const requestId = beginRead(path)
@@ -169,7 +214,9 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
                 if (ownsRead(path, requestId) && currentPathRef.current === path)
                   applyResult(refreshed, path)
               } catch (refresh) {
-                if (refresh instanceof ApiError && refresh.status === UNAUTHORIZED) return signIn()
+                if (refresh instanceof ApiError && refresh.status === UNAUTHORIZED)
+                  return clearSessionAndSignIn()
+                if (redirectForbidden(refresh, path)) return
                 setView('overview', undefined)
                 setLoadError('Could not refresh. Check the result before retrying.')
               }
@@ -178,7 +225,18 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
           throw reason
         }
       }),
-    [api, applyResult, beginRead, login, ownsRead, path, run, setView, signIn],
+    [
+      api,
+      applyResult,
+      beginRead,
+      clearSessionAndSignIn,
+      login,
+      ownsRead,
+      path,
+      redirectForbidden,
+      run,
+      setView,
+    ],
   )
   const download = useCallback(
     (url, form) => perform(() => api.download(url, form)),
@@ -202,11 +260,21 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
           }
         }
         const result = await api.submit(url, form)
-        if (url === actions.logout) return signIn()
+        if (url === actions.logout) return clearSessionAndSignIn()
         invalidate()
         navigate(result.destination, true)
       }),
-    [api, applyResult, beginRead, invalidate, navigate, ownsRead, path, perform, signIn],
+    [
+      api,
+      applyResult,
+      beginRead,
+      clearSessionAndSignIn,
+      invalidate,
+      navigate,
+      ownsRead,
+      path,
+      perform,
+    ],
   )
   const controls = useMemo(() => ({ busy, download, submit }), [busy, download, submit])
   const refresh = useCallback(async () => {
@@ -222,13 +290,25 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
         setLoadError(undefined)
       }
     } catch (reason) {
-      if (reason instanceof ApiError && reason.status === UNAUTHORIZED) return signIn()
+      if (reason instanceof ApiError && reason.status === UNAUTHORIZED)
+        return clearSessionAndSignIn()
+      if (redirectForbidden(reason, requestedPath)) return
       if (ownsRead(requestedPath, requestId) && currentPathRef.current === requestedPath)
         setLoadError(reason.message ?? 'Could not refresh organizer data.')
     } finally {
       liveStore?.setRefreshing(false)
     }
-  }, [api, applyResult, beginRead, liveStore, ownsRead, path, setDraftStale, signIn])
+  }, [
+    api,
+    applyResult,
+    beginRead,
+    clearSessionAndSignIn,
+    liveStore,
+    ownsRead,
+    path,
+    redirectForbidden,
+    setDraftStale,
+  ])
   const prefetchTab = useCallback(
     (url) => {
       const load = loaders[url]
@@ -245,6 +325,7 @@ export function useOrganizer({ path, revision, login, navigate, signIn, liveStor
     draftStale,
     busy,
     error,
+    viewer,
     controls,
     invalidate,
     prefetchTab,

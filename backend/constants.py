@@ -300,7 +300,7 @@ class DatabaseChangeDomain(StrEnum):
 
 
 class OrganizerTabKey(StrEnum):
-    """Seven organizer workspace views with independent live-update revisions."""
+    """Nine organizer workspace views with independent live-update revisions."""
 
     OVERVIEW = "overview"
     ACTIVITY = "activity"
@@ -310,6 +310,7 @@ class OrganizerTabKey(StrEnum):
     SETTINGS = "settings"
     PAIRINGS = "pairings"
     PAIRING_EDITOR = "pairing-editor"
+    USERS = "users"
 
 
 class EmailCampaignKind(StrEnum):

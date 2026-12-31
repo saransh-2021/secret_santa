@@ -131,6 +131,7 @@ TAB_PERMISSIONS: Mapping[OrganizerTabKey, Permission] = MappingProxyType(
         OrganizerTabKey.SETTINGS: Permission.MANAGE_SETTINGS,
         OrganizerTabKey.PAIRINGS: Permission.VIEW_REVEAL_BOARD,
         OrganizerTabKey.PAIRING_EDITOR: Permission.EDIT_PAIRINGS,
+        OrganizerTabKey.USERS: Permission.MANAGE_USERS,
     }
 )
 

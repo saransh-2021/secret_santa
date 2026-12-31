@@ -9,9 +9,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
-from demo.constants import WINDOWS_ICON_RELATIVE_PATH
+from demo.constants import SCENARIO_MODULES, WINDOWS_ICON_RELATIVE_PATH
 from demo.release.metadata import ReleaseBuildError, ReleaseMetadata, slim_project_text
-from demo.scenarios import SCENARIO_MODULES
 
 _BUILD_TIMEOUT_SECONDS: Final[int] = 1_800
 _SMOKE_PYTHON_VERSION: Final[str] = "3.13"

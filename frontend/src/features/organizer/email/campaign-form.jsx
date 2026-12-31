@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Download, Send } from 'lucide-react'
+import { followupCampaignKinds, hasPermission, organizerPermission } from '../permissions'
 import { actions } from '../routes'
 import {
   campaignTitles,
@@ -10,8 +11,19 @@ import {
 } from './constants'
 
 export function CampaignForm({ data, submit, download }) {
-  const [kind, setKind] = useState(emailCampaignKind.invites)
-  const [mode, setMode] = useState(emailDeliveryMode.zip)
+  const canSendAll = hasPermission(data.viewer, organizerPermission.sendAllCampaigns)
+  const canDownloadDrafts = hasPermission(data.viewer, organizerPermission.downloadCampaignDrafts)
+  const allowedKinds = canSendAll ? Object.values(emailCampaignKind) : followupCampaignKinds
+  const [kind, setKind] = useState(
+    canSendAll ? emailCampaignKind.invites : emailCampaignKind.reminders,
+  )
+  const [mode, setMode] = useState(canDownloadDrafts ? emailDeliveryMode.zip : data.delivery_mode)
+  useEffect(() => {
+    if (!allowedKinds.includes(kind)) setKind(allowedKinds[0])
+  }, [allowedKinds, kind])
+  useEffect(() => {
+    if (!canDownloadDrafts && mode === emailDeliveryMode.zip) setMode(data.delivery_mode)
+  }, [canDownloadDrafts, data.delivery_mode, mode])
   const draft = mode === emailDeliveryMode.zip
   const receipt = receiptCampaignKinds.includes(kind)
   const receiptOpened = receiptCampaignKinds.some(
@@ -42,11 +54,13 @@ export function CampaignForm({ data, submit, download }) {
         <label>
           Campaign
           <select name="email_kind" value={kind} onChange={(event) => setKind(event.target.value)}>
-            {Object.entries(campaignTitles).map(([key, title]) => (
-              <option key={key} value={key}>
-                {data.campaign_labels?.[key] ?? title}
-              </option>
-            ))}
+            {Object.entries(campaignTitles)
+              .filter(([key]) => allowedKinds.includes(key))
+              .map(([key, title]) => (
+                <option key={key} value={key}>
+                  {data.campaign_labels?.[key] ?? title}
+                </option>
+              ))}
           </select>
         </label>
         <label>
@@ -56,7 +70,9 @@ export function CampaignForm({ data, submit, download }) {
             value={mode}
             onChange={(event) => setMode(event.target.value)}
           >
-            <option value={emailDeliveryMode.zip}>Download drafts (.zip)</option>
+            {canDownloadDrafts && (
+              <option value={emailDeliveryMode.zip}>Download drafts (.zip)</option>
+            )}
             <option value={data.delivery_mode} disabled={!data.provider_ready}>
               {data.provider_label}
             </option>
@@ -80,10 +96,12 @@ export function CampaignForm({ data, submit, download }) {
             {data.counts.dispatched_yes_count ?? 0} of {data.receipt_required_dispatched} (
             {data.receipt_min_dispatched_percent}%) marked Dispatched
           </p>
-          <label className="mt-2 flex items-center gap-2">
-            <input type="checkbox" name="force_early" />
-            Send early anyway
-          </label>
+          {canSendAll && (
+            <label className="mt-2 flex items-center gap-2">
+              <input type="checkbox" name="force_early" />
+              Send early anyway
+            </label>
+          )}
         </div>
       )}
       {kind === emailCampaignKind.reminders && (

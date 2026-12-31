@@ -518,6 +518,7 @@ def test_scenario_action_overview_delivery_and_inbox_truth(
                 "X-Requested-With": "XMLHttpRequest",
             },
             data={
+                "username": helper["organizer"]["username"],
                 "admin_pin": helper["organizer"]["pin"],
                 "totp_code": helper["organizer"]["totp"],
             },

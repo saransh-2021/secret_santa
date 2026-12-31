@@ -20,10 +20,12 @@ function temporaryDirectory(testScope) {
   return directory
 }
 
-test('serializes the exact baseline route payload', () => {
+test('serializes the exact baseline route payload with organizer users', () => {
   const baseline = JSON.stringify({ public: paths, organizer: Object.values(pages) })
 
   expect(serializeRoutesPayload()).toBe(baseline)
+  expect(JSON.parse(serializeRoutesPayload()).organizer).toContain(pages.users)
+  expect(pages.users).toBe('/users')
 })
 
 test('writes exact UTF-8 bytes and an explicit CLI path never writes dist/routes.json', (testScope) => {

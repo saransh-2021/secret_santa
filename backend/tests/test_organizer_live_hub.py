@@ -25,6 +25,7 @@ from backend.constants import (
     EmailCampaignKind,
     EmailReviewAction,
     EmailWorkerPlugin,
+    OrganizerRole,
     OrganizerTabKey,
     RecoveryKind,
 )
@@ -51,6 +52,7 @@ from backend.services.organizer_live import (
     SessionEndedSignal,
     next_organizer_state_transition_seconds,
 )
+from backend.services.organizer_users import create_organizer_user, set_organizer_user_enabled
 from backend.services.pairing_swaps import confirm_swap, plan_reroll
 from backend.settings import AppSettings
 from backend.tests.fakes import (
@@ -178,6 +180,54 @@ async def test_read_organizer_digest_uses_zero_decryption_across_plugins(
     finally:
         await pg_db.disconnect()
         await mongo_db.disconnect()
+
+
+async def test_users_domain_changes_only_users_digest_without_pairing_or_pin_decryption(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Organizer-user writes change only users and never enter pairing or PIN decrypt paths."""
+    settings = _live_settings()
+    database = InMemoryDatabasePlugin()
+    hub = OrganizerLiveHub(database=database, settings=settings)
+    events: list[DatabaseChangeDomain] = []
+
+    def _forbidden(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("Users live updates must not invoke pairing or PIN decryption.")
+
+    monkeypatch.setattr(crypto, "decrypt_recipient_payload", _forbidden)
+    monkeypatch.setattr(crypto, "decrypt_participant_pin", _forbidden)
+
+    before = await hub.read_organizer_digest()
+    assert set(before) == set(OrganizerTabKey)
+
+    async with database.subscribe_changes(events.append):
+        bundle = await create_organizer_user(
+            settings,
+            database,
+            username="org_live_user",
+            role=OrganizerRole.ADMIN,
+            pin="LiveUserPin#2026",
+            pbkdf2_iterations=FAST_ITERATIONS,
+        )
+        after_create = await hub.read_organizer_digest()
+        assert events == [DatabaseChangeDomain.USERS]
+
+        await set_organizer_user_enabled(
+            settings,
+            database,
+            user_id=bundle.user.user_id,
+            enabled=False,
+            expected_updated_at=bundle.user.updated_at,
+        )
+        after_update = await hub.read_organizer_digest()
+
+    assert events == [DatabaseChangeDomain.USERS, DatabaseChangeDomain.USERS]
+    assert {key for key in OrganizerTabKey if before[key] != after_create[key]} == {
+        OrganizerTabKey.USERS
+    }
+    assert {key for key in OrganizerTabKey if after_create[key] != after_update[key]} == {
+        OrganizerTabKey.USERS
+    }
 
 
 async def test_tab_digests_isolate_registrations_reveals_receipt_gate_worker_and_swaps() -> None:

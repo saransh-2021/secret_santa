@@ -131,13 +131,15 @@ export function Board({ data, download, reload }) {
               </>
             )}
           </button>
-          <button
-            className="min-h-10 px-4 py-2 text-sm"
-            onClick={() => download(exportsByKind.board)}
-          >
-            <Download />
-            Export pairings
-          </button>
+          {data.can_export !== false && data.can_export_pairings !== false && (
+            <button
+              className="min-h-10 px-4 py-2 text-sm"
+              onClick={() => download(exportsByKind.board)}
+            >
+              <Download />
+              Export pairings
+            </button>
+          )}
         </div>
       </div>
       {!rows.length ? (

@@ -49,6 +49,7 @@ from backend.constants import (
     EmailCampaignKind,
     EmailDeliveryMode,
     OrganizerRole,
+    OrganizerTabKey,
     RegistrationAction,
     ResetScope,
 )
@@ -912,6 +913,7 @@ async def test_sse_initial_revisions_are_filtered_by_role() -> None:
     """The first live snapshot exposes only tabs available to the authenticated role."""
     environment = await _build_environment(reveal_date=date(2099, 1, 2))
     expected = {
+        OrganizerRole.SUPERADMIN: {tab.value for tab in OrganizerTabKey},
         OrganizerRole.REVEALER: {"pairings"},
         OrganizerRole.ADMIN: {"overview", "activity", "setup", "email", "actions"},
         OrganizerRole.COORDINATOR: {"overview", "activity", "email", "actions"},
@@ -922,6 +924,7 @@ async def test_sse_initial_revisions_are_filtered_by_role() -> None:
     }
     revisions.update(
         {
+            "users": "revision-users",
             "settings": "revision-settings",
             "pairings": "revision-pairings",
             "pairing-editor": "revision-editor",
@@ -941,3 +944,8 @@ async def test_sse_initial_revisions_are_filtered_by_role() -> None:
             assert snapshot is not None
             assert snapshot.event == "snapshot"
             assert set(snapshot.data["revisions"]) == expected_tabs
+            if role is OrganizerRole.SUPERADMIN:
+                assert len(snapshot.data["revisions"]) == 9
+                assert "users" in snapshot.data["revisions"]
+            else:
+                assert "users" not in snapshot.data["revisions"]

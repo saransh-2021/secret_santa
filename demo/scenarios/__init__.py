@@ -3,48 +3,15 @@
 from __future__ import annotations
 
 import importlib
-from enum import StrEnum
-from typing import Final
 
+from demo.constants import (
+    CLIENT_SCENARIO_IDS as CLIENT_SCENARIO_IDS,
+    DEFAULT_SCENARIO as DEFAULT_SCENARIO,
+    SCENARIO_MODULES as SCENARIO_MODULES,
+    ScenarioCatalog as ScenarioCatalog,
+)
 from demo.scenarios.contract import ScenarioSpec
 
-
-class ScenarioCatalog(StrEnum):
-    """Available scenario scope for one packaged or source demo process."""
-
-    CLIENT = "client"
-    DEVELOPER = "developer"
-
-
-SCENARIO_MODULES: Final[tuple[str, ...]] = (
-    "demo.scenarios.registration",
-    "demo.scenarios.draw_setup",
-    "demo.scenarios.invitations",
-    "demo.scenarios.unwrap",
-    "demo.scenarios.follow_up",
-    "demo.scenarios.dispatch",
-    "demo.scenarios.receipt",
-    "demo.scenarios.email_queue",
-    "demo.scenarios.event_close",
-)
-DEFAULT_SCENARIO = "ready-to-unwrap"
-CLIENT_SCENARIO_IDS: Final[tuple[str, ...]] = (
-    "spreadsheet-import",
-    "draw-ready",
-    "adjust-pairings",
-    "invitation-emails-delivered",
-    "pin-recovery-email-ready",
-    "ready-to-unwrap",
-    "return-visit",
-    "unwrap-reminders",
-    "manual-direct-reveal",
-    "dispatch-emails-delivered",
-    "dispatch-progress",
-    "receipt-emails-delivered",
-    "combined-check-in-ready",
-    "all-gifts-received",
-    "reveal-day",
-)
 _RUNTIME_SCENARIOS: dict[str, ScenarioSpec] = {}
 
 

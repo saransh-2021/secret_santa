@@ -1,3 +1,4 @@
+import { hasPermission, organizerPermission } from '../permissions'
 import { CampaignForm } from './campaign-form'
 import { CampaignResults } from './campaign-results'
 import { QueueStatus } from './queue-status'
@@ -11,7 +12,9 @@ export function Email({ data, submit, download }) {
         <CampaignForm data={data} submit={submit} download={download} />
         <CampaignResults data={data} submit={submit} />
       </section>
-      <ReviewList data={data} submit={submit} />
+      {hasPermission(data.viewer, organizerPermission.sendAllCampaigns) && (
+        <ReviewList data={data} submit={submit} />
+      )}
       {data.worker_stale && (
         <div role="alert" className="organizer-card border-[#ebbbbb] bg-[#fff5f5] text-wine">
           Queued emails are waiting for an active consumer. Start the Apps Script trigger or local

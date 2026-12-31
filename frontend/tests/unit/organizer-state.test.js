@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { tabFor } from '../../src/features/organizer/live-store'
-import { pages, reportOptions } from '../../src/features/organizer/routes'
+import { actions, pages, reportOptions } from '../../src/features/organizer/routes'
 import { mergeOverview, viewFor } from '../../src/features/organizer/use-organizer'
 
 const overview = (drawId, emails, submissions) => ({
@@ -34,7 +34,9 @@ test('organizer pages keep their live tab and view ownership', () => {
     ['/settings', 'settings', 'settings'],
     ['/pairings', 'pairings', 'board'],
     ['/pairing-editor', 'pairing-editor', 'editor'],
+    ['/users', 'users', 'users'],
   ])
+  expect(actions.users).toBe('/users')
 })
 
 test('emails loaded by the overview carry over only within the same draw', () => {

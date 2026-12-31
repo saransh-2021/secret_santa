@@ -5,7 +5,11 @@ from __future__ import annotations
 from dataclasses import replace
 from http import HTTPStatus
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
+
+if TYPE_CHECKING:
+    from demo.session import SessionHooks
 
 import pyotp
 import pytest
@@ -18,11 +22,7 @@ from backend.constants import (
     EmailCampaignKind,
     EmailDeliveryMode,
 )
-from demo.constants import DEMO_SESSION_API_PATH
-from demo.scenarios import ScenarioCatalog, get_scenario, register_scenario, unregister_scenario
-from demo.scenarios.contract import ScenarioAction, ScenarioSpec, SeedContext
-from demo.server import create_demo_app
-from demo.session import DemoHelperCard, SessionHooks
+from demo.constants import DEMO_SESSION_API_PATH, ScenarioCatalog
 from demo.tests.helpers import write_portal
 
 
@@ -46,6 +46,7 @@ def _write_portal(root: Path, *, include_brand_logo: bool = False) -> None:
             "/actions",
             "/pairings",
             "/pairing-editor",
+            "/users",
         ),
         include_brand_logo=include_brand_logo,
     )
@@ -60,6 +61,8 @@ def _demo_app(
     include_brand_logo: bool = False,
 ) -> FastAPI:
     """Build a control-test app with optional hooks and a selected scenario."""
+    from demo.server import create_demo_app
+
     portal = tmp_path / "dist"
     _write_portal(portal, include_brand_logo=include_brand_logo)
     return create_demo_app(
@@ -74,6 +77,8 @@ def _demo_app(
 
 def test_scenario_catalogs_are_visible_only_to_the_selected_runtime(tmp_path: Path) -> None:
     """Client mode exposes 15 scenarios; developer mode exposes all 36."""
+    from demo.server import create_demo_app
+
     for catalog, expected in (
         (ScenarioCatalog.CLIENT, 15),
         (ScenarioCatalog.DEVELOPER, 36),
@@ -168,6 +173,8 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         """Return an extension payload without replacing the built-in demo inbox."""
         return {"status": "empty"}
 
+    from demo.session import DemoHelperCard, SessionHooks
+
     hooks = SessionHooks(
         routers=(router,),
         cards=(DemoHelperCard(title="Demo inbox", body="0 messages"),),
@@ -226,12 +233,15 @@ def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None
         assert len(helper["scenarios"]) == 15
         assert helper["scenario"]["id"] == "ready-to-unwrap"
         assert helper["email_count"] == 0
+        assert helper["organizer"]["username"] == app.state.demo_session.settings.admin_username
+        assert 'id="organizer-username"' in page.text
 
         organizer_path = app.state.demo_session.settings.admin_secret_path
         login = client.post(
             f"{organizer_path}/api/",
             headers={"Origin": "http://127.0.0.1:54321", "X-Requested-With": "XMLHttpRequest"},
             data={
+                "username": helper["organizer"]["username"],
                 "admin_pin": helper["organizer"]["pin"],
                 "totp_code": helper["organizer"]["totp"],
             },
@@ -285,6 +295,8 @@ def test_scenario_primary_action_resolves_public_organizer_and_demo_paths(tmp_pa
 
 def test_highlighted_participant_passes_render_without_spoilers(tmp_path: Path) -> None:
     """Highlight metadata adds a neutral badge without exposing pairings."""
+    from demo.scenarios import get_scenario, register_scenario, unregister_scenario
+
     base = get_scenario("ready-to-unwrap")
     highlighted = replace(
         base,
@@ -319,6 +331,7 @@ def test_demo_passes_appear_after_organizer_creates_draw(tmp_path: Path) -> None
             f"{organizer_path}/api/",
             headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
             data={
+                "username": before["organizer"]["username"],
                 "admin_pin": before["organizer"]["pin"],
                 "totp_code": before["organizer"]["totp"],
             },
@@ -346,6 +359,7 @@ def test_demo_admin_manual_check_in_accepts_all_status_values(tmp_path: Path) ->
             f"{organizer_path}/api/",
             headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
             data={
+                "username": helper["organizer"]["username"],
                 "admin_pin": helper["organizer"]["pin"],
                 "totp_code": helper["organizer"]["totp"],
             },
@@ -382,6 +396,7 @@ def test_demo_admin_campaign_sends_to_local_inbox(tmp_path: Path) -> None:
             f"{organizer_path}/api/",
             headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
             data={
+                "username": helper["organizer"]["username"],
                 "admin_pin": helper["organizer"]["pin"],
                 "totp_code": helper["organizer"]["totp"],
             },
@@ -515,6 +530,8 @@ def test_helper_reuses_pin_passes_for_unchanged_manifest(
 
 def test_hook_card_text_is_escaped_on_control_page(tmp_path: Path) -> None:
     """Extension metadata remains plain text rather than executable control-page HTML."""
+    from demo.session import DemoHelperCard, SessionHooks
+
     hooks = SessionHooks(cards=(DemoHelperCard(title="<script>alert(1)</script>", body="A&B"),))
     app = _demo_app(tmp_path, hooks)
 
@@ -555,7 +572,11 @@ def test_reset_rotates_session_and_rejects_old_claims(tmp_path: Path) -> None:
         login = client.post(
             f"{old_path}/api/",
             headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
-            data={"admin_pin": old["organizer"]["pin"], "totp_code": old["organizer"]["totp"]},
+            data={
+                "username": old["organizer"]["username"],
+                "admin_pin": old["organizer"]["pin"],
+                "totp_code": old["organizer"]["totp"],
+            },
         )
         assert login.status_code == HTTPStatus.OK
         old_cookie = login.cookies.get(ADMIN_SESSION_COOKIE_NAME)
@@ -606,6 +627,7 @@ def test_reset_rotates_session_and_rejects_old_claims(tmp_path: Path) -> None:
             f"{new_session.settings.admin_secret_path}/api/",
             headers={"Origin": base, "X-Requested-With": "XMLHttpRequest"},
             data={
+                "username": new["organizer"]["username"],
                 "admin_pin": new["organizer"]["pin"],
                 "totp_code": pyotp.TOTP(
                     new_session.settings.admin_mfa_secret.get_secret_value()
@@ -636,6 +658,9 @@ def test_control_html_polls_live_session_every_1000_ms() -> None:
 
 def test_reset_rejects_bad_origin_csrf_and_failed_preparation(tmp_path: Path) -> None:
     """Invalid requests and seed failure preserve the active session and its data."""
+    from demo.scenarios import register_scenario, unregister_scenario
+    from demo.scenarios.contract import ScenarioAction, ScenarioSpec, SeedContext
+
     app = _demo_app(tmp_path)
     base = "http://127.0.0.1:54321"
 

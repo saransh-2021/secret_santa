@@ -748,6 +748,7 @@ class OrganizerStateFingerprint:
     environment_settings: EnvironmentSettings | None
     queue_summary: QueueSummary | None
     campaign_progress: dict[EmailCampaignKind, dict[str, object]]
+    organizer_user_rows: tuple[tuple[str, str, str, bool, int, str], ...] = ()
 
 
 class DatabaseDriver(abc.ABC):

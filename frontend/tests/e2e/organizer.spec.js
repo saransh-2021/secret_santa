@@ -17,6 +17,36 @@ test.beforeEach(async ({ page }) => {
     window.EventSource = StaticEventSource
   })
 })
+const superadminViewer = {
+  user_id: 'org_superadmin',
+  username: 'superadmin',
+  role: 'superadmin',
+  role_label: 'Super Admin',
+  is_bootstrap: true,
+  permissions: [
+    'view_overview',
+    'view_activity',
+    'view_setup',
+    'manage_registrations',
+    'initialize_draw',
+    'force_reinitialize_draw',
+    'view_email',
+    'send_followup_campaigns',
+    'send_all_campaigns',
+    'download_campaign_drafts',
+    'view_actions',
+    'update_check_in_status',
+    'reset_participant_status',
+    'confirm_direct_reveal',
+    'export_status_workbooks',
+    'manage_settings',
+    'edit_pairings',
+    'view_reveal_board',
+    'export_pairings_workbook',
+    'manage_users',
+  ],
+  home_path: '',
+}
 const entries = Array.from({ length: 3 }, (_, index) => ({
   giver_id: `id${index}`,
   giver_name: `Member ${index}`,
@@ -37,6 +67,7 @@ const rows = entries.map((entry, index) => ({
 const settings = {
   environment: 'test',
   event: { event_title: 'Secret Santa' },
+  viewer: superadminViewer,
   expected_updated_at: '2026-12-20T12:00:00+00:00',
   submissions: { [actions.settings]: 'settings-token' },
   automation_milestone_labels: {
@@ -87,6 +118,7 @@ const settings = {
 }
 const overview = {
   event: { event_title: 'Secret Santa' },
+  viewer: superadminViewer,
   draw_id: 'sample',
   integrity_ok: true,
   entries,
@@ -204,10 +236,17 @@ async function setup(page, overrides = {}) {
           },
         })
       }
-      if (suffix === pages.editor) return route.fulfill({ json: { rows, changes: [] } })
+      if (suffix === pages.editor)
+        return route.fulfill({
+          json: { viewer: superadminViewer, rows, changes: [] },
+        })
       if (suffix === pages.board)
         return route.fulfill({
-          json: overrides.board ?? { locked: false, pairs: rows, draw_ready: true },
+          json: {
+            viewer: superadminViewer,
+            can_export_pairings: true,
+            ...(overrides.board ?? { locked: false, pairs: rows, draw_ready: true }),
+          },
         })
       if (suffix === pages.settings) return route.fulfill({ json: settingsSnapshot })
       return route.fulfill({ json: { ...overview, ...overrides, registration_open: open } })
@@ -470,6 +509,7 @@ test('download expiry clears the view and login never repeats it', async ({ page
   })
   await page.goto(root + pages.setup)
   await page.getByRole('button', { name: /sample workbook/i }).click()
+  await page.getByLabel('Username').fill('superadmin')
   await page.getByLabel('Organizer PIN').fill('test')
   await page.getByRole('button', { name: 'Show PIN' }).click()
   await expect(page.getByLabel('Organizer PIN')).toHaveAttribute('type', 'text')
@@ -561,6 +601,7 @@ test('server deadlines expire without polling and pairing tools stay visible', a
   await expect(page.getByText(/Email queue ·/)).toHaveCount(0)
   await page.clock.fastForward(61000)
   await expect(page.getByText('Draw integrity')).toHaveCount(0)
+  await page.getByLabel('Username').fill('superadmin')
   await page.getByLabel('Organizer PIN').fill('test')
   await page.getByLabel('Authenticator code').fill('123456')
   await page.getByRole('button', { name: 'Sign in' }).click()
@@ -731,4 +772,313 @@ test('back navigation restores the scroll position and new pages start at the to
   await page.goBack()
   await expect(page.getByText('Draw integrity')).toBeVisible()
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(before)
+})
+
+test('Super Admin signs in with Username, Organizer PIN, and Authenticator code', async ({
+  page,
+}) => {
+  let signedIn = false
+  await page.route(
+    (url) => url.pathname.startsWith(api),
+    async (route) => {
+      const request = route.request()
+      const suffix = new URL(request.url()).pathname.slice(api.length)
+      if (request.method() === 'POST') {
+        expect(request.postData()).toContain('name="username"\r\n\r\nsuperadmin')
+        expect(request.postData()).toContain('name="admin_pin"\r\n\r\nSuperAdmin#26')
+        expect(request.postData()).toContain('name="totp_code"\r\n\r\n123456')
+        signedIn = true
+        return route.fulfill({ json: { destination: root } })
+      }
+      if (!signedIn) return route.fulfill({ status: 401, json: { detail: 'Unauthorized' } })
+      expect(suffix).toBe(pages.overview)
+      return route.fulfill({ json: overview })
+    },
+  )
+
+  await page.goto(root)
+  await page.getByLabel('Username').fill('superadmin')
+  await page.getByLabel('Organizer PIN').fill('SuperAdmin#26')
+  await page.getByLabel('Authenticator code').fill('123456')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+
+  await expect(page).toHaveURL(root)
+  await expect(page.getByRole('heading', { name: 'Draw overview' })).toBeVisible()
+})
+
+test('Event Admin signs in with a spoiler-free workspace', async ({ page }) => {
+  let signedIn = false
+  const adminViewer = {
+    ...superadminViewer,
+    user_id: 'org_event_ops',
+    username: 'event_ops',
+    role: 'admin',
+    role_label: 'Event Admin',
+    is_bootstrap: false,
+    permissions: ['view_overview', 'view_activity', 'view_setup', 'view_email', 'view_actions'],
+    home_path: '',
+  }
+  await page.route(
+    (url) => url.pathname.startsWith(api),
+    async (route) => {
+      const request = route.request()
+      const suffix = new URL(request.url()).pathname.slice(api.length)
+      if (request.method() === 'POST') {
+        expect(request.postData()).toContain('name="username"\r\n\r\nevent_ops')
+        expect(request.postData()).toContain('name="admin_pin"\r\n\r\nEventOps#26')
+        expect(request.postData()).toContain('name="totp_code"\r\n\r\n123456')
+        signedIn = true
+        return route.fulfill({ json: { destination: root } })
+      }
+      if (!signedIn) return route.fulfill({ status: 401, json: { detail: 'Unauthorized' } })
+      expect(suffix).toBe(pages.overview)
+      return route.fulfill({ json: { ...overview, viewer: adminViewer } })
+    },
+  )
+
+  await page.goto(root)
+  await page.getByLabel('Username').fill('event_ops')
+  await page.getByLabel('Organizer PIN').fill('EventOps#26')
+  await page.getByLabel('Authenticator code').fill('123456')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+
+  await expect(page).toHaveURL(root)
+  await expect(page.getByRole('heading', { name: 'Draw overview' })).toBeVisible()
+  const navigation = page.getByRole('navigation', { name: 'Organizer' })
+  await expect(navigation.getByRole('button')).toHaveCount(5)
+  for (const name of ['Overview', 'Activity', 'Setup', 'Email', 'Reveal tools']) {
+    await expect(navigation.getByRole('button', { name, exact: true })).toBeVisible()
+  }
+  await expect(navigation.getByRole('button', { name: 'Reveal day' })).toHaveCount(0)
+  await expect(navigation.getByRole('button', { name: 'Pairing editor' })).toHaveCount(0)
+  await expect(navigation.getByRole('button', { name: 'Settings' })).toHaveCount(0)
+  await expect(navigation.getByRole('button', { name: 'Users' })).toHaveCount(0)
+})
+
+test('Reveal Host signs in without MFA and sees only the reveal board', async ({ page }) => {
+  let locked = true
+  const revealerViewer = {
+    ...superadminViewer,
+    user_id: 'org_revealer',
+    username: 'party_host',
+    role: 'revealer',
+    role_label: 'Reveal Host',
+    is_bootstrap: false,
+    permissions: ['view_reveal_board'],
+    home_path: pages.board,
+  }
+  await page.route(
+    (url) => url.pathname.startsWith(api),
+    async (route) => {
+      const request = route.request()
+      const suffix = new URL(request.url()).pathname.slice(api.length)
+      if (request.method() === 'POST') {
+        expect(request.postData()).toContain('name="username"\r\n\r\nparty_host')
+        expect(request.postData()).toContain('name="totp_code"\r\n\r\n')
+        return route.fulfill({ json: { destination: root + pages.board } })
+      }
+      if (suffix === pages.overview)
+        return route.fulfill({ status: 401, json: { detail: 'Unauthorized' } })
+      expect(suffix).toBe(pages.board)
+      return route.fulfill({
+        json: {
+          event: { event_title: 'Secret Santa' },
+          viewer: revealerViewer,
+          message: null,
+          locked,
+          reveal_at_utc: '2026-12-21T00:00:02Z',
+          reveal_at_label: 'Dec 21st at 00:00 UTC',
+          server_now_utc: '2026-12-21T00:00:00Z',
+          draw_ready: true,
+          participant_count: 1,
+          pairs: locked
+            ? []
+            : [
+                {
+                  giver: 'johndoe',
+                  recipient: 'Match 0',
+                  recipient_email: 'match@example.com',
+                },
+              ],
+          can_export_pairings: false,
+        },
+      })
+    },
+  )
+
+  await page.goto(root)
+  await page.getByLabel('Username').fill('party_host')
+  await page.getByLabel('Organizer PIN').fill('RevealPin#26')
+  await expect(page.getByLabel('Authenticator code')).toHaveValue('')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+
+  await expect(page).toHaveURL(root + pages.board)
+  await expect(page.getByRole('timer')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Reveal day' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Organizer' }).getByRole('button')).toHaveCount(
+    1,
+  )
+
+  locked = false
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Reveal Match 0' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Reveal all' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Export pairings' })).toHaveCount(0)
+  await expect(page.getByRole('navigation', { name: 'Organizer' }).getByRole('button')).toHaveCount(
+    1,
+  )
+})
+
+test('Super Admin creates all organizer roles and downloads PNG-only onboarding passes', async ({
+  page,
+}) => {
+  let onboarding = null
+  const users = [
+    {
+      user_id: 'bootstrap',
+      username: 'superadmin',
+      role: 'superadmin',
+      role_label: 'Super Admin',
+      enabled: true,
+      mfa_required: true,
+      is_bootstrap: true,
+      credential_revision: 1,
+      created_at: null,
+      updated_at: null,
+    },
+  ]
+  const roleOptions = [
+    {
+      role: 'admin',
+      label: 'Event Admin',
+      summary: 'Event administration.',
+      mfa_required: true,
+    },
+    {
+      role: 'coordinator',
+      label: 'Coordinator',
+      summary: 'Monitoring and follow-up.',
+      mfa_required: true,
+    },
+    {
+      role: 'revealer',
+      label: 'Reveal Host',
+      summary: 'Reveal Day access.',
+      mfa_required: false,
+    },
+  ]
+  const roleCases = [
+    {
+      username: 'event_ops',
+      role: 'admin',
+      role_label: 'Event Admin',
+      pin: 'EventOps#26',
+      mfa_secret: 'JBSWY3DPEHPK3PXP',
+    },
+    {
+      username: 'event_coord',
+      role: 'coordinator',
+      role_label: 'Coordinator',
+      pin: 'Coordinator#26',
+      mfa_secret: 'KRSXG5DSNFXW4YTB',
+    },
+    {
+      username: 'party_host',
+      role: 'revealer',
+      role_label: 'Reveal Host',
+      pin: 'RevealPin#26',
+      mfa_secret: null,
+    },
+  ]
+  await page.route(
+    (url) => url.pathname.startsWith(api),
+    async (route) => {
+      const request = route.request()
+      const suffix = new URL(request.url()).pathname.slice(api.length)
+      if (request.method() === 'POST') {
+        expect(suffix).toBe(actions.users)
+        const body = request.postData() ?? ''
+        expect(body).toContain('name="user_action"\r\n\r\ncreate')
+        const roleCase = roleCases.find(
+          (candidate) =>
+            body.includes(`name="username"\r\n\r\n${candidate.username}`) &&
+            body.includes(`name="role"\r\n\r\n${candidate.role}`) &&
+            body.includes(`name="pin"\r\n\r\n${candidate.pin}`),
+        )
+        expect(roleCase).toBeTruthy()
+        users.push({
+          user_id: `org_${roleCase.username}`,
+          username: roleCase.username,
+          role: roleCase.role,
+          role_label: roleCase.role_label,
+          enabled: true,
+          mfa_required: roleCase.mfa_secret !== null,
+          is_bootstrap: false,
+          credential_revision: 1,
+          created_at: null,
+          updated_at: null,
+        })
+        onboarding = {
+          user_id: `org_${roleCase.username}`,
+          username: roleCase.username,
+          role: roleCase.role,
+          role_label: roleCase.role_label,
+          portal_path: root,
+          pin: roleCase.pin,
+          mfa_secret: roleCase.mfa_secret,
+          provisioning_uri:
+            roleCase.mfa_secret === null
+              ? null
+              : `otpauth://totp/Secret%20Santa:${roleCase.username}?secret=${roleCase.mfa_secret}&issuer=Secret%20Santa`,
+        }
+        return route.fulfill({ json: { destination: root + pages.users } })
+      }
+      if (suffix === pages.users)
+        return route.fulfill({
+          json: {
+            event: { event_title: 'Secret Santa' },
+            viewer: superadminViewer,
+            environment: 'test',
+            users,
+            role_options: roleOptions,
+            onboarding,
+            submissions: { [actions.users]: 'users-token' },
+            message: null,
+          },
+        })
+      return route.fulfill({ json: overview })
+    },
+  )
+
+  await page.goto(root)
+  await page.getByRole('button', { name: 'Users' }).click()
+  const form = page.getByRole('form', { name: 'Create organizer user' })
+
+  for (const roleCase of roleCases) {
+    await form.getByLabel('Username').fill(roleCase.username)
+    await form.getByLabel('Role').selectOption(roleCase.role)
+    await form.getByLabel('PIN').fill(roleCase.pin)
+    await form.locator('button[type="submit"]').click()
+
+    const pass = page.locator('section[aria-label="One-Time Onboarding Pass"]')
+    await expect(pass).toBeVisible()
+    await expect(pass.getByRole('heading', { name: 'One-Time Onboarding Pass' })).toBeVisible()
+    await expect(pass).toContainText(
+      `${roleCase.role_label} access credentials for ${roleCase.username}`,
+    )
+    const image = pass.getByRole('img', { name: `Onboarding pass for ${roleCase.username}` })
+    await expect(image).toBeVisible()
+    await expect(pass.getByRole('button', { name: /copy/i })).toHaveCount(0)
+    const link = pass.getByRole('link', { name: 'Download / Share Pass (.png)' })
+    await expect(link).toHaveAttribute(
+      'download',
+      `secret-santa-${roleCase.role}-${roleCase.username}-pass.png`,
+    )
+    const download = page.waitForEvent('download')
+    await link.click()
+    expect((await download).suggestedFilename()).toBe(
+      `secret-santa-${roleCase.role}-${roleCase.username}-pass.png`,
+    )
+    await pass.getByRole('button', { name: 'Dismiss onboarding pass' }).click()
+  }
 })

@@ -28,7 +28,12 @@ def _write_portal(root: Path, *, organizer_bundle: str = "assets/organizer-a1.js
     if organizer_bundle == "assets/organizer-a1.js":
         (root / organizer_bundle).write_text("export {};", encoding="utf-8")
     (root / "routes.json").write_text(
-        json.dumps({"public": ["/", "/register", "/reveal"], "organizer": ["", "/setup"]}),
+        json.dumps(
+            {
+                "public": ["/", "/register", "/reveal"],
+                "organizer": ["", "/setup", "/users"],
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -53,7 +58,9 @@ def test_organizer_shell_matches_container_injection(tmp_path: Path) -> None:
         "</head>", f"    {expected_tags}\n  </head>", 1
     ).replace("</body>", f"    {KULHAD_FLOATING_LINK}\n  </body>", 1)
     assert portal.public_routes == frozenset({"/", "/register", "/reveal"})
-    assert portal.organizer_routes == frozenset({"/private/organizer", "/private/organizer/setup"})
+    assert portal.organizer_routes == frozenset(
+        {"/private/organizer", "/private/organizer/setup", "/private/organizer/users"}
+    )
 
 
 def test_packaged_portal_wins_over_developer_build(tmp_path: Path) -> None:

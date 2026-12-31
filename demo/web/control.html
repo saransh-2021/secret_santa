@@ -466,6 +466,11 @@
     <div class="panel organizer-panel">
       <div class="panel-header"><h2>Organizer sign-in</h2><p class="panel-note">Live code</p></div>
       <div class="credential">
+        <span class="credential-label">Username</span>
+        <strong class="secret" id="organizer-username">__ORGANIZER_USERNAME__</strong>
+        <button class="copy" type="button" data-copy-target="organizer-username" aria-label="Copy organizer username" title="Copy organizer username">__COPY_ICON__</button>
+      </div>
+      <div class="credential">
         <span class="credential-label">PIN</span>
         <strong class="secret" id="organizer-pin">__ORGANIZER_PIN__</strong>
         <button class="copy" type="button" data-copy-target="organizer-pin" aria-label="Copy organizer PIN" title="Copy organizer PIN">__COPY_ICON__</button>
@@ -495,14 +500,13 @@
     </div>
   </section>
 </div>
-<template id="copy-icon-template">__COPY_ICON__</template>
 <script id="demo-data" type="application/json">__LIVE_PAYLOAD__</script>
 <script>
   const initial = JSON.parse(document.querySelector('#demo-data').textContent);
   const themeToggle = document.querySelector('#theme-toggle');
   const passList = document.querySelector('#pass-list');
   const scenarioAction = document.querySelector('#scenario-action');
-  const copyIconTemplate = document.querySelector('#copy-icon-template');
+  const copyIconTemplate = document.querySelector('.copy .copy-icon');
   const tourOverlay = document.querySelector('#tour-overlay');
   const tourSpotlight = document.querySelector('#tour-spotlight');
   const tourCard = document.querySelector('#tour-card');
@@ -580,7 +584,7 @@
       copy.dataset.value = participant.pin;
       copy.setAttribute('aria-label', `Copy PIN for ${participant.name}`);
       copy.title = 'Copy PIN';
-      copy.append(copyIconTemplate.content.firstElementChild.cloneNode(true));
+      copy.append(copyIconTemplate.cloneNode(true));
       row.append(identity, pin, copy);
       return row;
     });
@@ -793,6 +797,7 @@
       location.reload();
       return;
     }
+    document.querySelector('#organizer-username').textContent = data.organizer.username;
     document.querySelector('#organizer-pin').textContent = data.organizer.pin;
     document.querySelector('#organizer-totp').textContent = data.organizer.totp;
     document.querySelector('#countdown').textContent = data.organizer.seconds_remaining;
