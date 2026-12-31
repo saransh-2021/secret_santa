@@ -11,10 +11,12 @@ from backend.constants import (
     DISPATCH_CLAIM_MAX_AGE_SECONDS,
     DISPATCH_CLAIM_PREFIX,
     DISPATCH_EMAIL_SIGNER_SALT,
+    DISPATCH_KINDS,
     DISPATCH_SIGNER_SALT,
     RECEIPT_CLAIM_MAX_AGE_SECONDS,
     RECEIPT_CLAIM_PREFIX,
     RECEIPT_EMAIL_SIGNER_SALT,
+    RECEIPT_KINDS,
     RECEIPT_SIGNER_SALT,
     ROUTE_DISPATCH_EMAIL,
     ROUTE_DISPATCH_STATUS,
@@ -61,6 +63,10 @@ def test_dispatch_check_in_spec_preserves_existing_values() -> None:
     }
     assert DispatchCampaign.REQUEST.kind is spec.request_campaign_kind
     assert DispatchCampaign.REMINDERS.kind is spec.reminder_campaign_kind
+    assert (
+        frozenset({EmailCampaignKind.DISPATCH_REQUEST, EmailCampaignKind.DISPATCH_REMINDERS})
+        == DISPATCH_KINDS
+    )
 
     with pytest.raises(FrozenInstanceError):
         spec.status_attr = "changed"  # type: ignore[misc]
@@ -92,6 +98,10 @@ def test_receipt_check_in_spec_has_separate_storage_and_security_values() -> Non
     }
     assert ReceiptCampaign.REQUEST.kind is spec.request_campaign_kind
     assert ReceiptCampaign.REMINDERS.kind is spec.reminder_campaign_kind
+    assert (
+        frozenset({EmailCampaignKind.RECEIPT_REQUEST, EmailCampaignKind.RECEIPT_REMINDERS})
+        == RECEIPT_KINDS
+    )
 
 
 def test_combined_recovery_has_one_queue_kind_per_purpose() -> None:

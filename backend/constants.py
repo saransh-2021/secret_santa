@@ -341,12 +341,40 @@ class OrganizerCommand(StrEnum):
     WATCH_EMAIL_REQUESTS = "watch-email-requests"
     CHECK_ENV = "check-env"
     SETTINGS = "settings"
+    MAIL = "mail"
+    WORKER = "worker"
+
+
+class CliMailAction(StrEnum):
+    """Organizer mail command delivery action."""
+
+    DRAFT = "draft"
+    SEND = "send"
+    QUEUE = "queue"
+
+
+class CliInitDrawAction(StrEnum):
+    """Organizer draw initialization delivery action."""
+
+    DRAFT = "draft"
+    SEND = "send"
+    QUEUE = "queue"
+    NONE = "none"
+
+
+class CliMailTransport(StrEnum):
+    """Organizer mail delivery transport."""
+
+    LOCAL = "local"
+    OUTLOOK = "outlook"
+    SMTP = "smtp"
 
 
 DRAFTS_DIR = Path("drafts")
 INVITE_DIR = DRAFTS_DIR / EmailCampaignKind.INVITES.value
 REMINDER_DIR = DRAFTS_DIR / EmailCampaignKind.REMINDERS.value
 UNREVEALED_DIR = DRAFTS_DIR / "unrevealed"
+RETRY_DRAFTS_DIR = DRAFTS_DIR / "retries"
 PARTICIPANT_TEMPLATE_PATH = DRAFTS_DIR / "sample_participants.xlsx"
 MAX_GROUPED_EMAIL_RECIPIENTS = 50
 
@@ -360,6 +388,21 @@ DRAFT_STEMS = {
     EmailCampaignKind.RECEIPT_REMINDERS: "receipt_reminder",
     EmailCampaignKind.REVEAL_DAY: "reveal_day",
     EmailCampaignKind.EVENT_THANK_YOU: "event_thank_you",
+}
+CAMPAIGN_DRAFT_DIRS: dict[EmailCampaignKind, Path] = {
+    EmailCampaignKind.INVITES: INVITE_DIR,
+    EmailCampaignKind.REMINDERS: REMINDER_DIR,
+    EmailCampaignKind.UNREVEALED_FALLBACK: UNREVEALED_DIR,
+    EmailCampaignKind.DISPATCH_REQUEST: DRAFTS_DIR
+    / f"{DRAFT_STEMS[EmailCampaignKind.DISPATCH_REQUEST]}s",
+    EmailCampaignKind.DISPATCH_REMINDERS: DRAFTS_DIR
+    / f"{DRAFT_STEMS[EmailCampaignKind.DISPATCH_REMINDERS]}s",
+    EmailCampaignKind.RECEIPT_REQUEST: DRAFTS_DIR
+    / f"{DRAFT_STEMS[EmailCampaignKind.RECEIPT_REQUEST]}s",
+    EmailCampaignKind.RECEIPT_REMINDERS: DRAFTS_DIR
+    / f"{DRAFT_STEMS[EmailCampaignKind.RECEIPT_REMINDERS]}s",
+    EmailCampaignKind.REVEAL_DAY: DRAFTS_DIR / "campaigns",
+    EmailCampaignKind.EVENT_THANK_YOU: DRAFTS_DIR / "campaigns",
 }
 
 
@@ -377,7 +420,9 @@ class DispatchCampaign(StrEnum):
         return EmailCampaignKind.DISPATCH_REMINDERS
 
 
-DISPATCH_KINDS = frozenset(command.kind for command in DispatchCampaign)
+DISPATCH_KINDS: frozenset[EmailCampaignKind] = frozenset(
+    {EmailCampaignKind.DISPATCH_REQUEST, EmailCampaignKind.DISPATCH_REMINDERS}
+)
 
 
 class ReceiptCampaign(StrEnum):
@@ -394,7 +439,9 @@ class ReceiptCampaign(StrEnum):
         return EmailCampaignKind.RECEIPT_REMINDERS
 
 
-RECEIPT_KINDS = frozenset(command.kind for command in ReceiptCampaign)
+RECEIPT_KINDS: frozenset[EmailCampaignKind] = frozenset(
+    {EmailCampaignKind.RECEIPT_REQUEST, EmailCampaignKind.RECEIPT_REMINDERS}
+)
 
 
 class DispatchAnswer(StrEnum):

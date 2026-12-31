@@ -47,7 +47,6 @@ from backend.constants import (
     ADMIN_SUBROUTE_SETUP_PAGE,
     ADMIN_SUBROUTE_TOGGLE_REGISTRATION,
     API_PREFIX,
-    ARRIVAL_CAMPAIGN_KINDS,
     HEADER_CACHE_CONTROL,
     HEADER_ORGANIZER_SYNC,
     HEADER_X_ACCEL_BUFFERING,
@@ -103,14 +102,17 @@ from backend.security.crypto import CryptoDecryptionError
 from backend.security.mfa import AdminAuthenticator, AdminSession
 from backend.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip
 from backend.services.campaigns import (
+    CAMPAIGN_CHANGED_MESSAGE,
+    NO_FAILED_RECIPIENTS_MESSAGE,
+    CampaignQueueRetryError,
     MissingPinVaultError,
     ReceiptCampaignGateError,
     build_campaign_batch,
     build_retry_batch,
-    campaign_queue_targets,
     decrypt_pairings_map,
     enforce_receipt_campaign_gate,
-    select_campaign_targets,
+    enqueue_campaign_for_manifest,
+    retry_queued_campaign,
 )
 from backend.services.email_worker import resolve_email_review
 from backend.services.environment_settings import (
@@ -153,8 +155,6 @@ _STORAGE_UNAVAILABLE_MSG = (
     "The Secret Santa storage vault is temporarily unreachable. Please try again."
 )
 _NO_MANIFEST_MSG = "No active draw manifest"
-_CAMPAIGN_CHANGED_MSG = "Campaign changed. Refresh before retrying."
-_NO_FAILED_RECIPIENTS_MSG = "No failed recipients remain."
 _SETTINGS_FIELDS = frozenset(name.value for name in EnvironmentSettingName)
 _SETTINGS_FORM_CONTROLS = frozenset(
     {"submission_id", "expected_updated_at", "confirmed_environment", "reset_name"}
@@ -173,10 +173,6 @@ class _SettingsFormUpdate:
     reset_names: tuple[EnvironmentSettingName, ...]
     expected_updated_at: datetime | None
     confirmed_environment: AppEnv | None
-
-
-class _CampaignQueueRequestError(RuntimeError):
-    """A stale or empty queue retry that should become a conflict response."""
 
 
 def _unauthorized_json() -> Response:
@@ -452,44 +448,31 @@ def build_admin_routers(
         include_revealed: bool,
         retry_at: str | None,
         draw_id: str,
+        force_early: bool,
     ) -> int:
         """Queue a fresh campaign or conditionally requeue only its failed rows."""
         if retry_at is None:
-            targets = select_campaign_targets(
-                manifest,
+            result = await enqueue_campaign_for_manifest(
+                manifest=manifest,
+                queue=queue,
                 kind=kind,
+                settings=settings,
+                arrival_date=arrival_date,
                 include_revealed=include_revealed,
+                force_early=force_early,
             )
-            queue_targets = campaign_queue_targets(manifest, kind, targets.giver_ids)
-            arrival_label = (
-                settings.for_draw(manifest).target_arrival(arrival_date)
-                if kind in ARRIVAL_CAMPAIGN_KINDS
-                else ""
-            )
-            return await queue.enqueue_campaign(
-                manifest,
-                giver_ids=queue_targets,
-                kind=kind,
-                arrival_date_label=arrival_label,
-                include_revealed=include_revealed,
-            )
+            return result.queued_count
 
-        try:
-            retry_token = datetime.fromisoformat(retry_at.replace("Z", "+00:00"))
-        except ValueError as exc:
-            raise _CampaignQueueRequestError(_CAMPAIGN_CHANGED_MSG) from exc
-        latest = await queue.campaign_retry_at(manifest, kind)
-        if draw_id != manifest.draw_id or latest != retry_token:
-            raise _CampaignQueueRequestError(_CAMPAIGN_CHANGED_MSG)
-        failed_targets = await queue.failed_campaign_targets(manifest, kind)
-        if not failed_targets:
-            raise _CampaignQueueRequestError(_NO_FAILED_RECIPIENTS_MSG)
-        return await queue.retry_campaign(
-            manifest,
+        result = await retry_queued_campaign(
+            manifest=manifest,
+            queue=queue,
             kind=kind,
-            giver_ids=failed_targets,
-            retry_at=retry_token,
+            settings=settings,
+            retry_at=retry_at,
+            expected_draw_id=draw_id,
+            force_early=force_early,
         )
+        return result.queued_count
 
     async def _live_manifest_for_export(export: str) -> DrawManifest | Response:
         """Fetch the live draw for a workbook export, or the error reply to send instead."""
@@ -1251,10 +1234,11 @@ def build_admin_routers(
                     include_revealed=include_rev_flag,
                     retry_at=retry_at,
                     draw_id=draw_id,
+                    force_early=_form_flag(force_early),
                 )
             except MissingPinVaultError as exc:
                 return failure(HTTPStatus.BAD_REQUEST, str(exc))
-            except _CampaignQueueRequestError as exc:
+            except (CampaignQueueRetryError, ReceiptCampaignGateError, SeedBlocksMailError) as exc:
                 return failure(HTTPStatus.CONFLICT, str(exc))
             except CampaignConflictError:
                 return failure(
@@ -1280,12 +1264,12 @@ def build_admin_routers(
                     or previous.recorded_at != retry_at
                     or not previous.failed
                 ):
-                    return failure(HTTPStatus.CONFLICT, _CAMPAIGN_CHANGED_MSG)
+                    return failure(HTTPStatus.CONFLICT, CAMPAIGN_CHANGED_MESSAGE)
                 retry = await build_retry_batch(
                     manifest, parsed_kind, settings, pbkdf2_iterations=pbkdf2_iterations
                 )
                 if retry is None:
-                    return failure(HTTPStatus.CONFLICT, _NO_FAILED_RECIPIENTS_MSG)
+                    return failure(HTTPStatus.CONFLICT, NO_FAILED_RECIPIENTS_MESSAGE)
                 batch = retry
             else:
                 batch = await build_campaign_batch(

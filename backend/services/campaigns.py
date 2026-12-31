@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import cast
 
 from backend.constants import (
+    ARRIVAL_CAMPAIGN_KINDS,
     CHECK_IN_SPECS,
     DRAFT_STEMS,
     MAX_GROUPED_EMAIL_RECIPIENTS,
@@ -20,7 +21,7 @@ from backend.constants import (
     EmailCampaignKind,
     ParticipantStatus,
 )
-from backend.database import ManifestRepository
+from backend.database import ManifestRepository, RecoveryQueueRepository
 from backend.models.domain import (
     CampaignDelivery,
     DrawManifest,
@@ -37,6 +38,7 @@ from backend.security.crypto import (
 from backend.services.mailer import (
     PreparedEmail,
     draft_filename,
+    ensure_mail_allowed,
     load_pins_from_invite_dir,
     prepare_check_in_email,
     prepare_direct_reveal_email,
@@ -57,6 +59,25 @@ class MissingPinVaultError(ValueError):
 
 class ReceiptCampaignGateError(RuntimeError):
     """The first receipt campaign is not yet unlocked by dispatch confirmations."""
+
+
+CAMPAIGN_CHANGED_MESSAGE = "Campaign changed. Refresh before retrying."
+NO_FAILED_RECIPIENTS_MESSAGE = "No failed recipients remain."
+
+
+class CampaignQueueRetryError(RuntimeError):
+    """A queue retry is stale or has no confirmed failures to requeue."""
+
+
+@dataclass(frozen=True, slots=True)
+class QueuedCampaignResult:
+    """Typed result from enqueueing a campaign or retrying its failed recipients."""
+
+    draw_id: str
+    kind: EmailCampaignKind
+    queued_count: int
+    skipped_count: int = 0
+    arrival_date_label: str = ""
 
 
 def required_receipt_dispatched_count(manifest: DrawManifest, percent: int) -> int:
@@ -175,6 +196,110 @@ def campaign_queue_targets(
             if chunk[0].giver_id in selected
         )
     return tuple(selected_giver_ids)
+
+
+async def enqueue_campaign_for_manifest(
+    *,
+    manifest: DrawManifest,
+    queue: RecoveryQueueRepository,
+    kind: EmailCampaignKind,
+    settings: AppSettings,
+    arrival_date: str | None = None,
+    include_revealed: bool = False,
+    force_early: bool = False,
+    candidate_giver_ids: set[str] | None = None,
+    ordered_giver_ids: Sequence[str] | None = None,
+) -> QueuedCampaignResult:
+    """Select and enqueue one campaign without decrypting participant secrets."""
+    ensure_mail_allowed(settings)
+    if kind in RECEIPT_KINDS:
+        enforce_receipt_campaign_gate(
+            manifest,
+            percent=settings.receipt_min_dispatched_percent,
+            force=force_early,
+        )
+    selection = select_campaign_targets(
+        manifest,
+        kind=kind,
+        include_revealed=include_revealed,
+        candidate_giver_ids=candidate_giver_ids,
+        ordered_giver_ids=ordered_giver_ids,
+    )
+    queue_targets = campaign_queue_targets(manifest, kind, selection.giver_ids)
+    arrival_label = (
+        settings.for_draw(manifest).target_arrival(arrival_date)
+        if kind in ARRIVAL_CAMPAIGN_KINDS
+        else ""
+    )
+    queued_count = await queue.enqueue_campaign(
+        manifest,
+        giver_ids=queue_targets,
+        kind=kind,
+        arrival_date_label=arrival_label,
+        include_revealed=include_revealed,
+    )
+    return QueuedCampaignResult(
+        draw_id=manifest.draw_id,
+        kind=kind,
+        queued_count=queued_count,
+        skipped_count=selection.skipped_count,
+        arrival_date_label=arrival_label,
+    )
+
+
+async def retry_queued_campaign(
+    *,
+    manifest: DrawManifest,
+    queue: RecoveryQueueRepository,
+    kind: EmailCampaignKind,
+    settings: AppSettings,
+    retry_at: str | datetime | None = None,
+    expected_draw_id: str | None = None,
+    force_early: bool = False,
+) -> QueuedCampaignResult:
+    """Conditionally requeue only confirmed campaign failures."""
+    ensure_mail_allowed(settings)
+    if kind in RECEIPT_KINDS:
+        enforce_receipt_campaign_gate(
+            manifest,
+            percent=settings.receipt_min_dispatched_percent,
+            force=force_early,
+        )
+    if expected_draw_id is not None and expected_draw_id != manifest.draw_id:
+        raise CampaignQueueRetryError(CAMPAIGN_CHANGED_MESSAGE)
+
+    latest = await queue.campaign_retry_at(manifest, kind)
+    if retry_at is not None:
+        try:
+            retry_token = (
+                datetime.fromisoformat(retry_at.replace("Z", "+00:00"))
+                if isinstance(retry_at, str)
+                else retry_at
+            )
+        except ValueError as exc:
+            raise CampaignQueueRetryError(CAMPAIGN_CHANGED_MESSAGE) from exc
+        if latest != retry_token:
+            raise CampaignQueueRetryError(CAMPAIGN_CHANGED_MESSAGE)
+        failed_targets = await queue.failed_campaign_targets(manifest, kind)
+        if not failed_targets:
+            raise CampaignQueueRetryError(NO_FAILED_RECIPIENTS_MESSAGE)
+    else:
+        failed_targets = await queue.failed_campaign_targets(manifest, kind)
+        if not failed_targets or latest is None:
+            raise CampaignQueueRetryError(NO_FAILED_RECIPIENTS_MESSAGE)
+        retry_token = latest
+
+    queued_count = await queue.retry_campaign(
+        manifest,
+        kind=kind,
+        giver_ids=failed_targets,
+        retry_at=retry_token,
+    )
+    return QueuedCampaignResult(
+        draw_id=manifest.draw_id,
+        kind=kind,
+        queued_count=queued_count,
+    )
 
 
 @dataclass(frozen=True)
