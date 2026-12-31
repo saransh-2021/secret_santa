@@ -75,6 +75,7 @@ SETTING_SECTIONS: dict[str, tuple[Setting, ...]] = {
     "Encryption and organizer sign-in": (
         Setting("master_encryption_key", Need.LIVE, UsedBy.ALL),
         Setting("admin_secret_path", Need.OPTIONAL, UsedBy.PORTAL),
+        Setting("admin_username", Need.OPTIONAL, UsedBy.PORTAL),
         Setting("admin_pin", Need.PIN_OR_HASH, UsedBy.PORTAL),
         Setting("admin_pin_hash", Need.PIN_OR_HASH, UsedBy.PORTAL),
         Setting("admin_mfa_secret", Need.LIVE, UsedBy.PORTAL),

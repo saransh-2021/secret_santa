@@ -522,3 +522,22 @@ def test_live_mode_requires_database_plugin_and_validates_webhook(
             google_script_secret=SecretStr("short"),
             **common_live,
         )
+
+
+def test_admin_username_defaults_to_superadmin() -> None:
+    """The bootstrap organizer username remains the documented default."""
+    assert AppSettings(_env_file=None).admin_username == "superadmin"
+
+
+def test_admin_username_normalizes_whitespace_and_case() -> None:
+    """Explicit organizer usernames are normalized before validation and storage."""
+    settings = AppSettings(admin_username="  Owner.Admin_1 ", _env_file=None)
+
+    assert settings.admin_username == "owner.admin_1"
+
+
+@pytest.mark.parametrize("admin_username", ["a", "bad space"])
+def test_invalid_admin_usernames_raise_validation_error(admin_username: str) -> None:
+    """Short, spaced, or structurally invalid usernames fail settings validation."""
+    with pytest.raises(ValidationError):
+        AppSettings(admin_username=admin_username, _env_file=None)

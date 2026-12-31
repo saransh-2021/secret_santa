@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import pyotp
 from itsdangerous import BadSignature, SignatureExpired, TimestampSigner
@@ -17,20 +18,35 @@ from backend.constants import (
     ADMIN_CLAIM_PREFIX,
     ADMIN_SESSION_MAX_AGE_SECONDS,
     ADMIN_SESSION_SIGNER_SALT,
+    BOOTSTRAP_ORGANIZER_USER_ID,
     CHECK_IN_SPECS,
     DEFAULT_ADMIN_SESSION_IDLE_SECONDS,
+    DEFAULT_ADMIN_USERNAME,
     DISPATCH_CLAIM_MAX_AGE_SECONDS,
     MAX_ACTIVE_ADMIN_SESSIONS,
     MAX_PENDING_ADMIN_FORMS,
     MAX_SIGNED_TOKEN_LENGTH,
+    PBKDF2_ITERATIONS,
     SESSION_NONCE_BYTES,
     SHA256_HEX_LENGTH,
     TOTP_DIGITS,
     TOTP_INTERVAL_SECONDS,
     TOTP_VALID_WINDOW,
     CheckInPurpose,
+    OrganizerRole,
 )
+from backend.security.crypto import CryptoDecryptionError
+from backend.security.organizer_credentials import (
+    normalize_organizer_username,
+    open_organizer_mfa_secret,
+    perform_dummy_pin_verification,
+    verify_pin_verifier,
+)
+from backend.security.rbac import role_requires_mfa
 from backend.settings import AppSettings
+
+if TYPE_CHECKING:
+    from backend.database import DatabasePlugin
 
 
 class CheckInTokenClaim(NamedTuple):
@@ -41,6 +57,37 @@ class CheckInTokenClaim(NamedTuple):
 
 
 DispatchTokenClaim = CheckInTokenClaim
+
+
+@dataclass(frozen=True, slots=True)
+class AuthenticatedOrganizer:
+    """Identity and credential revision established during organizer login."""
+
+    user_id: str
+    username: str
+    role: OrganizerRole
+    is_bootstrap: bool
+    credential_revision: int
+
+
+def _match_totp_counter(mfa_secret: str, candidate_code: str, now_int: int) -> int | None:
+    """Return the newest accepted TOTP counter without mutating replay state."""
+    cleaned_code = candidate_code.strip().replace(" ", "")
+    if len(cleaned_code) != TOTP_DIGITS or not cleaned_code.isdigit():
+        return None
+    normalized_secret = mfa_secret.strip().replace(" ", "")
+    if not normalized_secret:
+        return None
+    totp = pyotp.TOTP(normalized_secret, digits=TOTP_DIGITS, interval=TOTP_INTERVAL_SECONDS)
+    base_counter = now_int // TOTP_INTERVAL_SECONDS
+    matched_counter: int | None = None
+    for offset in range(-TOTP_VALID_WINDOW, TOTP_VALID_WINDOW + 1):
+        counter = base_counter + offset
+        if counter >= 0 and hmac.compare_digest(
+            totp.at(counter * TOTP_INTERVAL_SECONDS), cleaned_code
+        ):
+            matched_counter = counter
+    return matched_counter
 
 
 def create_check_in_token(
@@ -166,10 +213,15 @@ def verify_dispatch_token(
 
 @dataclass(slots=True)
 class AdminSession:
-    """Keep pending forms and one-time messages local to a signed-in organizer."""
+    """Keep identity, forms, and one-time messages local to a signed-in organizer."""
 
     expires: float
     idle_until: float
+    user_id: str = BOOTSTRAP_ORGANIZER_USER_ID
+    username: str = DEFAULT_ADMIN_USERNAME
+    role: OrganizerRole = OrganizerRole.SUPERADMIN
+    is_bootstrap: bool = True
+    credential_revision: int = 1
     notices: dict[str, str] = field(default_factory=dict)
     _forms: dict[str, str] = field(default_factory=dict)
 
@@ -208,7 +260,15 @@ class AdminSessionManager:
         self._sessions: dict[bytes, AdminSession] = {}
         self._boot_id = boot_id or secrets.token_hex(SESSION_NONCE_BYTES)
 
-    def create_session_token(self) -> str:
+    def create_session_token(
+        self,
+        *,
+        user_id: str = BOOTSTRAP_ORGANIZER_USER_ID,
+        username: str = DEFAULT_ADMIN_USERNAME,
+        role: OrganizerRole = OrganizerRole.SUPERADMIN,
+        is_bootstrap: bool = True,
+        credential_revision: int = 1,
+    ) -> str:
         """Mint a fresh timestamp-signed session token bound to this server boot."""
         nonce = secrets.token_hex(SESSION_NONCE_BYTES)
         raw_claim = f"{ADMIN_CLAIM_PREFIX}:{self._boot_id}:{nonce}"
@@ -222,8 +282,13 @@ class AdminSessionManager:
         if len(self._sessions) >= MAX_ACTIVE_ADMIN_SESSIONS:
             del self._sessions[next(iter(self._sessions))]
         self._sessions[hashlib.sha256(signed).digest()] = AdminSession(
-            now + self._max_age_seconds,
-            now + self._idle_seconds,
+            expires=now + self._max_age_seconds,
+            idle_until=now + self._idle_seconds,
+            user_id=user_id,
+            username=username,
+            role=role,
+            is_bootstrap=is_bootstrap,
+            credential_revision=credential_revision,
         )
         return signed.decode("utf-8")
 
@@ -231,6 +296,37 @@ class AdminSessionManager:
         """Forget the active session immediately on sign-out."""
         if token and len(token) <= MAX_SIGNED_TOKEN_LENGTH:
             self._sessions.pop(hashlib.sha256(token.encode()).digest(), None)
+
+    def revoke_user_sessions(self, user_id: str) -> tuple[bytes, ...]:
+        """Remove all sessions for one organizer and return their token digests."""
+        revoked = tuple(
+            key for key, session in self._sessions.items() if session.user_id == user_id
+        )
+        for key in revoked:
+            del self._sessions[key]
+        return revoked
+
+    async def revalidate_session(
+        self,
+        token: str | None,
+        *,
+        database: DatabasePlugin | None = None,
+        touch: bool = True,
+    ) -> AdminSession | None:
+        """Validate a session and evict stale database-organizer identities."""
+        session = self.active_session(token, touch=touch)
+        if session is None or session.is_bootstrap or database is None:
+            return session
+        user = await database.organizer_users.get_by_id(session.user_id)
+        if (
+            user is not None
+            and user.enabled
+            and user.role is session.role
+            and user.credential_revision == session.credential_revision
+        ):
+            return session
+        self.end_session(token)
+        return None
 
     def verify_session_token(self, token: str | None, *, touch: bool = True) -> bool:
         """Check whether the organizer is currently signed in."""
@@ -271,16 +367,18 @@ class AdminSessionManager:
 
 
 class AdminAuthenticator:
-    """Verifies ADMIN_PIN + TOTP MFA in constant time with 30-second window anti-replay."""
+    """Verify bootstrap and database organizer credentials with replay protection."""
 
     def __init__(
         self,
         *,
         settings: AppSettings,
         clock: Callable[[], float] = time.time,
+        pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     ) -> None:
         self._settings = settings
         self._clock = clock
+        self._pbkdf2_iterations = pbkdf2_iterations
         self._last_accepted_counter: int | None = None
         self.sessions = AdminSessionManager(
             secret_key=settings.admin_session_secret.get_secret_value(),
@@ -306,47 +404,126 @@ class AdminAuthenticator:
         return hmac.compare_digest(cleaned.encode("utf-8"), configured_pin.encode("utf-8"))
 
     def verify_totp_and_consume_window(self, candidate_code: str) -> bool:
-        """Verify 6-digit TOTP (valid_window=1) and block replay of any used/older counter."""
-        cleaned_code = candidate_code.strip().replace(" ", "")
-        if len(cleaned_code) != TOTP_DIGITS or not cleaned_code.isdigit():
-            return False
-
-        mfa_secret = self._settings.admin_mfa_secret.get_secret_value().strip().replace(" ", "")
-        if not mfa_secret:
-            return False
-
-        totp = pyotp.TOTP(mfa_secret, digits=TOTP_DIGITS, interval=TOTP_INTERVAL_SECONDS)
-        now_int = int(self._clock())
-        base_counter = now_int // TOTP_INTERVAL_SECONDS
-
-        matched_counter: int | None = None
-        for offset in range(-TOTP_VALID_WINDOW, TOTP_VALID_WINDOW + 1):
-            counter = base_counter + offset
-            if counter < 0:
-                continue
-            expected_code = totp.at(counter * TOTP_INTERVAL_SECONDS)
-            if hmac.compare_digest(expected_code, cleaned_code):
-                matched_counter = counter
-
+        """Verify 6-digit TOTP and block replay of any used or older counter."""
+        matched_counter = _match_totp_counter(
+            self._settings.admin_mfa_secret.get_secret_value(),
+            candidate_code,
+            int(self._clock()),
+        )
         if matched_counter is None:
             return False
-
         if (
             self._last_accepted_counter is not None
             and matched_counter <= self._last_accepted_counter
         ):
             return False
-
         self._last_accepted_counter = matched_counter
         return True
 
     def authenticate(self, *, candidate_pin: str, candidate_totp: str) -> bool:
-        """Verify both PIN and TOTP in constant time, consuming TOTP counter iff valid."""
+        """Verify bootstrap PIN and TOTP, consuming the TOTP counter only if valid."""
         pin_ok = self.verify_pin(candidate_pin)
         if not pin_ok:
-            # Perform dummy TOTP compute to equalize timing without consuming a valid TOTP counter
             mfa_secret = self._settings.admin_mfa_secret.get_secret_value().strip()
             if mfa_secret:
                 _ = pyotp.TOTP(mfa_secret).at(int(self._clock()))
             return False
         return self.verify_totp_and_consume_window(candidate_totp)
+
+    async def authenticate_user(
+        self,
+        *,
+        username: str,
+        candidate_pin: str,
+        candidate_totp: str = "",
+        database: DatabasePlugin | None = None,
+    ) -> AuthenticatedOrganizer | None:
+        """Authenticate a bootstrap or database organizer without leaking lookup state."""
+        try:
+            normalized_username = normalize_organizer_username(username)
+        except ValueError:
+            await asyncio.to_thread(
+                perform_dummy_pin_verification,
+                iterations=self._pbkdf2_iterations,
+            )
+            return None
+
+        bootstrap_username = getattr(
+            self._settings,
+            "admin_username",
+            DEFAULT_ADMIN_USERNAME,
+        )
+        if normalized_username == normalize_organizer_username(bootstrap_username):
+            await asyncio.to_thread(
+                perform_dummy_pin_verification,
+                iterations=self._pbkdf2_iterations,
+            )
+            if not self.verify_pin(candidate_pin) or not self.verify_totp_and_consume_window(
+                candidate_totp
+            ):
+                return None
+            return AuthenticatedOrganizer(
+                user_id=BOOTSTRAP_ORGANIZER_USER_ID,
+                username=bootstrap_username,
+                role=OrganizerRole.SUPERADMIN,
+                is_bootstrap=True,
+                credential_revision=1,
+            )
+
+        if database is None:
+            await asyncio.to_thread(
+                perform_dummy_pin_verification,
+                iterations=self._pbkdf2_iterations,
+            )
+            return None
+        user = await database.organizer_users.get_by_username(normalized_username)
+        if user is None or not user.enabled:
+            await asyncio.to_thread(
+                perform_dummy_pin_verification,
+                iterations=self._pbkdf2_iterations,
+            )
+            return None
+        if not await asyncio.to_thread(
+            verify_pin_verifier,
+            candidate_pin,
+            user.pin_verifier,
+            iterations=self._pbkdf2_iterations,
+        ):
+            return None
+
+        if not role_requires_mfa(user.role):
+            if candidate_totp.strip():
+                return None
+        else:
+            if user.sealed_mfa_secret is None:
+                return None
+            try:
+                mfa_secret = await asyncio.to_thread(
+                    open_organizer_mfa_secret,
+                    user.sealed_mfa_secret,
+                    self._settings.master_encryption_key.get_secret_value(),
+                    environment=self._settings.app_env,
+                    user_id=user.user_id,
+                    iterations=self._pbkdf2_iterations,
+                )
+            except CryptoDecryptionError:
+                return None
+            matched_counter = _match_totp_counter(
+                mfa_secret,
+                candidate_totp,
+                int(self._clock()),
+            )
+            if matched_counter is None or not await database.organizer_users.advance_totp_counter(
+                user.user_id,
+                matched_counter=matched_counter,
+                expected_credential_revision=user.credential_revision,
+            ):
+                return None
+
+        return AuthenticatedOrganizer(
+            user_id=user.user_id,
+            username=user.username,
+            role=user.role,
+            is_bootstrap=False,
+            credential_revision=user.credential_revision,
+        )

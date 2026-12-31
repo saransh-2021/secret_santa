@@ -30,6 +30,7 @@ from backend.constants import (
     DATABASE_PLUGIN_CHOICES,
     DEFAULT_ADMIN_SECRET_PATH,
     DEFAULT_ADMIN_SESSION_IDLE_SECONDS,
+    DEFAULT_ADMIN_USERNAME,
     DEFAULT_DISPATCH_MONTH_DAY,
     DEFAULT_EMAIL_QUEUE_RETENTION_HOURS,
     DEFAULT_REVEAL_MONTH_DAY,
@@ -54,6 +55,7 @@ from backend.constants import (
 )
 from backend.event import arrival_label, budget_label, event_date_label
 from backend.models.domain import AutomationStepRecord, DrawManifest, EnvironmentSettings
+from backend.security.organizer_credentials import normalize_organizer_username
 from backend.security.sanitize import (
     validate_and_normalize_email,
     validate_https_webhook_url,
@@ -106,6 +108,7 @@ class AppSettings(BaseSettings):
 
     # Stealth Admin Portal configuration
     admin_secret_path: str = Field(default=DEFAULT_ADMIN_SECRET_PATH)
+    admin_username: str = Field(default=DEFAULT_ADMIN_USERNAME)
     admin_pin: SecretStr = Field(default=SecretStr(""))
     admin_pin_hash: SecretStr = Field(default=SecretStr(""))
     admin_mfa_secret: SecretStr = Field(default=SecretStr("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"))
@@ -643,6 +646,18 @@ class AppSettings(BaseSettings):
             return self.arrival_date_label
         assert self.reveal_date is not None
         return arrival_label(cleaned, year=self.reveal_date.year)
+
+    @field_validator("admin_username", mode="before")
+    @classmethod
+    def validate_admin_username(cls, value: object) -> str:
+        """Normalize the bootstrap organizer username before validating its shape."""
+        if value is None:
+            raise ValueError("ADMIN_USERNAME is required.")
+        try:
+            raw_username = value if isinstance(value, str) else str(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("ADMIN_USERNAME must be a valid string.") from exc
+        return normalize_organizer_username(raw_username)
 
     @field_validator("admin_secret_path")
     @classmethod

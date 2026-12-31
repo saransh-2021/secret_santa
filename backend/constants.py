@@ -379,6 +379,7 @@ class OrganizerCommand(StrEnum):
     WATCH_EMAIL_REQUESTS = "watch-email-requests"
     CHECK_ENV = "check-env"
     SETTINGS = "settings"
+    USERS = "users"
 
 
 DRAFTS_DIR = Path("drafts")

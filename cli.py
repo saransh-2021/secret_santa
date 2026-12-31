@@ -18,6 +18,7 @@ import pyotp
 from pydantic import ValidationError
 
 from backend.constants import (
+    BOOTSTRAP_ORGANIZER_USER_ID,
     DRAFT_STEMS,
     DRAFTS_DIR,
     INVITE_DIR,
@@ -35,6 +36,7 @@ from backend.constants import (
     EmailWorkerPlugin,
     EnvironmentSettingName,
     OrganizerCommand,
+    OrganizerRole,
     OutlookMode,
     ReceiptCampaign,
 )
@@ -44,6 +46,9 @@ from backend.database import (
     ManifestOverwriteError,
     ManifestRepository,
     ManifestStorageError,
+    OrganizerUserConflictError,
+    OrganizerUserExistsError,
+    OrganizerUserNotFoundError,
     QueueUnavailableError,
     build_database,
 )
@@ -55,6 +60,7 @@ from backend.email import (
 from backend.env_report import SettingsReport, format_report, settings_report
 from backend.models.domain import DrawManifest, EncryptedEntry, EnvironmentSettings
 from backend.security.crypto import CryptoDecryptionError
+from backend.security.organizer_credentials import normalize_organizer_username
 from backend.services.campaigns import (
     CampaignBatch,
     ReceiptCampaignGateError,
@@ -88,6 +94,18 @@ from backend.services.matcher import (
     UnsafeTestSeedError,
     ZeroKnowledgeProofError,
     generate_verified_draw,
+)
+from backend.services.organizer_users import (
+    OrganizerOnboardingBundle,
+    OrganizerSelfLockoutError,
+    OrganizerUserValidationError,
+    change_organizer_user_role,
+    create_organizer_user,
+    delete_organizer_user,
+    list_organizer_users,
+    reset_organizer_user_pin,
+    rotate_organizer_user_mfa,
+    set_organizer_user_enabled,
 )
 from backend.services.pairing_swaps import SwapError, confirm_swap, pairing_rows, plan_reroll
 from backend.services.progress import announce, cli_progress, report
@@ -1098,6 +1116,31 @@ def _build_parser() -> argparse.ArgumentParser:
     del_cmd.add_argument("--env", choices=list(AppEnv), default=argparse.SUPPRESS)
     del_cmd.add_argument("name", choices=list(EnvironmentSettingName))
 
+    users_cmd = sub.add_parser(
+        OrganizerCommand.USERS, help="Manage organizer portal accounts and roles"
+    )
+    users_cmd.add_argument("--env", choices=list(AppEnv), default=None)
+    users_action = users_cmd.add_subparsers(dest="users_action", required=True)
+    users_list = users_action.add_parser("list")
+    users_list.add_argument("--env", choices=list(AppEnv), default=argparse.SUPPRESS)
+    users_create = users_action.add_parser("create")
+    users_create.add_argument("username")
+    users_create.add_argument("--role", choices=list(OrganizerRole), required=True)
+    users_create.add_argument("--pin", default=None)
+    users_create.add_argument("--env", choices=list(AppEnv), default=argparse.SUPPRESS)
+    users_set_role = users_action.add_parser("set-role")
+    users_set_role.add_argument("username")
+    users_set_role.add_argument("--role", choices=list(OrganizerRole), required=True)
+    users_set_role.add_argument("--env", choices=list(AppEnv), default=argparse.SUPPRESS)
+    users_reset_pin = users_action.add_parser("reset-pin")
+    users_reset_pin.add_argument("username")
+    users_reset_pin.add_argument("--pin", default=None)
+    users_reset_pin.add_argument("--env", choices=list(AppEnv), default=argparse.SUPPRESS)
+    for user_action_name in ("rotate-mfa", "enable", "disable", "delete"):
+        action_parser = users_action.add_parser(user_action_name)
+        action_parser.add_argument("username")
+        action_parser.add_argument("--env", choices=list(AppEnv), default=argparse.SUPPRESS)
+
     tpl_cmd = sub.add_parser(
         OrganizerCommand.GENERATE_TEMPLATE, help="Generate a blank sample .xlsx workbook"
     )
@@ -1160,6 +1203,130 @@ async def _run_settings_command(args: argparse.Namespace, settings: AppSettings)
         return 0
 
 
+def _print_onboarding_bundle(bundle: OrganizerOnboardingBundle) -> None:
+    """Print one organizer identity and any one-time onboarding credentials."""
+    print(f"User: {bundle.user.username} ({bundle.user.role.value}) [{bundle.user.user_id}]")
+    if bundle.plaintext_pin is not None:
+        print(f"PIN: {bundle.plaintext_pin}")
+    if bundle.mfa_secret is not None:
+        print(f"Generated Base32 Secret: {bundle.mfa_secret}")
+    if bundle.provisioning_uri is not None:
+        print(f"Provisioning URI: {bundle.provisioning_uri}")
+
+
+async def _resolve_organizer_user_target(
+    username: str,
+    settings: AppSettings,
+    database: DatabasePlugin,
+) -> tuple[str, datetime]:
+    """Resolve a CLI username to an optimistic-concurrency mutation target."""
+    normalized = normalize_organizer_username(username)
+    if normalized == settings.admin_username:
+        return BOOTSTRAP_ORGANIZER_USER_ID, datetime.now(UTC)
+    target = await database.organizer_users.get_by_username(normalized)
+    if target is None:
+        raise OrganizerUserNotFoundError(f"Organizer user '{normalized}' was not found.")
+    return target.user_id, target.updated_at
+
+
+async def _run_users_command(args: argparse.Namespace, settings: AppSettings) -> int:
+    """Run organizer-account lifecycle commands through the shared service layer."""
+    if args.env is not None and args.env != settings.app_env:
+        announce("--env must match APP_ENV.")
+        return 1
+    action: str = args.users_action
+    if action != "list" and settings.is_live and args.env != AppEnv.LIVE:
+        announce("LIVE user changes require --env live.")
+        return 1
+
+    async with _managed_database(settings) as database:
+        if action == "list":
+            summaries = await list_organizer_users(settings, database)
+            for summary in summaries:
+                print(
+                    "\t".join(
+                        (
+                            summary.user_id,
+                            summary.username,
+                            summary.role.value,
+                            "enabled" if summary.enabled else "disabled",
+                            "mfa" if summary.mfa_required else "pin-only",
+                            "bootstrap" if summary.is_bootstrap else "database",
+                        )
+                    )
+                )
+            return 0
+
+        if action == "create":
+            bundle = await create_organizer_user(
+                settings,
+                database,
+                username=args.username,
+                role=OrganizerRole(args.role),
+                pin=args.pin,
+                confirmed_environment=args.env,
+                pbkdf2_iterations=PBKDF2_ITERATIONS,
+            )
+            _print_onboarding_bundle(bundle)
+            return 0
+
+        user_id, expected_updated_at = await _resolve_organizer_user_target(
+            args.username, settings, database
+        )
+        if action == "set-role":
+            bundle = await change_organizer_user_role(
+                settings,
+                database,
+                user_id=user_id,
+                new_role=OrganizerRole(args.role),
+                expected_updated_at=expected_updated_at,
+                confirmed_environment=args.env,
+                pbkdf2_iterations=PBKDF2_ITERATIONS,
+            )
+            _print_onboarding_bundle(bundle)
+        elif action == "reset-pin":
+            bundle = await reset_organizer_user_pin(
+                settings,
+                database,
+                user_id=user_id,
+                new_pin=args.pin,
+                expected_updated_at=expected_updated_at,
+                confirmed_environment=args.env,
+                pbkdf2_iterations=PBKDF2_ITERATIONS,
+            )
+            _print_onboarding_bundle(bundle)
+        elif action == "rotate-mfa":
+            bundle = await rotate_organizer_user_mfa(
+                settings,
+                database,
+                user_id=user_id,
+                expected_updated_at=expected_updated_at,
+                confirmed_environment=args.env,
+                pbkdf2_iterations=PBKDF2_ITERATIONS,
+            )
+            _print_onboarding_bundle(bundle)
+        elif action == "enable" or action == "disable":
+            await set_organizer_user_enabled(
+                settings,
+                database,
+                user_id=user_id,
+                enabled=action == "enable",
+                expected_updated_at=expected_updated_at,
+                confirmed_environment=args.env,
+            )
+        elif action == "delete":
+            await delete_organizer_user(
+                settings,
+                database,
+                user_id=user_id,
+                expected_updated_at=expected_updated_at,
+                confirmed_environment=args.env,
+            )
+        else:
+            raise ValueError(f"Unknown organizer user action: {action}.")
+        return 0
+
+
 async def _load_settings_report() -> SettingsReport:
     """Build a report from bootstrap settings plus the configured database row."""
     static = settings_report()
@@ -1218,6 +1385,23 @@ def main(argv: list[str] | None = None) -> int:
         try:
             return asyncio.run(_run_settings_command(args, get_settings()))
         except (DatabaseConfigurationError, ManifestStorageError, ValidationError) as exc:
+            announce(str(exc))
+            return 1
+
+    if args.command == OrganizerCommand.USERS:
+        try:
+            return asyncio.run(_run_users_command(args, get_settings()))
+        except (
+            OrganizerUserValidationError,
+            OrganizerSelfLockoutError,
+            OrganizerUserExistsError,
+            OrganizerUserNotFoundError,
+            OrganizerUserConflictError,
+            ValueError,
+        ) as exc:
+            announce(str(exc))
+            return 1
+        except (DatabaseConfigurationError, ManifestStorageError) as exc:
             announce(str(exc))
             return 1
 
