@@ -294,7 +294,7 @@ export function GuessGame({ data, submit, busy = false, error, onDraftChange }) 
 
         {currentTurns.length ? (
           <div className="organizer-table-wrap">
-            <table className="reveal-table">
+            <table className="reveal-table min-w-2xl">
               <thead>
                 <tr>
                   <th>Name</th>
@@ -359,7 +359,7 @@ export function GuessGame({ data, submit, busy = false, error, onDraftChange }) 
         </div>
         {earlierTurns.length ? (
           <div className="organizer-table-wrap">
-            <table className="reveal-table">
+            <table className="reveal-table min-w-xl">
               <thead>
                 <tr>
                   <th>Group</th>

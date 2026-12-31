@@ -289,6 +289,12 @@ test('Guess game confirms Santa reveal and fits the phone layout', async ({ page
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   )
+  expect(
+    await page
+      .locator('.organizer-table-wrap table.reveal-table')
+      .first()
+      .evaluate((table) => table.scrollWidth >= 560),
+  ).toBe(true)
 
   await page.getByRole('button', { name: 'Show Santa for Member 0' }).click()
   await expect(page.getByRole('dialog', { name: 'Show Santa for Member 0' })).toContainText(
