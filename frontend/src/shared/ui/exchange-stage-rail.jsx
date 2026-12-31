@@ -1,9 +1,13 @@
 import { exchangeStageState } from '../../app/router'
 
-export function ExchangeStageRail({ stages, className = '' }) {
+export function ExchangeStageRail({ stages, variant = 'header', className = '' }) {
   if (!stages?.length) return null
+  const variantClass = variant === 'sheet' ? 'exchange-stage-section-sheet' : ''
   return (
-    <section aria-label="Exchange stages" className={`exchange-stage-section ${className}`.trim()}>
+    <section
+      aria-label="Exchange stages"
+      className={`exchange-stage-section ${variantClass} ${className}`.trim().replace(/\s+/g, ' ')}
+    >
       <ol className="exchange-stage-rail">
         {stages.map((step, index) => {
           const isCurrent = step.state === exchangeStageState.current

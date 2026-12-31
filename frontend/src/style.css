@@ -346,8 +346,16 @@
   }
   .public-sheet {
     width: 100%;
+    transition: max-width 0.2s ease;
+  }
+  .public-sheet-compact {
+    max-width: 32rem;
+  }
+  .public-sheet-medium {
     max-width: 42rem;
-    margin-inline: auto;
+  }
+  .public-sheet-unlocked {
+    max-width: 49rem;
   }
   @media (max-width: 640px) {
     .address-detail-row {
@@ -540,6 +548,53 @@
   }
   .exchange-stage-item[data-state='current'] .exchange-stage-label {
     color: #fffdf4;
+    font-weight: 750;
+  }
+  .exchange-stage-section-sheet {
+    padding: 0.65rem 0.85rem 0.75rem;
+    border: 1px solid var(--rule);
+    border-radius: 0.55rem;
+    background: var(--cream);
+  }
+  .exchange-stage-section-sheet .exchange-stage-line[data-connector='solid'] {
+    border-top: 3px double #c8963e;
+  }
+  .exchange-stage-section-sheet .exchange-stage-line[data-connector='dashed'] {
+    border-top: 2px dashed #d3c2a3;
+  }
+  .exchange-stage-section-sheet .exchange-stage-dot {
+    border-color: #cbb799;
+    background: var(--paper);
+  }
+  .exchange-stage-section-sheet .exchange-stage-item[data-state='completed'] .exchange-stage-dot {
+    background: var(--gold);
+    border-color: #b5842f;
+  }
+  .exchange-stage-section-sheet .exchange-stage-dot-current {
+    background: var(--wine);
+    border-color: var(--gold);
+    box-shadow: 0 0 0 3px rgba(148, 31, 45, 0.2);
+    animation: exchange-dot-pulse-sheet 2s ease-in-out infinite;
+  }
+  @keyframes exchange-dot-pulse-sheet {
+    0%,
+    100% {
+      transform: scale(1);
+      box-shadow: 0 0 0 3px rgba(148, 31, 45, 0.22);
+    }
+    50% {
+      transform: scale(1.22);
+      box-shadow: 0 0 0 7px rgba(148, 31, 45, 0.06);
+    }
+  }
+  .exchange-stage-section-sheet .exchange-stage-label {
+    color: var(--muted);
+  }
+  .exchange-stage-section-sheet .exchange-stage-item[data-state='completed'] .exchange-stage-label {
+    color: #4d382e;
+  }
+  .exchange-stage-section-sheet .exchange-stage-item[data-state='current'] .exchange-stage-label {
+    color: var(--wine);
     font-weight: 750;
   }
   .organizer-header-bar {
@@ -1330,9 +1385,14 @@
   }
   .check-in-stack {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
-    gap: 1rem;
+    grid-template-columns: 1fr;
+    gap: 0.85rem;
     align-items: start;
+  }
+  @media (min-width: 680px) {
+    .check-in-stack[data-count='2'] {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
   }
   .combined-check-ins {
     display: grid;
@@ -1340,22 +1400,67 @@
   }
   .check-in {
     display: grid;
-    gap: 0.75rem;
-    padding: 1rem 1.1rem;
+    gap: 0.6rem;
+    padding: 0.85rem 1rem;
     border-radius: 0.5rem;
     border: 1px solid var(--rule);
     background: var(--cream);
     text-align: left;
   }
+  .check-in-header,
+  .check-in-title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+  .check-in-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem 1rem;
+  }
+  .check-in-info {
+    flex: 1 1 13rem;
+    min-width: 0;
+  }
   .check-in-role {
-    margin-top: 0.15rem;
+    margin-top: 0.2rem;
     font-size: 0.76rem;
+    line-height: 1.35;
     color: var(--muted);
   }
+  .check-in-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+    flex: 0 0 auto;
+  }
+  .check-in-btn {
+    min-height: 2.25rem;
+    padding: 0.38rem 0.78rem;
+    border-radius: 0.42rem;
+    font-size: 0.82rem;
+    font-weight: 680;
+    white-space: nowrap;
+  }
   .check-in.check-in-confirmed {
-    padding: 0.75rem 1rem;
+    padding: 0.8rem 1rem;
     background: #f4f9f5;
     border-color: #c5decb;
+  }
+  .santa-thank-you-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+  .santa-thank-you-header > svg {
+    display: none;
   }
   .santa-thank-you {
     display: grid;
@@ -1644,7 +1749,7 @@
   }
   .recipient-groups {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
     gap: 1rem;
     margin-top: 0.85rem;
     text-align: left;

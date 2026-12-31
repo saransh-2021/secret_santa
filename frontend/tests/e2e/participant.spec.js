@@ -67,109 +67,118 @@ test('exchange stages stay connected on participant and signed-link pages', asyn
   await page.route('**' + API_PREFIX + routes.home, (route) =>
     route.fulfill({ json: { ...portal, timeline: [] } }),
   )
+  await page.route('**' + API_PREFIX + actions.reveal, (route) =>
+    route.fulfill({
+      json: {
+        event,
+        exchange_stages: exchangeStages,
+        recipient: { name: 'Recipient', address: '221B Baker St' },
+        dispatch_visible: true,
+        dispatch_request: { arrival_date_label: 'Dec 21' },
+        dispatched: null,
+        receipt_visible: false,
+        receipt_request: null,
+        received: null,
+        reveal_count: 1,
+      },
+    }),
+  )
   await page.route('**' + API_PREFIX + routes.checkInEmail, (route) =>
     route.fulfill({ json: { event, exchange_stages: exchangeStages, purposes: [] } }),
   )
 
-  for (const path of [routes.home, routes.checkInEmail + '#combined-token']) {
-    await page.goto(path)
-    const rail = page.locator('section[aria-label="Exchange stages"]')
-    await expect(rail).toBeVisible()
-    const stageLayout = await rail.locator('.exchange-stage-item').evaluateAll((items) =>
-      items.map((item) => {
-        const dot = item.querySelector('.exchange-stage-dot')
-        return {
-          label: item.querySelector('.exchange-stage-label')?.textContent?.trim() ?? '',
-          state: item.dataset.state,
-          ariaCurrent: item.getAttribute('aria-current'),
-          connectors: [...item.querySelectorAll('.exchange-stage-line')].map(
-            (line) => line.dataset.connector,
-          ),
-          dotAnimation: dot ? getComputedStyle(dot).animationName : 'none',
-          dotCurrentClass: dot?.classList.contains('exchange-stage-dot-current') ?? false,
-        }
-      }),
-    )
-
-    expect(stageLayout.map(({ label }) => label)).toEqual([
-      'Registration',
-      'Match & Unwrap',
-      'Send Gift',
-      'Receive Gift',
-      'Reveal Day',
-    ])
-    expect(stageLayout.map(({ state }) => state)).toEqual([
-      'completed',
-      'completed',
-      'current',
-      'upcoming',
-      'upcoming',
-    ])
-    expect(stageLayout.map(({ ariaCurrent }) => ariaCurrent)).toEqual([
-      null,
-      null,
-      'step',
-      null,
-      null,
-    ])
-    expect(stageLayout.map(({ connectors }) => connectors)).toEqual([
-      ['solid', 'solid'],
-      ['solid', 'solid'],
-      ['solid', 'dashed'],
-      ['dashed', 'dashed'],
-      ['dashed', 'dashed'],
-    ])
-
-    const railGeometry = await rail.evaluate((section) => {
-      const railElement = section.querySelector('.exchange-stage-rail')
-      const items = [...railElement.querySelectorAll('.exchange-stage-item')]
-      const firstConnector = items[0].querySelector('.exchange-stage-line-before')
-      const lastConnector = items.at(-1).querySelector('.exchange-stage-line-after')
-      const railRect = railElement.getBoundingClientRect()
-      const firstRect = firstConnector.getBoundingClientRect()
-      const lastRect = lastConnector.getBoundingClientRect()
-
-      return {
-        railLeft: railRect.left,
-        railRight: railRect.right,
-        firstLeft: firstRect.left,
-        firstWidth: firstRect.width,
-        lastRight: lastRect.right,
-        lastWidth: lastRect.width,
-      }
-    })
-    expect(Math.abs(railGeometry.firstLeft - railGeometry.railLeft)).toBeLessThanOrEqual(2)
-    expect(Math.abs(railGeometry.lastRight - railGeometry.railRight)).toBeLessThanOrEqual(2)
-    expect(Math.abs(railGeometry.firstWidth - railGeometry.lastWidth)).toBeLessThanOrEqual(2)
-    expect(stageLayout.map(({ dotCurrentClass }) => dotCurrentClass)).toEqual([
-      false,
-      false,
-      true,
-      false,
-      false,
-    ])
-    expect(stageLayout[2].dotAnimation).not.toBe('none')
-    for (const stage of [stageLayout[0], stageLayout[1], stageLayout[3], stageLayout[4]]) {
-      expect(stage.dotAnimation).toBe('none')
-    }
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-    ).toBe(true)
-  }
+  await page.goto(routes.home)
+  await expect(page.locator('section[aria-label="Exchange stages"]')).toHaveCount(0)
 
   await page.setViewportSize({ width: 1280, height: 900 })
   await page.goto(routes.home)
-  const desktopLayout = await page.evaluate(() => ({
+  const desktopLanding = await page.evaluate(() => ({
     innerWidth: window.innerWidth,
     publicSheetWidth: document.querySelector('.public-sheet')?.getBoundingClientRect().width ?? 0,
   }))
-  if (desktopLayout.innerWidth >= 1280) {
-    expect(desktopLayout.publicSheetWidth).toBeGreaterThanOrEqual(900)
+  if (desktopLanding.innerWidth >= 1280) {
+    expect(desktopLanding.publicSheetWidth).toBeGreaterThanOrEqual(480)
+    expect(desktopLanding.publicSheetWidth).toBeLessThanOrEqual(540)
   }
 
+  await page.getByRole('combobox').selectOption('giver')
+  await page.getByLabel('Private PIN').fill('test-only')
+  await page.getByLabel('Private PIN').press('Enter')
+  const unwrapButton = page.getByRole('button', { name: /unwrap/i })
+  if ((await unwrapButton.count()) > 0) {
+    await unwrapButton.click()
+  }
+
+  const rail = page.locator('section[aria-label="Exchange stages"]')
+  await expect(rail).toBeVisible()
+  expect(await rail.evaluate((section) => Boolean(section.closest('.public-sheet')))).toBe(true)
+  const unlockedWidth = await page.evaluate(
+    () => document.querySelector('.public-sheet')?.getBoundingClientRect().width ?? 0,
+  )
+  expect(unlockedWidth).toBeGreaterThanOrEqual(720)
+  expect(unlockedWidth).toBeLessThanOrEqual(810)
+
+  const stageLayout = await rail.locator('.exchange-stage-item').evaluateAll((items) =>
+    items.map((item) => {
+      const dot = item.querySelector('.exchange-stage-dot')
+      return {
+        label: item.querySelector('.exchange-stage-label')?.textContent?.trim() ?? '',
+        connectors: [...item.querySelectorAll('.exchange-stage-line')].map(
+          (line) => line.dataset.connector,
+        ),
+        dotAnimation: dot ? getComputedStyle(dot).animationName : 'none',
+        dotCurrentClass: dot?.classList.contains('exchange-stage-dot-current') ?? false,
+      }
+    }),
+  )
+  expect(stageLayout.map(({ label }) => label)).toEqual([
+    'Registration',
+    'Match & Unwrap',
+    'Send Gift',
+    'Receive Gift',
+    'Reveal Day',
+  ])
+  expect(stageLayout.map(({ connectors }) => connectors)).toEqual([
+    ['solid', 'solid'],
+    ['solid', 'solid'],
+    ['solid', 'dashed'],
+    ['dashed', 'dashed'],
+    ['dashed', 'dashed'],
+  ])
+  expect(stageLayout.map(({ dotCurrentClass }) => dotCurrentClass)).toEqual([
+    false,
+    false,
+    true,
+    false,
+    false,
+  ])
+  expect(stageLayout[2].dotAnimation).not.toBe('none')
+  for (const stage of [stageLayout[0], stageLayout[1], stageLayout[3], stageLayout[4]]) {
+    expect(stage.dotAnimation).toBe('none')
+  }
+
+  const checkInBand = await page.evaluate(() => {
+    const info = document.querySelector('.check-in-info')?.getBoundingClientRect()
+    const actions = document.querySelector('.check-in-actions')?.getBoundingClientRect()
+    if (!info || !actions) return null
+    const verticalOverlap = Math.max(info.top, actions.top) <= Math.min(info.bottom, actions.bottom)
+    return {
+      topDifference: Math.abs(info.top - actions.top),
+      verticalOverlap,
+    }
+  })
+  expect(checkInBand).not.toBeNull()
+  expect(checkInBand.topDifference < 24 || checkInBand.verticalOverlap).toBe(true)
+  await expect(page.getByRole('heading', { name: 'Gift dispatch check-in' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Gift receipt check-in' })).toHaveCount(0)
+
   await page.setViewportSize({ width: 375, height: 812 })
-  await page.goto(routes.home)
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  )
+
+  await page.goto(routes.checkInEmail + '#combined-token')
+  await expect(page.locator('section[aria-label="Exchange stages"]')).toHaveCount(0)
 })
 
 test('background snow falls without blocking controls and respects reduced motion', async ({
@@ -308,11 +317,12 @@ test('Santa thank-you replaces dispatch and tears down cleanly', async ({ page }
           email: 'recipient@example.com',
           interests: 'Books',
         },
+        received: true,
+        receipt_visible: true,
+        receipt_request: { arrival_date_label: 'Dec 24' },
         dispatched: true,
-        dispatch_visible: true,
-        dispatch_request: { arrival_date_label: 'Dec 21' },
-        receipt_visible: false,
-        receipt_request: null,
+        dispatch_visible: false,
+        dispatch_request: null,
         thank_you_available: true,
         reveal_count: 2,
       },
@@ -337,9 +347,12 @@ test('Santa thank-you replaces dispatch and tears down cleanly', async ({ page }
   await page.getByLabel('Private PIN').fill('test-only')
   await page.getByLabel('Private PIN').press('Enter')
 
-  await expect(page.getByRole('heading', { name: 'Gift receipt check-in' })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Gift receipt check-in' })).toBeVisible()
+  await expect(page.getByText('Received', { exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Gift dispatch check-in' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Received!' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Dispatched!' })).toHaveCount(0)
+  await expect(page.locator('.check-in-stack')).toHaveAttribute('data-count', '2')
   await expect(page.getByRole('heading', { name: 'What they like' })).toBeVisible()
   await expect(page.getByText('Books', { exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Where to ship' })).toBeVisible()
@@ -452,15 +465,16 @@ test('receipt and dispatch stay independent with receipt first and Not yet remai
   const dispatch = page.getByRole('heading', { name: 'Gift dispatch check-in' })
   await expect(receipt).toBeVisible()
   await expect(dispatch).toBeVisible()
-  expect(
-    await receipt.evaluate((node) =>
-      Boolean(
-        node.compareDocumentPosition(document.querySelector('.dispatch-section h3')) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-      ),
-    ),
-  ).toBe(true)
-  const receiptSection = receipt.locator('..').locator('..').locator('..')
+  const receiptSection = page.locator('.receipt-section')
+  const dispatchSection = page.locator('.dispatch-section')
+  if ((await page.evaluate(() => window.innerWidth)) >= 1024) {
+    const receiptRect = await receiptSection.boundingBox()
+    const dispatchRect = await dispatchSection.boundingBox()
+    expect(receiptRect).not.toBeNull()
+    expect(dispatchRect).not.toBeNull()
+    expect(receiptRect.x + receiptRect.width).toBeLessThanOrEqual(dispatchRect.x + 2)
+    expect(Math.abs(receiptRect.y - dispatchRect.y)).toBeLessThan(8)
+  }
   await receiptSection.getByRole('button', { name: 'Not yet' }).click()
   await expect.poll(() => submissions.length).toBe(1)
   expect(submissions[0]).toContain('name="check_in_purpose"')
@@ -470,9 +484,7 @@ test('receipt and dispatch stay independent with receipt first and Not yet remai
   const confirm = page.getByRole('dialog', { name: 'Confirm dispatch' })
   await confirm.getByRole('button', { name: 'Confirm dispatch' }).click()
   await expect.poll(() => submissions.length).toBe(2)
-  await expect(
-    dispatch.locator('..').locator('..').getByText('Dispatched', { exact: true }),
-  ).toBeVisible()
+  await expect(dispatchSection.getByText('Dispatched', { exact: true })).toBeVisible()
   await expect(receipt).toBeVisible()
 })
 

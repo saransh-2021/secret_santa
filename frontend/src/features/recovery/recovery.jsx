@@ -114,13 +114,13 @@ export function Recovery({ path, token, page, renewable }) {
     const match = buildCombinedCheckInMatch(purposes, combinedAnswers)
     const caughtUp = purposes.length === 0
     return (
-      <div className="combined-check-ins mx-auto w-full max-w-3xl">
+      <div className="combined-check-ins">
         <div className="space-y-1.5">
           <Truck className="mx-auto size-7 text-wine" aria-hidden="true" />
           <h2>Gift status update</h2>
         </div>
         {page?.message && !caughtUp && <p className="text-sm text-(--muted)">{page.message}</p>}
-        <div className="check-in-stack">
+        <div className="check-in-stack" data-count={purposes.length}>
           {purposes.map((purpose) => (
             <CheckIn
               key={purpose}
@@ -175,7 +175,6 @@ export function Recovery({ path, token, page, renewable }) {
     <form
       aria-busy={busy || undefined}
       autoComplete="off"
-      className="mx-auto w-full max-w-xl"
       onSubmit={(event) => {
         event.preventDefault()
         const form = new FormData(event.currentTarget)

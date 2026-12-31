@@ -59,32 +59,48 @@ export function CheckIn({ match, credentials, purpose = 'dispatch', onUpdated })
   const title = pendingAnswer ? config.confirmPositive : config.confirmNegative
   return (
     <>
-      <section
-        aria-busy={busy || undefined}
-        className={`check-in ${purpose}-section ${answer === true ? 'check-in-confirmed' : ''}`.trim()}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          {answer === true ? (
-            <h3>{config.heading}</h3>
-          ) : (
-            <div>
+      {answer === true ? (
+        <section
+          aria-busy={busy || undefined}
+          className={`check-in ${purpose}-section check-in-confirmed`}
+        >
+          <div className="check-in-header">
+            <div className="min-w-0">
               <h3 className="text-base">{config.heading}</h3>
-              <p className="check-in-role">{roleSubtitle}</p>
-            </div>
-          )}
-          <StatusPill tone={tone}>{label}</StatusPill>
-        </div>
-        {answer !== true && (
-          <>
-            {request.arrival_date_label && (
-              <p className="text-sm text-(--muted)">
-                {config.dateLabel}:{' '}
-                <strong className="text-(--ink)">{request.arrival_date_label}</strong>
+              <p className="check-in-role">
+                {purpose === 'receipt'
+                  ? 'For the gift coming to you · Thank-you sent to your Secret Santa'
+                  : 'For the gift you are sending · Marked as shipped'}
               </p>
-            )}
-            <div className="grid grid-cols-2 gap-2.5">
+            </div>
+            <StatusPill tone={tone}>{label}</StatusPill>
+          </div>
+          {error && <p role="alert">{error.message}</p>}
+        </section>
+      ) : (
+        <section aria-busy={busy || undefined} className={`check-in ${purpose}-section`}>
+          <div className="check-in-main">
+            <div className="check-in-info min-w-0">
+              <div className="check-in-title-row">
+                <h3 className="text-base">{config.heading}</h3>
+                <StatusPill tone={tone}>{label}</StatusPill>
+              </div>
+              <p className="check-in-role">
+                {roleSubtitle}
+                {request.arrival_date_label ? (
+                  <>
+                    {' · '}
+                    <span>
+                      {config.dateLabel}:{' '}
+                      <strong className="text-(--ink)">{request.arrival_date_label}</strong>
+                    </span>
+                  </>
+                ) : null}
+              </p>
+            </div>
+            <div className="check-in-actions">
               <button
-                className="dispatch-yes min-h-10 text-sm"
+                className="dispatch-yes check-in-btn"
                 disabled={busy}
                 aria-pressed={answer === true}
                 onClick={() => choose('yes')}
@@ -93,7 +109,7 @@ export function CheckIn({ match, credentials, purpose = 'dispatch', onUpdated })
                 {config.positiveButton}
               </button>
               <button
-                className="dispatch-no min-h-10 text-sm"
+                className="dispatch-no check-in-btn"
                 disabled={busy}
                 aria-pressed={answer === false}
                 onClick={() => choose('no')}
@@ -102,10 +118,10 @@ export function CheckIn({ match, credentials, purpose = 'dispatch', onUpdated })
                 Not yet
               </button>
             </div>
-          </>
-        )}
-        {error && <p role="alert">{error.message}</p>}
-      </section>
+          </div>
+          {error && <p role="alert">{error.message}</p>}
+        </section>
+      )}
       {purpose === 'dispatch' && pendingAnswer !== undefined && (
         <ConfirmDialog
           title={title}

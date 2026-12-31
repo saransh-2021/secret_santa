@@ -63,6 +63,7 @@ describe('public event timeline', () => {
     )
 
     await waitFor(() => expect(screen.getByText('Winter Exchange 2027')).toBeTruthy())
+    expect(screen.queryByLabelText('Exchange stages')).toBeNull()
     expect(screen.getByText('Arrive by')).toBeTruthy()
     expect(screen.getByText('Dec 19th')).toBeTruthy()
     expect(screen.getByText(/Dec 10th at 18:00 Asia\/Kolkata/)).toBeTruthy()
@@ -73,7 +74,7 @@ describe('public event timeline', () => {
   })
 
   test.each([routes.home, routes.register])(
-    'shows exchange stages without an optional automation timeline on %s',
+    'omits exchange stages before PIN login on %s',
     async (path) => {
       const { container } = render(
         <ApiProvider.Provider
@@ -83,38 +84,16 @@ describe('public event timeline', () => {
         </ApiProvider.Provider>,
       )
 
-      const rail = await screen.findByLabelText('Exchange stages')
-      expect(container.querySelector('.public-header')?.classList.contains('max-w-5xl')).toBe(true)
-      expect(container.querySelector('.public-sheet')?.classList.contains('max-w-5xl')).toBe(true)
-      const items = Array.from(rail.querySelectorAll('.exchange-stage-item'))
-      const endConnectors = Array.from(items, (item) =>
-        item.querySelector('.exchange-stage-line-after'),
-      )
-      expect(endConnectors).toHaveLength(5)
-      expect(
-        endConnectors.filter((connector) => connector.dataset.connector === 'tail'),
-      ).toHaveLength(0)
-      expect(Array.from(items, (item) => item.textContent)).toEqual([
-        'Registration',
-        'Match & Unwrap',
-        'Send Gift',
-        'Receive Gift',
-        'Reveal Day',
-      ])
-      expect(Array.from(items, (item) => item.dataset.state)).toEqual([
-        'completed',
-        'completed',
-        'current',
-        'upcoming',
-        'upcoming',
-      ])
-      expect(items[2].getAttribute('aria-current')).toBe('step')
-      expect(items[2].querySelector('.exchange-stage-dot-current')).toBeTruthy()
+      await waitFor(() => expect(container.querySelector('.public-sheet')).toBeTruthy())
+      expect(screen.queryByLabelText('Exchange stages')).toBeNull()
+      const sheet = container.querySelector('.public-sheet')
+      const expectedClass = path === routes.home ? 'public-sheet-compact' : 'public-sheet-medium'
+      expect(sheet.classList.contains(expectedClass)).toBe(true)
       expect(container.querySelector('.public-timeline')).toBeNull()
     },
   )
 
-  test('shows link exchange stages on a signed check-in route', async () => {
+  test('omits exchange stages on a signed check-in route', async () => {
     const submit = vi.fn().mockResolvedValue({
       event: portal.event,
       exchange_stages: exchangeStages,
@@ -127,8 +106,8 @@ describe('public event timeline', () => {
       </ApiProvider.Provider>,
     )
 
-    const rail = await screen.findByLabelText('Exchange stages')
-    expect(rail.querySelectorAll('.exchange-stage-item')).toHaveLength(5)
+    await waitFor(() => expect(submit).toHaveBeenCalled())
+    expect(screen.queryByLabelText('Exchange stages')).toBeNull()
     expect(submit).toHaveBeenCalledWith(
       routes.checkInEmail,
       new URLSearchParams({ check_in_token: 'combined-token' }),

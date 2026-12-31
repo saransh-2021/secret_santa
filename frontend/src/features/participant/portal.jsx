@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowRight, LockKeyhole } from 'lucide-react'
 import { useApi, useTask } from '../../app/providers'
 import { actions, checkIns, routes } from '../../app/router'
+import { ExchangeStageRail } from '../../shared/ui/exchange-stage-rail'
 import { prefetchOn } from '../../shared/ui/prefetch'
 import { SecretInput } from '../../shared/ui/secret-input'
 import { CheckIn } from '../dispatch/check-in'
@@ -29,10 +30,14 @@ export function applyCheckInResult(current, purpose, confirmed) {
   return { ...current, match: { ...current.match, [statusField]: confirmed } }
 }
 
-export function Participant({ page, navigate }) {
+export function Participant({ page, navigate, onUnlockedChange }) {
   const api = useApi()
   const { run, busy, error } = useTask()
   const [result, setResult] = useState()
+  useEffect(() => {
+    onUnlockedChange?.(Boolean(result))
+    return () => onUnlockedChange?.(false)
+  }, [onUnlockedChange, result])
   if (result) {
     const { match } = result
     const hasThankYou = Boolean(match.thank_you_available)
@@ -41,11 +46,14 @@ export function Participant({ page, navigate }) {
     const showDispatch =
       Boolean(match.dispatch_visible && match.dispatch_request) && !replaceDispatchWithThankYou
     const showThankYou = hasThankYou && result.opened
+    const stages = match.exchange_stages?.length ? match.exchange_stages : page?.exchange_stages
+    const stackCount = Number(showReceipt) + Number(showDispatch) + Number(showThankYou)
     function updateStatus(purpose, confirmed) {
       setResult((current) => applyCheckInResult(current, purpose, confirmed))
     }
     return (
       <>
+        <ExchangeStageRail stages={stages} variant="sheet" />
         <Gift
           key={match.draw_id}
           recipient={match.recipient}
@@ -55,7 +63,7 @@ export function Participant({ page, navigate }) {
           }
         />
         {(showReceipt || showDispatch || showThankYou) && (
-          <div className="check-in-stack">
+          <div className="check-in-stack" data-count={stackCount}>
             {showReceipt && (
               <CheckIn
                 key="receipt"
@@ -112,7 +120,6 @@ export function Participant({ page, navigate }) {
       <form
         aria-busy={busy || undefined}
         autoComplete="off"
-        className="mx-auto w-full max-w-xl"
         onSubmit={(event) => {
           event.preventDefault()
           const form = new FormData(event.currentTarget)

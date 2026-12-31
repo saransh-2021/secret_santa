@@ -8,6 +8,14 @@ import { ApiError } from '../../src/shared/api/client'
 
 const request = { arrival_date_label: 'Dec 24' }
 
+const exchangeStages = [
+  { stage: 'registration', label: 'Registration', state: 'completed' },
+  { stage: 'matching', label: 'Match & Unwrap', state: 'completed' },
+  { stage: 'dispatch', label: 'Send Gift', state: 'current' },
+  { stage: 'delivery', label: 'Receive Gift', state: 'upcoming' },
+  { stage: 'reveal_day', label: 'Reveal Day', state: 'upcoming' },
+]
+
 function provider(submit, child) {
   return <ApiProvider.Provider value={{ submit }}>{child}</ApiProvider.Provider>
 }
@@ -118,6 +126,120 @@ test('failed reveal can retry and hiding resets the revealed match and credentia
 
   await waitFor(() => expect(screen.getByRole('combobox', { name: 'Your name' }).value).toBe(''))
   expect(screen.getByLabelText('Private PIN').value).toBe('')
+})
+
+test('exchange stages appear only inside the participant sheet after reveal', async () => {
+  const match = {
+    event: {},
+    recipient: { name: 'Recipient', address: 'Delivery address' },
+    exchange_stages: exchangeStages,
+    receipt_visible: false,
+    receipt_request: null,
+    received: null,
+    dispatch_visible: true,
+    dispatch_request: request,
+    dispatched: null,
+    thank_you_available: false,
+    reveal_count: 1,
+    draw_id: 'draw-1',
+    commitment_prefix: 'commitment',
+  }
+  const submit = vi.fn().mockResolvedValue(match)
+  render(
+    provider(
+      submit,
+      <Participant
+        page={{
+          draw_ready: true,
+          participants: [{ giver_id: 'p_001', name: 'Test Member' }],
+          exchange_stages: exchangeStages,
+        }}
+        navigate={vi.fn()}
+      />,
+    ),
+  )
+
+  expect(screen.queryByLabelText('Exchange stages')).toBeNull()
+  revealForm()
+
+  await screen.findByRole('button', { name: 'Hide match' })
+  const rail = screen.getByLabelText('Exchange stages')
+  expect(rail.classList.contains('exchange-stage-section-sheet')).toBe(true)
+  const items = Array.from(rail.querySelectorAll('.exchange-stage-item'))
+  expect(items).toHaveLength(5)
+  expect(Array.from(items, (item) => item.textContent)).toEqual([
+    'Registration',
+    'Match & Unwrap',
+    'Send Gift',
+    'Receive Gift',
+    'Reveal Day',
+  ])
+  expect(
+    Array.from(items, (item) =>
+      Array.from(item.querySelectorAll('.exchange-stage-line'), (line) => line.dataset.connector),
+    ),
+  ).toEqual([
+    ['solid', 'solid'],
+    ['solid', 'solid'],
+    ['solid', 'dashed'],
+    ['dashed', 'dashed'],
+    ['dashed', 'dashed'],
+  ])
+  expect(
+    Array.from(rail.querySelectorAll('.exchange-stage-line')).filter(
+      (line) => line.dataset.connector === 'tail',
+    ),
+  ).toHaveLength(0)
+  expect(
+    Array.from(items, (item) =>
+      item.querySelector('.exchange-stage-dot')?.classList.contains('exchange-stage-dot-current'),
+    ),
+  ).toEqual([false, false, true, false, false])
+
+  fireEvent.click(screen.getByRole('button', { name: 'Hide match' }))
+  await waitFor(() => expect(screen.queryByLabelText('Exchange stages')).toBeNull())
+})
+
+test('both-received and giftee thank-you render in two check-in columns', async () => {
+  const match = {
+    event: {},
+    recipient: { name: 'Recipient', address: 'Delivery address' },
+    received: true,
+    receipt_visible: true,
+    receipt_request: request,
+    dispatched: true,
+    dispatch_visible: true,
+    dispatch_request: request,
+    thank_you_available: true,
+    reveal_count: 2,
+    draw_id: 'draw-1',
+    commitment_prefix: 'commitment',
+  }
+  const submit = vi.fn().mockResolvedValueOnce(match).mockResolvedValueOnce({
+    recipient_name: 'Recipient',
+    message: 'Loved the book!',
+    image_ids: [],
+  })
+  const { container } = render(
+    provider(
+      submit,
+      <Participant
+        page={{ draw_ready: true, participants: [{ giver_id: 'p_001', name: 'Test Member' }] }}
+        navigate={vi.fn()}
+      />,
+    ),
+  )
+
+  revealForm()
+  await screen.findByRole('heading', { name: 'Gift receipt check-in' })
+  expect(screen.getByText('Received', { exact: true })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'Thank-you from Recipient' })).toBeTruthy()
+  expect(screen.getByText('Gift loved', { exact: true })).toBeTruthy()
+  expect(screen.getByText('Loved the book!', { exact: true })).toBeTruthy()
+  expect(container.querySelector('.check-in-stack')?.dataset.count).toBe('2')
+  expect(screen.queryByRole('heading', { name: 'Gift dispatch check-in' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Received!' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Dispatched!' })).toBeNull()
 })
 
 test.each([

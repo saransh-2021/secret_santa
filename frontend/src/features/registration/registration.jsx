@@ -162,7 +162,7 @@ export function Registration({ page, onRegistered }) {
     <form
       aria-busy={busy || undefined}
       autoComplete="off"
-      className="registration-form mx-auto w-full max-w-3xl"
+      className="registration-form"
       onSubmit={(event) => {
         event.preventDefault()
         const form = serializeRegistrationRequestBody(

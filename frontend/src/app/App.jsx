@@ -5,7 +5,6 @@ import { Participant } from '../features/participant/portal'
 import { Registration } from '../features/registration/registration'
 import { Recovery } from '../features/recovery/recovery'
 import { formatUtcActivity } from '../shared/time'
-import { ExchangeStageRail } from '../shared/ui/exchange-stage-rail'
 import { prefetchOn } from '../shared/ui/prefetch'
 import { StatusPill } from '../shared/ui/status-pill'
 import { useApi } from './providers'
@@ -32,6 +31,7 @@ export function App({ path, token, revision, navigate }) {
   const [links, setLinks] = useState({})
   const [error, setError] = useState()
   const [shown, setShown] = useState()
+  const [unlocked, setUnlocked] = useState(false)
   const portalRef = useRef()
   const linksRef = useRef({})
   const portalDirtyRef = useRef(false)
@@ -98,7 +98,6 @@ export function App({ path, token, revision, navigate }) {
     }
   }, [api, checkIn, isPortal, linkKey, path, revision, token])
   const event = portal?.event ?? link?.event
-  const exchangeStages = portal?.exchange_stages ?? link?.exchange_stages
   const primeHome = () => {
     const loaded = portalRef.current
     if (!loaded || portalDirtyRef.current || (loaded.draw_ready && !loaded.participants.length))
@@ -108,7 +107,12 @@ export function App({ path, token, revision, navigate }) {
     if (page.path === routes.home || page.path === routes.register) {
       if (!portal) return null
       return page.path === routes.home ? (
-        <Participant key={page.revision} page={portal} navigate={navigate} />
+        <Participant
+          key={page.revision}
+          page={portal}
+          navigate={navigate}
+          onUnlockedChange={setUnlocked}
+        />
       ) : (
         <Registration
           key={page.revision}
@@ -140,17 +144,23 @@ export function App({ path, token, revision, navigate }) {
   const pending = !view && !error
   // Keep the last page on screen, inert, until the next one has its data.
   const stale = pending && shown ? viewOf(shown) : null
+  const sheetSizeClass =
+    path === routes.home && unlocked
+      ? 'public-sheet-unlocked'
+      : path === routes.register || path === routes.checkInEmail
+        ? 'public-sheet-medium'
+        : 'public-sheet-compact'
   return (
     <main className="public min-h-dvh px-4 pt-8 pb-20 text-center sm:pt-14">
       <Snowfall />
       {stale && <div role="progressbar" aria-label="Loading page" className="page-progress" />}
-      <header className="public-header mx-auto w-full max-w-5xl text-cream">
+      <header className="public-header mx-auto w-full max-w-3xl text-cream">
         <BrandMark className="mx-auto" />
         <h1 className="mt-3 mb-6 text-4xl text-inherit sm:text-6xl">
           {event?.event_title ?? 'Secret Santa'}
         </h1>
         {event && (
-          <ul className="dates mx-auto mb-7 flex max-w-3xl justify-center text-sm">
+          <ul className="dates mx-auto mb-7 flex max-w-2xl justify-center text-sm">
             <li>
               <Present />
               Budget <strong>{event.budget_label}</strong>
@@ -169,7 +179,6 @@ export function App({ path, token, revision, navigate }) {
             </li>
           </ul>
         )}
-        <ExchangeStageRail stages={exchangeStages} className="mb-7" />
         {portal?.registration_closes_label && (
           <p className="public-registration-cutoff">
             Registration closes {portal.registration_closes_label}
@@ -195,7 +204,9 @@ export function App({ path, token, revision, navigate }) {
           </section>
         )}
       </header>
-      <div className="sheet public-sheet mx-auto w-full max-w-5xl bg-paper px-5 py-6 sm:p-9">
+      <div
+        className={`sheet public-sheet ${sheetSizeClass} mx-auto w-full bg-paper px-5 py-6 sm:p-8`}
+      >
         {error && <p role="alert">{error.message}</p>}
         {pending && !stale && (
           <p role="status" className="loading-state">
