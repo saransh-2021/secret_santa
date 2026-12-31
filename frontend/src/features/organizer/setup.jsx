@@ -5,12 +5,134 @@ import { StatusPill } from '../../shared/ui/status-pill'
 import { actions, exportsByKind } from './routes'
 import { useUpdateHighlight } from './update-highlight'
 
-export const RegistrationRow = memo(function RegistrationRow({ number, name }) {
+export const RegistrationRow = memo(function RegistrationRow({
+  number,
+  giverId = null,
+  name,
+  editable = false,
+  busy = false,
+  submit,
+}) {
   const highlightRef = useUpdateHighlight(`${number}:${name}`)
+  const [mode, setMode] = useState('idle')
+  const [draftName, setDraftName] = useState(name)
+
+  if (!editable || !giverId) {
+    return (
+      <li ref={highlightRef} className="flex items-center gap-2.5 py-2">
+        <span className="w-6 shrink-0 text-xs text-(--organizer-muted)">{number}.</span>
+        <span className="font-medium">{name}</span>
+      </li>
+    )
+  }
+
+  if (mode === 'rename') {
+    return (
+      <li ref={highlightRef} className="flex items-center gap-2.5 py-2">
+        <span className="w-6 shrink-0 text-xs text-(--organizer-muted)">{number}.</span>
+        <form
+          className="flex w-full min-w-0 flex-wrap items-center gap-1.5"
+          onSubmit={(event) => {
+            event.preventDefault()
+            const form = new FormData()
+            form.set('action', 'rename')
+            form.set('giver_id', giverId)
+            form.set('expected_name', name)
+            form.set('name', draftName)
+            submit(actions.registrationEntry, form)
+            setMode('idle')
+          }}
+        >
+          <input
+            required
+            className="min-w-0 flex-1 text-sm"
+            aria-label={`New name for ${name}`}
+            name="name"
+            value={draftName}
+            onChange={(event) => setDraftName(event.target.value)}
+          />
+          <button
+            className="secondary min-h-8 px-2 py-1 text-xs"
+            disabled={busy}
+            aria-label={`Save name for ${name}`}
+          >
+            Save
+          </button>
+          <button
+            type="button"
+            className="secondary min-h-8 px-2 py-1 text-xs"
+            aria-label={`Cancel rename for ${name}`}
+            onClick={() => setMode('idle')}
+          >
+            Cancel
+          </button>
+        </form>
+      </li>
+    )
+  }
+
+  if (mode === 'remove') {
+    return (
+      <li ref={highlightRef} className="flex items-center gap-2.5 py-2">
+        <span className="w-6 shrink-0 text-xs text-(--organizer-muted)">{number}.</span>
+        <span className="min-w-0 flex-1 break-words font-medium">{name}</span>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            className="secondary min-h-8 px-2 py-1 text-xs"
+            disabled={busy}
+            aria-label={`Confirm remove ${name}`}
+            onClick={() => {
+              const form = new FormData()
+              form.set('action', 'delete')
+              form.set('giver_id', giverId)
+              form.set('expected_name', name)
+              setMode('idle')
+              submit(actions.registrationEntry, form)
+            }}
+          >
+            Confirm remove
+          </button>
+          <button
+            type="button"
+            className="secondary min-h-8 px-2 py-1 text-xs"
+            aria-label={`Cancel remove ${name}`}
+            onClick={() => setMode('idle')}
+          >
+            Cancel
+          </button>
+        </div>
+      </li>
+    )
+  }
+
   return (
     <li ref={highlightRef} className="flex items-center gap-2.5 py-2">
       <span className="w-6 shrink-0 text-xs text-(--organizer-muted)">{number}.</span>
-      <span className="font-medium">{name}</span>
+      <span className="min-w-0 flex-1 break-words font-medium">{name}</span>
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          className="secondary min-h-8 px-2 py-1 text-xs"
+          disabled={busy}
+          aria-label={`Rename ${name}`}
+          onClick={() => {
+            setDraftName(name)
+            setMode('rename')
+          }}
+        >
+          Rename
+        </button>
+        <button
+          type="button"
+          className="secondary min-h-8 px-2 py-1 text-xs"
+          disabled={busy}
+          aria-label={`Remove ${name}`}
+          onClick={() => setMode('remove')}
+        >
+          Remove
+        </button>
+      </div>
     </li>
   )
 })
@@ -18,15 +140,22 @@ export const RegistrationRow = memo(function RegistrationRow({ number, name }) {
 export function Setup({ data, download, submit, busy }) {
   const [copied, setCopied] = useState('')
   const [query, setQuery] = useState('')
+  const [confirmingReopen, setConfirmingReopen] = useState(false)
   const deferredQuery = useDeferredValue(query)
   const link = new URL(routes.register, location.origin).href
   const hasSignups = data.registrations.length > 0
+  const canEditSignups = hasSignups && Boolean(submit) && (!data.draw_id || data.registration_open)
   const rosterSource = hasSignups
     ? data.registrations.map((name, index) => ({
         key: data.registration_ids?.[index] ?? `${index}:${name}`,
+        giverId: data.registration_ids?.[index] ?? null,
         name,
       }))
-    : data.entries.map((entry) => ({ key: entry.giver_id, name: entry.giver_name }))
+    : data.entries.map((entry) => ({
+        key: entry.giver_id,
+        giverId: null,
+        name: entry.giver_name,
+      }))
   const filtered = rosterSource
     .map((item, index) => ({ ...item, number: index + 1 }))
     .filter((item) => item.name.toLowerCase().includes(deferredQuery.trim().toLowerCase()))
@@ -91,9 +220,18 @@ export function Setup({ data, download, submit, busy }) {
                 className="secondary min-h-9 px-3 py-1.5 text-xs"
                 disabled={busy}
                 onClick={() => {
-                  const form = new FormData()
-                  form.set('action', data.registration_open ? 'close' : 'open')
-                  submit(actions.toggle, form)
+                  if (data.registration_open) {
+                    const form = new FormData()
+                    form.set('action', 'close')
+                    setConfirmingReopen(false)
+                    submit(actions.toggle, form)
+                  } else if (!data.draw_id) {
+                    const form = new FormData()
+                    form.set('action', 'open')
+                    submit(actions.toggle, form)
+                  } else {
+                    setConfirmingReopen(true)
+                  }
                 }}
               >
                 {data.registration_open ? 'Close' : 'Open'} registration
@@ -108,6 +246,42 @@ export function Setup({ data, download, submit, busy }) {
               </button>
             </div>
           </div>
+          {confirmingReopen && !data.registration_open && Boolean(data.draw_id) && (
+            <div
+              role="dialog"
+              aria-label="Confirm reopening registration"
+              className="space-y-2.5 rounded-md border border-rule bg-white p-3 text-xs"
+            >
+              <p>
+                Reopen registration while draw {data.draw_id} is active? Earlier signup PINs stay
+                invalid. New or edited signups apply only if the active draw is replaced, which
+                reshuffles pairings and issues new reveal PINs.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className="min-h-8 px-2.5 py-1 text-xs"
+                  disabled={busy}
+                  onClick={() => {
+                    const form = new FormData()
+                    form.set('action', 'open')
+                    form.set('force_reopen', 'true')
+                    setConfirmingReopen(false)
+                    submit(actions.toggle, form)
+                  }}
+                >
+                  Confirm reopen
+                </button>
+                <button
+                  type="button"
+                  className="secondary min-h-8 px-2.5 py-1 text-xs"
+                  onClick={() => setConfirmingReopen(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
           {rosterSource.length > 8 && (
             <input
               type="search"
@@ -120,7 +294,15 @@ export function Setup({ data, download, submit, busy }) {
           {rosterSource.length > 0 && (
             <ol className="max-h-56 divide-y divide-rule overflow-y-auto rounded-md border border-rule bg-white px-3 text-sm">
               {filtered.map((item) => (
-                <RegistrationRow key={item.key} number={item.number} name={item.name} />
+                <RegistrationRow
+                  key={item.key}
+                  number={item.number}
+                  giverId={item.giverId}
+                  name={item.name}
+                  editable={canEditSignups}
+                  busy={busy}
+                  submit={submit}
+                />
               ))}
             </ol>
           )}

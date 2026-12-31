@@ -36,7 +36,10 @@ SCENARIOS = (
         "Registration still open",
         _GROUP,
         "Registration is open with six fictional signups and no draw yet.",
-        "Add a late participant, then open Setup to preview or export the roster.",
+        (
+            "Register a fictional participant, copy the registration PIN to edit details, "
+            "then inspect Setup."
+        ),
         ScenarioAction("Open participant registration", "/register"),
         _open,
     ),
@@ -45,7 +48,10 @@ SCENARIOS = (
         "Registration locked",
         _GROUP,
         "Registration is closed with six fictional signups and no draw yet.",
-        "Open registration again or initialize the first draw from the locked roster.",
+        (
+            "Rename or remove a signup in Setup before initializing the first draw from the "
+            "locked roster."
+        ),
         ScenarioAction("Open organizer setup", "/setup"),
         _closed,
     ),

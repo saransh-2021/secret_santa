@@ -1,60 +1,36 @@
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, Copy } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useApi, useTask } from '../../app/providers'
-import { routes } from '../../app/router'
+import { actions, routes } from '../../app/router'
+import { SecretInput } from '../../shared/ui/secret-input'
 import { DEFAULT_PHONE_COUNTRY, PHONE_COUNTRY_CODES } from './phone-country-codes'
 import { isSixDigitPinCode, lookupIndiaPostalCode } from './postal-code'
+import {
+  mergePostalAddress,
+  parseStoredAddress,
+  parseStoredPhone,
+  serializeRegistrationEditRequestBody,
+  serializeRegistrationRequestBody,
+  updateAddressFieldState,
+} from './registration-fields'
+
+export {
+  mergePostalAddress,
+  serializeRegistrationRequestBody,
+  updateAddressFieldState,
+} from './registration-fields'
 
 const POSTAL_LOOKUP_TIMEOUT_MS = 5000
+const COPY_HINT_DURATION_MS = 2000
 
-export function serializeRegistrationRequestBody(form, phoneCountry) {
-  const body = new FormData()
-  for (const field of ['name', 'email', 'phone', 'interests', 'please_avoid']) {
-    if (field === 'phone') continue
-    body.set(field, String(form.get(field) ?? ''))
+function createEmptyAddress() {
+  return {
+    line: '',
+    pincode: '',
+    state: '',
+    district: '',
+    country: DEFAULT_PHONE_COUNTRY.country,
   }
-  const localNumber = String(form.get('phone') ?? '').trim()
-  const addressLine = String(form.get('address_line') ?? '').trim()
-  const state = String(form.get('state') ?? '').trim()
-  const district = String(form.get('district') ?? '').trim()
-  const country = String(form.get('country') ?? '').trim()
-  const pinCode = String(form.get('pincode') ?? '').trim()
-  body.set('phone', `${phoneCountry.code} ${localNumber}`)
-  body.set('address', `${addressLine}, ${district}, ${state}, ${country} ${pinCode}`)
-  return body
-}
-
-export function mergePostalAddress(address, addressSources, location) {
-  const nextAddress = { ...address }
-  const nextSources = { ...addressSources }
-  let updatedFieldCount = 0
-  if (nextSources.state !== 'manual' && nextAddress.state !== location.state) {
-    nextAddress.state = location.state
-    nextSources.state = 'pincode'
-    updatedFieldCount += 1
-  }
-  if (nextSources.district !== 'manual' && nextAddress.district !== location.district) {
-    nextAddress.district = location.district
-    nextSources.district = 'pincode'
-    updatedFieldCount += 1
-  }
-  if (nextSources.country !== 'manual' && nextAddress.country !== location.country) {
-    nextAddress.country = location.country
-    nextSources.country = 'pincode'
-    updatedFieldCount += 1
-  }
-  return { address: nextAddress, addressSources: nextSources, updatedFieldCount }
-}
-
-export function updateAddressFieldState(address, addressSources, field, value, source) {
-  const nextAddress = { ...address, [field]: value }
-  const nextSources = { ...addressSources }
-  if (field === 'pincode' && isSixDigitPinCode(value) && nextSources.country !== 'manual') {
-    nextAddress.country = 'India'
-    nextSources.country = 'pincode'
-  }
-  if (source) nextSources[field] = source
-  return { address: nextAddress, addressSources: nextSources }
 }
 
 function SelectControl({ children, className = '' }) {
@@ -68,16 +44,13 @@ function SelectControl({ children, className = '' }) {
 
 export function Registration({ page, onRegistered }) {
   const api = useApi()
-  const { busy, error, run } = useTask()
+  const { busy, clearError, error, run } = useTask()
   const [result, setResult] = useState()
+  const [mode, setMode] = useState('create')
+  const [unlockedSession, setUnlockedSession] = useState()
+  const [copied, setCopied] = useState(false)
   const [phoneCountry, setPhoneCountry] = useState(DEFAULT_PHONE_COUNTRY)
-  const [address, setAddress] = useState({
-    line: '',
-    pincode: '',
-    state: '',
-    district: '',
-    country: DEFAULT_PHONE_COUNTRY.country,
-  })
+  const [address, setAddress] = useState(createEmptyAddress)
   const addressRef = useRef(address)
   const [postalLookupStatus, setPostalLookupStatus] = useState('')
   const addressSources = useRef({ state: '', district: '', country: 'phone' })
@@ -122,6 +95,12 @@ export function Registration({ page, onRegistered }) {
     }
   }, [address.pincode])
 
+  useEffect(() => {
+    if (!copied) return undefined
+    const timeout = setTimeout(() => setCopied(false), COPY_HINT_DURATION_MS)
+    return () => clearTimeout(timeout)
+  }, [copied])
+
   function selectPhoneCountry(countryName) {
     const selected = PHONE_COUNTRY_CODES.find(({ country }) => country === countryName)
     if (!selected) return
@@ -146,7 +125,96 @@ export function Registration({ page, onRegistered }) {
     addressSources.current = updated.addressSources
   }
 
-  if (result) return <p role="status">{result.message}</p>
+  function startNewRegistration() {
+    const nextAddress = createEmptyAddress()
+    clearError()
+    addressSources.current = { state: '', district: '', country: 'phone' }
+    addressRef.current = nextAddress
+    setAddress(nextAddress)
+    setPhoneCountry(DEFAULT_PHONE_COUNTRY)
+    setPostalLookupStatus('')
+    setUnlockedSession(undefined)
+    setMode('create')
+  }
+
+  function submitRegistration(event) {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const editing = mode === 'edit'
+    if (editing && !unlockedSession) return
+    const body = editing
+      ? serializeRegistrationEditRequestBody(
+          form,
+          phoneCountry,
+          unlockedSession.currentEmail,
+          unlockedSession.pin,
+        )
+      : serializeRegistrationRequestBody(form, phoneCountry)
+    void run(async () => {
+      const response = await api.submit(editing ? actions.registerEdit : routes.register, body)
+      onRegistered?.()
+      setResult(response)
+    })
+  }
+
+  function unlockRegistration(event) {
+    event.preventDefault()
+    const formData = new FormData(event.currentTarget)
+    const pin = String(formData.get('pin') ?? '')
+    void run(async () => {
+      const { registration } = await api.submit(actions.registerLookup, formData)
+      const parsedAddress = parseStoredAddress(registration.address)
+      const parsedPhone = parseStoredPhone(registration.phone)
+      addressSources.current = {
+        state: parsedAddress.state ? 'manual' : '',
+        district: parsedAddress.district ? 'manual' : '',
+        country: parsedAddress.country ? 'manual' : 'phone',
+      }
+      addressRef.current = parsedAddress
+      setAddress(parsedAddress)
+      setPhoneCountry({ country: parsedPhone.country, code: parsedPhone.code })
+      setUnlockedSession({
+        currentEmail: registration.email,
+        pin,
+        name: registration.name,
+        email: registration.email,
+        localPhone: parsedPhone.number,
+        interests: registration.interests ?? '',
+        pleaseAvoid: registration.please_avoid ?? '',
+      })
+      setMode('edit')
+    })
+  }
+
+  function copyRegistrationPin() {
+    const clipboard = navigator.clipboard
+    if (!clipboard || !result?.registration_pin) return
+    void clipboard
+      .writeText(result.registration_pin)
+      .then(() => setCopied(true))
+      .catch(() => setCopied(false))
+  }
+
+  if (result) {
+    if (!result.registration_pin) return <p role="status">{result.message}</p>
+    return (
+      <section role="status" className="pin-vault-box space-y-3">
+        <h2 className="text-xl text-wine">Your confidential registration PIN</h2>
+        {result.message && <p className="text-sm">{result.message}</p>}
+        <output className="pin-vault-code">{result.registration_pin}</output>
+        <p className="text-xs text-(--muted)">
+          Save this PIN privately. Use it with your registered email to edit your details while
+          registration stays open. A separate Secret Santa reveal PIN will be sent after the draw.
+        </p>
+        <button type="button" className="secondary" onClick={copyRegistrationPin}>
+          <Copy aria-hidden="true" />
+          Copy registration PIN
+        </button>
+        {copied && <span aria-live="polite">Copied</span>}
+      </section>
+    )
+  }
+
   if (!page.registration_open)
     return (
       <div className="space-y-2 py-2">
@@ -158,148 +226,218 @@ export function Registration({ page, onRegistered }) {
         </p>
       </div>
     )
+
+  const drawWarning = page.draw_ready ? (
+    <p>
+      An active draw is already underway. Earlier signup PINs are no longer valid, and new or edited
+      registrations apply only if the organizer replaces the active draw.
+    </p>
+  ) : null
+
+  if (mode === 'unlock') {
+    return (
+      <>
+        {drawWarning}
+        <form
+          aria-busy={busy || undefined}
+          autoComplete="off"
+          className="registration-form min-w-0"
+          onSubmit={unlockRegistration}
+        >
+          <h2>Edit your registration</h2>
+          <label>
+            Registered email
+            <input required type="email" name="email" placeholder="john@example.com" />
+          </label>
+          <label>
+            Registration PIN
+            <SecretInput name="pin" autoComplete="off" required maxLength={32} />
+          </label>
+          {error && <p role="alert">{error.message}</p>}
+          <button disabled={busy}>{busy ? 'Unlocking...' : 'Unlock registration'}</button>
+          <button type="button" className="link" onClick={startNewRegistration}>
+            Back to new registration
+          </button>
+        </form>
+      </>
+    )
+  }
+
+  const editing = mode === 'edit'
   return (
-    <form
-      aria-busy={busy || undefined}
-      autoComplete="off"
-      className="registration-form"
-      onSubmit={(event) => {
-        event.preventDefault()
-        const form = serializeRegistrationRequestBody(
-          new FormData(event.currentTarget),
-          phoneCountry,
-        )
-        void run(async () => {
-          const response = await api.submit(routes.register, form)
-          onRegistered?.()
-          setResult(response)
-        })
-      }}
-    >
-      <h2>Join the exchange</h2>
-      <label>
-        Full name
-        <input required name="name" placeholder="John Doe" />
-      </label>
-      <label>
-        Email
-        <input required type="email" name="email" placeholder="john@example.com" />
-      </label>
-      <fieldset className="address-field">
-        <legend>Delivery address</legend>
+    <>
+      {drawWarning}
+      <form
+        key={mode}
+        aria-busy={busy || undefined}
+        autoComplete="off"
+        className="registration-form min-w-0"
+        onSubmit={submitRegistration}
+      >
+        <h2>{editing ? 'Edit your registration' : 'Join the exchange'}</h2>
+        {!editing && (
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              clearError()
+              setMode('unlock')
+            }}
+          >
+            Edit existing registration
+          </button>
+        )}
         <label>
-          Street address
-          <textarea
+          Full name
+          <input
             required
-            autoComplete="street-address"
-            className="street-address-input"
-            name="address_line"
-            placeholder="House / building, street, landmark"
-            rows={3}
-            value={address.line}
-            onChange={(event) => updateAddressField('line', event.target.value)}
+            name="name"
+            placeholder="John Doe"
+            defaultValue={editing ? unlockedSession?.name : ''}
           />
         </label>
-        <div className="address-detail-row">
+        <label>
+          Email
+          <input
+            required
+            type="email"
+            name="email"
+            placeholder="john@example.com"
+            defaultValue={editing ? unlockedSession?.email : ''}
+          />
+        </label>
+        <fieldset className="address-field">
+          <legend>Delivery address</legend>
           <label>
-            District
-            <input
+            Street address
+            <textarea
               required
-              autoComplete="address-level2"
-              name="district"
-              placeholder="Bengaluru Urban"
-              value={address.district}
-              onChange={(event) => updateAddressField('district', event.target.value, 'manual')}
+              autoComplete="street-address"
+              className="street-address-input"
+              name="address_line"
+              placeholder="House / building, street, landmark"
+              rows={3}
+              value={address.line}
+              onChange={(event) => updateAddressField('line', event.target.value)}
             />
           </label>
-          <label>
-            State
-            <input
-              required
-              autoComplete="address-level1"
-              name="state"
-              placeholder="Karnataka"
-              value={address.state}
-              onChange={(event) => updateAddressField('state', event.target.value, 'manual')}
-            />
-          </label>
-          <label>
-            Country
-            <SelectControl>
+          <div className="address-detail-row">
+            <label>
+              District
+              <input
+                required
+                autoComplete="address-level2"
+                name="district"
+                placeholder="Bengaluru Urban"
+                value={address.district}
+                onChange={(event) => updateAddressField('district', event.target.value, 'manual')}
+              />
+            </label>
+            <label>
+              State
+              <input
+                required
+                autoComplete="address-level1"
+                name="state"
+                placeholder="Karnataka"
+                value={address.state}
+                onChange={(event) => updateAddressField('state', event.target.value, 'manual')}
+              />
+            </label>
+            <label>
+              Country
+              <SelectControl>
+                <select
+                  required
+                  autoComplete="country-name"
+                  name="country"
+                  value={address.country}
+                  onChange={(event) => updateAddressField('country', event.target.value, 'manual')}
+                >
+                  {PHONE_COUNTRY_CODES.map(({ country }) => (
+                    <option key={country} value={country}>
+                      {country}
+                    </option>
+                  ))}
+                </select>
+              </SelectControl>
+            </label>
+            <label>
+              Pincode
+              <input
+                required
+                autoComplete="postal-code"
+                inputMode="numeric"
+                maxLength={6}
+                name="pincode"
+                pattern="[0-9]{6}"
+                placeholder="560001"
+                value={address.pincode}
+                onChange={(event) => updateAddressField('pincode', event.target.value)}
+              />
+            </label>
+          </div>
+          {postalLookupStatus && <p className="field-hint">{postalLookupStatus}</p>}
+        </fieldset>
+        <fieldset className="phone-number-field">
+          <legend>Phone number</legend>
+          <div className="phone-number-control">
+            <SelectControl className="phone-country-control">
               <select
                 required
-                autoComplete="country-name"
-                name="country"
-                value={address.country}
-                onChange={(event) => updateAddressField('country', event.target.value, 'manual')}
+                aria-label="Country code"
+                autoComplete="tel-country-code"
+                name="country_code"
+                value={phoneCountry.country}
+                onChange={(event) => selectPhoneCountry(event.target.value)}
               >
-                {PHONE_COUNTRY_CODES.map(({ country }) => (
+                {PHONE_COUNTRY_CODES.map(({ country, code }) => (
                   <option key={country} value={country}>
-                    {country}
+                    {country} ({code})
                   </option>
                 ))}
               </select>
             </SelectControl>
-          </label>
-          <label>
-            Pincode
             <input
               required
-              autoComplete="postal-code"
-              inputMode="numeric"
-              maxLength={6}
-              name="pincode"
-              pattern="[0-9]{6}"
-              placeholder="560001"
-              value={address.pincode}
-              onChange={(event) => updateAddressField('pincode', event.target.value)}
+              aria-label="Phone number"
+              autoComplete="tel-national"
+              defaultValue={editing ? unlockedSession?.localPhone : ''}
+              inputMode="tel"
+              minLength={6}
+              maxLength={20}
+              name="phone"
+              placeholder="98765 43210"
+              type="tel"
             />
-          </label>
-        </div>
-        {postalLookupStatus && <p className="field-hint">{postalLookupStatus}</p>}
-      </fieldset>
-      <fieldset className="phone-number-field">
-        <legend>Phone number</legend>
-        <div className="phone-number-control">
-          <SelectControl className="phone-country-control">
-            <select
-              required
-              aria-label="Country code"
-              autoComplete="tel-country-code"
-              name="country_code"
-              value={phoneCountry.country}
-              onChange={(event) => selectPhoneCountry(event.target.value)}
-            >
-              {PHONE_COUNTRY_CODES.map(({ country, code }) => (
-                <option key={country} value={country}>
-                  {country} ({code})
-                </option>
-              ))}
-            </select>
-          </SelectControl>
+          </div>
+        </fieldset>
+        <label>
+          Interests (optional)
           <input
-            required
-            aria-label="Phone number"
-            autoComplete="tel-national"
-            inputMode="tel"
-            minLength={6}
-            maxLength={20}
-            name="phone"
-            placeholder="98765 43210"
-            type="tel"
+            name="interests"
+            placeholder="Books, travel, cooking"
+            defaultValue={editing ? unlockedSession?.interests : ''}
           />
-        </div>
-      </fieldset>
-      <label>
-        Interests (optional)
-        <input name="interests" placeholder="Books, travel, cooking" />
-      </label>
-      <label>
-        Please avoid (optional)
-        <input name="please_avoid" placeholder="Perfume, food allergies" />
-      </label>
-      {error && <p role="alert">{error.message}</p>}
-      <button disabled={busy}>{busy ? 'Registering...' : 'Register'}</button>
-    </form>
+        </label>
+        <label>
+          Please avoid (optional)
+          <input
+            name="please_avoid"
+            placeholder="Perfume, food allergies"
+            defaultValue={editing ? unlockedSession?.pleaseAvoid : ''}
+          />
+        </label>
+        {error && <p role="alert">{error.message}</p>}
+        <button disabled={busy}>
+          {editing ? (busy ? 'Saving...' : 'Save changes') : busy ? 'Registering...' : 'Register'}
+        </button>
+        {editing && (
+          <button type="button" className="link" onClick={startNewRegistration}>
+            Back to new registration
+          </button>
+        )}
+      </form>
+    </>
   )
 }

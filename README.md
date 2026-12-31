@@ -468,7 +468,9 @@ The React portal serves the pages; FastAPI returns JSON only. In the container, 
 |---|---|---|
 | `GET` | `/api/` | Three event dates, registration state/deadline/timezone, typed automation timeline, and participant name list once a draw exists |
 | `GET` | `/api/register` | Registration availability, count, configured deadline/timezone and public timeline |
-| `POST` | `/api/register` | Validates, sanitizes, and stores a participant signup directly in the active database (PostgreSQL or MongoDB) |
+| `POST` | `/api/register` | Validates, sanitizes, and stores a participant signup, returning the one-time `registration_pin` |
+| `POST` | `/api/register-lookup` | Looks up the matching signup with its `registration_pin` |
+| `POST` | `/api/register-edit` | Updates the matching signup with its `registration_pin` |
 | `POST` | `/api/reveal` | Checks the Base62 PIN, verifies `match_commitment_hash`, records the reveal, and returns the match card plus independent dispatch and receipt check-in state |
 | `POST` | `/api/dispatch-status` | Records a `yes` / `no` gift dispatch answer, authenticated by the participant's PIN |
 | `POST` | `/api/receipt-status` | Legacy status-only route; new positive receipt clients use `/api/check-in-confirm` so thank-you delivery is durable |
@@ -482,6 +484,8 @@ The React portal serves the pages; FastAPI returns JSON only. In the container, 
 | `GET`, `POST` | `/api/resend-check-in` | Server selects direct dispatch/receipt mail for one unresolved stage, combined mail for two, and no mail when both are confirmed. |
 | `GET`, `POST` | `/api/forgot-pin` | Queue a single-use PIN link for an Apps Script, SMTP, or Outlook consumer. |
 | `GET`, `POST` | `/api/recover-pin` | Show the existing PIN only after explicit confirmation of a valid one-time link. |
+
+The one-time `registration_pin` from `POST /api/register` supports `/api/register-lookup` and `/api/register-edit` only while registration is open before a draw. Initializing a draw permanently invalidates all registration PINs.
 
 The React pages for these live at the same paths without `/api` (`/`, `/register`, `/check-in-confirm`, `/resend-check-in`, `/resend-dispatch`, `/resend-receipt`, `/forgot-pin`, `/recover-pin`; legacy `/dispatch-confirm` and `/receipt-confirm` pages remain compatible). The portal and `/check-in-confirm` show receipt and dispatch independently, in that order. A positive receipt opens the irreversible optional-note/photo confirmation. **Resend check-in email** accepts only the registered email; every newly generated mail uses one PIN-free `/check-in-confirm#...` link with no Yes/No value. Confirmed `True` stages are omitted from resend mail, and a fully complete participant receives no check-in email.
 
@@ -545,7 +549,8 @@ React pages: `<ADMIN_SECRET_PATH>`, `/activity`, `/setup`, `/email`, `/actions`,
 | `GET` | `/email` | Campaign, delivery, queue, provider, worker and review data |
 | `GET` | `/actions` | Manual direct reveal and reveal-status reset data under **Reveal tools** |
 | `GET`, `POST` | `/settings` | Read editable runtime values or CAS-save/reset a typed settings batch |
-| `POST` | `/toggle-registration` | Opens or closes self-service signups (`/register`) |
+| `POST` | `/toggle-registration` | Opens or closes self-service signups (`/register`); reopening with an active draw requires explicit `force_reopen=true` confirmation |
+| `POST` | `/registration-entry` | Renames or deletes one signup with `action=rename/delete` before draw initialization |
 | `POST` | `/init-draw` | Accepts an uploaded `.xlsx` or `.csv` file, runs the matcher + ZK self-test, saves focused draw and participant records with encrypted pairing/contact fields, and closes registration |
 | `POST` | `/init-draw-from-registrations` | Generates a verified single-loop draw from the `/register` roster and closes registration |
 | `POST` | `/email-action` | Builds `.zip` drafts or queues any supported manual campaign, including Reveal Day announcement and grouped event thank-you, for Apps Script, SMTP, or Outlook. Receipt campaigns require the configured dispatched percentage unless forced. |

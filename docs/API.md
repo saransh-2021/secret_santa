@@ -13,7 +13,9 @@ Page data includes `event` with saved title, budget, `dispatch_date_label`, `arr
 | Path | Input | Result |
 | --- | --- | --- |
 | `/` | GET | registration and draw state; participants: list of giver_id and name |
-| `/register` | GET or POST name, email, address, phone, interests, please_avoid | availability and confirmation; preview is GET only |
+| `/register` | GET or POST name, email, address, phone, interests, please_avoid | availability and confirmation; POST returns the one-time `registration_pin`; preview is GET only |
+| `/register-lookup` | POST `registration_pin` | lookup the matching signup |
+| `/register-edit` | POST `registration_pin` plus updated registration fields | edit the matching signup |
 | `/reveal` | POST giver_id, pin | authorized recipient, repeat state, independent dispatch and receipt visibility/answers from recorded requests; no drafts |
 | `/dispatch-status` | POST giver_id, pin, dispatched=yes/no | saved answer; changing Yes to No requires PIN |
 | `/dispatch-confirm` | GET or POST dispatch_token; optional confirm=1 or resend=1 | preview, explicit dispatch choice or renewal; never answer on renewal |
@@ -25,6 +27,8 @@ Page data includes `event` with saved title, budget, `dispatch_date_label`, `arr
 | `/forgot-pin`, `/resend-dispatch`, `/resend-receipt` | GET or POST email | neutral durable queue acceptance, even when every consumer is offline; legacy purpose-specific paths remain compatible |
 | `/resend-check-in` | GET or POST email | server creates one `/check-in-confirm#...` link for the current unresolved stage set and no mail when all applicable stages are complete |
 | `/recover-pin` | GET or POST token | explicitly redeem once from persistent queue state |
+
+A `registration_pin` is valid only while registration remains open before a draw. Initializing a draw permanently invalidates all registration PINs, so `/register-lookup` and `/register-edit` no longer authenticate old signups.
 
 New check-in email URLs contain a token in the URL fragment but no Yes/No value, purpose, Santa mapping, note or image. Capture and remove the fragment before rendering and send it only in the POST body. Opening a link is side-effect free. The backend reads current persisted state and decides which stages are open. Receipt renders before dispatch, and either, both or neither stage may be actionable independently.
 
@@ -41,7 +45,8 @@ A positive receipt is first-write-wins. A later positive submission cannot repla
 | `/setup` | GET | registration and draw setup state |
 | `/email` | GET | campaign delivery history, `email_provider`, `delivery_mode`, `provider_label`, `provider_ready`, `provider_note`, queue counts, worker heartbeat/stale state, review jobs and `submissions: Record<suffix,string>` |
 | `/actions` | GET | manual direct reveal and reveal-status reset state under **Reveal tools** plus scoped submission IDs |
-| `/toggle-registration` | POST action=open/close | refreshed setup |
+| `/toggle-registration` | POST `action=open/close`, `force_reopen=true` required to reopen when an active draw exists | refreshed setup |
+| `/registration-entry` | POST `action=rename/delete`, `giver_id`, `expected_name`, and `name` for rename | curated registration roster |
 | `/init-draw-from-registrations`, `/init-draw` | POST optional force_reinitialize; latter requires excel_file and optional sheet_name | verified draw; CSV/XLSX at most 5 MiB, 500 participants, XLSX 128 entries and 25 MiB expanded |
 | `/email-action` | POST email_kind, delivery_mode=zip/queue, optional arrival_date, include_revealed, force_early, draw_id, retry_at | ZIP of drafts or zero-decryption intent enqueue. Supported campaigns are invites, reminders, direct fallback, dispatch/receipt request and reminders, `reveal_day`, and grouped `event_thank_you`. Receipt requests/reminders are gated by confirmed dispatch percentage until the first delivered receipt campaign; `force_early` bypasses the gate. Queue retries require the latest campaign retry token. |
 | `/email-review` | POST giver_id, email_kind, draw_id, review_action=mark_sent/retry | atomically resolve an uncertain claim. Mark sent applies post-send side effects; retry returns it to pending. |

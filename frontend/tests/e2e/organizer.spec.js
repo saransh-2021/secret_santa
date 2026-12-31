@@ -91,6 +91,7 @@ const overview = {
   integrity_ok: true,
   entries,
   registrations: ['johndoe'],
+  registration_ids: ['p_001'],
   registration_open: true,
   relay: true,
   email_provider: 'apps_script',
@@ -145,6 +146,7 @@ const overview = {
     [actions.reset]: 'reset',
     [actions.manual]: 'manual',
     [actions.checkInStatus]: 'check-in-status',
+    [actions.registrationEntry]: 'registration-entry',
   },
   deliveries: {
     invites: {
@@ -188,7 +190,7 @@ async function setup(page, overrides = {}) {
           json: {
             destination:
               root +
-              (suffix === actions.toggle
+              (suffix === actions.toggle || suffix === actions.registrationEntry
                 ? pages.setup
                 : [actions.email, actions.review].includes(suffix)
                   ? pages.email
@@ -280,6 +282,13 @@ test('setup keeps preview separate and submissions refresh safely', async ({ pag
   await expect(page.getByRole('button', { name: 'Open registration' })).toBeVisible()
   await page.reload()
   await page.getByRole('button', { name: 'Open registration' }).click()
+  const reopen = page.getByRole('dialog', { name: 'Confirm reopening registration' })
+  await expect(reopen).toBeVisible()
+  expect(calls).toHaveLength(1)
+  const reopenRequest = page.waitForRequest('**' + api + actions.toggle)
+  await reopen.getByRole('button', { name: 'Confirm reopen' }).click()
+  const reopenPayload = (await reopenRequest).postData() ?? ''
+  expect(reopenPayload).toContain('name="force_reopen"\r\n\r\ntrue')
   await expect(page.getByRole('button', { name: 'Close registration' })).toBeVisible()
   expect(calls).toHaveLength(2)
   await page
@@ -289,6 +298,51 @@ test('setup keeps preview separate and submissions refresh safely', async ({ pag
   await expect(page.getByText('Draw integrity')).toBeVisible()
   expect(calls.at(-1)).toBe(actions.upload)
 })
+
+test('setup renames and removes pre-draw registrations on mobile', async ({ page }) => {
+  const registrations = ['legacy-signup', 'typo-signup']
+  const registrationIds = ['p_001', 'p_002']
+  const requests = []
+  await page.setViewportSize({ width: 375, height: 812 })
+  await setup(page, {
+    draw_id: null,
+    registrations,
+    registration_ids: registrationIds,
+  })
+  await page.route('**' + api + actions.registrationEntry, (route) => {
+    const body = route.request().postData() ?? ''
+    requests.push(body)
+    expect(body).toContain('name="action"')
+    if (body.includes('name="action"\r\n\r\nrename')) {
+      registrations.splice(1, 1, 'corrected-signup')
+    } else if (body.includes('name="action"\r\n\r\ndelete')) {
+      registrations.splice(0, 1)
+      registrationIds.splice(0, 1)
+    }
+    return route.fulfill({ json: { destination: root + pages.setup } })
+  })
+
+  await page.goto(root + pages.setup)
+  await page.getByRole('button', { name: 'Rename typo-signup' }).click()
+  await page.getByLabel('New name for typo-signup').fill('corrected-signup')
+  await page.getByRole('button', { name: 'Save name for typo-signup' }).click()
+  await expect(page.getByText('corrected-signup', { exact: true })).toBeVisible()
+  expect(requests[0]).toContain('name="action"\r\n\r\nrename')
+  expect(requests[0]).toContain('name="giver_id"\r\n\r\np_002')
+  expect(requests[0]).toContain('name="expected_name"\r\n\r\ntypo-signup')
+  expect(requests[0]).toContain('name="name"\r\n\r\ncorrected-signup')
+
+  await page.getByRole('button', { name: 'Remove legacy-signup' }).click()
+  await page.getByRole('button', { name: 'Confirm remove legacy-signup' }).click()
+  await expect(page.getByText('legacy-signup', { exact: true })).toHaveCount(0)
+  expect(requests[1]).toContain('name="action"\r\n\r\ndelete')
+  expect(requests[1]).toContain('name="giver_id"\r\n\r\np_001')
+  expect(requests[1]).toContain('name="expected_name"\r\n\r\nlegacy-signup')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  )
+})
+
 test('overview stays concise and Activity exposes detailed receipt exports', async ({ page }) => {
   await setup(page, {
     deliveries: {

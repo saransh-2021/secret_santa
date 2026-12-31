@@ -34,6 +34,109 @@ test.beforeEach(async ({ page }) => {
     (route) => route.fulfill({ json: portal }),
   )
 })
+
+test('registration PIN supports private copy and registration editing on mobile', async ({
+  page,
+  context,
+}) => {
+  const registeredEmail = 'signup@example.com'
+  const registrationPin = 'K9x2Qm7P'
+  const registrationPortal = {
+    ...portal,
+    participants: [],
+    draw_ready: false,
+    registration_open: true,
+    registered_count: 0,
+  }
+  const submissions = []
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.route('**' + API_PREFIX + routes.register, (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ json: registrationPortal })
+    }
+    submissions.push(route.request().postData() ?? '')
+    return route.fulfill({
+      json: {
+        ...registrationPortal,
+        registered_count: 1,
+        message: 'You are registered, Demo Signup!',
+        registration_pin: registrationPin,
+      },
+    })
+  })
+  await page.route('**' + API_PREFIX + actions.registerLookup, (route) =>
+    route.fulfill({
+      json: {
+        event,
+        registration: {
+          name: 'Demo Signup',
+          email: registeredEmail,
+          address: 'Flat 4B, Tech Park, Bengaluru Urban, Karnataka, India 560001',
+          phone: '+91 98765 43210',
+          interests: 'Books',
+          please_avoid: 'None',
+        },
+      },
+    }),
+  )
+  await page.route('**' + API_PREFIX + actions.registerEdit, (route) => {
+    submissions.push(route.request().postData() ?? '')
+    return route.fulfill({
+      json: {
+        event,
+        message: 'Registration updated for Corrected Signup.',
+        registration: {
+          name: 'Corrected Signup',
+          email: registeredEmail,
+          address: 'Flat 4B, Tech Park, Bengaluru Urban, Karnataka, India 560001',
+          phone: '+91 98765 43210',
+          interests: 'Books',
+          please_avoid: 'None',
+        },
+      },
+    })
+  })
+
+  await page.goto(routes.register)
+  await page.getByLabel('Full name').fill('Demo Signup')
+  await page.getByLabel('Email', { exact: true }).fill(registeredEmail)
+  await page.getByLabel('Street address').fill('Flat 4B, Tech Park')
+  await page.getByLabel('District').fill('Bengaluru Urban')
+  await page.getByLabel('State', { exact: true }).fill('Karnataka')
+  await page.locator('select[name="country"]').selectOption('India')
+  await page.getByLabel('Pincode').fill('560001')
+  await page.getByLabel('Phone number').fill('98765 43210')
+  await page.getByRole('button', { name: 'Register', exact: true }).click()
+  await expect(page.locator('.pin-vault-code')).toHaveText(registrationPin)
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.getByRole('button', { name: 'Copy registration PIN' }).click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(registrationPin)
+  expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+
+  await page.goto(routes.register)
+  await page.getByRole('button', { name: 'Edit existing registration' }).click()
+  await page.getByLabel('Registered email').fill(registeredEmail)
+  await page.getByLabel('Registration PIN').fill(registrationPin)
+  await page.getByRole('button', { name: 'Show PIN' }).click()
+  await expect(page.getByLabel('Registration PIN')).toHaveAttribute('type', 'text')
+  await page.getByRole('button', { name: 'Hide PIN' }).click()
+  await expect(page.getByLabel('Registration PIN')).toHaveAttribute('type', 'password')
+  await page.getByRole('button', { name: 'Unlock registration' }).click()
+  await expect(page.getByLabel('Street address')).toHaveValue('Flat 4B, Tech Park')
+  await expect(page.getByLabel('Pincode')).toHaveValue('560001')
+  await page.getByLabel('Full name').fill('Corrected Signup')
+  const editRequest = page.waitForRequest('**' + API_PREFIX + actions.registerEdit)
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  const editPayload = (await editRequest).postData() ?? ''
+  expect(editPayload).toContain(`name="current_email"\r\n\r\n${registeredEmail}`)
+  expect(editPayload).toContain(`name="pin"\r\n\r\n${registrationPin}`)
+  expect(editPayload).toContain('name="name"\r\n\r\nCorrected Signup')
+  await expect(page.getByRole('status')).toContainText('Registration updated')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  )
+})
+
 test('participant login shows event dates and the configured timeline', async ({ page }) => {
   await page.goto(routes.home)
   await expect(page.getByText('Arrive by')).toBeVisible()

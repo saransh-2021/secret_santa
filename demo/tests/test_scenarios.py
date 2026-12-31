@@ -15,6 +15,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.constants import (
+    API_PREFIX,
+    ROUTE_REGISTER,
+    ROUTE_REGISTER_EDIT,
+    ROUTE_REGISTER_LOOKUP,
     EmailCampaignKind,
     EmailReviewAction,
     ParticipantStatus,
@@ -317,6 +321,80 @@ def test_dispatch_and_receipt_guidance_mention_manual_updates() -> None:
         guidance = get_scenario(scenario_id).try_text.lower()
         assert "manual" in guidance
         assert "offline" in guidance
+
+
+def test_registration_scenarios_explain_pin_editing_and_roster_cleanup() -> None:
+    """Registration presets teach the available pre-draw correction workflows."""
+    open_guidance = get_scenario("registration-open").try_text.lower()
+    closed_guidance = get_scenario("registration-closed").try_text.lower()
+
+    assert "pin" in open_guidance
+    assert "edit" in open_guidance
+    assert "rename" in closed_guidance or "remove" in closed_guidance
+    assert "signup" in closed_guidance
+    assert "setup" in closed_guidance
+    assert "before" in closed_guidance
+    assert "initializ" in closed_guidance
+    assert "draw" in closed_guidance
+
+
+def test_registration_open_demo_issues_pin_and_supports_signup_edit(tmp_path: Path) -> None:
+    """A demo signup can be registered, authenticated, and updated end to end."""
+    portal = tmp_path / "dist"
+    _write_portal(portal)
+    app = create_demo_app(
+        portal_root=portal,
+        port=54321,
+        scenario_id="registration-open",
+        scenario_catalog=ScenarioCatalog.DEVELOPER,
+        pbkdf2_iterations=1_000,
+    )
+    base = "http://127.0.0.1:54321"
+    headers = {"Origin": base, "X-Requested-With": "XMLHttpRequest"}
+    email = "signup@example.com"
+
+    with TestClient(app, base_url=base) as client:
+        created = client.post(
+            API_PREFIX + ROUTE_REGISTER,
+            headers=headers,
+            data={
+                "name": "Demo Signup",
+                "email": email,
+                "address": "700 Example Street, Bengaluru Urban, Karnataka, India 560001",
+                "phone": "+91 98765 43210",
+                "interests": "Books",
+                "please_avoid": "None",
+            },
+        )
+        assert created.status_code == HTTPStatus.OK
+        registration_pin = created.json()["registration_pin"]
+        assert isinstance(registration_pin, str)
+        assert registration_pin
+
+        edited = client.post(
+            API_PREFIX + ROUTE_REGISTER_EDIT,
+            headers=headers,
+            data={
+                "current_email": email,
+                "pin": registration_pin,
+                "name": "Corrected Demo Signup",
+                "email": email,
+                "address": "700 Example Street, Bengaluru Urban, Karnataka, India 560001",
+                "phone": "+91 98765 43210",
+                "interests": "Books and games",
+                "please_avoid": "None",
+            },
+        )
+        assert edited.status_code == HTTPStatus.OK
+        assert edited.json()["registration"]["name"] == "Corrected Demo Signup"
+
+        lookup = client.post(
+            API_PREFIX + ROUTE_REGISTER_LOOKUP,
+            headers=headers,
+            data={"email": email, "pin": registration_pin},
+        )
+        assert lookup.status_code == HTTPStatus.OK
+        assert lookup.json()["registration"]["name"] == "Corrected Demo Signup"
 
 
 @pytest.mark.parametrize("scenario_id", _EXPECTED)
