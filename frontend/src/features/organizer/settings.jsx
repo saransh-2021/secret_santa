@@ -278,6 +278,10 @@ export function Settings({ data, submit, busy, onDraftChange }) {
 
   return (
     <div className="organizer-settings-page">
+      <h2>Event &amp; runtime settings</h2>
+      <p className="mt-1 mb-5 text-sm text-(--organizer-muted)">
+        Configure event dates, automated schedules, email timing, and recovery limits.
+      </p>
       <form aria-label="Settings configuration" onSubmit={save}>
         <div className="organizer-settings-grid">
           {groups.map((group) => (

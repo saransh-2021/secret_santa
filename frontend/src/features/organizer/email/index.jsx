@@ -7,6 +7,12 @@ export function Email({ data, submit, download }) {
   if (!data.draw_id) return <p role="status">No active draw.</p>
   return (
     <div className="space-y-6">
+      <div>
+        <h2>Email &amp; delivery</h2>
+        <p className="mt-1 text-sm text-(--organizer-muted)">
+          Send or queue stage campaigns, resolve delivery reviews, and monitor worker health.
+        </p>
+      </div>
       <section className="organizer-card grid items-start gap-6 lg:grid-cols-[1.1fr_1fr]">
         <CampaignForm data={data} submit={submit} download={download} />
         <CampaignResults data={data} submit={submit} />

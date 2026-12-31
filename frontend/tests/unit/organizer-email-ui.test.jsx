@@ -62,6 +62,13 @@ const base = {
 }
 
 describe('dynamic organizer email UI', () => {
+  test('renders the email page header while preserving campaigns', () => {
+    render(<Email data={base} submit={vi.fn()} download={vi.fn()} />)
+
+    expect(screen.getByRole('heading', { level: 2, name: 'Email & delivery' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Campaigns' })).toBeTruthy()
+  })
+
   test('actions submit the server-provided queue mode and show progress', () => {
     const data = {
       ...base,
@@ -221,13 +228,21 @@ describe('dynamic organizer email UI', () => {
       />,
     )
 
-    expect(screen.getByText('Manual direct reveal')).toBeTruthy()
-    expect(screen.getByText('Reset reveal status')).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2, name: 'Reveal & check-in tools' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Manual check-in status' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Manual direct reveal' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Reset reveal status' })).toBeTruthy()
     expect(screen.queryByText('Campaigns')).toBeNull()
     expect(screen.queryByText('Email outcomes need review')).toBeNull()
     expect(screen.queryByText(/Email requests ·/)).toBeNull()
     expect(screen.queryByText(/Retry failed/)).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  test('Actions reports when there is no active draw', () => {
+    render(<Actions data={{ ...base, draw_id: null }} submit={vi.fn()} />)
+
+    expect(screen.getByRole('status').textContent).toBe('No active draw.')
   })
 
   test('Activity keeps participant exports and proof without queue health', () => {

@@ -34,9 +34,17 @@ const rows = entries.map((entry, index) => ({
   recipient_email: `match${index}@example.com`,
   eligible: true,
 }))
+const exchangeStages = [
+  { stage: 'registration', label: 'Registration', state: 'completed' },
+  { stage: 'matching', label: 'Match & Unwrap', state: 'completed' },
+  { stage: 'dispatch', label: 'Send Gift', state: 'current' },
+  { stage: 'delivery', label: 'Receive Gift', state: 'upcoming' },
+  { stage: 'reveal_day', label: 'Reveal Day', state: 'upcoming' },
+]
 const settings = {
   environment: 'test',
   event: { event_title: 'Secret Santa' },
+  exchange_stages: exchangeStages,
   expected_updated_at: '2026-12-20T12:00:00+00:00',
   submissions: { [actions.settings]: 'settings-token' },
   automation_milestone_labels: {
@@ -87,6 +95,7 @@ const settings = {
 }
 const overview = {
   event: { event_title: 'Secret Santa' },
+  exchange_stages: exchangeStages,
   draw_id: 'sample',
   integrity_ok: true,
   entries,
@@ -261,6 +270,165 @@ test('settings stale conflict stays on the tab and mobile form has no horizontal
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   )
+})
+
+test('exchange stages and organizer navigation stay stable at desktop and mobile widths', async ({
+  page,
+}) => {
+  await setup(page, {
+    automation_enabled: false,
+    automation_timeline: [],
+  })
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto(root)
+
+  const rail = page.locator('section[aria-label="Exchange stages"]')
+  await expect(rail).toBeVisible()
+  const stageLayout = await rail.locator('.exchange-stage-item').evaluateAll((items) =>
+    items.map((item) => {
+      const dot = item.querySelector('.exchange-stage-dot')
+      return {
+        stage: item.dataset.stage,
+        state: item.dataset.state,
+        label: item.querySelector('.exchange-stage-label')?.textContent?.trim() ?? '',
+        ariaCurrent: item.getAttribute('aria-current'),
+        connectors: [...item.querySelectorAll('.exchange-stage-line')].map(
+          (line) => line.dataset.connector,
+        ),
+        dotAnimation: dot ? getComputedStyle(dot).animationName : 'none',
+        dotCurrentClass: dot?.classList.contains('exchange-stage-dot-current') ?? false,
+      }
+    }),
+  )
+
+  expect(stageLayout.map(({ stage }) => stage)).toEqual([
+    'registration',
+    'matching',
+    'dispatch',
+    'delivery',
+    'reveal_day',
+  ])
+  expect(stageLayout.map(({ label }) => label)).toEqual([
+    'Registration',
+    'Match & Unwrap',
+    'Send Gift',
+    'Receive Gift',
+    'Reveal Day',
+  ])
+  expect(stageLayout.map(({ state }) => state)).toEqual([
+    'completed',
+    'completed',
+    'current',
+    'upcoming',
+    'upcoming',
+  ])
+  expect(stageLayout[2].ariaCurrent).toBe('step')
+  expect(stageLayout.map(({ connectors }) => connectors)).toEqual([
+    ['solid', 'solid'],
+    ['solid', 'solid'],
+    ['solid', 'dashed'],
+    ['dashed', 'dashed'],
+    ['dashed', 'tail'],
+  ])
+
+  expect(stageLayout[2].dotCurrentClass).toBe(true)
+  expect(stageLayout[2].dotAnimation).not.toBe('none')
+  for (const stage of [stageLayout[0], stageLayout[1], stageLayout[3], stageLayout[4]]) {
+    expect(stage.dotCurrentClass).toBe(false)
+    expect(stage.dotAnimation).toBe('none')
+  }
+
+  const desktopLayout = await page.evaluate(() => {
+    const toolbar = document.querySelector('.organizer-toolbar')
+    const nav = document.querySelector('.organizer-nav')
+    const utility = document.querySelector('.organizer-utility-bar')
+    const toolbarRect = toolbar.getBoundingClientRect()
+    const toolbarStyle = getComputedStyle(toolbar)
+    const toolbarInnerWidth =
+      toolbarRect.width -
+      parseFloat(toolbarStyle.paddingLeft) -
+      parseFloat(toolbarStyle.paddingRight)
+    const navRect = nav.getBoundingClientRect()
+    const navButtons = [...nav.querySelectorAll('button')].map((button) =>
+      button.getBoundingClientRect(),
+    )
+    const utilityButtons = utility
+      ? [...utility.querySelectorAll('button')].map((button) => button.getBoundingClientRect())
+      : []
+
+    const hasOverlap = (rects) =>
+      rects.some((left, index) =>
+        rects
+          .slice(index + 1)
+          .some(
+            (right) =>
+              left.left < right.right &&
+              left.right > right.left &&
+              left.top < right.bottom &&
+              left.bottom > right.top,
+          ),
+      )
+
+    return {
+      toolbarInnerWidth,
+      navWidth: navRect.width,
+      navButtonWidths: navButtons.map((rect) => rect.width),
+      utilityOverlap: hasOverlap(utilityButtons),
+      navOverlap: hasOverlap(navButtons),
+    }
+  })
+  expect(Math.abs(desktopLayout.navWidth - desktopLayout.toolbarInnerWidth)).toBeLessThanOrEqual(2)
+  expect(
+    Math.max(...desktopLayout.navButtonWidths) - Math.min(...desktopLayout.navButtonWidths),
+  ).toBeLessThanOrEqual(2)
+  expect(desktopLayout.utilityOverlap).toBe(false)
+  expect(desktopLayout.navOverlap).toBe(false)
+
+  await page.setViewportSize({ width: 375, height: 812 })
+  const mobileLayout = await page.evaluate(() => {
+    const nav = document.querySelector('.organizer-nav')
+    const utility = document.querySelector('.organizer-utility-bar')
+    const navButtons = [...nav.querySelectorAll('button')].map((button) =>
+      button.getBoundingClientRect(),
+    )
+    const utilityButtons = utility
+      ? [...utility.querySelectorAll('button')].map((button) => button.getBoundingClientRect())
+      : []
+
+    const hasOverlap = (rects) =>
+      rects.some((left, index) =>
+        rects
+          .slice(index + 1)
+          .some(
+            (right) =>
+              left.left < right.right &&
+              left.right > right.left &&
+              left.top < right.bottom &&
+              left.bottom > right.top,
+          ),
+      )
+
+    return {
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+      gridColumns: getComputedStyle(nav).gridTemplateColumns,
+      navButtonWidths: navButtons.map((rect) => rect.width),
+      utilityOverlap: hasOverlap(utilityButtons),
+      navOverlap: hasOverlap(navButtons),
+    }
+  })
+
+  expect(mobileLayout.overflow).toBe(false)
+  const mobileGridTracks = mobileLayout.gridColumns
+    .split(/\s+/)
+    .map((track) => parseFloat(track))
+    .filter((width) => Number.isFinite(width))
+  expect(mobileGridTracks).toHaveLength(2)
+  expect(Math.abs(mobileGridTracks[0] - mobileGridTracks[1])).toBeLessThanOrEqual(2)
+  expect(
+    Math.max(...mobileLayout.navButtonWidths) - Math.min(...mobileLayout.navButtonWidths),
+  ).toBeLessThanOrEqual(2)
+  expect(mobileLayout.utilityOverlap).toBe(false)
+  expect(mobileLayout.navOverlap).toBe(false)
 })
 
 test('setup keeps preview separate and submissions refresh safely', async ({ page, context }) => {

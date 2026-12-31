@@ -59,6 +59,12 @@ function data(environment = 'test') {
 }
 
 describe('organizer settings', () => {
+  test('renders the event and runtime settings page header', () => {
+    render(<Settings data={data()} submit={vi.fn()} />)
+
+    expect(screen.getByRole('heading', { level: 2, name: 'Event & runtime settings' })).toBeTruthy()
+  })
+
   test('reports dirty settings drafts for live-update protection', () => {
     const onDraftChange = vi.fn()
     render(<Settings data={data()} submit={vi.fn()} onDraftChange={onDraftChange} />)

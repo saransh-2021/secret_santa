@@ -119,6 +119,13 @@ function makeOverview() {
     receipt_min_dispatched_percent: 50,
     receipt_required_dispatched: 1,
     relay: false,
+    exchange_stages: [
+      { stage: 'registration', label: 'Registration', state: 'completed' },
+      { stage: 'matching', label: 'Match & Unwrap', state: 'completed' },
+      { stage: 'dispatch', label: 'Send Gift', state: 'current' },
+      { stage: 'delivery', label: 'Receive Gift', state: 'upcoming' },
+      { stage: 'reveal_day', label: 'Reveal Day', state: 'upcoming' },
+    ],
   }
 }
 
@@ -279,6 +286,19 @@ describe('external organizer live store', () => {
     store.stop()
   })
 
+  test('a closed live store renders as disconnected', async () => {
+    const store = createStore()
+    store.start()
+    const source = FakeEventSource.instances[0]
+    render(<LiveStatusBar store={store} onRefresh={vi.fn()} />)
+
+    source.emit('session-expired', { server_time: '2026-12-20T10:15:00+00:00' })
+    store.stop()
+
+    await waitFor(() => expect(screen.getByText('Disconnected')).toBeTruthy())
+    expect(store.getStatus().connection).toBe('closed')
+  })
+
   test('snapshot is a baseline and later inactive updates expose a clearable dot', async () => {
     const store = createStore()
     store.start()
@@ -379,6 +399,90 @@ describe('external organizer live store', () => {
 })
 
 describe('organizer live synchronization', () => {
+  test('header owns live controls while the toolbar contains only the organizer navigation', async () => {
+    const api = {
+      read: vi.fn(async () => changed(makeOverview())),
+      prime: vi.fn(),
+      submit: vi.fn(),
+      download: vi.fn(),
+    }
+    const { container } = render(<OrganizerHarness api={api} />)
+    await screen.findByRole('heading', { name: 'Draw overview' })
+
+    const header = container.querySelector('.organizer-header')
+    const refresh = screen.getByRole('button', { name: 'Refresh organizer data' })
+    const signOut = screen.getByRole('button', { name: 'Sign out' })
+    expect(header).toBeTruthy()
+    expect(header.contains(refresh)).toBe(true)
+    expect(header.contains(signOut)).toBe(true)
+    expect(header.querySelector('[role="status"]')).toBeTruthy()
+
+    const toolbar = container.querySelector('.organizer-toolbar')
+    expect(Array.from(toolbar.children)).toHaveLength(1)
+    const nav = toolbar.firstElementChild
+    expect(nav.getAttribute('aria-label')).toBe('Organizer')
+    expect(Array.from(nav.querySelectorAll('button'), (button) => button.textContent)).toEqual([
+      'Overview',
+      'Activity',
+      'Setup',
+      'Email',
+      'Reveal tools',
+      'Settings',
+      'Reveal day',
+      'Pairing editor',
+    ])
+  })
+
+  test('exchange stages render in the header independently of automation', async () => {
+    const data = makeOverview()
+    data.automation_enabled = false
+    const api = {
+      read: vi.fn(async () => changed(data)),
+      prime: vi.fn(),
+      submit: vi.fn(),
+      download: vi.fn(),
+    }
+    const { container } = render(<OrganizerHarness api={api} />)
+    await screen.findByRole('heading', { name: 'Draw overview' })
+
+    const header = container.querySelector('.organizer-header')
+    const rail = header.querySelector('[aria-label="Exchange stages"]')
+    const items = Array.from(rail.querySelectorAll('.exchange-stage-item'))
+    expect(Array.from(items, (item) => item.textContent)).toEqual([
+      'Registration',
+      'Match & Unwrap',
+      'Send Gift',
+      'Receive Gift',
+      'Reveal Day',
+    ])
+    expect(Array.from(items, (item) => item.dataset.state)).toEqual([
+      'completed',
+      'completed',
+      'current',
+      'upcoming',
+      'upcoming',
+    ])
+    expect(items.filter((item) => item.getAttribute('aria-current') === 'step')).toHaveLength(1)
+    expect(items[2].getAttribute('aria-current')).toBe('step')
+    expect(
+      Array.from(items, (item) =>
+        Array.from(item.querySelectorAll('[data-connector]'), (connector) =>
+          connector.getAttribute('data-connector'),
+        ),
+      ),
+    ).toEqual([
+      ['solid', 'solid'],
+      ['solid', 'solid'],
+      ['solid', 'dashed'],
+      ['dashed', 'dashed'],
+      ['dashed', 'tail'],
+    ])
+    expect(rail.querySelectorAll('.exchange-stage-dot-current')).toHaveLength(1)
+    expect(screen.queryByText('Completed')).toBeNull()
+    expect(screen.queryByText('Active')).toBeNull()
+    expect(screen.queryByText('Upcoming')).toBeNull()
+  })
+
   test('direct Email loads render the dedicated workspace', async () => {
     const api = {
       read: vi.fn(async () => changed(makeOverview())),

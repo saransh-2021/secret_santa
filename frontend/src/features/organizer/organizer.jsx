@@ -48,6 +48,7 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
   if (login) return <OrganizerSignIn busy={busy} controls={controls} error={error} />
   const activeView = views[viewFor(path)]
   const title = (activeView?.event ?? views.overview?.event)?.event_title ?? 'Organizer'
+  const stages = activeView?.exchange_stages ?? views.overview?.exchange_stages
   return (
     <OrganizerWorkspace
       activeView={activeView}
@@ -70,6 +71,7 @@ export function Organizer({ root, path, revision, login, navigate, signIn }) {
       setEditorDraft={setEditorDraft}
       setSettingsDraft={setSettingsDraft}
       signIn={signIn}
+      stages={stages}
       title={title}
     />
   )

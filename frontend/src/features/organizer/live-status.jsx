@@ -12,18 +12,19 @@ function formatUpdated(value) {
 
 export function LiveStatusBar({ store, onRefresh }) {
   const status = useLiveStatus(store)
-  const liveLabel = status.lastUpdated
-    ? `Live · Updated ${formatUpdated(status.lastUpdated)}`
-    : 'Live · Connected'
   const label = status.refreshing
     ? 'Refreshing…'
     : status.connection === 'reconnecting'
       ? 'Reconnecting…'
       : status.connection === 'connecting'
         ? 'Connecting…'
-        : liveLabel
+        : status.connection === 'closed'
+          ? 'Disconnected'
+          : status.lastUpdated
+            ? `Live · Updated ${formatUpdated(status.lastUpdated)}`
+            : 'Live · Connected'
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
+    <div className="organizer-live-cluster flex min-w-0 flex-wrap items-center gap-2">
       <span
         className="organizer-live-status inline-flex min-h-9 items-center gap-1.5 px-2.5 text-xs font-semibold"
         title={
@@ -38,12 +39,15 @@ export function LiveStatusBar({ store, onRefresh }) {
       </span>
       <button
         type="button"
-        className="secondary min-h-9 px-3 py-1.5 text-xs"
+        className="organizer-refresh-btn secondary min-h-9 px-3 py-1.5 text-xs"
         aria-label="Refresh organizer data"
         disabled={status.refreshing}
         onClick={() => void onRefresh()}
       >
-        <RefreshCw className={`size-4 ${status.refreshing ? 'animate-spin' : ''}`} />
+        <RefreshCw
+          className={`size-4 ${status.refreshing ? 'animate-spin' : ''}`}
+          aria-hidden="true"
+        />
         Refresh
       </button>
     </div>

@@ -309,25 +309,42 @@ test('participant reveal updates the organizer live without reload or overflow',
   await expect.poll(() => adminReads.length).toBe(readsBeforeRefresh + 1)
   await expect(page.getByText(/Live · Updated/)).toBeVisible()
 
-  const layout = await page.locator('.organizer-toolbar').evaluate((toolbar) => {
-    const buttons = [...toolbar.querySelectorAll('button')]
-      .map((button) => button.getBoundingClientRect())
-      .filter((rect) => rect.width > 0 && rect.height > 0)
-    const overlap = buttons.some((left, index) =>
-      buttons
-        .slice(index + 1)
-        .some(
-          (right) =>
-            left.left < right.right &&
-            left.right > right.left &&
-            left.top < right.bottom &&
-            left.bottom > right.top,
-        ),
-    )
+  const layout = await page.evaluate(() => {
+    const utility = document.querySelector('.organizer-utility-bar')
+    const nav = document.querySelector('.organizer-nav')
+    const toolbar = document.querySelector('.organizer-toolbar')
+
+    const rectsWithin = (root) =>
+      root
+        ? [...root.querySelectorAll('button')]
+            .map((button) => button.getBoundingClientRect())
+            .filter((rect) => rect.width > 0 && rect.height > 0)
+        : []
+
+    const hasOverlap = (rects) =>
+      rects.some((left, index) =>
+        rects
+          .slice(index + 1)
+          .some(
+            (right) =>
+              left.left < right.right &&
+              left.right > right.left &&
+              left.top < right.bottom &&
+              left.bottom > right.top,
+          ),
+      )
+
     return {
       overflow: document.documentElement.scrollWidth > window.innerWidth,
-      overlap,
+      utilityOverlap: hasOverlap(rectsWithin(utility)),
+      navOverlap: hasOverlap(rectsWithin(nav)),
+      toolbarOverlap: hasOverlap(rectsWithin(toolbar)),
     }
   })
-  expect(layout).toEqual({ overflow: false, overlap: false })
+  expect(layout).toEqual({
+    overflow: false,
+    utilityOverlap: false,
+    navOverlap: false,
+    toolbarOverlap: false,
+  })
 })

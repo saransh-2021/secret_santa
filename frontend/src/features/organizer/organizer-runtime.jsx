@@ -1,15 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { LogOut, ShieldCheck } from 'lucide-react'
+import { ShieldCheck } from 'lucide-react'
 import { Snowfall } from '../../app/snowfall'
 import { ApiError, UNAUTHORIZED } from '../../shared/api/client'
-import { BrandMark } from '../../shared/ui/brand-mark'
 import { prefetchOn } from '../../shared/ui/prefetch'
 import { SecretInput } from '../../shared/ui/secret-input'
 import { Activity } from './activity'
 import { Actions } from './campaigns/actions'
 import { Dashboard } from './dashboard'
 import { Email } from './email'
-import { LiveStatusBar } from './live-status'
+import { OrganizerHeaderBar } from './header-bar'
 import { tabFor, useLiveTabUnread } from './live-store'
 import { actions, organizerTabs, pages } from './routes'
 import { Setup } from './setup'
@@ -208,6 +207,7 @@ export function OrganizerWorkspace({
   setEditorDraft,
   setSettingsDraft,
   signIn,
+  stages,
   title,
 }) {
   let content
@@ -251,21 +251,20 @@ export function OrganizerWorkspace({
   return (
     <main className="organizer min-h-dvh px-3 py-6 sm:px-6 sm:py-9">
       <Snowfall />
-      <header className="mx-auto mb-5 flex w-full max-w-6xl items-center gap-3.5 px-1 text-cream sm:px-2">
-        <BrandMark compact className="shrink-0" />
-        <div className="min-w-0">
-          <h1 className="text-3xl text-inherit sm:text-4xl">{title}</h1>
-          <p className="text-xs tracking-wide text-[#f3dfc1]/80 sm:text-sm">
-            Organizer console · Zero-knowledge encrypted vault
-          </p>
-        </div>
-      </header>
+      <OrganizerHeaderBar
+        title={title}
+        liveStore={liveStore}
+        onRefresh={refresh}
+        busy={busy}
+        onSignOut={() => controls.submit(actions.logout, new FormData())}
+        stages={stages ?? activeView?.exchange_stages}
+      />
       <div
         aria-busy={busy || undefined}
         className="organizer-shell mx-auto w-full max-w-6xl overflow-hidden"
       >
         <div className="organizer-toolbar flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 sm:px-6">
-          <nav aria-label="Organizer" className="organizer-nav gap-2">
+          <nav aria-label="Organizer" className="organizer-nav">
             {organizerTabs.map(({ path: url, tab, label }) => (
               <OrganizerTabButton
                 store={liveStore}
@@ -283,17 +282,6 @@ export function OrganizerWorkspace({
               />
             ))}
           </nav>
-          <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-            <LiveStatusBar store={liveStore} onRefresh={refresh} />
-            <button
-              className="secondary min-h-10 shrink-0 rounded-lg px-3.5 py-2 text-sm"
-              disabled={busy}
-              onClick={() => controls.submit(actions.logout, new FormData())}
-            >
-              <LogOut />
-              Sign out
-            </button>
-          </div>
         </div>
         <div className="px-4 py-6 sm:px-6 sm:py-7">
           {(error || loadError) && (
