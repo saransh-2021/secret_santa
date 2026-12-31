@@ -580,7 +580,7 @@ class PostgresCommittedStore(CommittedManifestStore):
                 current.model_dump() | {"registration_open": registration_open, "updated_at": now}
             )
             expected_version = (
-                canonical_storage_datetime(expected_updated_at)
+                canonical_storage_datetime(expected_updated_at, require_timezone=True)
                 if expected_updated_at is not None
                 else current.updated_at
                 if current_rows
@@ -618,10 +618,15 @@ class PostgresCommittedStore(CommittedManifestStore):
         """Insert or conditionally replace runtime settings without racing newer values."""
         async with _transaction(self._engine, _storage_errors) as read_conn:
             existing_rows = await operations.read_environment_settings(read_conn)
+        expected_version = (
+            canonical_storage_datetime(expected_updated_at, require_timezone=True)
+            if expected_updated_at is not None
+            else None
+        )
         prepared = prepare_settings_write(
             settings,
             existing_rows,
-            expected_updated_at=expected_updated_at,
+            expected_updated_at=expected_version,
         )
         async with _transaction(self._engine, _storage_errors) as conn:
             written = await operations.write_environment_settings(

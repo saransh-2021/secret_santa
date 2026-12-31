@@ -10,7 +10,6 @@ from pydantic import SecretStr
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
 
 from backend.constants import AppEnv, OutlookMode
-from backend.database import registry as _database_registry
 from backend.models.domain import EnvironmentSettings
 from backend.security.crypto import generate_base62_pin
 from backend.settings import AppSettings

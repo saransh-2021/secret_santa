@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
@@ -10,6 +11,7 @@ from pydantic import SecretStr
 
 from backend.constants import (
     BOOTSTRAP_ORGANIZER_USER_ID,
+    MIN_SECRET_LENGTH,
     ORGANIZER_ROLE_LABELS,
     AppEnv,
     DatabasePluginName,
@@ -40,9 +42,9 @@ from backend.tests.fakes import InMemoryDatabasePlugin
 
 PBKDF2_TEST_ITERATIONS = 1_000
 TEST_PIN = "correct-horse-27"
-TEST_MASTER_KEY = "m" * 48
+TEST_MASTER_KEY = "m" * MIN_SECRET_LENGTH
 TEST_BOOTSTRAP_USERNAME = "org_bootstrap_admin"
-TEST_SESSION_SECRET = "s" * 48
+TEST_SESSION_SECRET = "s" * MIN_SECRET_LENGTH
 TEST_DATABASE_URL = "memory://secret-santa"
 TEST_MFA_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
 
@@ -480,6 +482,74 @@ async def test_mfa_rotation_rejects_revealer_without_mutating_storage() -> None:
     assert await database.organizer_users.get_by_id(user.user_id) == user
 
 
+async def test_organizer_user_crypto_runs_in_worker_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _settings()
+    database = InMemoryDatabasePlugin()
+    admin = await _create_user(
+        settings,
+        database,
+        username="org_thread_admin",
+        role=OrganizerRole.ADMIN,
+    )
+    revealer = await _create_user(
+        settings,
+        database,
+        username="org_thread_revealer",
+        role=OrganizerRole.REVEALER,
+    )
+    offloaded: list[str] = []
+
+    async def record_to_thread(
+        function: Callable[..., object], /, *args: object, **kwargs: object
+    ) -> object:
+        offloaded.append(function.__name__)
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", record_to_thread)
+
+    await create_organizer_user(
+        settings,
+        database,
+        username="org_thread_create",
+        role=OrganizerRole.ADMIN,
+        pin=TEST_PIN,
+        pbkdf2_iterations=PBKDF2_TEST_ITERATIONS,
+    )
+    await change_organizer_user_role(
+        settings,
+        database,
+        user_id=revealer.user_id,
+        new_role=OrganizerRole.ADMIN,
+        expected_updated_at=revealer.updated_at,
+        pbkdf2_iterations=PBKDF2_TEST_ITERATIONS,
+    )
+    reset = await reset_organizer_user_pin(
+        settings,
+        database,
+        user_id=admin.user_id,
+        new_pin="replacement-pin-27",
+        expected_updated_at=admin.updated_at,
+        pbkdf2_iterations=PBKDF2_TEST_ITERATIONS,
+    )
+    await rotate_organizer_user_mfa(
+        settings,
+        database,
+        user_id=reset.user.user_id,
+        expected_updated_at=reset.user.updated_at,
+        pbkdf2_iterations=PBKDF2_TEST_ITERATIONS,
+    )
+
+    assert offloaded == [
+        "create_pin_verifier",
+        "seal_organizer_mfa_secret",
+        "seal_organizer_mfa_secret",
+        "create_pin_verifier",
+        "seal_organizer_mfa_secret",
+    ]
+
+
 @pytest.mark.parametrize(
     "operation",
     [
@@ -582,3 +652,61 @@ async def test_stale_user_versions_raise_conflict_without_mutating_storage() -> 
         with pytest.raises(OrganizerUserConflictError):
             await operation()
         assert await database.organizer_users.get_by_id(user.user_id) == user
+
+
+@pytest.mark.parametrize("operation", ["role", "enable", "pin", "mfa", "delete"])
+async def test_user_mutations_reject_naive_expected_updated_at(
+    operation: str,
+) -> None:
+    settings = _settings()
+    database = InMemoryDatabasePlugin()
+    user = await _create_user(
+        settings,
+        database,
+        username=f"org_naive_{operation}",
+        role=OrganizerRole.ADMIN,
+    )
+    naive_updated_at = user.updated_at.replace(tzinfo=None)
+    operations: dict[str, Callable[[], Awaitable[object]]] = {
+        "role": lambda: change_organizer_user_role(
+            settings,
+            database,
+            user_id=user.user_id,
+            new_role=OrganizerRole.COORDINATOR,
+            expected_updated_at=naive_updated_at,
+            pbkdf2_iterations=PBKDF2_TEST_ITERATIONS,
+        ),
+        "enable": lambda: set_organizer_user_enabled(
+            settings,
+            database,
+            user_id=user.user_id,
+            enabled=False,
+            expected_updated_at=naive_updated_at,
+        ),
+        "pin": lambda: reset_organizer_user_pin(
+            settings,
+            database,
+            user_id=user.user_id,
+            new_pin="replacement-pin-27",
+            expected_updated_at=naive_updated_at,
+            pbkdf2_iterations=PBKDF2_TEST_ITERATIONS,
+        ),
+        "mfa": lambda: rotate_organizer_user_mfa(
+            settings,
+            database,
+            user_id=user.user_id,
+            expected_updated_at=naive_updated_at,
+            pbkdf2_iterations=PBKDF2_TEST_ITERATIONS,
+        ),
+        "delete": lambda: delete_organizer_user(
+            settings,
+            database,
+            user_id=user.user_id,
+            expected_updated_at=naive_updated_at,
+        ),
+    }
+
+    with pytest.raises(OrganizerUserValidationError, match="timezone-aware"):
+        await operations[operation]()
+
+    assert await database.organizer_users.get_by_id(user.user_id) == user

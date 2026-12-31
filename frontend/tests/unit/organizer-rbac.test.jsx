@@ -10,6 +10,7 @@ import {
   hasPermission,
   organizerPermission,
   organizerRole,
+  organizerUserAction,
   tabPermissions,
   visibleOrganizerTabs,
 } from '../../src/features/organizer/permissions'
@@ -307,6 +308,15 @@ describe('organizer permission contracts', () => {
       exportPairingsWorkbook: 'export_pairings_workbook',
       manageUsers: 'manage_users',
     })
+    expect(organizerUserAction).toEqual({
+      create: 'create',
+      setRole: 'set_role',
+      enable: 'enable',
+      disable: 'disable',
+      resetPin: 'reset_pin',
+      rotateMfa: 'rotate_mfa',
+      delete: 'delete',
+    })
     expect(tabPermissions).toEqual({
       overview: organizerPermission.viewOverview,
       activity: organizerPermission.viewActivity,
@@ -558,4 +568,50 @@ test('a later Event Admin session cannot retain Super Admin cached tabs or data'
   expect(organizerNav().queryByRole('button', { name: 'Users' })).toBeNull()
   expect(organizerNav().queryByRole('button', { name: 'Settings' })).toBeNull()
   expect(api.submit).toHaveBeenCalledWith(actions.logout, expect.any(FormData))
+})
+
+test('principal or role refresh purges privileged views and submission tokens', async () => {
+  let activeRole = organizerRole.superadmin
+  const api = {
+    read: vi.fn(async (path) => {
+      if (path === pages.users) {
+        return {
+          ...usersPage(activeRole),
+          submissions:
+            activeRole === organizerRole.superadmin
+              ? { [actions.users]: 'superadmin-users-token' }
+              : {},
+        }
+      }
+      if (path === pages.board) return board(activeRole, false)
+      if (path === pages.settings) return settingsPage(activeRole)
+      return structuredClone(overview(activeRole))
+    }),
+    prime: vi.fn(),
+    submit: vi.fn(async () => ({ destination: ROOT })),
+    download: vi.fn(),
+  }
+
+  render(<OrganizerHarness api={api} />)
+  await screen.findByRole('heading', { name: 'Draw overview' })
+
+  fireEvent.click(organizerNav().getByRole('button', { name: 'Users' }))
+  await screen.findByRole('heading', { name: 'Create organizer' })
+
+  activeRole = organizerRole.admin
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh organizer data' }))
+
+  await waitFor(() => expect(screen.getByText('Event Admin')).toBeTruthy())
+  expect(organizerNav().queryByRole('button', { name: 'Users' })).toBeNull()
+  expect(organizerNav().queryByRole('button', { name: 'Settings' })).toBeNull()
+
+  const form = screen.getByRole('form', { name: 'Create organizer user' })
+  fireEvent.change(within(form).getByLabelText('Username'), {
+    target: { value: 'new_admin' },
+  })
+  fireEvent.submit(form)
+
+  await waitFor(() => expect(api.submit).toHaveBeenCalled())
+  const submittedForm = api.submit.mock.calls.at(-1)[1]
+  expect(submittedForm.get('submission_id')).toBeNull()
 })

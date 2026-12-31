@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from backend.constants import (
     BOOTSTRAP_ORGANIZER_USER_ID,
     DEFAULT_ADMIN_USERNAME,
+    MIN_SECRET_LENGTH,
     ORGANIZER_MFA_AAD,
     ORGANIZER_PIN_MAX_LENGTH,
     ORGANIZER_PIN_MIN_LENGTH,
@@ -17,6 +18,7 @@ from backend.constants import (
     ORGANIZER_ROLE_LABELS,
     ORGANIZER_ROLE_SUMMARIES,
     ORGANIZER_ROLE_VALUES,
+    ORGANIZER_USER_ID_HEX_BYTES,
     ORGANIZER_USER_ID_PREFIX,
     ORGANIZER_USERNAME_MAX_LENGTH,
     ORGANIZER_USERNAME_MIN_LENGTH,
@@ -54,7 +56,7 @@ from backend.security.rbac import (
 PBKDF2_TEST_ITERATIONS = 1_000
 VALID_ORGANIZER_PIN = "correct-horse-27"
 VALID_MFA_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
-MASTER_KEY = "m" * 48
+MASTER_KEY = "m" * MIN_SECRET_LENGTH
 
 ADMIN_PERMISSIONS = frozenset(
     {
@@ -218,8 +220,12 @@ def test_role_mfa_and_home_subroutes_are_explicit() -> None:
 def test_organizer_username_normalization() -> None:
     assert (ORGANIZER_USERNAME_MIN_LENGTH, ORGANIZER_USERNAME_MAX_LENGTH) == (3, 32)
     assert normalize_organizer_username("  Event.Admin-01  ") == "event.admin-01"
-    assert normalize_organizer_username("a" * ORGANIZER_USERNAME_MIN_LENGTH) == "a" * 3
-    assert normalize_organizer_username("a" * ORGANIZER_USERNAME_MAX_LENGTH) == "a" * 32
+    assert normalize_organizer_username("a" * ORGANIZER_USERNAME_MIN_LENGTH) == (
+        "a" * ORGANIZER_USERNAME_MIN_LENGTH
+    )
+    assert normalize_organizer_username("a" * ORGANIZER_USERNAME_MAX_LENGTH) == (
+        "a" * ORGANIZER_USERNAME_MAX_LENGTH
+    )
 
 
 @pytest.mark.parametrize(
@@ -240,8 +246,6 @@ def test_organizer_username_rejects_unsafe_values(username: str) -> None:
 
 
 def test_organizer_pin_accepts_printable_length_boundaries() -> None:
-    assert (ORGANIZER_PIN_MIN_LENGTH, ORGANIZER_PIN_MAX_LENGTH) == (8, 128)
-
     validate_organizer_pin("p" * ORGANIZER_PIN_MIN_LENGTH)
     validate_organizer_pin("!" * ORGANIZER_PIN_MAX_LENGTH)
 
@@ -270,7 +274,7 @@ def test_organizer_user_ids_are_unique_lowercase_hex_suffixes() -> None:
     for user_id in (first, second):
         assert user_id.startswith(ORGANIZER_USER_ID_PREFIX)
         suffix = user_id.removeprefix(ORGANIZER_USER_ID_PREFIX)
-        assert len(suffix) == 20
+        assert len(suffix) == ORGANIZER_USER_ID_HEX_BYTES * 2
         assert suffix == suffix.lower()
         assert all(character in "0123456789abcdef" for character in suffix)
     assert first != second
@@ -280,7 +284,7 @@ def test_pin_verifier_uses_random_salts_and_rejects_invalid_values() -> None:
     first = create_pin_verifier(VALID_ORGANIZER_PIN, iterations=PBKDF2_TEST_ITERATIONS)
     second = create_pin_verifier(VALID_ORGANIZER_PIN, iterations=PBKDF2_TEST_ITERATIONS)
 
-    assert len(first) == ORGANIZER_PIN_VERIFIER_BYTES == 48
+    assert len(first) == ORGANIZER_PIN_VERIFIER_BYTES
     assert len(second) == ORGANIZER_PIN_VERIFIER_BYTES
     assert first != second
     assert verify_pin_verifier(
@@ -353,7 +357,7 @@ def test_mfa_secret_sealing_rejects_invalid_base32() -> None:
     [
         ("org_0123456789abcdefabcd", AppEnv.TEST, MASTER_KEY),
         (BOOTSTRAP_ORGANIZER_USER_ID, AppEnv.LIVE, MASTER_KEY),
-        (BOOTSTRAP_ORGANIZER_USER_ID, AppEnv.TEST, "k" * 48),
+        (BOOTSTRAP_ORGANIZER_USER_ID, AppEnv.TEST, "k" * MIN_SECRET_LENGTH),
     ],
 )
 def test_mfa_secret_open_fails_closed_for_different_context(

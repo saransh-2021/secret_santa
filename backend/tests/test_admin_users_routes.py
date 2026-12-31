@@ -491,6 +491,35 @@ async def test_admin_users_route_rejects_replay_duplicate_and_stale_mutations(
         await _close(environment)
 
 
+async def test_admin_users_route_rejects_naive_expected_updated_at(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    environment = await _build_users_environment(tmp_path, monkeypatch)
+    try:
+        async with _client(environment.app) as client:
+            await _login_bootstrap(client)
+            await _create_user(
+                client,
+                username=TEST_ADMIN_USERNAME,
+                role=OrganizerRole.ADMIN,
+                pin=TEST_ADMIN_PIN_VALUE,
+            )
+            page = await _read_users_page(client)
+            row = _user_row(page, TEST_ADMIN_USERNAME)
+            form = _mutation_form(page, row, OrganizerUserAction.DISABLE)
+            updated_at = datetime.fromisoformat(str(form["expected_updated_at"]))
+            form["expected_updated_at"] = updated_at.replace(tzinfo=None).isoformat()
+
+            response = await client.post(USERS_PATH, data=form)
+
+            assert response.status_code == HTTPStatus.BAD_REQUEST, response.text
+            current_page = await _read_users_page(client)
+            assert _user_row(current_page, TEST_ADMIN_USERNAME)["enabled"] is True
+    finally:
+        await _close(environment)
+
+
 @pytest.mark.parametrize(
     "action",
     [

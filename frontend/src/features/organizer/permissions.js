@@ -7,6 +7,21 @@ export const organizerRole = Object.freeze({
   revealer: 'revealer',
 })
 
+export const organizerUserAction = Object.freeze({
+  create: 'create',
+  setRole: 'set_role',
+  enable: 'enable',
+  disable: 'disable',
+  resetPin: 'reset_pin',
+  rotateMfa: 'rotate_mfa',
+  delete: 'delete',
+})
+
+export const organizerEnvironment = Object.freeze({
+  live: 'live',
+  test: 'test',
+})
+
 export const organizerPermission = Object.freeze({
   viewOverview: 'view_overview',
   viewActivity: 'view_activity',

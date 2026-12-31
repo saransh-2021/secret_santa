@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import SecretStr
@@ -33,6 +34,28 @@ def _get_user(database: InMemoryDatabasePlugin, username: str) -> OrganizerUser 
 def test_users_command_name_is_defined() -> None:
     """The organizer command enum exposes the users namespace."""
     assert OrganizerCommand.USERS.value == "users"
+
+
+def test_managed_database_disconnects_after_connect_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A partially opened CLI database is closed even when connect raises."""
+    settings = AppSettings(_env_file=None)
+    database = InMemoryDatabasePlugin()
+    connect = AsyncMock(side_effect=RuntimeError("connect failed"))
+    disconnect = AsyncMock()
+    monkeypatch.setattr(database, "connect", connect)
+    monkeypatch.setattr(database, "disconnect", disconnect)
+    monkeypatch.setattr(cli, "build_database", lambda _settings: database)
+
+    async def enter_managed_database() -> None:
+        async with cli._managed_database(settings):
+            pytest.fail("A failed connect must not yield the database.")
+
+    with pytest.raises(RuntimeError, match="connect failed"):
+        asyncio.run(enter_managed_database())
+
+    disconnect.assert_awaited_once_with()
 
 
 def test_users_list_prints_bootstrap_and_created_users(

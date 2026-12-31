@@ -34,6 +34,7 @@ from backend.constants import (
     MAX_THANK_YOU_IMAGES,
     MIN_EMAIL_WORKER_POLL_SECONDS,
     ORGANIZER_PIN_VERIFIER_BYTES,
+    ORGANIZER_USER_ID_MAX_LENGTH,
     ORGANIZER_USERNAME_MAX_LENGTH,
     ORGANIZER_USERNAME_MIN_LENGTH,
     ORGANIZER_USERNAME_PATTERN,
@@ -51,9 +52,18 @@ if TYPE_CHECKING:
     from backend.settings import AppSettings
 
 
-def canonical_storage_datetime(value: datetime) -> datetime:
+def canonical_storage_datetime(
+    value: datetime,
+    *,
+    require_timezone: bool = False,
+) -> datetime:
     """Normalize one database version timestamp to timezone-aware millisecond precision."""
-    normalized = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    if value.tzinfo is None or value.utcoffset() is None:
+        if require_timezone:
+            raise ValueError("Organizer user expected_updated_at must be timezone-aware.")
+        normalized = value.replace(tzinfo=UTC)
+    else:
+        normalized = value
     return normalized.replace(microsecond=(normalized.microsecond // 1000) * 1000)
 
 
@@ -62,7 +72,7 @@ class OrganizerUser(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    user_id: str = Field(min_length=4, max_length=64)
+    user_id: str = Field(min_length=4, max_length=ORGANIZER_USER_ID_MAX_LENGTH)
     username: str = Field(
         min_length=ORGANIZER_USERNAME_MIN_LENGTH,
         max_length=ORGANIZER_USERNAME_MAX_LENGTH,

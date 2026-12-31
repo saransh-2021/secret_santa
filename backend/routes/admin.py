@@ -18,14 +18,7 @@ from pydantic import ValidationError
 from starlette.datastructures import FormData
 
 from backend.api import action_path, completed, failure
-from backend.api.organizer import (
-    OnboardingPassPayload,
-    dashboard,
-    onboarding_pass_payload,
-    organizer_settings,
-    organizer_users_page,
-    viewer_profile,
-)
+from backend.api.organizer import dashboard, organizer_settings, viewer_profile
 from backend.api.pairing_editor import Board, Pair
 from backend.api.participant import Event
 from backend.constants import (
@@ -78,8 +71,6 @@ from backend.constants import (
     EmailReviewAction,
     EnvironmentSettingName,
     OrganizerCheckInReturnPage,
-    OrganizerRole,
-    OrganizerUserAction,
     ParticipantStatus,
     RecoveryKind,
     RegistrationAction,
@@ -93,9 +84,6 @@ from backend.database import (
     ManifestOverwriteError,
     ManifestRepository,
     ManifestStorageError,
-    OrganizerUserConflictError,
-    OrganizerUserExistsError,
-    OrganizerUserNotFoundError,
     QueueUnavailableError,
     RecoveryQueueRepository,
     ThankYouAlreadySubmittedError,
@@ -112,6 +100,7 @@ from backend.email import (
 )
 from backend.event import local_schedule_label, reveal_unlock_at_utc
 from backend.models.domain import CampaignDelivery, DrawManifest, ParticipantInput
+from backend.routes.organizer_users import register_organizer_users_routes
 from backend.routes.pairing_editor import build_pairing_editor
 from backend.security.crypto import CryptoDecryptionError
 from backend.security.mfa import AdminAuthenticator, AdminSession
@@ -164,17 +153,6 @@ from backend.services.organizer_live import (
     OrganizerLiveUpdate,
     OrganizerStreamLimitError,
     SessionEndedSignal,
-)
-from backend.services.organizer_users import (
-    OrganizerSelfLockoutError,
-    OrganizerUserValidationError,
-    change_organizer_user_role,
-    create_organizer_user,
-    delete_organizer_user,
-    list_organizer_users,
-    reset_organizer_user_pin,
-    rotate_organizer_user_mfa,
-    set_organizer_user_enabled,
 )
 from backend.settings import AppSettings
 
@@ -757,6 +735,16 @@ def build_admin_routers(
                     """Encode one named SSE event with a JSON payload."""
                     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
+                def session_expired_frame() -> str:
+                    """Build the terminal frame for an expired or revoked session."""
+                    return frame(
+                        "session-expired",
+                        {
+                            "server_time": datetime.now(UTC).isoformat(),
+                            "session_seconds": 0,
+                        },
+                    )
+
                 def session_seconds() -> int:
                     """Return rounded-up seconds without extending the session deadline."""
                     return max(
@@ -772,23 +760,11 @@ def build_admin_routers(
                     touch=False,
                 )
                 if validated_session is None:
-                    yield frame(
-                        "session-expired",
-                        {
-                            "server_time": datetime.now(UTC).isoformat(),
-                            "session_seconds": 0,
-                        },
-                    )
+                    yield session_expired_frame()
                     return
                 stream_session = validated_session
                 if session_seconds() == 0:
-                    yield frame(
-                        "session-expired",
-                        {
-                            "server_time": datetime.now(UTC).isoformat(),
-                            "session_seconds": 0,
-                        },
-                    )
+                    yield session_expired_frame()
                     return
                 yield frame(
                     "snapshot",
@@ -808,13 +784,7 @@ def build_admin_routers(
                         touch=False,
                     )
                     if validated_session is None:
-                        yield frame(
-                            "session-expired",
-                            {
-                                "server_time": datetime.now(UTC).isoformat(),
-                                "session_seconds": 0,
-                            },
-                        )
+                        yield session_expired_frame()
                         return
                     stream_session = validated_session
                     current_deadline = min(stream_session.idle_until, stream_session.expires)
@@ -833,13 +803,7 @@ def build_admin_routers(
                             touch=False,
                         )
                         if validated_session is None:
-                            yield frame(
-                                "session-expired",
-                                {
-                                    "server_time": datetime.now(UTC).isoformat(),
-                                    "session_seconds": 0,
-                                },
-                            )
+                            yield session_expired_frame()
                             return
                         stream_session = validated_session
                         current_deadline = min(stream_session.idle_until, stream_session.expires)
@@ -847,13 +811,7 @@ def build_admin_routers(
                             continue
                         now = loop.time()
                         if now >= expiry_at:
-                            yield frame(
-                                "session-expired",
-                                {
-                                    "server_time": datetime.now(UTC).isoformat(),
-                                    "session_seconds": 0,
-                                },
-                            )
+                            yield session_expired_frame()
                             return
                         heartbeat_at = now + sse_heartbeat_seconds
                         yield frame(
@@ -870,33 +828,15 @@ def build_admin_routers(
                         touch=False,
                     )
                     if validated_session is None:
-                        yield frame(
-                            "session-expired",
-                            {
-                                "server_time": datetime.now(UTC).isoformat(),
-                                "session_seconds": 0,
-                            },
-                        )
+                        yield session_expired_frame()
                         return
                     stream_session = validated_session
                     current_deadline = min(stream_session.idle_until, stream_session.expires)
                     if current_deadline == session_deadline and loop.time() >= expiry_at:
-                        yield frame(
-                            "session-expired",
-                            {
-                                "server_time": datetime.now(UTC).isoformat(),
-                                "session_seconds": 0,
-                            },
-                        )
+                        yield session_expired_frame()
                         return
                     if isinstance(item, SessionEndedSignal):
-                        yield frame(
-                            "session-expired",
-                            {
-                                "server_time": datetime.now(UTC).isoformat(),
-                                "session_seconds": 0,
-                            },
-                        )
+                        yield session_expired_frame()
                         return
                     if isinstance(item, OrganizerLiveUnavailableSignal):
                         yield frame(
@@ -1028,193 +968,22 @@ def build_admin_routers(
             "Runtime settings saved.",
         )
 
-    @api_router.get(ADMIN_SUBROUTE_USERS)
-    async def admin_users_page(request: Request) -> Response:
-        """List organizer identities and any one-time onboarding credentials."""
-        authorized = await _authorize_request(request, Permission.MANAGE_USERS)
-        if isinstance(authorized, Response):
-            return authorized
-        session = authorized
-        try:
-            summaries = await list_organizer_users(settings, database)
-            manifest = await _sync_and_get_live_manifest()
-        except ManifestStorageError:
-            logger.exception("Storage read failed on organizer users page.")
-            return _storage_unavailable_json()
-        background_sync = _is_background_sync(request)
-        notice = None if background_sync else session.notices.pop(nav_urls["users_page_url"], None)
-        raw_onboarding = None if background_sync else session.consume_onboarding()
-        onboarding = (
-            OnboardingPassPayload.model_validate(raw_onboarding)
-            if raw_onboarding is not None
-            else None
+    api_router.include_router(
+        register_organizer_users_routes(
+            settings=settings,
+            database=database,
+            authenticator=authenticator,
+            live_hub=live_hub,
+            authorize=_authorize_request,
+            check_submission=_check_submission,
+            success=_success,
+            storage_unavailable=_storage_unavailable_json,
+            sync_and_get_live_manifest=_sync_and_get_live_manifest,
+            is_background_sync=_is_background_sync,
+            serialize_assignments=serialize_assignments,
+            pbkdf2_iterations=pbkdf2_iterations,
         )
-        return organizer_users_page(
-            settings,
-            session,
-            summaries,
-            manifest,
-            notice,
-            onboarding=onboarding,
-            issue_submissions=not background_sync,
-        ).response()
-
-    @api_router.post(ADMIN_SUBROUTE_USERS, dependencies=[Depends(serialize_assignments)])
-    async def admin_users_save(
-        request: Request,
-        user_action: str = Form(default=""),
-        username: str = Form(default=""),
-        user_id: str = Form(default=""),
-        role: str = Form(default=""),
-        pin: str = Form(default=""),
-        expected_updated_at: str = Form(default=""),
-        confirm_environment: str = Form(default=""),
-        submission_id: str = Form(default=""),
-    ) -> Response:
-        """Authorize and apply one guarded organizer identity lifecycle action."""
-        authorized = await _authorize_request(request, Permission.MANAGE_USERS)
-        if isinstance(authorized, Response):
-            return authorized
-        session = authorized
-        if rejected := await _check_submission(request, submission_id):
-            return rejected
-
-        try:
-            selected_action = OrganizerUserAction(user_action.strip())
-            confirmed_environment = (
-                AppEnv(confirm_environment.strip().lower()) if confirm_environment.strip() else None
-            )
-            expected_version = None
-            if selected_action is not OrganizerUserAction.CREATE:
-                if not expected_updated_at.strip():
-                    raise ValueError("Missing expected update time.")
-                expected_version = datetime.fromisoformat(
-                    expected_updated_at.strip().replace("Z", "+00:00")
-                )
-            selected_role = (
-                OrganizerRole(role.strip())
-                if selected_action
-                in {
-                    OrganizerUserAction.CREATE,
-                    OrganizerUserAction.SET_ROLE,
-                }
-                else None
-            )
-        except ValueError:
-            return failure(HTTPStatus.BAD_REQUEST, "Check your organizer user fields.")
-
-        target_user_id = user_id.strip()
-        onboarding_bundle = None
-        try:
-            if selected_action is OrganizerUserAction.CREATE:
-                if selected_role is None:
-                    raise OrganizerUserValidationError("Choose an organizer role.")
-                onboarding_bundle = await create_organizer_user(
-                    settings,
-                    database,
-                    username=username,
-                    role=selected_role,
-                    pin=pin or None,
-                    actor_user_id=session.user_id,
-                    confirmed_environment=confirmed_environment,
-                    pbkdf2_iterations=pbkdf2_iterations,
-                )
-            elif selected_action is OrganizerUserAction.SET_ROLE:
-                if expected_version is None or selected_role is None:
-                    raise OrganizerUserValidationError("Check the organizer update fields.")
-                onboarding_bundle = await change_organizer_user_role(
-                    settings,
-                    database,
-                    user_id=target_user_id,
-                    new_role=selected_role,
-                    expected_updated_at=expected_version,
-                    actor_user_id=session.user_id,
-                    confirmed_environment=confirmed_environment,
-                    pbkdf2_iterations=pbkdf2_iterations,
-                )
-            elif selected_action is OrganizerUserAction.RESET_PIN:
-                if expected_version is None:
-                    raise OrganizerUserValidationError("Check the organizer update fields.")
-                onboarding_bundle = await reset_organizer_user_pin(
-                    settings,
-                    database,
-                    user_id=target_user_id,
-                    new_pin=pin or None,
-                    expected_updated_at=expected_version,
-                    actor_user_id=session.user_id,
-                    confirmed_environment=confirmed_environment,
-                    pbkdf2_iterations=pbkdf2_iterations,
-                )
-            elif selected_action is OrganizerUserAction.ROTATE_MFA:
-                if expected_version is None:
-                    raise OrganizerUserValidationError("Check the organizer update fields.")
-                onboarding_bundle = await rotate_organizer_user_mfa(
-                    settings,
-                    database,
-                    user_id=target_user_id,
-                    expected_updated_at=expected_version,
-                    actor_user_id=session.user_id,
-                    confirmed_environment=confirmed_environment,
-                    pbkdf2_iterations=pbkdf2_iterations,
-                )
-            elif selected_action in {
-                OrganizerUserAction.ENABLE,
-                OrganizerUserAction.DISABLE,
-            }:
-                if expected_version is None:
-                    raise OrganizerUserValidationError("Check the organizer update fields.")
-                await set_organizer_user_enabled(
-                    settings,
-                    database,
-                    user_id=target_user_id,
-                    enabled=selected_action is OrganizerUserAction.ENABLE,
-                    expected_updated_at=expected_version,
-                    actor_user_id=session.user_id,
-                    confirmed_environment=confirmed_environment,
-                )
-            elif selected_action is OrganizerUserAction.DELETE:
-                if expected_version is None:
-                    raise OrganizerUserValidationError("Check the organizer update fields.")
-                await delete_organizer_user(
-                    settings,
-                    database,
-                    user_id=target_user_id,
-                    expected_updated_at=expected_version,
-                    actor_user_id=session.user_id,
-                    confirmed_environment=confirmed_environment,
-                )
-        except (OrganizerUserValidationError, ValueError) as exc:
-            return failure(HTTPStatus.BAD_REQUEST, str(exc))
-        except OrganizerUserNotFoundError:
-            return failure(HTTPStatus.NOT_FOUND, "Organizer user was not found.")
-        except (
-            OrganizerUserExistsError,
-            OrganizerUserConflictError,
-            OrganizerSelfLockoutError,
-        ) as exc:
-            return failure(HTTPStatus.CONFLICT, str(exc))
-        except ManifestStorageError:
-            logger.exception("Organizer user mutation storage write failed.")
-            return _storage_unavailable_json()
-
-        if selected_action is not OrganizerUserAction.CREATE:
-            revoked = authenticator.sessions.revoke_user_sessions(target_user_id)
-            live_hub.end_session_digests(revoked)
-        if onboarding_bundle is not None:
-            pass_payload = onboarding_pass_payload(
-                onboarding_bundle,
-                portal_path=settings.admin_secret_path,
-            )
-            session.pending_onboarding = (
-                pass_payload.model_dump(mode="json") if pass_payload is not None else None
-            )
-        else:
-            session.pending_onboarding = None
-        return _success(
-            request,
-            nav_urls["users_page_url"],
-            f"Organizer user action '{selected_action.value}' completed.",
-        )
+    )
 
     @api_router.get(ADMIN_SUBROUTE_PAIRINGS_PAGE)
     async def admin_pairings_page(request: Request) -> Response:

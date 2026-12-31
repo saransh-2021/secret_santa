@@ -227,8 +227,8 @@ def _resolve_cli_outlook_mode(
 async def _managed_database(settings: AppSettings) -> AsyncGenerator[DatabasePlugin, None]:
     """Connect the configured plugin and always commit and disconnect on exit."""
     database = build_database(settings)
-    await database.connect()
     try:
+        await database.connect()
         await refresh_runtime_settings(settings, database)
         yield database
     finally:

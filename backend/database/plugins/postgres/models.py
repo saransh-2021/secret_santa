@@ -28,7 +28,10 @@ from backend.constants import (
     EMAIL_KIND_VALUES,
     EMAIL_STATE_VALUES,
     EMAILS_TABLE,
+    ORGANIZER_ROLE_MAX_LENGTH,
     ORGANIZER_ROLE_VALUES,
+    ORGANIZER_USER_ID_MAX_LENGTH,
+    ORGANIZER_USERNAME_MAX_LENGTH,
     ORGANIZER_USERS_TABLE,
     PARTICIPANT_STATUS_VALUES,
     PARTICIPANTS_TABLE,
@@ -221,9 +224,9 @@ class OrganizerUserRecord(Base):
         ),
     )
 
-    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    username: Mapped[str] = mapped_column(String(64))
-    role: Mapped[str] = mapped_column(String(32))
+    user_id: Mapped[str] = mapped_column(String(ORGANIZER_USER_ID_MAX_LENGTH), primary_key=True)
+    username: Mapped[str] = mapped_column(String(ORGANIZER_USERNAME_MAX_LENGTH))
+    role: Mapped[str] = mapped_column(String(ORGANIZER_ROLE_MAX_LENGTH))
     pin_verifier: Mapped[bytes] = mapped_column(LargeBinary)
     sealed_mfa_secret: Mapped[bytes | None] = mapped_column(LargeBinary)
     last_totp_counter: Mapped[int | None] = mapped_column(BigInteger)

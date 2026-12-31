@@ -24,7 +24,6 @@ from backend.constants import (
     RecoveryKind,
     RecoveryState,
 )
-from backend.database.registry import RelationalDatabase
 from backend.database.exceptions import (
     CLAIM_LOST_MESSAGE,
     CampaignConflictError,
@@ -56,6 +55,7 @@ from backend.database.mutations import (
     apply_reveal_mutation,
     validate_update_preserves_immutability,
 )
+from backend.database.registry import RelationalDatabase
 from backend.database.relational import _deliveries, canonical_settings_write
 from backend.database.repository import RelationalManifestRepository
 from backend.models.domain import (

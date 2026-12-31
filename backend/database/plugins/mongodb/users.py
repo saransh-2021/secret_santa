@@ -18,7 +18,7 @@ from pymongo.errors import (
 )
 from pymongo.results import DeleteResult, UpdateResult
 
-from backend.constants import DatabaseChangeDomain, OrganizerRole
+from backend.constants import MONGO_ID_FIELD, DatabaseChangeDomain, OrganizerRole
 from backend.database.exceptions import (
     ManifestStorageError,
     OrganizerUserConflictError,
@@ -30,7 +30,6 @@ from backend.database.interface import OrganizerUserRepository, next_organizer_u
 from backend.database.plugins.mongodb.models import OrganizerUserDocument
 from backend.models.domain import OrganizerUser, canonical_storage_datetime
 
-_ID = "_id"
 Collection = AsyncCollection[dict[str, Any]]
 _storage_errors = partial(
     translate_storage_errors,
@@ -68,22 +67,8 @@ def _domain_user(raw: dict[str, Any]) -> OrganizerUser:
     """Validate and normalize one persisted organizer-user document."""
     try:
         document = OrganizerUserDocument.model_validate(raw)
-        return OrganizerUser(
-            user_id=document.id,
-            username=document.username,
-            role=OrganizerRole(document.role),
-            pin_verifier=bytes(document.pin_verifier),
-            sealed_mfa_secret=(
-                bytes(document.sealed_mfa_secret)
-                if document.sealed_mfa_secret is not None
-                else None
-            ),
-            last_totp_counter=document.last_totp_counter,
-            enabled=document.enabled,
-            credential_revision=document.credential_revision,
-            created_at=canonical_storage_datetime(document.created_at),
-            updated_at=canonical_storage_datetime(document.updated_at),
-        )
+        values = document.model_dump(exclude={"id"})
+        return OrganizerUser.model_validate({"user_id": document.id, **values})
     except ValidationError:
         raise ManifestStorageError(
             "MongoDB organizer-user data is invalid.",
@@ -107,7 +92,7 @@ async def _username_exists(
     existing = await collection.find_one({"username": username})
     if existing is None:
         return False
-    return excluding_user_id is None or existing.get(_ID) != excluding_user_id
+    return excluding_user_id is None or existing.get(MONGO_ID_FIELD) != excluding_user_id
 
 
 async def _delete_matching(collection: Collection, query: dict[str, Any]) -> int:
@@ -138,7 +123,7 @@ class MongoOrganizerUserRepository(OrganizerUserRepository):
     async def get_by_id(self, user_id: str) -> OrganizerUser | None:
         """Return one organizer user by identifier."""
         async with _storage_errors():
-            raw = await _collection().find_one({_ID: user_id})
+            raw = await _collection().find_one({MONGO_ID_FIELD: user_id})
         return _domain_user(raw) if raw is not None else None
 
     async def get_by_username(self, username: str) -> OrganizerUser | None:
@@ -168,11 +153,11 @@ class MongoOrganizerUserRepository(OrganizerUserRepository):
     ) -> OrganizerUser:
         """Replace one user only when its expected version is still current."""
         collection = _collection()
-        expected = canonical_storage_datetime(expected_updated_at)
+        expected = canonical_storage_datetime(expected_updated_at, require_timezone=True)
         updated_at = next_organizer_user_timestamp(expected)
         updated = user.model_copy(update={"updated_at": updated_at})
         serialized = _document(updated)
-        serialized.pop(_ID)
+        serialized.pop(MONGO_ID_FIELD)
         async with _storage_errors():
             if await _username_exists(
                 collection,
@@ -182,13 +167,13 @@ class MongoOrganizerUserRepository(OrganizerUserRepository):
                 raise OrganizerUserExistsError()
             try:
                 result = await collection.update_one(
-                    {_ID: user.user_id, "updated_at": expected},
+                    {MONGO_ID_FIELD: user.user_id, "updated_at": expected},
                     {"$set": serialized},
                 )
             except DuplicateKeyError as exc:
                 raise OrganizerUserExistsError() from exc
             if not _modified(result):
-                if await collection.find_one({_ID: user.user_id}) is None:
+                if await collection.find_one({MONGO_ID_FIELD: user.user_id}) is None:
                     raise OrganizerUserNotFoundError()
                 raise OrganizerUserConflictError()
         self._notify_change(DatabaseChangeDomain.USERS)
@@ -202,12 +187,12 @@ class MongoOrganizerUserRepository(OrganizerUserRepository):
     ) -> None:
         """Delete one organizer user only from the expected version."""
         collection = _collection()
-        expected = canonical_storage_datetime(expected_updated_at)
-        query = {_ID: user_id, "updated_at": expected}
+        expected = canonical_storage_datetime(expected_updated_at, require_timezone=True)
+        query = {MONGO_ID_FIELD: user_id, "updated_at": expected}
         async with _storage_errors():
             deleted = await _delete_matching(collection, query)
             if deleted != 1:
-                if await collection.find_one({_ID: user_id}) is None:
+                if await collection.find_one({MONGO_ID_FIELD: user_id}) is None:
                     raise OrganizerUserNotFoundError()
                 raise OrganizerUserConflictError()
         self._notify_change(DatabaseChangeDomain.USERS)
@@ -223,11 +208,11 @@ class MongoOrganizerUserRepository(OrganizerUserRepository):
         collection = _collection()
         revealer = OrganizerRole.REVEALER.value
         async with _storage_errors():
-            if await collection.find_one({_ID: user_id, "role": revealer}) is not None:
+            if await collection.find_one({MONGO_ID_FIELD: user_id, "role": revealer}) is not None:
                 return False
             result = await collection.update_one(
                 {
-                    _ID: user_id,
+                    MONGO_ID_FIELD: user_id,
                     "enabled": True,
                     "role": {"$ne": revealer},
                     "credential_revision": expected_credential_revision,

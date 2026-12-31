@@ -21,6 +21,7 @@ import demo.packaging as packaging
 import demo.release.smoke as release_smoke
 import demo.release.staging as release_staging
 import demo.release_notes as release_notes
+from demo.constants import CLIENT_SCENARIO_IDS
 from demo.packaging import (
     DEMO_RUNTIME_PACKAGE_NAMES,
     slim_project_text,
@@ -35,7 +36,6 @@ from demo.release.metadata import (
     parse_session,
 )
 from demo.release_notes import download_section, merge_download_section
-from demo.constants import CLIENT_SCENARIO_IDS
 from demo.support import (
     KULHAD_BUTTON_URL,
     KULHAD_LABEL,

@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import importlib
 
-from demo.constants import (
-    CLIENT_SCENARIO_IDS as CLIENT_SCENARIO_IDS,
-    DEFAULT_SCENARIO as DEFAULT_SCENARIO,
-    SCENARIO_MODULES as SCENARIO_MODULES,
-    ScenarioCatalog as ScenarioCatalog,
-)
+from demo.constants import CLIENT_SCENARIO_IDS as CLIENT_SCENARIO_IDS
+from demo.constants import DEFAULT_SCENARIO as DEFAULT_SCENARIO
+from demo.constants import SCENARIO_MODULES as SCENARIO_MODULES
+from demo.constants import ScenarioCatalog as ScenarioCatalog
 from demo.scenarios.contract import ScenarioSpec
 
 _RUNTIME_SCENARIOS: dict[str, ScenarioSpec] = {}

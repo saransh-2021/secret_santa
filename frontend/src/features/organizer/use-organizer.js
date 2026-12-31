@@ -96,6 +96,19 @@ export function useOrganizer({ root, path, revision, login, navigate, signIn, li
   const applyResult = useCallback(
     (result, sourcePath, { showNotice = true } = {}) => {
       if (showNotice) setNotice(result.message)
+      const incomingViewer = result.viewer
+      const viewerChanged =
+        viewerRef.current !== undefined &&
+        incomingViewer !== undefined &&
+        (viewerRef.current.user_id !== incomingViewer.user_id ||
+          viewerRef.current.role !== incomingViewer.role ||
+          viewerRef.current.credential_revision !== incomingViewer.credential_revision)
+      if (viewerChanged) {
+        clearSession()
+        viewerRef.current = incomingViewer
+      } else if (incomingViewer !== undefined) {
+        viewerRef.current = incomingViewer
+      }
       if ('pairs' in result) return setView('board', reconcileBoard(viewsRef.current.board, result))
       if ('rows' in result)
         return setView('editor', reconcileEditor(viewsRef.current.editor, result))
@@ -112,7 +125,7 @@ export function useOrganizer({ root, path, revision, login, navigate, signIn, li
       submissionsRef.current = mergeSubmissions(submissionsRef.current, result.submissions)
       setView('overview', reconcileOverview(viewsRef.current.overview, result))
     },
-    [setView],
+    [clearSession, setView],
   )
   const { draftStale, setDraftStale, setEditorDraft, setSettingsDraft } = useOrganizerLiveSync({
     api,

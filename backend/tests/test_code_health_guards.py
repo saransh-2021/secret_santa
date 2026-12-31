@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import logging
+import re
 import shutil
 import subprocess
 from http import HTTPStatus
@@ -65,6 +66,7 @@ from backend.constants import (
     EmailDeliveryMode,
     OrganizerRole,
     OrganizerTabKey,
+    OrganizerUserAction,
     ParticipantStatus,
 )
 from backend.database import ManifestStorageError
@@ -133,6 +135,44 @@ def _camel_case_name(name: str) -> str:
     """Convert an enum-style name to the matching JavaScript property name."""
     words = name.lower().split("_")
     return words[0] + "".join(word[:1].upper() + word[1:] for word in words[1:])
+
+
+def _extract_js_object(source: str, export_name: str) -> dict[str, str]:
+    """Extract one Object.freeze export's keys and literal or referenced values."""
+    match = re.search(
+        rf"export const {re.escape(export_name)} = Object\.freeze\(\{{(?P<body>.*?)^\}}\)",
+        source,
+        flags=re.DOTALL | re.MULTILINE,
+    )
+    assert match is not None, f"Missing JavaScript export: {export_name}"
+
+    entries: dict[str, str] = {}
+    entry_pattern = re.compile(
+        r"^\s*(?P<key>'[^']+'|\"[^\"]+\"|[A-Za-z_$][\w$]*)"
+        r"\s*:\s*(?P<value>'[^']*'|\"[^\"]*\"|[A-Za-z_$][\w$.]*)\s*,?\s*$",
+        flags=re.MULTILINE,
+    )
+    for entry in entry_pattern.finditer(match.group("body")):
+        key = entry.group("key")
+        value = entry.group("value")
+        if key[0:1] in {"'", '"'}:
+            key = key[1:-1]
+        if value[0:1] in {"'", '"'}:
+            value = value[1:-1]
+        entries[key] = value
+
+    return entries
+
+
+def _extract_js_string_array(source: str, export_name: str) -> set[str]:
+    """Extract string literals from one Object.freeze string-array export."""
+    match = re.search(
+        rf"export const {re.escape(export_name)} = Object\.freeze\(\[(?P<body>.*?)^\]\)",
+        source,
+        flags=re.DOTALL | re.MULTILINE,
+    )
+    assert match is not None, f"Missing JavaScript export: {export_name}"
+    return set(re.findall(r"['\"]([^'\"]+)['\"]", match.group("body")))
 
 
 def _assert_cross_runtime_set(
@@ -442,31 +482,35 @@ def test_check_in_contract_matches_python_specs_and_models() -> None:
 
 
 def test_organizer_roles_and_permissions_match_python_owners() -> None:
-    """Guard JavaScript organizer roles, permissions, tabs, and followup kinds."""
-    payload = _run_node_json(
-        """
-        const permissions = await import('./src/features/organizer/permissions.js')
-        console.log(JSON.stringify({
-          organizerRole: permissions.organizerRole,
-          organizerPermission: permissions.organizerPermission,
-          tabPermissions: permissions.tabPermissions,
-          followupCampaignKinds: permissions.followupCampaignKinds,
-        }))
-        """
-    )
+    """Guard JavaScript organizer roles, actions, permissions, tabs, and followup kinds."""
+    source = (
+        PROJECT_ROOT / "frontend" / "src" / "features" / "organizer" / "permissions.js"
+    ).read_text(encoding="utf-8")
 
-    assert _mapping(payload, "organizerRole") == {
-        _camel_case_name(role.name): role.value for role in OrganizerRole
+    js_roles = _extract_js_object(source, "organizerRole")
+    js_actions = _extract_js_object(source, "organizerUserAction")
+    js_environments = _extract_js_object(source, "organizerEnvironment")
+    js_permissions = _extract_js_object(source, "organizerPermission")
+    js_tab_references = _extract_js_object(source, "tabPermissions")
+    js_followup_kinds = _extract_js_string_array(source, "followupCampaignKinds")
+
+    assert js_roles == {_camel_case_name(role.name): role.value for role in OrganizerRole}
+    assert js_actions == {
+        _camel_case_name(action.name): action.value for action in OrganizerUserAction
     }
-    assert _mapping(payload, "organizerPermission") == {
+    assert js_environments == {_camel_case_name(env.name): env.value for env in AppEnv}
+    assert js_permissions == {
         _camel_case_name(permission.name): permission.value for permission in Permission
     }
-    assert _mapping(payload, "tabPermissions") == {
-        tab.value: permission.value for tab, permission in TAB_PERMISSIONS.items()
+
+    js_tabs = {
+        tab: js_permissions[reference.rsplit(".", maxsplit=1)[-1]]
+        if reference.startswith("organizerPermission.")
+        else reference
+        for tab, reference in js_tab_references.items()
     }
-    assert _string_set(payload, "followupCampaignKinds") == {
-        kind.value for kind in FOLLOWUP_CAMPAIGN_KINDS
-    }
+    assert js_tabs == {tab.value: permission.value for tab, permission in TAB_PERMISSIONS.items()}
+    assert js_followup_kinds == {kind.value for kind in FOLLOWUP_CAMPAIGN_KINDS}
 
 
 def test_organizer_pages_tabs_actions_and_exports_match_python_owners() -> None:

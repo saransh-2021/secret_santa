@@ -102,14 +102,21 @@ async def _current_user_for_mutation(
     *,
     user_id: str,
     expected_updated_at: datetime,
-) -> OrganizerUser:
-    """Read and preflight one CAS version before credential work starts."""
+) -> tuple[OrganizerUser, datetime]:
+    """Read and preflight one timezone-aware CAS version before credential work starts."""
+    try:
+        expected = canonical_storage_datetime(
+            expected_updated_at,
+            require_timezone=True,
+        )
+    except ValueError as exc:
+        raise OrganizerUserValidationError(str(exc)) from exc
     current = await database.organizer_users.get_by_id(user_id)
     if current is None:
         raise OrganizerUserNotFoundError()
-    if current.updated_at != canonical_storage_datetime(expected_updated_at):
+    if current.updated_at != expected:
         raise OrganizerUserConflictError()
-    return current
+    return current, expected
 
 
 async def _mfa_onboarding(
@@ -261,7 +268,7 @@ async def change_organizer_user_role(
     _require_non_bootstrap(user_id)
     if actor_user_id == user_id and new_role is not OrganizerRole.SUPERADMIN:
         raise OrganizerSelfLockoutError("An organizer cannot demote themselves.")
-    current = await _current_user_for_mutation(
+    current, expected_version = await _current_user_for_mutation(
         database,
         user_id=user_id,
         expected_updated_at=expected_updated_at,
@@ -291,7 +298,7 @@ async def change_organizer_user_role(
     )
     stored = await database.organizer_users.update_user(
         updated,
-        expected_updated_at=expected_updated_at,
+        expected_updated_at=expected_version,
     )
     logger.info("Changed organizer role user_id=%s role=%s", stored.user_id, stored.role.value)
     return OrganizerOnboardingBundle(
@@ -316,14 +323,14 @@ async def set_organizer_user_enabled(
     _require_non_bootstrap(user_id)
     if actor_user_id == user_id and not enabled:
         raise OrganizerSelfLockoutError("An organizer cannot disable themselves.")
-    current = await _current_user_for_mutation(
+    current, expected_version = await _current_user_for_mutation(
         database,
         user_id=user_id,
         expected_updated_at=expected_updated_at,
     )
     stored = await database.organizer_users.update_user(
         current.model_copy(update={"enabled": enabled}),
-        expected_updated_at=expected_updated_at,
+        expected_updated_at=expected_version,
     )
     logger.info("Updated organizer enabled user_id=%s role=%s", stored.user_id, stored.role.value)
     return stored
@@ -344,7 +351,7 @@ async def reset_organizer_user_pin(
     _require_live_confirmation(settings, confirmed_environment)
     _require_non_bootstrap(user_id)
     del actor_user_id
-    current = await _current_user_for_mutation(
+    current, expected_version = await _current_user_for_mutation(
         database,
         user_id=user_id,
         expected_updated_at=expected_updated_at,
@@ -363,7 +370,7 @@ async def reset_organizer_user_pin(
     )
     stored = await database.organizer_users.update_user(
         updated,
-        expected_updated_at=expected_updated_at,
+        expected_updated_at=expected_version,
     )
     logger.info("Reset organizer PIN user_id=%s role=%s", stored.user_id, stored.role.value)
     return OrganizerOnboardingBundle(user=stored, plaintext_pin=plaintext_pin)
@@ -383,7 +390,7 @@ async def rotate_organizer_user_mfa(
     _require_live_confirmation(settings, confirmed_environment)
     _require_non_bootstrap(user_id)
     del actor_user_id
-    current = await _current_user_for_mutation(
+    current, expected_version = await _current_user_for_mutation(
         database,
         user_id=user_id,
         expected_updated_at=expected_updated_at,
@@ -405,7 +412,7 @@ async def rotate_organizer_user_mfa(
     )
     stored = await database.organizer_users.update_user(
         updated,
-        expected_updated_at=expected_updated_at,
+        expected_updated_at=expected_version,
     )
     logger.info("Rotated organizer MFA user_id=%s role=%s", stored.user_id, stored.role.value)
     return OrganizerOnboardingBundle(
@@ -429,13 +436,13 @@ async def delete_organizer_user(
     _require_non_bootstrap(user_id)
     if actor_user_id == user_id:
         raise OrganizerSelfLockoutError("An organizer cannot delete themselves.")
-    current = await _current_user_for_mutation(
+    current, expected_version = await _current_user_for_mutation(
         database,
         user_id=user_id,
         expected_updated_at=expected_updated_at,
     )
     await database.organizer_users.delete_user(
         current.user_id,
-        expected_updated_at=expected_updated_at,
+        expected_updated_at=expected_version,
     )
     logger.info("Deleted organizer user_id=%s role=%s", current.user_id, current.role.value)

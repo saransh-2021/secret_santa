@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Final, cast
 
 from demo.constants import (
+    CLIENT_SCENARIO_IDS,
     DEMO_LAUNCH_PREFIX,
     DEMO_PATH_PREFIX,
     DEMO_SCENARIOS_API_PATH,
@@ -36,7 +37,6 @@ from demo.release import (
 from demo.release import link_href as _link_href
 from demo.release.metadata import HealthResponse, ParticipantPass, ReleaseBuildError, _nonempty
 from demo.release.metadata import parse_session as _parse_release_session
-from demo.constants import CLIENT_SCENARIO_IDS
 
 _PROCESS_START_TIMEOUT_SECONDS: Final[int] = 45
 _SERVER_READY_TIMEOUT_SECONDS: Final[int] = 180

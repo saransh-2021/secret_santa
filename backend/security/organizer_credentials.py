@@ -11,7 +11,10 @@ import secrets
 
 from backend.constants import (
     AES_KEY_BYTES,
+    ASCII_DELETE_CODEPOINT,
+    ASCII_PRINTABLE_MIN_CODEPOINT,
     KDF_SALT_BYTES,
+    MIN_MFA_SECRET_BASE32_LENGTH,
     ORGANIZER_MFA_AAD,
     ORGANIZER_PIN_MAX_LENGTH,
     ORGANIZER_PIN_MIN_LENGTH,
@@ -44,7 +47,10 @@ def validate_organizer_pin(raw_pin: str) -> str:
     cleaned = raw_pin.strip()
     if not ORGANIZER_PIN_MIN_LENGTH <= len(cleaned) <= ORGANIZER_PIN_MAX_LENGTH:
         raise ValueError("Organizer PIN length is invalid.")
-    if any(ord(character) < 32 or ord(character) == 127 for character in cleaned):
+    if any(
+        ord(character) < ASCII_PRINTABLE_MIN_CODEPOINT or ord(character) == ASCII_DELETE_CODEPOINT
+        for character in cleaned
+    ):
         raise ValueError("Organizer PIN must contain printable characters only.")
     return cleaned
 
@@ -105,7 +111,7 @@ def seal_organizer_mfa_secret(
 ) -> bytes:
     """Normalize, validate, and encrypt one organizer MFA secret."""
     normalized = mfa_secret.replace(" ", "").upper()
-    if len(normalized) < 16:
+    if len(normalized) < MIN_MFA_SECRET_BASE32_LENGTH:
         raise ValueError("Organizer MFA secret is too short.")
     try:
         base64.b32decode(normalized, casefold=False)

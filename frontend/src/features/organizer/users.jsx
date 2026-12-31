@@ -1,36 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Download, Share2, X } from 'lucide-react'
 import { SecretInput } from '../../shared/ui/secret-input'
 import { renderOnboardingPassPng } from './onboarding-pass'
+import { organizerEnvironment, organizerUserAction } from './permissions'
 import { actions } from './routes'
-
-function OrganizerSecretInput(props) {
-  const containerRef = useRef(null)
-  useEffect(() => {
-    const container = containerRef.current
-    if (!container) return undefined
-    const updateLabel = () => {
-      const button = container.querySelector('button')
-      const current = button?.getAttribute('aria-label')
-      if (!button || !current) return
-      const next = `${current.startsWith('Hide') ? 'Hide' : 'Show'} secret`
-      if (current !== next) button.setAttribute('aria-label', next)
-    }
-    updateLabel()
-    const observer = new MutationObserver(updateLabel)
-    observer.observe(container, {
-      attributes: true,
-      attributeFilter: ['aria-label'],
-      subtree: true,
-    })
-    return () => observer.disconnect()
-  }, [])
-  return (
-    <span ref={containerRef}>
-      <SecretInput {...props} />
-    </span>
-  )
-}
 
 function OnboardingPass({ onboarding, eventTitle }) {
   const [dismissed, setDismissed] = useState(false)
@@ -130,7 +103,9 @@ function actionForm(user, userAction, extra = {}, environment) {
   form.set('user_id', user.user_id)
   form.set('expected_updated_at', user.updated_at)
   Object.entries(extra).forEach(([name, value]) => form.set(name, value))
-  if (environment === 'live') form.set('confirm_environment', 'live')
+  if (environment === organizerEnvironment.live) {
+    form.set('confirm_environment', organizerEnvironment.live)
+  }
   return form
 }
 
@@ -172,7 +147,7 @@ function AccountRow({ user, roleOptions, viewer, environment, submit, busy }) {
             className="secondary"
             type="button"
             disabled={busy || isSelf}
-            onClick={() => submitAction('set_role', { role: selectedRole })}
+            onClick={() => submitAction(organizerUserAction.setRole, { role: selectedRole })}
           >
             Update role
           </button>
@@ -186,7 +161,9 @@ function AccountRow({ user, roleOptions, viewer, environment, submit, busy }) {
             className="secondary"
             type="button"
             disabled={busy || (user.enabled && isSelf)}
-            onClick={() => submitAction(user.enabled ? 'disable' : 'enable')}
+            onClick={() =>
+              submitAction(user.enabled ? organizerUserAction.disable : organizerUserAction.enable)
+            }
           >
             {user.enabled ? 'Disable' : 'Enable'}
           </button>
@@ -194,7 +171,7 @@ function AccountRow({ user, roleOptions, viewer, environment, submit, busy }) {
             className="secondary"
             type="button"
             disabled={busy}
-            onClick={() => submitAction('reset_pin')}
+            onClick={() => submitAction(organizerUserAction.resetPin)}
           >
             Reset PIN
           </button>
@@ -203,7 +180,7 @@ function AccountRow({ user, roleOptions, viewer, environment, submit, busy }) {
               className="secondary"
               type="button"
               disabled={busy}
-              onClick={() => submitAction('rotate_mfa')}
+              onClick={() => submitAction(organizerUserAction.rotateMfa)}
             >
               Rotate authenticator
             </button>
@@ -212,7 +189,7 @@ function AccountRow({ user, roleOptions, viewer, environment, submit, busy }) {
             className="danger secondary"
             type="button"
             disabled={busy || isSelf}
-            onClick={() => submitAction('delete')}
+            onClick={() => submitAction(organizerUserAction.delete)}
           >
             Remove
           </button>
@@ -237,7 +214,7 @@ function CreateOrganizer({ data, submit, busy }) {
         }}
       >
         <h2>Create organizer</h2>
-        <input type="hidden" name="user_action" value="create" />
+        <input type="hidden" name="user_action" value={organizerUserAction.create} />
         <label>
           Username
           <input required name="username" maxLength={32} autoCapitalize="none" spellCheck={false} />
@@ -260,13 +237,13 @@ function CreateOrganizer({ data, submit, busy }) {
           <p className="text-sm text-(--organizer-muted)">{selected.summary}</p>
         )}
         <label htmlFor="create-organizer-pin">PIN</label>
-        <OrganizerSecretInput
+        <SecretInput
           id="create-organizer-pin"
           name="pin"
           maxLength={128}
           placeholder="Optional (leave blank to auto-generate)"
         />
-        {data.environment === 'live' && (
+        {data.environment === organizerEnvironment.live && (
           <label>
             Type LIVE to confirm
             <input required name="confirm_environment" />

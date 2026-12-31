@@ -132,7 +132,7 @@ class PostgresOrganizerUserRepository(OrganizerUserRepository):
         expected_updated_at: datetime,
     ) -> OrganizerUser:
         """Replace one user only when its expected version is still current."""
-        expected = canonical_storage_datetime(expected_updated_at)
+        expected = canonical_storage_datetime(expected_updated_at, require_timezone=True)
         updated_at = next_organizer_user_timestamp(expected)
         updated = user.model_copy(update={"updated_at": updated_at})
         async with _transaction(self._engine) as connection:
@@ -169,7 +169,7 @@ class PostgresOrganizerUserRepository(OrganizerUserRepository):
         expected_updated_at: datetime,
     ) -> None:
         """Delete one organizer user only from the expected version."""
-        expected = canonical_storage_datetime(expected_updated_at)
+        expected = canonical_storage_datetime(expected_updated_at, require_timezone=True)
         async with _transaction(self._engine) as connection:
             result = await connection.execute(
                 delete(OrganizerUserRecord).where(

@@ -16,7 +16,10 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from backend.constants import (
+    AES_GCM_TAG_BYTES,
     DISPATCH_KINDS,
+    MIN_SECRET_LENGTH,
+    MONGO_ID_FIELD,
     RECEIPT_KINDS,
     RECOVERY_BATCH_SIZE,
     RECOVERY_CLAIM_SECONDS,
@@ -89,10 +92,9 @@ from backend.services.mailer import PreparedEmail
 from backend.settings import AppSettings
 
 MEMORY_DATABASE_URL = "memory://secret-santa"
-TEST_MASTER_KEY = "m" * 48
+TEST_MASTER_KEY = "m" * MIN_SECRET_LENGTH
 TEST_PBKDF2_ITERATIONS = 1_000
 TEST_COOLDOWN_SECONDS = 300
-_MONGO_ID = "_id"
 _FAKE_MONGO_VERSION = "7.0.0"
 
 
@@ -202,7 +204,7 @@ class FakeAsyncMongoCollection:
 
     async def index_information(self) -> dict[str, Any]:
         """Imitate index_information: report only the default _id index."""
-        return {"_id_": {"key": [(_MONGO_ID, 1)]}}
+        return {"_id_": {"key": [(MONGO_ID_FIELD, 1)]}}
 
     async def create_indexes(self, indexes: list[Any]) -> list[str]:
         """Imitate create_indexes: record the models and return their names."""
@@ -227,7 +229,7 @@ class FakeAsyncMongoCollection:
         matched = self._matching(query)
         if projection is not None:
             included = {field for field, flag in projection.items() if flag}
-            included.add(_MONGO_ID)
+            included.add(MONGO_ID_FIELD)
             matched = [
                 {key: value for key, value in doc.items() if key in included} for doc in matched
             ]
@@ -253,7 +255,7 @@ class FakeAsyncMongoCollection:
 
     async def insert_one(self, document: dict[str, Any], *, session: object | None = None) -> None:
         """Imitate insert_one: store a copy, or raise DuplicateKeyError if _id exists."""
-        key = self._document_key(document[_MONGO_ID])
+        key = self._document_key(document[MONGO_ID_FIELD])
         if key in self.documents:
             raise DuplicateKeyError("E11000 duplicate key", 11000)
         self.documents[key] = copy.deepcopy(document)
@@ -269,7 +271,7 @@ class FakeAsyncMongoCollection:
         """Imitate replace_one: replace the match, or insert when upsert is set."""
         found = self._matching(query)
         if found or upsert:
-            self.documents[self._document_key(document[_MONGO_ID])] = copy.deepcopy(document)
+            self.documents[self._document_key(document[MONGO_ID_FIELD])] = copy.deepcopy(document)
         return _FakeUpdateResult(len(found[:1]))
 
     async def update_one(
@@ -308,7 +310,7 @@ class FakeAsyncMongoCollection:
                     target[field] = target.get(field, 0) + amount
         elif upsert:
             values = update if isinstance(update, dict) else {}
-            key = self._document_key(query[_MONGO_ID])
+            key = self._document_key(query[MONGO_ID_FIELD])
             self.documents[key] = {
                 **query,
                 **copy.deepcopy(values.get("$setOnInsert", {})),
@@ -334,7 +336,7 @@ class FakeAsyncMongoCollection:
     async def delete_many(self, query: dict[str, Any], *, session: object | None = None) -> None:
         """Imitate delete_many: remove every document that matches the query."""
         for document in self._matching(query):
-            del self.documents[self._document_key(document[_MONGO_ID])]
+            del self.documents[self._document_key(document[MONGO_ID_FIELD])]
 
 
 class _FakeMongoClient:
@@ -392,7 +394,7 @@ def sample_manifest(draw_id: str = "draw-direct-001", count: int = 5) -> DrawMan
                 pin_encrypted_blob=EncryptedBlob(
                     salt_hex=f"{idx + 401:032x}",
                     nonce_hex=f"{idx + 401:024x}",
-                    ciphertext_hex="cc" * 16,
+                    ciphertext_hex="cc" * AES_GCM_TAG_BYTES,
                 ),
                 commitment_salt_hex=f"{idx + 201:032x}",
                 match_commitment_hash=f"{idx + 301:064x}",
@@ -720,7 +722,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
         """Replace signup rows and the open flag against the environment version."""
         async with self._row_lock:
             expected = (
-                canonical_storage_datetime(expected_updated_at)
+                canonical_storage_datetime(expected_updated_at, require_timezone=True)
                 if expected_updated_at is not None
                 else None
             )
@@ -768,7 +770,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
     ) -> None:
         """Store one typed environment-settings value, honoring compare-and-set."""
         expected_version = (
-            canonical_storage_datetime(expected_updated_at)
+            canonical_storage_datetime(expected_updated_at, require_timezone=True)
             if expected_updated_at is not None
             else None
         )
@@ -778,7 +780,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
             raise ManifestOverwriteError("Environment settings changed concurrently.")
         if expected_updated_at is not None and self.environment_settings is None:
             raise ManifestOverwriteError("Environment settings changed concurrently.")
-        canonical = canonical_settings_write(settings, expected_updated_at)
+        canonical = canonical_settings_write(settings, expected_version)
         self.environment_settings = canonical.model_copy(deep=True)
         self.settings_writes += 1
         self._notify_change(DatabaseChangeDomain.SETTINGS)
@@ -1356,7 +1358,7 @@ class InMemoryOrganizerUserRepository(OrganizerUserRepository):
     ) -> OrganizerUser:
         """Conditionally replace one organizer user with a monotonic version."""
         canonical = OrganizerUser.model_validate(user.model_dump())
-        expected = canonical_storage_datetime(expected_updated_at)
+        expected = canonical_storage_datetime(expected_updated_at, require_timezone=True)
         async with self._lock:
             current = self._users.get(canonical.user_id)
             if current is None:
@@ -1383,7 +1385,7 @@ class InMemoryOrganizerUserRepository(OrganizerUserRepository):
         expected_updated_at: datetime,
     ) -> None:
         """Conditionally delete one organizer user and emit the users domain."""
-        expected = canonical_storage_datetime(expected_updated_at)
+        expected = canonical_storage_datetime(expected_updated_at, require_timezone=True)
         async with self._lock:
             current = self._users.get(user_id)
             if current is None:

@@ -211,6 +211,37 @@ async def test_update_user_compare_and_set_and_credential_transitions(
     assert await users.get_by_id(created.user_id) == stored_coordinator
 
 
+@pytest.mark.parametrize("operation", ["update", "delete"])
+async def test_user_versions_require_timezone_aware_expected_timestamps(
+    users: OrganizerUserRepository,
+    operation: str,
+) -> None:
+    """Every repository rejects ambiguous expected versions before a CAS write."""
+    created = _user(
+        user_id=f"org_naive_{operation}",
+        username=f"org_naive_{operation}_user",
+        role=OrganizerRole.ADMIN,
+    )
+    await users.create_user(created)
+    naive_updated_at = created.updated_at.replace(tzinfo=None)
+    mutation = (
+        users.update_user(
+            created.model_copy(update={"enabled": False}),
+            expected_updated_at=naive_updated_at,
+        )
+        if operation == "update"
+        else users.delete_user(
+            created.user_id,
+            expected_updated_at=naive_updated_at,
+        )
+    )
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        await mutation
+
+    assert await users.get_by_id(created.user_id) == created
+
+
 async def test_update_user_reports_missing_and_username_collisions(
     users: OrganizerUserRepository,
 ) -> None:

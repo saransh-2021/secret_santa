@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+from collections.abc import Callable
 from datetime import datetime
 
 import pyotp
@@ -13,6 +15,7 @@ import backend.security.mfa as mfa_module
 from backend.constants import (
     BOOTSTRAP_ORGANIZER_USER_ID,
     DEFAULT_ADMIN_USERNAME,
+    MIN_SECRET_LENGTH,
     TOTP_INTERVAL_SECONDS,
     AppEnv,
     OrganizerRole,
@@ -38,8 +41,8 @@ PBKDF2_TEST_ITERATIONS = 1_000
 TEST_PIN = "correct-horse-27"
 TEST_REPLACEMENT_PIN = "replacement-pin-27"
 TEST_MFA_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
-TEST_MASTER_KEY = "m" * 48
-TEST_SESSION_SECRET = "s" * 48
+TEST_MASTER_KEY = "m" * MIN_SECRET_LENGTH
+TEST_SESSION_SECRET = "s" * MIN_SECRET_LENGTH
 TEST_BOOTSTRAP_USERNAME = "org_bootstrap_admin"
 FIXED_TIME = 1_765_440_000.0
 
@@ -201,6 +204,44 @@ async def test_database_mfa_authentication_persists_anti_replay_counter(
         )
         is None
     )
+
+
+async def test_database_authentication_offloads_pin_and_mfa_crypto(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _settings()
+    database = InMemoryDatabasePlugin()
+    bundle = await _create_user(
+        settings,
+        database,
+        username="org_thread_login",
+        role=OrganizerRole.ADMIN,
+    )
+    assert bundle.mfa_secret is not None
+    offloaded: list[str] = []
+
+    async def record_to_thread(
+        function: Callable[..., object], /, *args: object, **kwargs: object
+    ) -> object:
+        offloaded.append(function.__name__)
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", record_to_thread)
+    authenticator = AdminAuthenticator(
+        settings=settings,
+        clock=lambda: FIXED_TIME,
+        pbkdf2_iterations=PBKDF2_TEST_ITERATIONS,
+    )
+
+    authenticated = await authenticator.authenticate_user(
+        username=bundle.user.username,
+        candidate_pin=TEST_PIN,
+        candidate_totp=_totp_code(bundle.mfa_secret),
+        database=database,
+    )
+
+    assert authenticated is not None
+    assert offloaded == ["verify_pin_verifier", "open_organizer_mfa_secret"]
 
 
 async def test_database_revealer_authenticates_with_pin_only() -> None:
