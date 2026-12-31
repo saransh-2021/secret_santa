@@ -80,6 +80,33 @@ class TimelineStepState(StrEnum):
     FAILED = "failed"
 
 
+class ExchangeStage(StrEnum):
+    """Ordered top-level Secret Santa exchange stages shown on both portals."""
+
+    REGISTRATION = "registration"
+    MATCHING = "matching"
+    DISPATCH = "dispatch"
+    DELIVERY = "delivery"
+    REVEAL_DAY = "reveal_day"
+
+
+class ExchangeStageState(StrEnum):
+    """Progress state for one top-level exchange stage on the connected rail."""
+
+    COMPLETED = "completed"
+    CURRENT = "current"
+    UPCOMING = "upcoming"
+
+
+EXCHANGE_STAGE_LABELS: dict[ExchangeStage, str] = {
+    ExchangeStage.REGISTRATION: "Registration",
+    ExchangeStage.MATCHING: "Match & Unwrap",
+    ExchangeStage.DISPATCH: "Send Gift",
+    ExchangeStage.DELIVERY: "Receive Gift",
+    ExchangeStage.REVEAL_DAY: "Reveal Day",
+}
+
+
 class AdminCheckInState(StrEnum):
     """Organizer-visible tri-state value for one participant check-in."""
 

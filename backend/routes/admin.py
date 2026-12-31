@@ -19,7 +19,7 @@ from starlette.datastructures import FormData
 from backend.api import action_path, completed, failure
 from backend.api.organizer import dashboard, organizer_settings
 from backend.api.pairing_editor import Board, Pair
-from backend.api.participant import Event
+from backend.api.participant import Event, exchange_stage_steps
 from backend.constants import (
     ADMIN_SESSION_COOKIE_NAME,
     ADMIN_SESSION_MAX_AGE_SECONDS,
@@ -903,6 +903,12 @@ def build_admin_routers(
                 server_now_utc=server_now,
                 draw_ready=manifest is not None,
                 participant_count=len(manifest.entries) if manifest is not None else 0,
+                exchange_stages=exchange_stage_steps(
+                    settings.for_draw(manifest),
+                    manifest=manifest,
+                    draw_ready=manifest is not None,
+                    registration_open=settings._runtime_environment.registration_open,
+                ),
             ).response()
 
         try:
@@ -934,6 +940,12 @@ def build_admin_routers(
             server_now_utc=server_now,
             draw_ready=manifest is not None,
             participant_count=len(manifest.entries) if manifest is not None else 0,
+            exchange_stages=exchange_stage_steps(
+                settings.for_draw(manifest),
+                manifest=manifest,
+                draw_ready=manifest is not None,
+                registration_open=settings._runtime_environment.registration_open,
+            ),
         ).response()
 
     @api_router.post("")

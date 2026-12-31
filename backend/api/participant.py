@@ -5,7 +5,14 @@ from http import HTTPStatus
 from fastapi import Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.constants import DEFAULT_EVENT_TIMEZONE, AutomationMilestone, TimelineStepState
+from backend.constants import (
+    DEFAULT_EVENT_TIMEZONE,
+    AutomationMilestone,
+    ExchangeStage,
+    ExchangeStageState,
+    TimelineStepState,
+)
+from backend.event import ExchangeSchedule, StageManifest, resolve_exchange_stages
 from backend.models.domain import DispatchRequest, RecipientPayload
 
 
@@ -29,11 +36,40 @@ class TimelineStep(BaseModel):
     state: TimelineStepState
 
 
+class ExchangeStageStep(BaseModel):
+    """One public-safe top-level stage for the connected exchange rail."""
+
+    model_config = ConfigDict(from_attributes=True)
+    stage: ExchangeStage
+    label: str
+    state: ExchangeStageState
+
+
+def exchange_stage_steps(
+    settings: ExchangeSchedule,
+    *,
+    manifest: StageManifest | None = None,
+    draw_ready: bool | None = None,
+    registration_open: bool = True,
+) -> list[ExchangeStageStep]:
+    """Project the five top-level exchange stages for participant and organizer pages."""
+    return [
+        ExchangeStageStep.model_validate(step)
+        for step in resolve_exchange_stages(
+            settings,
+            manifest=manifest,
+            draw_ready=draw_ready,
+            registration_open=registration_open,
+        )
+    ]
+
+
 class Page(BaseModel):
     """Common participant response envelope with event metadata."""
 
     event: Event
     message: str | None = None
+    exchange_stages: list[ExchangeStageStep] = Field(default_factory=list)
 
     def response(self, status: int = HTTPStatus.OK) -> Response:
         """Serialize one no-store participant projection with the requested HTTP status."""
@@ -73,6 +109,7 @@ class Match(Page):
     receipt_visible: bool
     commitment_prefix: str
     draw_id: str
+    thank_you_available: bool = False
 
 
 class Link(Page):

@@ -20,6 +20,7 @@ from backend.constants import (
     EMAIL_CONSUMER_AUTH_HEADER,
     ROUTE_CHECK_IN_EMAIL,
     ROUTE_EMAIL_CONSUMER_CLAIM,
+    ROUTE_REVEAL,
     ROUTE_THANK_YOU_IMAGE,
     ROUTE_THANK_YOU_VIEW,
     CheckInPurpose,
@@ -392,6 +393,75 @@ async def test_apps_script_consumer_receives_only_base64_attachment_payloads(
     assert len(attachments) == 1
     assert attachments[0]["content_type"] == "image/jpeg"
     assert base64.b64decode(attachments[0]["data_base64"]).startswith(b"\xff\xd8")
+
+
+async def test_reveal_exposes_thank_you_only_after_positive_giftee_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Santa gets no receipt-state leak before the giftee's positive submission."""
+    settings, repository, bundle, database, token = await _receipt_app(tmp_path)
+    fetch_thank_you = AsyncMock(wraps=repository.fetch_thank_you)
+    monkeypatch.setattr(repository, "fetch_thank_you", fetch_thank_you)
+    santa, _recipient = _santa_for_recipient(settings, bundle.manifest, "p_001")
+    app = create_app(settings=settings, database=database, pbkdf2_iterations=1_000)
+    santa_credentials = {
+        "giver_id": santa.giver_id,
+        "pin": bundle.pins_by_giver_id[santa.giver_id],
+    }
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        before_receipt = await client.post(API_PREFIX + ROUTE_REVEAL, data=santa_credentials)
+        assert before_receipt.status_code == HTTPStatus.OK
+        assert before_receipt.json()["thank_you_available"] is False
+        fetch_thank_you.assert_not_awaited()
+
+        not_yet = await client.post(
+            API_PREFIX + ROUTE_CHECK_IN_EMAIL,
+            data={
+                "check_in_token": token,
+                "check_in_purpose": CheckInPurpose.RECEIPT,
+                "answer": DispatchAnswer.NO,
+                "confirm": "1",
+            },
+        )
+        assert not_yet.status_code == HTTPStatus.OK
+        after_not_yet = await client.post(API_PREFIX + ROUTE_REVEAL, data=santa_credentials)
+        assert after_not_yet.status_code == HTTPStatus.OK
+        assert after_not_yet.json()["thank_you_available"] is False
+        fetch_thank_you.assert_not_awaited()
+
+        positive = await client.post(
+            API_PREFIX + ROUTE_CHECK_IN_EMAIL,
+            data={
+                "check_in_token": token,
+                "check_in_purpose": CheckInPurpose.RECEIPT,
+                "answer": DispatchAnswer.YES,
+                "confirm": "1",
+                "thank_you_message": "Thank you, Santa!",
+            },
+        )
+        assert positive.status_code == HTTPStatus.OK
+
+        santa_reveal = await client.post(API_PREFIX + ROUTE_REVEAL, data=santa_credentials)
+        assert santa_reveal.status_code == HTTPStatus.OK
+        assert santa_reveal.json()["thank_you_available"] is True
+        fetch_thank_you.assert_awaited_once_with("p_001")
+
+        fetch_thank_you.reset_mock()
+        giftee_reveal = await client.post(
+            API_PREFIX + ROUTE_REVEAL,
+            data={
+                "giver_id": "p_001",
+                "pin": bundle.pins_by_giver_id["p_001"],
+            },
+        )
+        assert giftee_reveal.status_code == HTTPStatus.OK
+        assert giftee_reveal.json()["thank_you_available"] is False
+        fetch_thank_you.assert_not_awaited()
 
 
 async def test_authenticated_santa_can_view_only_their_recipient_thank_you(tmp_path: Path) -> None:

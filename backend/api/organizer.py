@@ -6,7 +6,7 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.api.participant import Event, Page, TimelineStep
+from backend.api.participant import Event, Page, TimelineStep, exchange_stage_steps
 from backend.constants import (
     ADMIN_SUBROUTE_CHECK_IN_STATUS,
     ADMIN_SUBROUTE_CONFIRM_FALLBACK,
@@ -197,6 +197,12 @@ def organizer_settings(
             _SETTINGS_SUBMISSION_SUBROUTES,
             enabled=issue_submissions,
         ),
+        exchange_stages=exchange_stage_steps(
+            settings.for_draw(manifest),
+            manifest=manifest,
+            draw_ready=manifest is not None,
+            registration_open=snapshot.current.registration_open,
+        ),
     )
 
 
@@ -255,6 +261,12 @@ def dashboard(
         registration_ids=[row.giver_id for row in registrations],
         registration_open=registration_open,
         integrity_ok=manifest.verify_integrity() if manifest else None,
+        exchange_stages=exchange_stage_steps(
+            event_settings,
+            manifest=manifest,
+            draw_ready=manifest is not None,
+            registration_open=registration_open,
+        ),
         draw_id=manifest.draw_id if manifest else None,
         manifest_hash=manifest.manifest_hash if manifest else None,
         counts=counts,

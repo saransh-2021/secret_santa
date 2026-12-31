@@ -10,7 +10,7 @@ from typing import Literal
 from fastapi import APIRouter, Form, Request, Response
 
 from backend.api import failure
-from backend.api.participant import Event, Link
+from backend.api.participant import Event, Link, exchange_stage_steps
 from backend.constants import (
     CHECK_IN_SPECS,
     CheckInPurpose,
@@ -48,10 +48,21 @@ def build_check_in_email_router(
         """Build a failure reply for error statuses, otherwise the link page reply."""
         if status >= HTTPStatus.BAD_REQUEST:
             return failure(status, message, renewable=bool(expired_token))
+        active_settings = getattr(request.state, "event_settings", recovery.settings)
+        manifest = getattr(request.state, "manifest", None)
         return Link(
-            event=Event.model_validate(getattr(request.state, "event_settings", recovery.settings)),
+            event=Event.model_validate(active_settings),
             message=message,
             choice=is_dispatched if dispatch_token else None,
+            exchange_stages=exchange_stage_steps(
+                active_settings,
+                manifest=manifest,
+                draw_ready=(
+                    manifest is not None
+                    or recovery.settings._runtime_environment.active_draw_id is not None
+                ),
+                registration_open=recovery.settings._runtime_environment.registration_open,
+            ),
         ).response(status)
 
     async def renew(request: Request, manifest: DrawManifest, entry: EncryptedEntry) -> Response:
@@ -134,6 +145,7 @@ def build_check_in_email_router(
             manifest = await repository.fetch_manifest()
             if manifest is None:
                 return respond(request, HTTPStatus.NOT_FOUND, "There is no active draw.")
+            request.state.manifest = manifest
             request.state.event_settings = recovery.settings.for_draw(manifest)
             link = read_check_in_link(
                 dispatch_token,

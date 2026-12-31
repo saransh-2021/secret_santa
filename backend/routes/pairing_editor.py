@@ -11,7 +11,7 @@ from fastapi import APIRouter, Form, Request, Response
 
 from backend.api import completed, failure
 from backend.api.pairing_editor import Editor
-from backend.api.participant import Event
+from backend.api.participant import Event, exchange_stage_steps
 from backend.constants import (
     ADMIN_SUBROUTE_PAIRING_EDITOR,
     EmailCampaignKind,
@@ -131,6 +131,12 @@ def build_pairing_editor(
             message="Three assignments updated."
             if request.query_params.get("saved") == "1"
             else None,
+            exchange_stages=exchange_stage_steps(
+                settings.for_draw(manifest),
+                manifest=manifest,
+                draw_ready=manifest is not None,
+                registration_open=False,
+            ),
         ).response()
 
     return router

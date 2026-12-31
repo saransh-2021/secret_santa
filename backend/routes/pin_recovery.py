@@ -8,7 +8,7 @@ from http import HTTPStatus
 from fastapi import APIRouter, BackgroundTasks, Form, Request, Response
 
 from backend.api import failure
-from backend.api.participant import Event, Link
+from backend.api.participant import Event, Link, exchange_stage_steps
 from backend.constants import (
     CHECK_IN_SPECS,
     MAX_RECOVERY_EMAIL_LENGTH,
@@ -19,6 +19,7 @@ from backend.constants import (
     RecoveryKind,
 )
 from backend.database import ManifestRepository, ManifestStorageError, QueueUnavailableError
+from backend.models.domain import DrawManifest
 from backend.security.crypto import CryptoDecryptionError
 from backend.security.sanitize import validate_and_normalize_email
 from backend.services.campaigns import resolve_manifest_pins
@@ -49,12 +50,25 @@ def build_pin_recovery_router(
         message: str = "",
         *,
         pin: str | None = None,
+        manifest: DrawManifest | None = None,
     ) -> Response:
         """Build a failure reply for error statuses, otherwise the recovery page reply."""
         if status >= HTTPStatus.BAD_REQUEST:
             return failure(status, message)
+        active_settings = recovery.settings.for_draw(manifest)
         return Link(
-            event=Event.model_validate(recovery.settings), message=message, pin=pin
+            event=Event.model_validate(active_settings),
+            message=message,
+            pin=pin,
+            exchange_stages=exchange_stage_steps(
+                active_settings,
+                manifest=manifest,
+                draw_ready=(
+                    manifest is not None
+                    or recovery.settings._runtime_environment.active_draw_id is not None
+                ),
+                registration_open=recovery.settings._runtime_environment.registration_open,
+            ),
         ).response(status)
 
     @router.get(ROUTE_FORGOT_PIN)
@@ -116,7 +130,7 @@ def build_pin_recovery_router(
                     await recovery.queue.enqueue(manifest, entry.giver_id if entry else None, kind)
                 except QueueUnavailableError:
                     logger.exception("Unable to queue participant email")
-                    return respond(HTTPStatus.SERVICE_UNAVAILABLE, unavailable)
+                    return respond(HTTPStatus.SERVICE_UNAVAILABLE, unavailable, manifest=manifest)
             elif entry is not None:
                 purpose = check_in_purpose_for_recovery(kind)
                 if unified_resend and kind == RecoveryKind.CHECK_IN:
@@ -139,22 +153,26 @@ def build_pin_recovery_router(
                     "Eligible requests are queued for your organizer's active mail worker. "
                     "If you're all caught up, no new check-in email will be sent. "
                     "Otherwise, check your inbox for the requested link.",
+                    manifest=manifest,
                 )
             return respond(
                 HTTPStatus.ACCEPTED,
                 "Eligible requests are queued for your organizer's active mail worker. "
                 "If no email arrives, contact your organizer.",
+                manifest=manifest,
             )
         if check_in_spec or unified_resend:
             return respond(
                 HTTPStatus.ACCEPTED,
                 "If a check-in is still pending, check your inbox for a fresh link. "
                 "If you're all caught up, no new check-in email will be sent.",
+                manifest=manifest,
             )
         return respond(
             HTTPStatus.ACCEPTED,
             "If your address is eligible, check your inbox for a private recovery link. "
             "If it doesn't arrive, contact your organizer.",
+            manifest=manifest,
         )
 
     @router.get(ROUTE_RECOVER_PIN)
@@ -165,11 +183,16 @@ def build_pin_recovery_router(
     @router.post(ROUTE_RECOVER_PIN)
     async def show_pin(token: str = Form(default="")) -> Response:
         """Show the original PIN once for a valid recovery link."""
+        manifest: DrawManifest | None = None
         try:
             manifest = await repository.fetch_manifest()
             entry = await recovery.consume_pin(token, manifest) if manifest else None
             if manifest is None or entry is None:
-                return respond(HTTPStatus.FORBIDDEN, "This link is invalid, used or expired.")
+                return respond(
+                    HTTPStatus.FORBIDDEN,
+                    "This link is invalid, used or expired.",
+                    manifest=manifest,
+                )
             pins = await resolve_manifest_pins(
                 manifest,
                 entries=[entry],
@@ -181,7 +204,7 @@ def build_pin_recovery_router(
             return respond(HTTPStatus.SERVICE_UNAVAILABLE, unavailable)
         pin = pins.get(entry.giver_id)
         if not pin:
-            return respond(HTTPStatus.SERVICE_UNAVAILABLE, unavailable)
-        return respond(HTTPStatus.OK, pin=pin)
+            return respond(HTTPStatus.SERVICE_UNAVAILABLE, unavailable, manifest=manifest)
+        return respond(HTTPStatus.OK, pin=pin, manifest=manifest)
 
     return router

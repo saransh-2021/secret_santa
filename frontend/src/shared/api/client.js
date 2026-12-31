@@ -28,6 +28,10 @@ async function readError(response) {
     data.renewable === true,
   )
 }
+function updateSession(response, session) {
+  const seconds = response.headers.get('X-Session-Seconds')
+  if (seconds !== null) session?.(Number(seconds))
+}
 async function saveDownload(response) {
   const filename = response.headers.get('content-disposition')?.match(/filename="?([^";]+)/i)?.[1]
   if (!filename || !DOWNLOAD_NAME.test(filename))
@@ -68,8 +72,7 @@ export function createClient(root = '', session) {
         cache: 'no-store',
         signal: AbortSignal.timeout(TIMEOUT_MS),
       })
-      const seconds = response.headers.get('X-Session-Seconds')
-      if (seconds !== null) session?.(Number(seconds))
+      updateSession(response, session)
       if (!response.ok) throw await readError(response)
       return binary ? await saveDownload(response) : await response.json()
     } catch (error) {
@@ -109,10 +112,38 @@ export function createClient(root = '', session) {
     promise.catch(() => {})
     primed.set(path, { promise, expires: Date.now() + PRIME_TTL_MS })
   }
+  async function blob(path, body, options) {
+    const signal = options?.signal
+      ? AbortSignal.any([options.signal, AbortSignal.timeout(TIMEOUT_MS)])
+      : AbortSignal.timeout(TIMEOUT_MS)
+    try {
+      const response = await fetch(`${root}${API_PREFIX}${path}`, {
+        method: body ? 'POST' : 'GET',
+        body,
+        mode: 'same-origin',
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'image/*, application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        redirect: 'error',
+        cache: 'no-store',
+        signal,
+      })
+      updateSession(response, session)
+      if (!response.ok) throw await readError(response)
+      return await response.blob()
+    } catch (error) {
+      if (options?.signal?.aborted === true) throw error
+      if (error instanceof ApiError) throw error
+      throw unreachable(body)
+    }
+  }
   return {
     read,
     prime,
     submit: (path, body) => send(path, body),
     download: (path, body) => send(path, body, true),
+    blob,
   }
 }

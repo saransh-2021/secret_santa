@@ -58,10 +58,13 @@ from backend.constants import (
     ROUTE_RESEND_DISPATCH,
     ROUTE_RESEND_RECEIPT,
     ROUTE_REVEAL,
+    ROUTE_THANK_YOU_VIEW,
     AppEnv,
     CheckInPurpose,
     EmailCampaignKind,
     EmailDeliveryMode,
+    ExchangeStage,
+    ExchangeStageState,
     OrganizerTabKey,
     ParticipantStatus,
 )
@@ -243,6 +246,31 @@ def test_campaign_and_delivery_values_match_python_owners() -> None:
     _assert_cross_runtime_set("email delivery mode keys", set(js_modes), mode_keys)
 
 
+def test_exchange_stages_match_python_owners() -> None:
+    """Guard JavaScript exchange-stage keys and values against Python enums."""
+    payload = _run_node_json(
+        """
+        const router = await import('./src/app/router.js')
+        console.log(JSON.stringify({
+          exchangeStage: router.exchangeStage,
+          exchangeStageState: router.exchangeStageState,
+        }))
+        """
+    )
+
+    js_stages = _mapping(payload, "exchangeStage")
+    js_states = _mapping(payload, "exchangeStageState")
+    stage_values = {stage.value for stage in ExchangeStage}
+    stage_keys = {_camel_case_name(stage.name) for stage in ExchangeStage}
+    state_values = {state.value for state in ExchangeStageState}
+    state_keys = {_camel_case_name(state.name) for state in ExchangeStageState}
+
+    _assert_cross_runtime_set("exchange stage values", set(js_stages.values()), stage_values)
+    _assert_cross_runtime_set("exchange stage keys", set(js_stages), stage_keys)
+    _assert_cross_runtime_set("exchange stage state values", set(js_states.values()), state_values)
+    _assert_cross_runtime_set("exchange stage state keys", set(js_states), state_keys)
+
+
 def test_check_in_contract_matches_python_specs_and_models() -> None:
     """Guard check-in purposes, routes, form fields, and response fields."""
     payload = _run_node_json(
@@ -279,6 +307,7 @@ def test_check_in_contract_matches_python_specs_and_models() -> None:
         "reveal": ROUTE_REVEAL,
         "dispatchStatus": ROUTE_DISPATCH_STATUS,
         "receiptStatus": ROUTE_RECEIPT_STATUS,
+        "thankYouView": ROUTE_THANK_YOU_VIEW,
     }
 
     js_check_ins = payload["checkIns"]

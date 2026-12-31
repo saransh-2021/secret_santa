@@ -20,6 +20,10 @@ from pydantic import SecretStr
 import cli
 from backend.constants import (
     ADMIN_RATE_LIMIT_MAX_ATTEMPTS,
+    ADMIN_SESSION_COOKIE_NAME,
+    ADMIN_SUBROUTE_PAIRING_EDITOR,
+    ADMIN_SUBROUTE_PAIRINGS_PAGE,
+    ADMIN_SUBROUTE_SETTINGS,
     API_PREFIX,
     CHECK_IN_SPECS,
     HEADER_CACHE_CONTROL,
@@ -34,6 +38,7 @@ from backend.constants import (
     ROUTE_FORGOT_PIN,
     ROUTE_RECEIPT_EMAIL,
     ROUTE_RECEIPT_STATUS,
+    ROUTE_REGISTER,
     ROUTE_RESEND_CHECK_IN,
     ROUTE_RESEND_DISPATCH,
     ROUTE_RESEND_RECEIPT,
@@ -59,6 +64,7 @@ from backend.models.domain import (
 from backend.security.check_in_email import create_check_in_update_link
 from backend.security.dispatch_email import create_check_in_email_link, create_dispatch_email_link
 from backend.security.mfa import (
+    AdminAuthenticator,
     create_check_in_token,
     create_dispatch_token,
     parse_dispatch_token,
@@ -75,9 +81,17 @@ from backend.tests.fakes import (
     InMemoryEmailPlugin,
     InMemoryRecoveryQueue,
 )
-from backend.tests.test_admin_routes import _database
+from backend.tests.test_admin_routes import _build_admin_env, _database
 
 API_HEADERS = {"Origin": "http://testserver", "X-Requested-With": "XMLHttpRequest"}
+
+
+def _assert_exchange_stages(payload: dict[str, object]) -> None:
+    """Require the complete public-safe stage rail on one page response."""
+    stages = payload["exchange_stages"]
+    assert isinstance(stages, list)
+    assert len(stages) == 5
+    assert all(set(stage) == {"stage", "label", "state"} for stage in stages)
 
 
 def _sample_participants() -> list[ParticipantInput]:
@@ -1079,6 +1093,7 @@ async def test_pin_recovery_uses_registered_inbox_and_requires_one_time_confirma
         assert (await client.get("/api/")).status_code == HTTPStatus.OK
         form = await client.get("/api/forgot-pin")
         assert form.status_code == HTTPStatus.OK
+        _assert_exchange_stages(form.json())
         unknown = await client.post("/api/forgot-pin", data={"email": "notregistered@example.com"})
         assert email.sent_batches == []
         data = {"email": entry.giver_email.upper(), "giver_id": "p_002"}
@@ -1086,6 +1101,9 @@ async def test_pin_recovery_uses_registered_inbox_and_requires_one_time_confirma
         duplicate = await client.post("/api/forgot-pin", data=data)
         assert accepted.status_code == HTTPStatus.ACCEPTED
         assert unknown.text == accepted.text == duplicate.text
+        _assert_exchange_stages(unknown.json())
+        _assert_exchange_stages(accepted.json())
+        _assert_exchange_stages(duplicate.json())
         assert pin not in accepted.text
         assert entry.giver_email not in accepted.text
         assert len(email.sent_batches) == 1
@@ -1645,7 +1663,14 @@ async def test_index_immediately_opens_after_external_cli_init_draw() -> None:
             "registration_closes_label": None,
             "timeline": [],
         }
-        assert before_resp.json() == {**home_fields, "draw_ready": False, "participants": []}
+        before_payload = before_resp.json()
+        _assert_exchange_stages(before_payload)
+        assert before_payload == {
+            **home_fields,
+            "draw_ready": False,
+            "participants": [],
+            "exchange_stages": before_payload["exchange_stages"],
+        }
 
         cli_repo = driver.fresh_repository()
         bundle = generate_verified_draw(
@@ -1657,7 +1682,9 @@ async def test_index_immediately_opens_after_external_cli_init_draw() -> None:
 
         after_resp = await client.get("/api/")
         assert after_resp.status_code == HTTPStatus.OK
-        assert after_resp.json() == {
+        after_payload = after_resp.json()
+        _assert_exchange_stages(after_payload)
+        assert after_payload == {
             **home_fields,
             "draw_ready": True,
             "participants": [
@@ -1665,7 +1692,115 @@ async def test_index_immediately_opens_after_external_cli_init_draw() -> None:
                 {"giver_id": "p_002", "name": "janedoe"},
                 {"giver_id": "p_003", "name": "alexroe"},
             ],
+            "exchange_stages": after_payload["exchange_stages"],
         }
+
+
+async def test_page_responses_expose_five_exchange_stages(tmp_path: Path) -> None:
+    """Participant page builders expose the same five-step connected exchange rail."""
+    settings, repo, bundle, _ = await _setup_draw(tmp_path)
+    await repo.mark_receipt_requested(
+        draw_id=bundle.manifest.draw_id,
+        giver_ids=["p_001"],
+        arrival_date_label=settings.target_arrival(),
+    )
+    database = _database(repo)
+    app = create_app(settings=settings, database=database, pbkdf2_iterations=1_000)
+    dispatch_token = _email_token(settings, bundle.manifest, DispatchAnswer.YES)
+    check_in_token = urlsplit(
+        create_check_in_update_link(
+            settings=settings,
+            draw_id=bundle.manifest.draw_id,
+            giver_id="p_001",
+            purposes=(CheckInPurpose.RECEIPT,),
+        )
+    ).fragment
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        home = await client.get(API_PREFIX + "/")
+        register = await client.get(API_PREFIX + ROUTE_REGISTER)
+        reveal = await client.post(
+            API_PREFIX + ROUTE_REVEAL,
+            data={"giver_id": "p_001", "pin": bundle.pins_by_giver_id["p_001"]},
+        )
+        check_in_landing = await client.get(API_PREFIX + ROUTE_CHECK_IN_EMAIL)
+        check_in = await client.post(
+            API_PREFIX + ROUTE_CHECK_IN_EMAIL,
+            data={"check_in_token": check_in_token},
+        )
+        dispatch_landing = await client.get(API_PREFIX + ROUTE_DISPATCH_EMAIL)
+        dispatch = await client.post(
+            API_PREFIX + ROUTE_DISPATCH_EMAIL,
+            data={"dispatch_token": dispatch_token},
+        )
+
+    for response in (
+        home,
+        register,
+        reveal,
+        check_in_landing,
+        check_in,
+        dispatch_landing,
+        dispatch,
+    ):
+        assert response.status_code == HTTPStatus.OK
+        _assert_exchange_stages(response.json())
+
+    registration_app = create_app(
+        settings=AppSettings(app_env=AppEnv.TEST, automation_enabled=False),
+        database=InMemoryDatabasePlugin(),
+        pbkdf2_iterations=1_000,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=registration_app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        submitted = await client.post(
+            API_PREFIX + ROUTE_REGISTER,
+            data={
+                "name": "John Doe",
+                "email": "johndoe@example.com",
+                "address": "101 Maple Street, Apartment 3B",
+                "phone": "+91 98765 43210",
+                "interests": "Mechanical keyboards",
+                "please_avoid": "Scented candles",
+            },
+        )
+    assert submitted.status_code == HTTPStatus.OK
+    _assert_exchange_stages(submitted.json())
+
+
+async def test_organizer_page_responses_expose_five_exchange_stages(tmp_path: Path) -> None:
+    """Organizer overview, settings, board, and editor share the participant rail."""
+    settings, repo, _ = await _build_admin_env(tmp_path)
+    auth = AdminAuthenticator(settings=settings)
+    app = create_app(
+        settings=settings,
+        database=_database(repo),
+        admin_authenticator=auth,
+        pbkdf2_iterations=1_000,
+    )
+    admin_api = f"{settings.admin_secret_path}{API_PREFIX}"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=API_HEADERS,
+    ) as client:
+        client.cookies.set(ADMIN_SESSION_COOKIE_NAME, auth.sessions.create_session_token())
+        overview = await client.get(admin_api)
+        organizer_settings_page = await client.get(admin_api + ADMIN_SUBROUTE_SETTINGS)
+        board = await client.get(admin_api + ADMIN_SUBROUTE_PAIRINGS_PAGE)
+        editor = await client.get(admin_api + ADMIN_SUBROUTE_PAIRING_EDITOR)
+
+    for response in (overview, organizer_settings_page, board, editor):
+        assert response.status_code == HTTPStatus.OK
+        _assert_exchange_stages(response.json())
+    assert overview.json()["automation_enabled"] is False
 
 
 async def test_public_portal_exposes_timeline_and_registration_cutoff() -> None:

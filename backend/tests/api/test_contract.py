@@ -62,6 +62,7 @@ EVENT_KEYS = {
     "reveal_date_label",
 }
 TIMELINE_STEP_KEYS = {"milestone", "label", "scheduled_at_utc", "state"}
+EXCHANGE_STAGE_STEP_KEYS = {"stage", "label", "state"}
 DELIVERY_STATUS_KEYS = {
     "recorded_at",
     "queued_count",
@@ -147,7 +148,12 @@ async def test_portal(browser: tuple[httpx.AsyncClient, str]) -> None:
         "registration_closes_at_utc": None,
         "registration_closes_label": None,
         "timeline": [],
+        "exchange_stages": register_state.json()["exchange_stages"],
     }
+    assert len(register_state.json()["exchange_stages"]) == 5
+    assert all(
+        set(step) == EXCHANGE_STAGE_STEP_KEYS for step in register_state.json()["exchange_stages"]
+    )
 
 
 async def test_origin_and_session(browser: tuple[httpx.AsyncClient, str]) -> None:
@@ -308,7 +314,14 @@ async def test_reveal_response_contract(tmp_path: Path) -> None:
             "receipt_visible",
             "commitment_prefix",
             "draw_id",
+            "exchange_stages",
+            "thank_you_available",
         }
+        assert len(reveal_payload["exchange_stages"]) == 5
+        assert all(
+            set(step) == EXCHANGE_STAGE_STEP_KEYS for step in reveal_payload["exchange_stages"]
+        )
+        assert isinstance(reveal_payload["thank_you_available"], bool)
         assert set(reveal_payload["event"]) == EVENT_KEYS
         assert set(reveal_payload["recipient"]) == RECIPIENT_KEYS
         assert set(reveal_payload["dispatch_request"]) == REQUEST_KEYS
@@ -360,7 +373,12 @@ async def test_exact_json_response_contracts(
             "registration_closes_at_utc",
             "registration_closes_label",
             "timeline",
+            "exchange_stages",
         }
+        assert len(portal_payload["exchange_stages"]) == 5
+        assert all(
+            set(step) == EXCHANGE_STAGE_STEP_KEYS for step in portal_payload["exchange_stages"]
+        )
         assert set(portal_payload["event"]) == EVENT_KEYS
         assert portal_payload["participants"]
         assert set(portal_payload["participants"][0]) == {"giver_id", "name"}
@@ -409,7 +427,10 @@ async def test_exact_json_response_contracts(
             "receipt_min_dispatched_percent",
             "receipt_required_dispatched",
             "relay",
+            "exchange_stages",
         }
+        assert len(dashboard["exchange_stages"]) == 5
+        assert all(set(step) == EXCHANGE_STAGE_STEP_KEYS for step in dashboard["exchange_stages"])
         assert set(dashboard["event"]) == EVENT_KEYS
         assert set(dashboard["proof"]) == {
             "participant_count",
@@ -473,7 +494,12 @@ async def test_exact_json_response_contracts(
             "expected_updated_at",
             "automation_milestone_labels",
             "submissions",
+            "exchange_stages",
         }
+        assert len(organizer_settings["exchange_stages"]) == 5
+        assert all(
+            set(step) == EXCHANGE_STAGE_STEP_KEYS for step in organizer_settings["exchange_stages"]
+        )
         assert set(organizer_settings["event"]) == EVENT_KEYS
         assert list(organizer_settings["submissions"]) == [ADMIN_SUBROUTE_SETTINGS]
         assert all(
@@ -499,7 +525,12 @@ async def test_exact_json_response_contracts(
             "changes",
             "confirmation",
             "only_option",
+            "exchange_stages",
         }
+        assert len(editor_page_payload["exchange_stages"]) == 5
+        assert all(
+            set(step) == EXCHANGE_STAGE_STEP_KEYS for step in editor_page_payload["exchange_stages"]
+        )
         assert set(editor_page_payload["event"]) == EVENT_KEYS
         assert editor_page_payload["rows"]
         assert all(set(row) == PAIRING_ROW_KEYS for row in editor_page_payload["rows"])
@@ -527,7 +558,12 @@ async def test_exact_json_response_contracts(
             "server_now_utc",
             "draw_ready",
             "participant_count",
+            "exchange_stages",
         }
+        assert len(board_payload["exchange_stages"]) == 5
+        assert all(
+            set(step) == EXCHANGE_STAGE_STEP_KEYS for step in board_payload["exchange_stages"]
+        )
         assert set(board_payload["event"]) == EVENT_KEYS
         assert board_payload["pairs"]
         assert all(set(pair) == PAIR_KEYS for pair in board_payload["pairs"])

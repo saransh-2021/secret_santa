@@ -15,7 +15,15 @@ from fastapi import APIRouter, Form, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from backend.api import failure
-from backend.api.participant import Choice, Event, Match, Portal, SantaThankYou, TimelineStep
+from backend.api.participant import (
+    Choice,
+    Event,
+    Match,
+    Portal,
+    SantaThankYou,
+    TimelineStep,
+    exchange_stage_steps,
+)
 from backend.constants import (
     CHECK_IN_SPECS,
     COMMITMENT_DISPLAY_PREFIX_LENGTH,
@@ -47,6 +55,7 @@ from backend.models.domain import (
     DecryptedThankYouContent,
     DrawManifest,
     EncryptedEntry,
+    RecipientPayload,
 )
 from backend.routes.check_in_email import build_check_in_update_router
 from backend.routes.dispatch_email import build_check_in_email_router
@@ -100,6 +109,20 @@ def _participant_options(manifest: DrawManifest | None) -> list[Choice]:
     if manifest is None:
         return []
     return [Choice(giver_id=entry.giver_id, name=entry.giver_name) for entry in manifest.entries]
+
+
+def _find_recipient_entry(
+    manifest: DrawManifest, recipient: RecipientPayload
+) -> EncryptedEntry | None:
+    """Find the manifest entry matching one verified decrypted recipient."""
+    return next(
+        (
+            entry
+            for entry in manifest.entries
+            if entry.giver_email == recipient.email and entry.giver_name == recipient.name
+        ),
+        None,
+    )
 
 
 def build_probe_router(*, settings: AppSettings) -> APIRouter:
@@ -176,14 +199,7 @@ def build_public_api_router(
         if authenticated is None:
             return None
         santa, recipient = authenticated
-        recipient_entry = next(
-            (
-                entry
-                for entry in manifest.entries
-                if entry.giver_email == recipient.email and entry.giver_name == recipient.name
-            ),
-            None,
-        )
+        recipient_entry = _find_recipient_entry(manifest, recipient)
         if recipient_entry is None:
             return None
         record = await repository.fetch_thank_you(recipient_entry.giver_id)
@@ -269,6 +285,12 @@ def build_public_api_router(
             registered_count=registered_count,
             draw_ready=manifest is not None,
             participants=_participant_options(manifest),
+            exchange_stages=exchange_stage_steps(
+                effective_settings,
+                manifest=manifest,
+                draw_ready=manifest is not None,
+                registration_open=registration_open,
+            ),
             **_portal_schedule(settings),
         ).response()
 
@@ -291,12 +313,19 @@ def build_public_api_router(
             if registrations
             else (len(manifest.entries) if manifest is not None else 0)
         )
+        effective_settings = settings.for_draw(manifest)
         return Portal(
-            event=Event.model_validate(settings.for_draw(manifest)),
+            event=Event.model_validate(effective_settings),
             registration_open=registration_open,
             registered_count=effective_count,
             draw_ready=manifest is not None,
             participants=[],
+            exchange_stages=exchange_stage_steps(
+                effective_settings,
+                manifest=manifest,
+                draw_ready=manifest is not None,
+                registration_open=registration_open,
+            ),
             **_portal_schedule(settings),
         ).response()
 
@@ -366,6 +395,12 @@ def build_public_api_router(
             registered_count=len(updated_roster),
             draw_ready=False,
             participants=[],
+            exchange_stages=exchange_stage_steps(
+                settings,
+                manifest=None,
+                draw_ready=False,
+                registration_open=True,
+            ),
             **_portal_schedule(settings),
         ).response()
 
@@ -437,6 +472,12 @@ def build_public_api_router(
         try:
             revealed_at = datetime.now(UTC).isoformat()
             current_entry = await repository.record_current_reveal(entry, revealed_at)
+            recipient_entry = _find_recipient_entry(manifest, recipient)
+            thank_you_available = False
+            if recipient_entry is not None and recipient_entry.received is True:
+                thank_you_available = (
+                    await repository.fetch_thank_you(recipient_entry.giver_id)
+                ) is not None
         except ManifestStorageError:
             logger.exception("Could not persist reveal status for giver_id=%s", entry.giver_id)
             return failure(
@@ -456,6 +497,13 @@ def build_public_api_router(
             receipt_visible=current_entry.receipt_request is not None,
             commitment_prefix=entry.match_commitment_hash[:COMMITMENT_DISPLAY_PREFIX_LENGTH],
             draw_id=manifest.draw_id,
+            exchange_stages=exchange_stage_steps(
+                settings.for_draw(manifest),
+                manifest=manifest,
+                draw_ready=True,
+                registration_open=False,
+            ),
+            thank_you_available=thank_you_available,
         ).response()
 
     @router.post(ROUTE_THANK_YOU_VIEW)
@@ -499,6 +547,12 @@ def build_public_api_router(
             message=content.message,
             recipient_name=recipient_name,
             image_ids=image_ids,
+            exchange_stages=exchange_stage_steps(
+                settings.for_draw(manifest),
+                manifest=manifest,
+                draw_ready=True,
+                registration_open=False,
+            ),
         ).response()
 
     @router.post(ROUTE_THANK_YOU_IMAGE)

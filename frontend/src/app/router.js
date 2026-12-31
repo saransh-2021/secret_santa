@@ -17,6 +17,22 @@ export const actions = {
   reveal: '/reveal',
   dispatchStatus: '/dispatch-status',
   receiptStatus: '/receipt-status',
+  thankYouView: '/thank-you-view',
+}
+export function thankYouImagePath(imageId) {
+  return `/thank-you-image/${encodeURIComponent(String(imageId))}`
+}
+export const exchangeStage = {
+  registration: 'registration',
+  matching: 'matching',
+  dispatch: 'dispatch',
+  delivery: 'delivery',
+  revealDay: 'reveal_day',
+}
+export const exchangeStageState = {
+  completed: 'completed',
+  current: 'current',
+  upcoming: 'upcoming',
 }
 export const checkIns = {
   dispatch: {

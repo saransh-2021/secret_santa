@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, File, Form, Request, Response, UploadFile
 
 from backend.api import failure
-from backend.api.participant import CheckInLink, Event
+from backend.api.participant import CheckInLink, Event, exchange_stage_steps
 from backend.constants import (
     CHECK_IN_SPECS,
     MAX_CREDENTIAL_INPUT_LENGTH,
@@ -55,10 +55,21 @@ def build_check_in_update_router(
     ) -> Response:
         if status >= HTTPStatus.BAD_REQUEST:
             return failure(status, message, renewable=bool(expired_token))
+        active_settings = getattr(request.state, "event_settings", recovery.settings)
+        manifest = getattr(request.state, "manifest", None)
         return CheckInLink(
-            event=Event.model_validate(getattr(request.state, "event_settings", recovery.settings)),
+            event=Event.model_validate(active_settings),
             message=message,
             purposes=tuple(purpose.value for purpose in purposes),
+            exchange_stages=exchange_stage_steps(
+                active_settings,
+                manifest=manifest,
+                draw_ready=(
+                    manifest is not None
+                    or recovery.settings._runtime_environment.active_draw_id is not None
+                ),
+                registration_open=recovery.settings._runtime_environment.registration_open,
+            ),
         ).response(status)
 
     @router.get(ROUTE_CHECK_IN_EMAIL)
@@ -90,6 +101,7 @@ def build_check_in_update_router(
             manifest = await repository.fetch_manifest()
             if manifest is None:
                 return respond(request, HTTPStatus.NOT_FOUND, "There is no active draw.")
+            request.state.manifest = manifest
             request.state.event_settings = recovery.settings.for_draw(manifest)
             source_purposes: tuple[CheckInPurpose, ...]
             link = read_check_in_update_link(

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { actions, exchangeStage, exchangeStageState, thankYouImagePath } from '../../src/app/router'
 import { pages } from '../../src/features/organizer/routes'
 import { ApiError, createClient } from '../../src/shared/api/client'
 
@@ -234,4 +235,86 @@ test('malformed JSON falls through to the unreachable read error', async () => {
     'Service unavailable. Please try again later.',
     0,
   ])
+})
+
+test('thank-you JPEG blobs POST under API and update the session without downloads', async () => {
+  const session = vi.fn()
+  const credentials = new FormData()
+  credentials.set('token', 'opaque-token')
+  const createElement = vi.spyOn(document, 'createElement')
+  fetchMock.mockResolvedValueOnce(
+    new Response(Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]), {
+      status: 200,
+      headers: {
+        'content-type': 'image/jpeg',
+        'X-Session-Seconds': '75',
+      },
+    }),
+  )
+  const api = createClient(ROOT, session)
+
+  const image = await api.blob('/thank-you-image/opaque123', credentials)
+
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+  expect(fetchMock.mock.calls[0][0]).toBe(`${ROOT}/api/thank-you-image/opaque123`)
+  expect(fetchMock.mock.calls[0][1].method).toBe('POST')
+  expect(fetchMock.mock.calls[0][1].body).toBe(credentials)
+  expect(fetchMock.mock.calls[0][1].headers['X-Requested-With']).toBe('XMLHttpRequest')
+  expect(session).toHaveBeenCalledWith(75)
+  expect(image).toBeInstanceOf(Blob)
+  expect(image.type).toBe('image/jpeg')
+  expect(createElement.mock.calls.filter(([tag]) => tag === 'a')).toHaveLength(0)
+})
+
+test('thank-you blobs map JSON 404 and 503 responses to exact ApiErrors', async () => {
+  fetchMock
+    .mockResolvedValueOnce(json({ detail: 'Thank-you image not found.' }, { status: 404 }))
+    .mockResolvedValueOnce(json({ detail: 'Image storage unavailable.' }, { status: 503 }))
+  const api = createClient()
+
+  const missing = await api.blob('/thank-you-image/missing').catch((error) => error)
+  const unavailable = await api.blob('/thank-you-image/unavailable').catch((error) => error)
+
+  expect(missing).toBeInstanceOf(ApiError)
+  expect([missing.status, missing.message]).toEqual([404, 'Thank-you image not found.'])
+  expect(unavailable).toBeInstanceOf(ApiError)
+  expect([unavailable.status, unavailable.message]).toEqual([503, 'Image storage unavailable.'])
+})
+
+test('thank-you blobs forward caller abort signals and preserve caller cancellation', async () => {
+  const controller = new AbortController()
+  let combinedSignal
+  fetchMock.mockImplementationOnce((_url, init) => {
+    combinedSignal = init.signal
+    controller.abort()
+    return Promise.reject(combinedSignal.reason)
+  })
+  const api = createClient()
+
+  const abortError = await api
+    .blob('/thank-you-image/opaque123', undefined, { signal: controller.signal })
+    .catch((error) => error)
+
+  expect(combinedSignal).toBeInstanceOf(AbortSignal)
+  expect(combinedSignal.aborted).toBe(true)
+  expect(combinedSignal.reason).toBe(controller.signal.reason)
+  expect(abortError).toBe(controller.signal.reason)
+  expect(abortError.name).toBe('AbortError')
+})
+
+test('thank-you router helpers and exchange stages match the expected values', () => {
+  expect(actions.thankYouView).toBe('/thank-you-view')
+  expect(thankYouImagePath('opaque/id ?')).toBe('/thank-you-image/opaque%2Fid%20%3F')
+  expect(exchangeStage).toEqual({
+    registration: 'registration',
+    matching: 'matching',
+    dispatch: 'dispatch',
+    delivery: 'delivery',
+    revealDay: 'reveal_day',
+  })
+  expect(exchangeStageState).toEqual({
+    completed: 'completed',
+    current: 'current',
+    upcoming: 'upcoming',
+  })
 })

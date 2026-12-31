@@ -42,6 +42,7 @@ from backend.tests.fakes import (
 
 TEST_POSTGRES_URL_ENV = "TEST_POSTGRES_URL"
 TEST_MONGODB_URL_ENV = "TEST_MONGODB_URL"
+TEST_SANDBOX_PREFIX_ENV = "TEST_SANDBOX_PREFIX"
 MEMORY = "memory"
 POSTGRES_OFFLINE = "postgres-sqlite"
 POSTGRES_LIVE = "postgres-live"
@@ -54,31 +55,47 @@ if os.environ.get(TEST_MONGODB_URL_ENV):
     DRIVER_KINDS.append(MONGODB_LIVE)
 
 SANDBOX_PREFIX = "ss_pytest_"
+_SANDBOX_PREFIX_PATTERN = re.compile(r"^ss_[a-z0-9_]{3,16}_$")
 SANDBOX_MAX_AGE_SECONDS = 3600
 SANDBOX_MAX_NAME_BYTES = 38
 _SANDBOX_TOKEN_BYTES = 6
-_SANDBOX_PATTERN = re.compile(rf"^{SANDBOX_PREFIX}(\d+)_[0-9a-f]{{{_SANDBOX_TOKEN_BYTES * 2}}}$")
 POSTGRES_DEFAULT_SCHEMA = "public"
 # MongoDB "database is being dropped" (215) and "namespace not found" (26): already going away.
 _MONGO_DROP_IN_PROGRESS_OR_GONE = frozenset({215, 26})
 
 
+def resolve_sandbox_prefix() -> str:
+    """Return and validate the active test-only schema/database prefix."""
+    prefix = os.environ.get(TEST_SANDBOX_PREFIX_ENV, SANDBOX_PREFIX)
+    if not _SANDBOX_PREFIX_PATTERN.fullmatch(prefix):
+        raise RuntimeError("TEST_SANDBOX_PREFIX must match ^ss_[a-z0-9_]{3,16}_$")
+    return prefix
+
+
+def _sandbox_pattern(prefix: str) -> re.Pattern[str]:
+    """Build the full throwaway name pattern for the active prefix."""
+    return re.compile(rf"^{re.escape(prefix)}(\d+)_[0-9a-f]{{{_SANDBOX_TOKEN_BYTES * 2}}}$")
+
+
 def new_sandbox_name(*, real_names: set[str], now: float | None = None) -> str:
     """Unique, recognisable name for one test's schema or database; never a real one."""
+    prefix = resolve_sandbox_prefix()
     stamp = int(time.time() if now is None else now)
-    name = f"{SANDBOX_PREFIX}{stamp}_{secrets.token_hex(_SANDBOX_TOKEN_BYTES)}"
+    name = f"{prefix}{stamp}_{secrets.token_hex(_SANDBOX_TOKEN_BYTES)}"
     if (
         name in real_names
+        or name == POSTGRES_DEFAULT_SCHEMA
         or len(name.encode()) > SANDBOX_MAX_NAME_BYTES
-        or not _SANDBOX_PATTERN.fullmatch(name)
+        or not _sandbox_pattern(prefix).fullmatch(name)
     ):
         raise RuntimeError("Refusing to use a non-throwaway schema or database for tests.")
     return name
 
 
 def is_stale_sandbox(name: str, now: float) -> bool:
-    """True only for sandboxes this suite created that a killed run left behind."""
-    match = _SANDBOX_PATTERN.fullmatch(name)
+    """True only for sandboxes this active suite created that a killed run left behind."""
+    prefix = resolve_sandbox_prefix()
+    match = _sandbox_pattern(prefix).fullmatch(name)
     return match is not None and int(match[1]) < now - SANDBOX_MAX_AGE_SECONDS
 
 
@@ -129,7 +146,10 @@ async def _live_postgres_driver() -> AsyncGenerator[PostgresDriver, None]:
         sandboxed = create_postgres_engine(url).execution_options(
             schema_translate_map={None: schema}
         )
-        yield postgres_driver(sandboxed)
+        try:
+            yield postgres_driver(sandboxed)
+        finally:
+            await sandboxed.dispose()
     finally:
         async with admin.begin() as conn:
             await conn.execute(DropSchema(schema, cascade=True, if_exists=True))
@@ -164,7 +184,7 @@ async def _live_mongo_driver() -> AsyncGenerator[MongoDriver, None]:
     """Yield a driver bound to a throwaway database on the live server, then drop it."""
     url = os.environ[TEST_MONGODB_URL_ENV]
     client = create_mongodb_client(url)
-    sandbox = new_sandbox_name(real_names={database_name(url)})
+    sandbox = new_sandbox_name(real_names={database_name(url), POSTGRES_DEFAULT_SCHEMA})
     try:
         await _drop_stale_mongo_databases(client)
         yield MongoDriver(
