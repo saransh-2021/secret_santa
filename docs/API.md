@@ -32,9 +32,11 @@ A positive receipt is first-write-wins. A later positive submission cannot repla
 
 ## Organizer
 
+The public identity contract remains unchanged: Participant access uses `giver_id` plus `pin`. Organizer accounts use the immutable bootstrap **Super Admin** (`superadmin`) or one of the database-managed roles: **Event Admin** (`admin`), **Coordinator** (`coordinator`) and **Reveal Host** (`revealer`). The `superadmin`, `admin` and `coordinator` roles require TOTP; PIN-only `revealer` accounts omit or blank `totp_code`.
+
 | Suffix | Input | Result |
 | --- | --- | --- |
-| empty | POST admin_pin, totp_code; GET | login or authenticated event, roster progress, integrity and queue summary by kind/state, oldest age and worker heartbeat (unavailable is not zero) |
+| empty | POST `username`, `admin_pin`, optional `totp_code`; GET | `username` is optional and defaults to `superadmin`; login or authenticated event, roster progress, integrity and queue summary by kind/state, oldest age and worker heartbeat (unavailable is not zero). `totp_code` is required for `superadmin`, `admin` and `coordinator`, and omitted or blank for PIN-only `revealer` |
 | `/events` | GET `text/event-stream` | authenticated, zero-polling tab revision snapshots and updates plus 25-second `heartbeat`, `unavailable`, and `session-expired` frames; no participant data |
 | `/logout` | POST | clear cookie and private state |
 | `/activity` | GET | participant status plus draw and verification state |
@@ -49,8 +51,13 @@ A positive receipt is first-write-wins. A later positive submission cannot repla
 | `/check-in-status` | POST draw_id, giver_id, purpose=dispatch/receipt, status_value=yes/no/unanswered, return_to=activity/actions | authenticated one-time organizer update; `None` clears the selected status timestamp. A submitted thank-you blocks receipt `no` or `unanswered` with `409` |
 | `/reset-status` | POST reset_scope=single/all/fallback_only; giver_id only for single | refreshed Reveal tools page |
 | `/settings` | GET or POST supported runtime fields, `expected_updated_at`, repeated optional `reset_name`, and `confirmed_environment=live` for LIVE | safe settings projection with current/default state and a fresh submission ID; POST conditionally saves selected values or restores named defaults |
+| `/users` | GET; POST `user_action=create|set_role|enable|disable|reset_pin|rotate_mfa|delete`, `expected_updated_at`, `confirm_environment=live` in LIVE | GET returns `users`, `role_options`, optional one-time `onboarding` pass payload and `submissions`; mutations require `expected_updated_at` CAS versions except create, enforce LIVE environment confirmation and self-lockout/bootstrap guards, and return a fresh destination. The browser renders the secret-bearing one-time onboarding pass as PNG only |
 | `/pairings` | GET | independently gated, read-only verified giver/recipient names; before local `reveal_date` midnight returns `locked=true`, empty `pairs`, server time, and UTC/label countdown metadata without decrypting pairings |
 | `/pairing-editor` | GET or POST giver_id, preference=any/shortlist, repeated recipients, optional previous or confirmation | eligible options, exact three-row preview and opaque confirmation; cancel locally, stale requires new preview |
+
+Every successful organizer read provides a `viewer` profile containing `user_id`, `username`, `role`, `role_label`, `is_bootstrap`, `permissions` and `home_path`. The `submissions` map is role-filtered, as are `/events` SSE tab revisions, so an organizer receives only actions and tabs permitted by its role. Credential, role or enabled-state changes revoke matching sessions and end matching SSE connections immediately.
+
+**Spoiler-Free Event Admin** (`admin`) cannot read `/pairings`, download `download-pairings.xlsx`, open `/pairing-editor`, or read/write `/settings` or `/users`. Email actions reject `delivery_mode=zip` and direct fallback confirmation (`confirm-fallback`); draw initialization rejects `force_reinitialize` while an active draw exists. **Reveal Host** (`revealer`) is limited to `/pairings` and the board is locked behind the `reveal_date` countdown until it reaches zero. Reveal Host responses set `can_export_pairings=false`, and `download-pairings.xlsx` returns `403`.
 
 Send `submission_id` for setup, settings and action mutations, including manual check-ins and sends, separately from origin protection. IDs are session-bound, consumed once for the exact action. ZIP and XLSX responses preserve attachment name and type. The private editor uses its own bound, single-use confirmation. Assignment rules, shortlist selection and proof verification stay server-side.
 

@@ -1057,7 +1057,7 @@ test('Super Admin creates all organizer roles and downloads PNG-only onboarding 
   for (const roleCase of roleCases) {
     await form.getByLabel('Username').fill(roleCase.username)
     await form.getByLabel('Role').selectOption(roleCase.role)
-    await form.getByLabel('PIN').fill(roleCase.pin)
+    await form.getByLabel('PIN', { exact: true }).fill(roleCase.pin)
     await form.locator('button[type="submit"]').click()
 
     const pass = page.locator('section[aria-label="One-Time Onboarding Pass"]')

@@ -80,7 +80,7 @@ def _parse_organizer_user_form(
     expected_updated_at: str,
     confirm_environment: str,
 ) -> _OrganizerUserForm:
-    """Parse enums and require an aware version timestamp for guarded mutations."""
+    """Return parsed action fields, or raise ValueError for unsupported or malformed input."""
     action = OrganizerUserAction(user_action.strip())
     confirmed_environment = (
         AppEnv(confirm_environment.strip().lower()) if confirm_environment.strip() else None
@@ -131,7 +131,10 @@ async def _apply_organizer_user_action(
     session: AdminSession,
     pbkdf2_iterations: int,
 ) -> OrganizerOnboardingBundle | None:
-    """Apply one already-parsed organizer lifecycle action."""
+    """Apply an action, returning one-time credentials for credential-producing changes.
+
+    Validation, self-lockout, conflict, and storage errors propagate to the route handler.
+    """
     if form.action is OrganizerUserAction.CREATE:
         return await create_organizer_user(
             settings,
@@ -261,7 +264,7 @@ def register_organizer_users_routes(
         confirm_environment: str = Form(default=""),
         submission_id: str = Form(default=""),
     ) -> Response:
-        """Authorize and apply one guarded organizer identity lifecycle action."""
+        """Apply a guarded action, returning user-safe 4xx or 503 responses for failures."""
         authorized = await authorize(request, Permission.MANAGE_USERS)
         if isinstance(authorized, Response):
             return authorized

@@ -62,7 +62,7 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
 | **Database Flexibility** | **Database Plugins** — **PostgreSQL** (Neon / Supabase) or **MongoDB Atlas**, one per deployment, chosen with `DATABASE_PLUGIN` | Hardcoded to a single vendor or local CSV file |
 | **Write Scalability** | **Focused Conditional Writes** — one participant, campaign or setting change is committed directly to PostgreSQL or MongoDB | Synchronous whole-file rewrites or unpooled DB connections |
 | **Email Delivery** | Durable queue consumed by **Apps Script**, direct **TLS SMTP**, Classic Outlook, or local `.zip` `.eml` drafts | The hosted portal only stores intent; consumer credentials remain outside the portal where possible |
-| **Admin Security** | **Stealth Route (`404` on `/admin`)** + Constant-Time PIN + **6-Digit TOTP MFA** with Anti-Replay | Basic password prompt on predictable `/admin` or `/login` URLs |
+| **Admin Security** | **Stealth Route (`404` on `/admin`)** + **Role-Based Organizer Accounts (`organizer_users`)** + Constant-Time PIN + **6-Digit TOTP MFA** with Anti-Replay | Basic password prompt on predictable `/admin` or `/login` URLs; zero-account **Participant** access remains unchanged |
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 
@@ -104,6 +104,12 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
 <a id="feature-online-admin"></a>
 ### 👑 4. Unified Online Admin Portal & Interactive Reveal Day Board
 - **Stealth Route Mounting**: Mounted strictly at `ADMIN_SECRET_PATH`; probing `/admin`, `/login`, or `/docs` returns `404 Not Found`.
+- **Role-Based Organizer Accounts (`organizer_users`)**: Separate organizer identities provide platform-owner, day-to-day, monitoring, and reveal-only access. **Participants** retain their unchanged zero-account access by name and PIN.
+  - **Super Admin (`superadmin`)**: Full platform owner access, including **Users**, **Settings**, the **Pairing editor**, `.zip` draft exports, and the Reveal Day board plus `.xlsx` export after the countdown reaches `00:00:00`.
+  - **Event Admin (`admin`)**: 100% spoiler-free day-to-day organizer access for signups, the initial draw, check-ins, status exports, and queued/provider campaigns. It is blocked from pairings, PIN/pairing `.zip` drafts, **Settings**, **Users**, and active-draw overwrites.
+  - **Coordinator (`coordinator`)**: Progress monitoring, manual dispatched/received updates, status exports, and follow-up/reminder campaigns.
+  - **Reveal Host (`revealer`)**: `Username + PIN` sign-in with no Authenticator requirement. Access is locked strictly to the Reveal Day countdown until `00:00:00` on `reveal_date`, after which only the interactive card-by-card Reveal board is available; `.xlsx` export is not available.
+- **One-Time PNG Onboarding Pass**: Super Admin onboarding renders a private browser PNG pass card with a scannable Authenticator QR for MFA roles. Disable, role, or credential changes revoke instant sessions and live SSE immediately.
 - **Browser `.xlsx` Upload & Formula Sanitization**: Upload the team spreadsheet directly in the browser; neutralizes spreadsheet formula injection prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`) and normalizes numeric phone numbers automatically.
 - **Nine-Step Automated Lifecycle**: At organizer-configured local times, the platform queues draw/invites, reveal reminder, direct reveal fallback, dispatch request/reminder, receipt request/reminder, Reveal Day announcement, and grouped event thank-you. Manual campaigns remain repeatable before or after scheduled runs.
 - **Three-Date Participant Context**: The portal and ordering/shipping mail show **Dispatch by**, **Arrive by**, and **Reveal day**. Receipt mail uses **Expected by** plus **Reveal day**; closing/security mail omits past deadlines.

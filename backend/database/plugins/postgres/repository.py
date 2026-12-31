@@ -1173,9 +1173,11 @@ class PostgresDriver(DatabaseDriver):
         stop = asyncio.Event()
 
         def _on_notify(_conn: object, _pid: int, _channel: str, payload: str) -> None:
+            """Forward one LISTEN payload through the typed change callback."""
             callback(_parse_change_domain(payload))
 
         async def _close_listener(conn: Any, terminated_cb: Any) -> None:
+            """Detach listeners and close one PostgreSQL connection with a timeout."""
             with contextlib.suppress(asyncpg.PostgresError, OSError, TimeoutError):
                 conn.remove_termination_listener(terminated_cb)
             with contextlib.suppress(asyncpg.PostgresError, OSError, TimeoutError):
@@ -1187,12 +1189,14 @@ class PostgresDriver(DatabaseDriver):
                 await conn.close(timeout=DATABASE_CONNECT_TIMEOUT_SECONDS)
 
         async def _supervise() -> None:
+            """Keep one LISTEN connection active until the subscription closes."""
             reconnected = False
             while not stop.is_set():
                 conn: Any = None
                 terminated = asyncio.Event()
 
                 def _on_terminated(_conn: object, *, event: asyncio.Event = terminated) -> None:
+                    """Signal that the active LISTEN connection terminated."""
                     event.set()
 
                 try:

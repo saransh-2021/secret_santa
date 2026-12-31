@@ -90,6 +90,7 @@ class _ChangeBroadcasterMixin:
         listeners.add(callback)
 
         def _unsubscribe() -> None:
+            """Remove the registered listener when the subscription closes."""
             listeners.discard(callback)
 
         return _unsubscribe

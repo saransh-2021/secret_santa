@@ -1075,6 +1075,7 @@ class MongoDriver(DatabaseDriver):
         stop = asyncio.Event()
 
         async def _watch_loop() -> None:
+            """Reconnect the change stream until the subscription closes."""
             reconnected = False
             while not stop.is_set():
                 try:

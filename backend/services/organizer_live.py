@@ -543,7 +543,10 @@ class OrganizerLiveHub:
 
     @asynccontextmanager
     async def subscribe(self, session_token: str) -> AsyncIterator[OrganizerSubscription]:
-        """Register one authenticated SSE subscriber and tear down resources in finally."""
+        """Yield a subscriber for a caller-validated session, or reject excess streams.
+
+        Storage errors from the initial read propagate; reserved and active state is cleaned up.
+        """
         session_key = _session_digest(session_token)
         reservation_owned = False
         registered = False

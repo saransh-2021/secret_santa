@@ -97,11 +97,15 @@ def _parse_session(payload: dict[str, object]) -> _DemoSessionRecord:
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Reject redirects for loopback-only release requests."""
+
     def redirect_request(self, *_args: object, **_kwargs: object) -> None:
+        """Refuse a redirect before a request can leave its bound origin."""
         raise ReleaseBuildError("Release smoke requests must not follow HTTP redirects.")
 
 
 def _loopback_origin(url: str) -> str:
+    """Validate one URL and return its bound IPv4 loopback origin."""
     parsed = urllib.parse.urlsplit(url)
     try:
         port = parsed.port
@@ -113,6 +117,7 @@ def _loopback_origin(url: str) -> str:
 
 
 def _loopback_opener() -> urllib.request.OpenerDirector:
+    """Build an opener that bypasses proxies and rejects redirects."""
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
@@ -121,6 +126,7 @@ def _open_loopback(
     *,
     origin: str | None = None,
 ) -> HTTPResponse:
+    """Open one bounded loopback request without proxy or redirect handling."""
     url = request.full_url if isinstance(request, urllib.request.Request) else request
     request_origin = _loopback_origin(url)
     if origin is not None and request_origin != _loopback_origin(origin):
@@ -129,6 +135,7 @@ def _open_loopback(
 
 
 def _json_object(base_url: str, path: str) -> dict[str, object]:
+    """Read and validate a JSON object from one demo route."""
     with _open_loopback(base_url + path, origin=base_url) as response:
         value = json.loads(response.read().decode("utf-8"))
     if not isinstance(value, dict):
@@ -137,6 +144,7 @@ def _json_object(base_url: str, path: str) -> dict[str, object]:
 
 
 def _json_array(base_url: str, path: str) -> list[object]:
+    """Read and validate a JSON array from one demo route."""
     with _open_loopback(base_url + path, origin=base_url) as response:
         value = json.loads(response.read().decode("utf-8"))
     if not isinstance(value, list):
@@ -145,6 +153,7 @@ def _json_array(base_url: str, path: str) -> list[object]:
 
 
 def _wait_for_json(base_url: str, path: str, process: PolledProcess) -> HealthResponse:
+    """Wait for the health route to return valid JSON before the deadline."""
     deadline = time.monotonic() + _SERVER_READY_TIMEOUT_SECONDS
     while process.poll() is None and time.monotonic() < deadline:
         try:
@@ -157,10 +166,12 @@ def _wait_for_json(base_url: str, path: str, process: PolledProcess) -> HealthRe
 
 
 def _post_form(base_url: str, path: str, values: dict[str, str]) -> None:
+    """Post one form through the loopback-only request opener."""
     post_form(base_url, path, values, lambda request: _open_loopback(request, origin=base_url))
 
 
 def _smoke_requests(base_url: str, process: PolledProcess) -> None:
+    """Verify public, participant, demo and organizer routes in one artifact."""
     if _wait_for_json(base_url, "/health", process).status != "ok":
         raise ReleaseBuildError("Release artifact failed the health check.")
     for path in ("/", DEMO_PATH_PREFIX):
@@ -191,6 +202,7 @@ def _smoke_requests(base_url: str, process: PolledProcess) -> None:
 
 
 def _stop_process(process: subprocess.Popen[str], reader: threading.Thread | None) -> None:
+    """Stop the launcher process and release its output reader."""
     taskkill = shutil.which("taskkill") if os.name == "nt" else None
     killed = False
     if taskkill is not None:
@@ -225,6 +237,7 @@ def _stop_process(process: subprocess.Popen[str], reader: threading.Thread | Non
 
 
 def smoke_artifact(command: Sequence[str], *, cwd: Path) -> None:
+    """Launch one release artifact and run bounded HTTP smoke checks."""
     process = subprocess.Popen(  # noqa: S603
         [*command, "--no-browser"],
         cwd=cwd,

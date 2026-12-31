@@ -103,7 +103,7 @@ async def _current_user_for_mutation(
     user_id: str,
     expected_updated_at: datetime,
 ) -> tuple[OrganizerUser, datetime]:
-    """Read and preflight one timezone-aware CAS version before credential work starts."""
+    """Return a user and canonical version, or reject invalid, missing, or stale state."""
     try:
         expected = canonical_storage_datetime(
             expected_updated_at,
@@ -207,7 +207,7 @@ async def create_organizer_user(
     confirmed_environment: AppEnv | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> OrganizerOnboardingBundle:
-    """Create one organizer identity and return credentials visible only once."""
+    """Create an organizer and return one-time credentials, rejecting invalid or duplicate data."""
     del actor_user_id
     _require_live_confirmation(settings, confirmed_environment)
     normalized_username = _clean_username(username)
@@ -263,7 +263,7 @@ async def change_organizer_user_role(
     confirmed_environment: AppEnv | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> OrganizerOnboardingBundle:
-    """Change one organizer role and reconcile its MFA state."""
+    """Change a role and return any new MFA pass, rejecting stale or self-locking writes."""
     _require_live_confirmation(settings, confirmed_environment)
     _require_non_bootstrap(user_id)
     if actor_user_id == user_id and new_role is not OrganizerRole.SUPERADMIN:
@@ -318,7 +318,7 @@ async def set_organizer_user_enabled(
     actor_user_id: str | None = None,
     confirmed_environment: AppEnv | None = None,
 ) -> OrganizerUser:
-    """Enable or disable one organizer identity with self-lockout protection."""
+    """Return the updated user, rejecting stale writes and self-disable requests."""
     _require_live_confirmation(settings, confirmed_environment)
     _require_non_bootstrap(user_id)
     if actor_user_id == user_id and not enabled:
@@ -347,7 +347,7 @@ async def reset_organizer_user_pin(
     confirmed_environment: AppEnv | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> OrganizerOnboardingBundle:
-    """Replace one organizer PIN and invalidate sessions through revisioning."""
+    """Return a new one-time PIN, rejecting invalid or stale credential writes."""
     _require_live_confirmation(settings, confirmed_environment)
     _require_non_bootstrap(user_id)
     del actor_user_id
@@ -386,7 +386,7 @@ async def rotate_organizer_user_mfa(
     confirmed_environment: AppEnv | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
 ) -> OrganizerOnboardingBundle:
-    """Replace one MFA secret for a role that requires TOTP."""
+    """Return a new MFA pass, rejecting PIN-only roles and stale identity versions."""
     _require_live_confirmation(settings, confirmed_environment)
     _require_non_bootstrap(user_id)
     del actor_user_id
@@ -431,7 +431,7 @@ async def delete_organizer_user(
     actor_user_id: str | None = None,
     confirmed_environment: AppEnv | None = None,
 ) -> None:
-    """Delete one organizer identity from its expected version."""
+    """Delete an organizer, rejecting stale versions and self-delete requests."""
     _require_live_confirmation(settings, confirmed_environment)
     _require_non_bootstrap(user_id)
     if actor_user_id == user_id:

@@ -257,6 +257,7 @@ class AdminSessionManager:
         clock: Callable[[], float] = time.monotonic,
         boot_id: str | None = None,
     ) -> None:
+        """Configure signed sessions and reject an empty signing secret."""
         if not secret_key:
             msg = "Admin session secret_key must not be empty."
             raise ValueError(msg)
@@ -320,7 +321,7 @@ class AdminSessionManager:
         database: DatabasePlugin | None = None,
         touch: bool = True,
     ) -> AdminSession | None:
-        """Validate a session and evict stale database-organizer identities."""
+        """Return an active session, or None after expiry or organizer-state revocation."""
         session = self.active_session(token, touch=touch)
         if session is None or session.is_bootstrap or database is None:
             return session
@@ -383,6 +384,7 @@ class AdminAuthenticator:
         clock: Callable[[], float] = time.time,
         pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     ) -> None:
+        """Bind organizer authentication and sessions to validated application settings."""
         self._settings = settings
         self._clock = clock
         self._pbkdf2_iterations = pbkdf2_iterations
@@ -445,7 +447,10 @@ class AdminAuthenticator:
         candidate_totp: str = "",
         database: DatabasePlugin | None = None,
     ) -> AuthenticatedOrganizer | None:
-        """Authenticate a bootstrap or database organizer without leaking lookup state."""
+        """Return a verified organizer, or None for rejected or replayed credentials.
+
+        Storage failures propagate so callers do not present authentication as an empty failure.
+        """
         try:
             normalized_username = normalize_organizer_username(username)
         except ValueError:

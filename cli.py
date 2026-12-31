@@ -1219,7 +1219,10 @@ async def _resolve_organizer_user_target(
     settings: AppSettings,
     database: DatabasePlugin,
 ) -> tuple[str, datetime]:
-    """Resolve a CLI username to an optimistic-concurrency mutation target."""
+    """Return a CAS target, rejecting invalid or unknown organizer usernames.
+
+    The username normalizer raises ValueError; an absent database user raises not-found.
+    """
     normalized = normalize_organizer_username(username)
     if normalized == settings.admin_username:
         return BOOTSTRAP_ORGANIZER_USER_ID, datetime.now(UTC)
@@ -1230,7 +1233,7 @@ async def _resolve_organizer_user_target(
 
 
 async def _run_users_command(args: argparse.Namespace, settings: AppSettings) -> int:
-    """Run organizer-account lifecycle commands through the shared service layer."""
+    """Return 0 after a user action, 1 for environment rejection, or propagate service errors."""
     if args.env is not None and args.env != settings.app_env:
         announce("--env must match APP_ENV.")
         return 1

@@ -428,6 +428,7 @@ class AppSettings(BaseSettings):
 
     @property
     def _event_year(self) -> int:
+        """Return the stored event year, or the current UTC year when no date is stored."""
         stored = (
             self._runtime_environment.reveal_date
             or self._runtime_environment.arrival_date
@@ -650,7 +651,7 @@ class AppSettings(BaseSettings):
     @field_validator("admin_username", mode="before")
     @classmethod
     def validate_admin_username(cls, value: object) -> str:
-        """Normalize the bootstrap organizer username before validating its shape."""
+        """Return a normalized username, or raise ValueError for missing or invalid input."""
         if value is None:
             raise ValueError("ADMIN_USERNAME is required.")
         try:

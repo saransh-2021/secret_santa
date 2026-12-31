@@ -38,6 +38,7 @@ This guide has two parts:
    - `DATABASE_PLUGIN=postgres` or `DATABASE_PLUGIN=mongodb` (no default; one primary database per deployment).
    - `DATABASE_URL=<database URL>`: for `postgres` a `postgres://` or `postgresql://` URL with host and database name, where `ssl` is the only allowed option (see [Preparing a PostgreSQL `DATABASE_URL`](#111-preparing-a-postgresql-database_url)); for `mongodb` a `mongodb://` or `mongodb+srv://` URL with a host (the database name comes from the URL path and defaults to `secret_santa`). Production MongoDB must be a replica set, Atlas cluster or mongos deployment with multi-document transactions. A standalone server can serve reads, but registration, campaign, pairing, settings and thank-you writes that require grouped atomicity fail closed. The CLI and app refuse to start if either database setting is missing or invalid.
    - `MASTER_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, and `ADMIN_PIN_HASH` from Step 4 (**save `MASTER_ENCRYPTION_KEY` — Render needs the exact same value** to decrypt participant and registration fields; leave `ADMIN_PIN=` blank when using `ADMIN_PIN_HASH`).
+   - `ADMIN_USERNAME=superadmin` (the default if omitted). This immutable bootstrap **Super Admin** is the platform owner; retain this setting in `.env` or the hosting dashboard so its owner identity remains stable.
    - `ADMIN_SECRET_PATH` and `PORTAL_BASE_URL`.
    - Optional during `APP_ENV=test`: set `TEST_SAFE_RECIPIENT_OVERRIDE=johndoe@example.com` so every test email is routed only to your own inbox.
 6. Check the result with `python cli.py check-env`. It lists every setting as set or not set and prints modes, flags, numbers and dates. Secrets, URLs, paths and email addresses show only `present` or `absent`. It ends with any problems by setting name, and exits with code 1 if there are any.
@@ -408,6 +409,7 @@ In Render -> **Service -> Environment**, set these variables. The checked-in `re
 | `DATABASE_PLUGIN` | `postgres` or `mongodb` (no default) |
 | `DATABASE_URL` | Secret URL for that plugin: `postgres://` / `postgresql://` with host and database name and only `?ssl=require` as an option (see [Preparing a PostgreSQL `DATABASE_URL`](#111-preparing-a-postgresql-database_url)), or `mongodb://` / `mongodb+srv://` with a host (MongoDB Atlas) |
 | `MASTER_ENCRYPTION_KEY` | **Exact same** `>= 32`-char `MASTER_ENCRYPTION_KEY` used when running `cli.py init-draw` locally |
+| `ADMIN_USERNAME` | Immutable bootstrap **Super Admin** username; default `superadmin` |
 | `ADMIN_SECRET_PATH` | Your secret path starting with `/` (e.g., `/reveal_yourself/admin/superuser`) |
 | `ADMIN_PIN` *(or `ADMIN_PIN_HASH`)* | Your Admin PIN (`>= 6` chars) or its 64-char SHA-256 hex hash |
 | `ADMIN_MFA_SECRET` | Your 32-char Base32 Authenticator secret |
@@ -427,6 +429,23 @@ In Render -> **Service -> Environment**, set these variables. The checked-in `re
 | `PIN_RECOVERY_MINUTES` | One-time recovery link validity, 1-240 minutes (default 60). |
 | `RECOVERY_EMAIL_COOLDOWN_SECONDS` | Participant cooldown and client request window, 1-3600 seconds (default 300). |
 | `RECOVERY_IP_MAX_REQUESTS` | Requests per client per window, 1-100 (default 10). |
+
+### 2.3.1 Managing Role-Based Organizer Accounts
+
+The immutable bootstrap **Super Admin** uses `ADMIN_USERNAME` (default `superadmin`) and owns platform-wide account management. Onboard and manage **Event Admin**, **Coordinator**, and **Reveal Host** accounts through the web **Users** tab or the CLI:
+
+```powershell
+python cli.py users list
+python cli.py users create event_ops --role admin
+python cli.py users set-role party_host --role coordinator
+python cli.py users enable party_host
+python cli.py users disable party_host
+python cli.py users reset-pin party_host
+python cli.py users rotate-mfa party_host
+python cli.py users delete party_host
+```
+
+Supported account actions are `list`, `create`, `set-role`, `enable`, `disable`, `reset-pin`, `rotate-mfa`, and `delete`. Account creation and credential changes produce a one-time browser/downloader PNG pass card for private onboarding. Super Admin and account changes take effect immediately: disable, role, or credential changes revoke instant sessions and live SSE. In `APP_ENV=live`, add `--env live` to account-changing commands. The `organizer_users` table/collection is created automatically on startup for PostgreSQL and MongoDB deployments.
 
 > **Generating `ADMIN_PIN_HASH` (Optional Recommended Hardening for Render)**:
 > Instead of storing plaintext `ADMIN_PIN` on Render, you can compute its SHA-256 hex digest locally and set `ADMIN_PIN_HASH` on Render:

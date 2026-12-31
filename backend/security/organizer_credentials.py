@@ -35,7 +35,7 @@ from backend.security.crypto import (
 
 
 def normalize_organizer_username(raw_username: str) -> str:
-    """Normalize and validate one organizer username for storage and lookup."""
+    """Return a trimmed lowercase username, or raise ValueError for an invalid shape."""
     cleaned = raw_username.strip().lower()
     if re.fullmatch(ORGANIZER_USERNAME_PATTERN, cleaned) is None:
         raise ValueError("Organizer username is invalid.")
@@ -43,7 +43,7 @@ def normalize_organizer_username(raw_username: str) -> str:
 
 
 def validate_organizer_pin(raw_pin: str) -> str:
-    """Validate and return one printable organizer PIN with surrounding spaces removed."""
+    """Return a trimmed printable PIN, or raise ValueError for invalid length or content."""
     cleaned = raw_pin.strip()
     if not ORGANIZER_PIN_MIN_LENGTH <= len(cleaned) <= ORGANIZER_PIN_MAX_LENGTH:
         raise ValueError("Organizer PIN length is invalid.")
@@ -61,7 +61,7 @@ def generate_organizer_user_id() -> str:
 
 
 def create_pin_verifier(pin: str, *, iterations: int = PBKDF2_ITERATIONS) -> bytes:
-    """Create a salted organizer PIN verifier containing salt and derived key bytes."""
+    """Return a salted verifier, or raise ValueError when the PIN or key is invalid."""
     cleaned = validate_organizer_pin(pin)
     salt = os.urandom(KDF_SALT_BYTES)
     derived = derive_aes_key(cleaned, salt, iterations=iterations)
@@ -85,7 +85,7 @@ def verify_pin_verifier(
     *,
     iterations: int = PBKDF2_ITERATIONS,
 ) -> bool:
-    """Verify a candidate organizer PIN without leaking malformed-verifier timing."""
+    """Return False for an empty PIN or malformed verifier after constant-cost work."""
     cleaned = candidate_pin.strip()
     if len(verifier) != ORGANIZER_PIN_VERIFIER_BYTES or not cleaned:
         perform_dummy_pin_verification(iterations=iterations)
@@ -109,7 +109,7 @@ def seal_organizer_mfa_secret(
     user_id: str,
     iterations: int = PBKDF2_ITERATIONS,
 ) -> bytes:
-    """Normalize, validate, and encrypt one organizer MFA secret."""
+    """Return an authenticated MFA seal, or raise ValueError for invalid Base32 input."""
     normalized = mfa_secret.replace(" ", "").upper()
     if len(normalized) < MIN_MFA_SECRET_BASE32_LENGTH:
         raise ValueError("Organizer MFA secret is too short.")
@@ -134,7 +134,7 @@ def open_organizer_mfa_secret(
     user_id: str,
     iterations: int = PBKDF2_ITERATIONS,
 ) -> str:
-    """Authenticate and decrypt one organizer MFA secret for its bound context."""
+    """Return the bound MFA secret, or raise CryptoDecryptionError if unsealing fails."""
     try:
         blob = open_blob(sealed)
         if blob is None:
