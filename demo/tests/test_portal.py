@@ -9,9 +9,11 @@ from pathlib import Path
 from urllib.parse import quote
 
 import pytest
+from fastapi.testclient import TestClient
 
 from demo.constants import BRAND_LOGO_VITE_MODULE
 from demo.portal import PortalAssets, discover_portal_root, load_portal_assets
+from demo.server import create_demo_app
 from demo.support import KULHAD_FLOATING_LINK
 
 
@@ -223,3 +225,80 @@ def test_portal_assets_type_is_a_reusable_contract(tmp_path: Path) -> None:
     """The server receives all route and shell facts in one typed value."""
     _write_portal(tmp_path)
     assert isinstance(load_portal_assets(tmp_path, admin_root="/private"), PortalAssets)
+
+
+def test_default_demo_session_exposes_dispatch_stages_on_both_portals(tmp_path: Path) -> None:
+    """The default dispatch-open scenario serves the same five-stage rail through both APIs."""
+    root = tmp_path / "dist"
+    _write_portal(root)
+    public_routes = [
+        "/",
+        "/register",
+        "/forgot-pin",
+        "/resend-check-in",
+        "/resend-dispatch",
+        "/resend-receipt",
+        "/dispatch-confirm",
+        "/receipt-confirm",
+        "/check-in-confirm",
+        "/recover-pin",
+    ]
+    organizer_routes = [
+        "",
+        "/activity",
+        "/setup",
+        "/email",
+        "/actions",
+        "/settings",
+        "/pairings",
+        "/pairing-editor",
+    ]
+    (root / "routes.json").write_text(
+        json.dumps({"public": public_routes, "organizer": organizer_routes}),
+        encoding="utf-8",
+    )
+    app = create_demo_app(portal_root=root, port=54321, pbkdf2_iterations=1_000)
+
+    expected_stages = [
+        {"stage": "registration", "label": "Registration", "state": "completed"},
+        {"stage": "matching", "label": "Match & Unwrap", "state": "completed"},
+        {"stage": "dispatch", "label": "Send Gift", "state": "current"},
+        {"stage": "delivery", "label": "Receive Gift", "state": "upcoming"},
+        {"stage": "reveal_day", "label": "Reveal Day", "state": "upcoming"},
+    ]
+
+    with TestClient(app, base_url="http://127.0.0.1:54321") as client:
+        route_payload = json.loads((root / "routes.json").read_text(encoding="utf-8"))
+        assert route_payload == {"public": public_routes, "organizer": organizer_routes}
+        assert app.state.demo_session.scenario.scenario_id == "ready-to-unwrap"
+        assert app.state.demo_session.settings.automation_enabled is False
+
+        helper = client.get("/__demo/api/session")
+        assert helper.status_code == 200
+        helper_payload = helper.json()
+
+        public = client.get("/api/")
+        assert public.status_code == 200
+        public_payload = public.json()
+        assert public_payload["draw_ready"] is True
+        assert public_payload["exchange_stages"] == expected_stages
+
+        organizer_path = app.state.demo_session.settings.admin_secret_path
+        login = client.post(
+            organizer_path + "/api/",
+            headers={
+                "Origin": "http://127.0.0.1:54321",
+                "X-Requested-With": "XMLHttpRequest",
+            },
+            data={
+                "admin_pin": helper_payload["organizer"]["pin"],
+                "totp_code": helper_payload["organizer"]["totp"],
+            },
+        )
+        assert login.status_code == 200
+
+        overview = client.get(organizer_path + "/api")
+        assert overview.status_code == 200
+        overview_payload = overview.json()
+        assert overview_payload["automation_enabled"] is False
+        assert overview_payload["exchange_stages"] == expected_stages

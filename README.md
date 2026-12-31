@@ -103,19 +103,20 @@ In almost every corporate or community Secret Santa draw, organizers face an unc
 
 <a id="feature-online-admin"></a>
 ### 👑 4. Unified Online Admin Portal & Interactive Reveal Day Board
-- **Stealth Route Mounting**: Mounted strictly at `ADMIN_SECRET_PATH`; probing `/admin`, `/login`, or `/docs` returns `404 Not Found`.
+- **Stealth Route and Full-Width Console**: Mounted strictly at `ADMIN_SECRET_PATH`, with a full-width 8-tab Organizer Console navigation and a dedicated header utility bar for Live SSE connection status, manual Refresh, and Sign out.
+- **Always-Visible Exchange Rail**: Organizer and Participant portals share an always-visible five-stage rail: **Registration -> Match & Unwrap -> Send Gift -> Receive Gift -> Reveal Day**. The stage states are calculated from draw/campaign progress and event dates whether lifecycle automation is enabled or off.
 - **Browser `.xlsx` Upload & Formula Sanitization**: Upload the team spreadsheet directly in the browser; neutralizes spreadsheet formula injection prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`) and normalizes numeric phone numbers automatically.
-- **Nine-Step Automated Lifecycle**: At organizer-configured local times, the platform queues draw/invites, reveal reminder, direct reveal fallback, dispatch request/reminder, receipt request/reminder, Reveal Day announcement, and grouped event thank-you. Manual campaigns remain repeatable before or after scheduled runs.
 - **Three-Date Participant Context**: The portal and ordering/shipping mail show **Dispatch by**, **Arrive by**, and **Reveal day**. Receipt mail uses **Expected by** plus **Reveal day**; closing/security mail omits past deadlines.
 - **Interactive Reveal Day Pairings Board**: Pairings JSON and `.xlsx` stay backend-locked until `00:00:00` on `reveal_date` in `event_timezone`. The tab shows a live countdown before that instant; `reveal_day_at` schedules only the announcement email and never unlocks pairings.
 - **Organizer Settings Tab**: View, change and restore database-backed event, email-timing and recovery settings without restarting the app. It shares the CLI's typed validation and conditional write path. LIVE saves require an explicit `LIVE` confirmation; deployment credentials and secrets never enter this page.
 
 ### 5. Unified Gift Status and Private Thank-You
-- Receipt and dispatch are independent. The participant sees receipt first and dispatch second, completed states stay visible, and the all-caught-up message appears only when no actionable stage remains.
-- Opening `/check-in-confirm#...` never changes state. The participant explicitly confirms one POST. New links contain no Yes/No answer, stage, Santa mapping, note or image.
-- `Not yet` saves only `received=false`. `Received!` opens an accessible final confirmation with an optional note and up to two photos. The browser copy is **“Up to 2 photos, 10 MB total.”** Accepted static inputs are JPEG/JPG, PNG, WebP, HEIC, HEIF and AVIF. The server applies orientation, removes metadata and converts each static frame to JPEG; GIF, animation, multi-frame, damaged and unknown files are rejected. The combined normalized JPEG limit is 10 MiB.
+- **Organized Match Card**: The participant match card clearly separates **What they like** and **Where to ship**, with one-click **Copy address** for the shipping details.
+- **Stage-Aware Parcel Unwrap**: First reveals and pre-dispatch visits preserve the 400ms unwrap animation. Repeat visits open directly to match details once dispatch is active.
+- **Conditional Portal Check-In**: Receipt and dispatch check-ins appear only when their stage is actionable. Completed states remain visible, and the all-caught-up message appears only when no actionable stage remains.
+- **Private Thank-You**: The authenticated Santa can view an authorized recipient's thank-you note and photos inside the portal only after a confirmed receipt and a fresh pairing commitment check. `Not yet` answers are not exposed.
+- `Not yet` saves only `received=false`. `Received!` opens an accessible final confirmation with an optional note and up to two photos. Accepted static inputs are JPEG/JPG, PNG, WebP, HEIC, HEIF and AVIF; GIF, animation, multi-frame, damaged and unknown files are rejected, with a combined normalized JPEG limit of 10 MiB.
 - The first positive receipt atomically saves `received=true`, the immutable encrypted thank-you record and one unique `THANK_YOU` queue intent. A later positive submission cannot replace content or enqueue duplicate mail. No note or image is stored in Redis, the filesystem, object storage or queue rows.
-- A generic thank-you email is sent even when the participant enters no note and selects no photos. The Santa receives the optional JPEG attachments directly; the recipient receives only completion and never sees a reverse Santa mapping.
 
 <p align="right"><a href="#table-of-contents">⬆️ Back to Menu</a></p>
 

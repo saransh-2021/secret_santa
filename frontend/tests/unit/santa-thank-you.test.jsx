@@ -83,6 +83,79 @@ test('surfaces an API error instead of rendering empty thank-you content', async
   expect(api.blob).not.toHaveBeenCalled()
 })
 
+test('aborts a mid-flight thank-you view request on unmount', async () => {
+  let rejectView
+  const viewRequest = new Promise((resolve, reject) => {
+    rejectView = reject
+  })
+  const api = { submit: vi.fn().mockReturnValue(viewRequest), blob: vi.fn() }
+  const view = render(provider(api, <SantaThankYou available opened credentials={credentials} />))
+
+  await vi.waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1))
+  const options = api.submit.mock.calls[0][2]
+  expect(options?.signal).toBeInstanceOf(AbortSignal)
+
+  view.unmount()
+  expect(options.signal.aborted).toBe(true)
+  rejectView(new Error('request aborted'))
+  await Promise.resolve()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('revokes created photo URLs when a later URL creation fails', async () => {
+  const createObjectURL = vi
+    .fn()
+    .mockReturnValueOnce('blob:first-thank-you')
+    .mockImplementationOnce(() => {
+      throw new Error('URL creation failed')
+    })
+  const revokeObjectURL = vi.fn()
+  vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL })
+  const api = {
+    submit: vi.fn().mockResolvedValue({
+      recipient_name: 'johndoe',
+      message: 'Thank you!',
+      image_ids: ['image-1', 'image-2'],
+    }),
+    blob: vi
+      .fn()
+      .mockResolvedValueOnce(new Blob(['first'], { type: 'image/jpeg' }))
+      .mockResolvedValueOnce(new Blob(['second'], { type: 'image/jpeg' })),
+  }
+
+  render(provider(api, <SantaThankYou available opened credentials={credentials} />))
+
+  expect(await screen.findByRole('alert')).toBeTruthy()
+  expect(revokeObjectURL).toHaveBeenCalledTimes(1)
+  expect(revokeObjectURL).toHaveBeenCalledWith('blob:first-thank-you')
+})
+
+test('aborts sibling image requests when one image read fails', async () => {
+  const pendingImage = new Promise(() => {})
+  const createObjectURL = vi.fn()
+  const revokeObjectURL = vi.fn()
+  vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL })
+  const api = {
+    submit: vi.fn().mockResolvedValue({
+      recipient_name: 'johndoe',
+      message: 'Thank you!',
+      image_ids: ['image-1', 'image-2'],
+    }),
+    blob: vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError('Photo unavailable.', 503))
+      .mockReturnValueOnce(pendingImage),
+  }
+
+  render(provider(api, <SantaThankYou available opened credentials={credentials} />))
+
+  expect(await screen.findByRole('alert')).toBeTruthy()
+  expect(api.blob).toHaveBeenCalledTimes(2)
+  expect(api.blob.mock.calls.every(([, , options]) => options.signal.aborted)).toBe(true)
+  expect(createObjectURL).not.toHaveBeenCalled()
+  expect(revokeObjectURL).not.toHaveBeenCalled()
+})
+
 test('aborts a mid-flight image request on unmount without errors or leaked URLs', async () => {
   let rejectImage
   const imageRequest = new Promise((resolve, reject) => {

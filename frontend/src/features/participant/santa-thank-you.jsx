@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Heart } from 'lucide-react'
 import { useApi } from '../../app/providers'
 import { actions, thankYouImagePath } from '../../app/router'
@@ -9,9 +9,13 @@ function cloneCredentials(credentials) {
   return new URLSearchParams(credentials)
 }
 
+function revokeUrls(urls) {
+  for (const url of urls) URL.revokeObjectURL(url)
+  urls.clear()
+}
+
 export function SantaThankYou({ available, opened = true, credentials }) {
   const api = useApi()
-  const createdUrlsRef = useRef(new Set())
   const [thankYou, setThankYou] = useState(null)
   const [error, setError] = useState(null)
 
@@ -20,13 +24,14 @@ export function SantaThankYou({ available, opened = true, credentials }) {
 
     const controller = new AbortController()
     const createdUrls = new Set()
-    const trackedUrls = createdUrlsRef.current
     setThankYou(null)
     setError(null)
 
     async function loadThankYou() {
       try {
-        const view = await api.submit(actions.thankYouView, cloneCredentials(credentials))
+        const view = await api.submit(actions.thankYouView, cloneCredentials(credentials), {
+          signal: controller.signal,
+        })
         if (controller.signal.aborted) return
 
         const imageIds = view.image_ids ?? []
@@ -42,7 +47,6 @@ export function SantaThankYou({ available, opened = true, credentials }) {
         const photos = blobs.map((blob) => {
           const url = URL.createObjectURL(blob)
           createdUrls.add(url)
-          trackedUrls.add(url)
           return url
         })
         setThankYou({
@@ -52,6 +56,8 @@ export function SantaThankYou({ available, opened = true, credentials }) {
         })
       } catch (err) {
         if (controller.signal.aborted) return
+        controller.abort()
+        revokeUrls(createdUrls)
         setError(
           err instanceof ApiError
             ? err.message
@@ -63,10 +69,7 @@ export function SantaThankYou({ available, opened = true, credentials }) {
     loadThankYou()
     return () => {
       controller.abort()
-      for (const url of createdUrls) {
-        URL.revokeObjectURL(url)
-        trackedUrls.delete(url)
-      }
+      revokeUrls(createdUrls)
     }
   }, [api, available, credentials, opened])
 

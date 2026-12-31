@@ -1763,7 +1763,7 @@ async def test_page_responses_expose_five_exchange_stages(tmp_path: Path) -> Non
         submitted = await client.post(
             API_PREFIX + ROUTE_REGISTER,
             data={
-                "name": "John Doe",
+                "name": "johndoe",
                 "email": "johndoe@example.com",
                 "address": "101 Maple Street, Apartment 3B",
                 "phone": "+91 98765 43210",
@@ -1887,7 +1887,7 @@ async def test_registration_wakes_automation_scheduler() -> None:
         response = await client.post(
             "/api/register",
             data={
-                "name": "John Doe",
+                "name": "johndoe",
                 "email": "johndoe@example.com",
                 "address": "101 Evergreen Terrace",
                 "phone": "+91 98765 43210",
@@ -1921,7 +1921,7 @@ async def test_self_service_participant_registration_form() -> None:
         r1 = await client.post(
             "/api/register",
             data={
-                "name": "John Doe",
+                "name": "johndoe",
                 "email": "johndoe@example.com",
                 "address": "Some amazing address that has a lovely house",
                 "phone": "+91 98765 43210",
@@ -1934,7 +1934,7 @@ async def test_self_service_participant_registration_form() -> None:
         expected.update(
             {
                 "message": (
-                    "You are registered, John Doe! (1 participant(s) in the encrypted vault)."
+                    "You are registered, johndoe! (1 participant(s) in the encrypted vault)."
                 ),
                 "registered_count": 1,
             }
@@ -1944,8 +1944,8 @@ async def test_self_service_participant_registration_form() -> None:
         r2 = await client.post(
             "/api/register",
             data={
-                "name": "Jane Smith",
-                "email": "janesmith@example.com",
+                "name": "janedoe",
+                "email": "janedoe@example.com",
                 "address": "202 Pine St",
                 "phone": "+91 98765 43211",
                 "interests": "Tea",
@@ -1957,8 +1957,8 @@ async def test_self_service_participant_registration_form() -> None:
         missing_phone_resp = await client.post(
             "/api/register",
             data={
-                "name": "Alex Smith",
-                "email": "alexsmith@example.com",
+                "name": "alexroe",
+                "email": "alexroe@example.com",
                 "address": "303 Elm St",
                 "phone": "",
             },
@@ -1969,7 +1969,7 @@ async def test_self_service_participant_registration_form() -> None:
         dup_resp = await client.post(
             "/api/register",
             data={
-                "name": "John Doe",
+                "name": "johndoe",
                 "email": "other@example.com",
                 "address": "303 Elm St",
                 "phone": "+91 98765 43212",
@@ -1980,8 +1980,8 @@ async def test_self_service_participant_registration_form() -> None:
 
         loaded_regs = await repo.fetch_registrations()
         assert len(loaded_regs) == 2
-        assert loaded_regs[0].name == "Jane Smith"
-        assert loaded_regs[1].name == "John Doe"
+        assert loaded_regs[0].name == "janedoe"
+        assert loaded_regs[1].name == "johndoe"
 
 
 async def test_gift_dispatch_yes_no_confirmation_and_anti_idor(tmp_path: Path) -> None:

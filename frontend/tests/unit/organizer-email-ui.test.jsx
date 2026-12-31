@@ -11,7 +11,7 @@ afterEach(cleanup)
 const base = {
   draw_id: 'draw-1',
   event: { event_title: 'Secret Santa' },
-  entries: [{ giver_id: 'p_001', giver_name: 'John Doe', status: 'PENDING' }],
+  entries: [{ giver_id: 'p_001', giver_name: 'johndoe', status: 'PENDING' }],
   counts: {},
   registrations: [],
   registration_open: true,

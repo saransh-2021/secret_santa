@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer'
 import { test, expect } from '@playwright/test'
-import { actions, routes } from '../../src/app/router.js'
+import { actions, routes, thankYouImagePath } from '../../src/app/router.js'
 import { API_PREFIX } from '../../src/shared/api/client.js'
 
 const event = {
@@ -10,8 +10,16 @@ const event = {
   arrival_date_label: 'Dec 19',
   reveal_date_label: 'Dec 22',
 }
+const exchangeStages = [
+  { stage: 'registration', label: 'Registration', state: 'completed' },
+  { stage: 'matching', label: 'Match & Unwrap', state: 'completed' },
+  { stage: 'dispatch', label: 'Send Gift', state: 'current' },
+  { stage: 'delivery', label: 'Receive Gift', state: 'upcoming' },
+  { stage: 'reveal_day', label: 'Reveal Day', state: 'upcoming' },
+]
 const portal = {
   event,
+  exchange_stages: exchangeStages,
   participants: [{ giver_id: 'giver', name: 'johndoe' }],
   draw_ready: true,
   registration_open: true,
@@ -54,6 +62,80 @@ test('participant login offers one phase-aware resend action', async ({ page }) 
   await expect(page.getByText(/we will send the check-in that needs your response/i)).toBeVisible()
 })
 
+test('exchange stages stay connected on participant and signed-link pages', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.route('**' + API_PREFIX + routes.home, (route) =>
+    route.fulfill({ json: { ...portal, timeline: [] } }),
+  )
+  await page.route('**' + API_PREFIX + routes.checkInEmail, (route) =>
+    route.fulfill({ json: { event, exchange_stages: exchangeStages, purposes: [] } }),
+  )
+
+  for (const path of [routes.home, routes.checkInEmail + '#combined-token']) {
+    await page.goto(path)
+    const rail = page.locator('section[aria-label="Exchange stages"]')
+    await expect(rail).toBeVisible()
+    const stageLayout = await rail.locator('.exchange-stage-item').evaluateAll((items) =>
+      items.map((item) => {
+        const dot = item.querySelector('.exchange-stage-dot')
+        return {
+          label: item.querySelector('.exchange-stage-label')?.textContent?.trim() ?? '',
+          state: item.dataset.state,
+          ariaCurrent: item.getAttribute('aria-current'),
+          connectors: [...item.querySelectorAll('.exchange-stage-line')].map(
+            (line) => line.dataset.connector,
+          ),
+          dotAnimation: dot ? getComputedStyle(dot).animationName : 'none',
+          dotCurrentClass: dot?.classList.contains('exchange-stage-dot-current') ?? false,
+        }
+      }),
+    )
+
+    expect(stageLayout.map(({ label }) => label)).toEqual([
+      'Registration',
+      'Match & Unwrap',
+      'Send Gift',
+      'Receive Gift',
+      'Reveal Day',
+    ])
+    expect(stageLayout.map(({ state }) => state)).toEqual([
+      'completed',
+      'completed',
+      'current',
+      'upcoming',
+      'upcoming',
+    ])
+    expect(stageLayout.map(({ ariaCurrent }) => ariaCurrent)).toEqual([
+      null,
+      null,
+      'step',
+      null,
+      null,
+    ])
+    expect(stageLayout.map(({ connectors }) => connectors)).toEqual([
+      ['solid', 'solid'],
+      ['solid', 'solid'],
+      ['solid', 'dashed'],
+      ['dashed', 'dashed'],
+      ['dashed', 'tail'],
+    ])
+    expect(stageLayout.map(({ dotCurrentClass }) => dotCurrentClass)).toEqual([
+      false,
+      false,
+      true,
+      false,
+      false,
+    ])
+    expect(stageLayout[2].dotAnimation).not.toBe('none')
+    for (const stage of [stageLayout[0], stageLayout[1], stageLayout[3], stageLayout[4]]) {
+      expect(stage.dotAnimation).toBe('none')
+    }
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true)
+  }
+})
+
 test('background snow falls without blocking controls and respects reduced motion', async ({
   page,
 }) => {
@@ -87,18 +169,38 @@ test('background snow falls without blocking controls and respects reduced motio
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(snow).toBeHidden()
 })
-for (const visible of [false, true]) {
-  test(`reveal with recorded dispatch request: ${visible}`, async ({ page }) => {
+const revealCases = [
+  {
+    name: 'repeat visit before dispatch opens',
+    dispatchVisible: false,
+    revealCount: 2,
+    skipUnwrap: false,
+  },
+  {
+    name: 'first reveal after dispatch opens',
+    dispatchVisible: true,
+    revealCount: 1,
+    skipUnwrap: false,
+  },
+  {
+    name: 'repeat visit after dispatch opens',
+    dispatchVisible: true,
+    revealCount: 2,
+    skipUnwrap: true,
+  },
+]
+for (const { name, dispatchVisible, revealCount, skipUnwrap } of revealCases) {
+  test(`reveal with recorded dispatch request: ${name}`, async ({ page }) => {
     await page.route('**' + API_PREFIX + actions.reveal, (route) =>
       route.fulfill({
         json: {
           event,
-          recipient: { name: 'Recipient', address: 'Address' },
-          dispatch_visible: visible,
-          dispatch_request: visible ? { arrival_date_label: 'Dec 21' } : null,
+          recipient: { name: 'Recipient', address: '221B Baker St' },
+          dispatch_visible: dispatchVisible,
+          dispatch_request: dispatchVisible ? { arrival_date_label: 'Dec 21' } : null,
           receipt_visible: false,
           receipt_request: null,
-          reveal_count: 2,
+          reveal_count: revealCount,
         },
       }),
     )
@@ -110,20 +212,119 @@ for (const visible of [false, true]) {
     await page.getByRole('button', { name: 'Hide PIN' }).click()
     await expect(page.getByLabel('Private PIN')).toHaveAttribute('type', 'password')
     await page.getByLabel('Private PIN').press('Enter')
+
     const unwrapButton = page.getByRole('button', { name: /unwrap/i })
-    await expect(unwrapButton).toBeVisible()
-    const parcelBox = await page.locator('.parcel').boundingBox()
-    expect(parcelBox?.width).toBe(140)
-    expect(parcelBox?.height).toBe(102)
-    await expect(page.locator('.parcel > span')).toHaveCSS('height', '30px')
-    await expect(page.getByText(/Dec 21/)).toHaveCount(visible ? 1 : 0)
-    await unwrapButton.press('Enter')
+    if (skipUnwrap) {
+      await expect(unwrapButton).toHaveCount(0)
+    } else {
+      await expect(unwrapButton).toBeVisible()
+      const parcelBox = await page.locator('.parcel').boundingBox()
+      expect(parcelBox?.width).toBe(140)
+      expect(parcelBox?.height).toBe(102)
+      await expect(page.locator('.parcel > span')).toHaveCSS('height', '30px')
+      await unwrapButton.press('Enter')
+    }
+
     await expect(page.getByText('Recipient', { exact: true })).toBeVisible()
+    if (!dispatchVisible) {
+      await expect(page.getByRole('heading', { name: 'Gift dispatch check-in' })).toHaveCount(0)
+      await expect(page.getByRole('heading', { name: 'Gift receipt check-in' })).toHaveCount(0)
+      await expect(page.getByRole('heading', { name: 'Where to ship' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Copy address' })).toBeVisible()
+    } else {
+      await expect(page.getByText('Dec 21', { exact: true })).toBeVisible()
+    }
+    if (skipUnwrap) {
+      await expect(page.getByRole('heading', { name: 'Where to ship' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Copy address' })).toBeVisible()
+    }
     expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
     await page.reload()
     await expect(page.getByLabel('Private PIN')).toHaveValue('')
   })
 }
+
+test('Santa thank-you replaces dispatch and tears down cleanly', async ({ page }) => {
+  const imageId = 'opaque_img_1'
+  const jpeg = Buffer.from(
+    '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAABD/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EH//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EH//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EH//2Q==',
+    'base64',
+  )
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async () => {} },
+    })
+    const originalRevokeObjectUrl = URL.revokeObjectURL.bind(URL)
+    window.revokedThankYouUrls = []
+    URL.revokeObjectURL = (url) => {
+      window.revokedThankYouUrls.push(url)
+      originalRevokeObjectUrl(url)
+    }
+  })
+  await page.route('**' + API_PREFIX + actions.reveal, (route) =>
+    route.fulfill({
+      json: {
+        event,
+        recipient: {
+          name: 'Recipient',
+          address: '221B Baker St',
+          interests: 'Books',
+        },
+        dispatched: true,
+        dispatch_visible: true,
+        dispatch_request: { arrival_date_label: 'Dec 21' },
+        receipt_visible: false,
+        receipt_request: null,
+        thank_you_available: true,
+        reveal_count: 2,
+      },
+    }),
+  )
+  await page.route('**' + API_PREFIX + actions.thankYouView, (route) =>
+    route.fulfill({
+      json: {
+        event,
+        recipient_name: 'Recipient',
+        message: 'Loved the book!',
+        image_ids: [imageId],
+      },
+    }),
+  )
+  await page.route('**' + API_PREFIX + thankYouImagePath(imageId), (route) =>
+    route.fulfill({ body: jpeg, contentType: 'image/jpeg' }),
+  )
+
+  await page.goto(routes.home)
+  await page.getByRole('combobox').selectOption('giver')
+  await page.getByLabel('Private PIN').fill('test-only')
+  await page.getByLabel('Private PIN').press('Enter')
+
+  await expect(page.getByRole('heading', { name: 'Gift receipt check-in' })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Gift dispatch check-in' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Dispatched!' })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'What they like' })).toBeVisible()
+  await expect(page.getByText('Books', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Where to ship' })).toBeVisible()
+  await expect(page.getByText('221B Baker St', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Thank-you from Recipient' })).toBeVisible()
+  await expect(page.getByText('Loved the book!', { exact: true })).toBeVisible()
+  const photo = page.getByRole('img', { name: 'Thank-you photo 1 from Recipient' })
+  await expect(photo).toBeVisible()
+  await expect(photo).toHaveAttribute('src', /^blob:/)
+  const photoUrl = await photo.getAttribute('src')
+
+  await page.getByRole('button', { name: 'Copy address' }).click()
+  await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible()
+  await page.getByRole('button', { name: 'Hide match' }).click()
+  await expect(page.getByLabel('Private PIN')).toBeVisible()
+  await expect(page.getByLabel('Private PIN')).toHaveValue('')
+  expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  await expect
+    .poll(() => page.evaluate((url) => window.revokedThankYouUrls.includes(url), photoUrl))
+    .toBe(true)
+})
+
 test('receipt panel submits optional text and two photos as one multipart finalization', async ({
   page,
 }) => {
@@ -210,7 +411,7 @@ test('receipt and dispatch stay independent with receipt first and Not yet remai
       ),
     ),
   ).toBe(true)
-  const receiptSection = receipt.locator('..').locator('..')
+  const receiptSection = receipt.locator('..').locator('..').locator('..')
   await receiptSection.getByRole('button', { name: 'Not yet' }).click()
   await expect.poll(() => submissions.length).toBe(1)
   expect(submissions[0]).toContain('name="check_in_purpose"')

@@ -237,6 +237,28 @@ test('malformed JSON falls through to the unreachable read error', async () => {
   ])
 })
 
+test('participant submits preserve caller cancellation', async () => {
+  const controller = new AbortController()
+  let combinedSignal
+  fetchMock.mockImplementationOnce((_url, init) => {
+    combinedSignal = init.signal
+    controller.abort()
+    return Promise.reject(combinedSignal.reason)
+  })
+  const api = createClient()
+
+  const abortError = await api
+    .submit('/thank-you-view', new URLSearchParams({ pin: 'secret-pin' }), {
+      signal: controller.signal,
+    })
+    .catch((error) => error)
+
+  expect(combinedSignal).toBeInstanceOf(AbortSignal)
+  expect(combinedSignal.aborted).toBe(true)
+  expect(abortError).toBe(controller.signal.reason)
+  expect(abortError.name).toBe('AbortError')
+})
+
 test('thank-you JPEG blobs POST under API and update the session without downloads', async () => {
   const session = vi.fn()
   const credentials = new FormData()
@@ -261,7 +283,7 @@ test('thank-you JPEG blobs POST under API and update the session without downloa
   expect(fetchMock.mock.calls[0][1].body).toBe(credentials)
   expect(fetchMock.mock.calls[0][1].headers['X-Requested-With']).toBe('XMLHttpRequest')
   expect(session).toHaveBeenCalledWith(75)
-  expect(image).toBeInstanceOf(Blob)
+  expect(Object.prototype.toString.call(image)).toBe('[object Blob]')
   expect(image.type).toBe('image/jpeg')
   expect(createElement.mock.calls.filter(([tag]) => tag === 'a')).toHaveLength(0)
 })

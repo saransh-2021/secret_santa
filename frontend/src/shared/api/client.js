@@ -56,7 +56,11 @@ function unreachable(body) {
 export function createClient(root = '', session) {
   const inflight = new Map()
   const primed = new Map()
-  async function send(path, body, binary = false, extraHeaders = {}) {
+  async function send(path, body, binary = false, extraHeaders = {}, options) {
+    const timeoutSignal = AbortSignal.timeout(TIMEOUT_MS)
+    const signal = options?.signal
+      ? AbortSignal.any([options.signal, timeoutSignal])
+      : timeoutSignal
     try {
       const response = await fetch(endpoint(root, path, body, binary), {
         method: body ? 'POST' : 'GET',
@@ -70,12 +74,13 @@ export function createClient(root = '', session) {
         },
         redirect: 'error',
         cache: 'no-store',
-        signal: AbortSignal.timeout(TIMEOUT_MS),
+        signal,
       })
       updateSession(response, session)
       if (!response.ok) throw await readError(response)
       return binary ? await saveDownload(response) : await response.json()
     } catch (error) {
+      if (options?.signal?.aborted === true) throw error
       if (error instanceof ApiError) throw error
       throw unreachable(body)
     }
@@ -142,7 +147,7 @@ export function createClient(root = '', session) {
   return {
     read,
     prime,
-    submit: (path, body) => send(path, body),
+    submit: (path, body, options) => send(path, body, false, {}, options),
     download: (path, body) => send(path, body, true),
     blob,
   }

@@ -8,13 +8,13 @@ Responses are no-store JSON except binary downloads. A failure has `detail: stri
 
 ## Public
 
-Page data includes `event` with saved title, budget, `dispatch_date_label`, `arrival_date_label` and `reveal_date_label`. Portal and registration responses also include `event_timezone`, `registration_closes_at_utc`, `registration_closes_label`, and a typed `timeline` of configured milestones with `milestone`, `label`, `scheduled_at_utc` and `state`. Roster lists are a single bounded page (up to 500, no cursors). Public routes never serialize a manifest, runtime settings, claims or participant contact lists.
+Page data includes `event` with saved title, budget, `dispatch_date_label`, `arrival_date_label` and `reveal_date_label`. Every `Page` response, for public/link pages and authenticated organizer pages, also includes `exchange_stages`: an ordered five-step list (`registration`, `matching`, `dispatch`, `delivery`, `reveal_day`) whose entries contain `stage`, `label`, and `state` (`completed`, `current`, `upcoming`). These states are computed from draw/campaign progress and event dates regardless of whether `automation_enabled` is on or off. Portal and registration responses also include `event_timezone`, `registration_closes_at_utc`, `registration_closes_label`, and a typed `timeline` of configured milestones with `milestone`, `label`, `scheduled_at_utc` and `state`. Roster lists are a single bounded page (up to 500, no cursors). Public routes never serialize a manifest, runtime settings, claims or participant contact lists.
 
 | Path | Input | Result |
 | --- | --- | --- |
 | `/` | GET | registration and draw state; participants: list of giver_id and name |
 | `/register` | GET or POST name, email, address, phone, interests, please_avoid | availability and confirmation; preview is GET only |
-| `/reveal` | POST giver_id, pin | authorized recipient, repeat state, independent dispatch and receipt visibility/answers from recorded requests; no drafts |
+| `/reveal` | POST giver_id, pin | authorized recipient, repeat state, independent dispatch and receipt visibility/answers from recorded requests; no drafts. `Match` also includes `thank_you_available: boolean`, true only when the caller's authorized recipient has confirmed `received=true` and saved a thank-you record. The response does not expose `Not yet` answers or a reverse Secret Santa mapping |
 | `/dispatch-status` | POST giver_id, pin, dispatched=yes/no | saved answer; changing Yes to No requires PIN |
 | `/dispatch-confirm` | GET or POST dispatch_token; optional confirm=1 or resend=1 | preview, explicit dispatch choice or renewal; never answer on renewal |
 | `/receipt-confirm` | GET or POST receipt_token; optional confirm=1 or resend=1 | preview, explicit receipt choice or renewal; never answer on renewal |
@@ -73,7 +73,7 @@ Never expose claim messages or receipts in browser responses or logs. A finish r
 
 ## Integration
 
-The React frontend uses JavaScript, JSX and Tailwind CSS. Inject the same-origin client at startup. Screens take page data and navigation callbacks. The client provides reads, form submissions and binary downloads with timeouts. FastAPI owns the typed response models. Keep hidden routing runtime-only. The application factory supplies shared repositories, session, rate limit, campaign and recovery services. Activity's split export control derives its primary action and newest-first menu from confirmed deliveries: Unrevealed, then Undispatched, then Unreceived. Draft downloads do not advance the phase.
+The React frontend uses JavaScript, JSX and Tailwind CSS. Inject the same-origin client at startup. Screens take page data and navigation callbacks. The authenticated inline-media client provides reads, form submissions, `client.blob`, and binary downloads with timeouts and `AbortSignal` support, including `POST /api/thank-you-image/{image_id}`. FastAPI owns the typed response models. Keep hidden routing runtime-only. The application factory supplies shared repositories, session, rate limit, campaign and recovery services. Activity's split export control derives its primary action and newest-first menu from confirmed deliveries: Unrevealed, then Undispatched, then Unreceived. Draft downloads do not advance the phase.
 
 From `frontend/`, use `npm ci`, `npm run format:check`, `npm run lint`, `npm test`, `npm run e2e` and `npm run build`. Install Chromium once with `npx playwright install chromium --only-shell`. For development, run `npm run dev` with `BACKEND_URL` pointing to the local Uvicorn process (default `http://127.0.0.1:8000`) and the same server-side `ADMIN_SECRET_PATH` as the backend, set in the shell environment. Do not use a `VITE_` prefix for these settings. The dev server supplies the organizer root only on matching private pages. Public pages and the production bundle contain no configured organizer path.
 

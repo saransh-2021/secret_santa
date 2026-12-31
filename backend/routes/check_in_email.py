@@ -53,6 +53,7 @@ def build_check_in_update_router(
         purposes: tuple[CheckInPurpose, ...] = (),
         expired_token: str | None = None,
     ) -> Response:
+        """Build a failure reply, otherwise the current combined check-in page."""
         if status >= HTTPStatus.BAD_REQUEST:
             return failure(status, message, renewable=bool(expired_token))
         active_settings = getattr(request.state, "event_settings", recovery.settings)
