@@ -31,6 +31,7 @@ from backend.database.plugins.mongodb.models import (
     EmailDocument,
     EmailDocumentId,
     EnvironmentDocument,
+    GuessGameDocument,
     ParticipantDocument,
     RecoveryRequestDocument,
     RecoveryWorkerDocument,
@@ -140,9 +141,9 @@ async def write_environment_settings(
 # Relational draw creation and activation
 
 
-async def read_active_draw_id() -> str | None:
+async def read_active_draw_id(*, session: AsyncClientSession | None = None) -> str | None:
     """Return the active draw id from its setting row."""
-    raw = await _collection(EnvironmentDocument).find_one({_ID: "active_draw_id"})
+    raw = await _collection(EnvironmentDocument).find_one({_ID: "active_draw_id"}, session=session)
     return str(raw["value"]) if raw and raw.get("value") else None
 
 
@@ -484,6 +485,53 @@ async def read_thank_you_record(draw_id: str, recipient_giver_id: str) -> dict[s
             }
         }
     )
+
+
+async def read_guess_game_record(environment: str, draw_id: str) -> dict[str, Any] | None:
+    """Read one encrypted guessing-game state by its environment and draw."""
+    return await _collection(GuessGameDocument).find_one(
+        {_ID: {"environment": environment, "draw_id": draw_id}}
+    )
+
+
+async def write_guess_game_record(
+    document: GuessGameDocument, *, expected_revision: int | None
+) -> bool:
+    """Insert or CAS one game for the active draw; reads hide rows of replaced draws."""
+
+    async def commit(session: AsyncClientSession | None) -> bool:
+        if await read_active_draw_id(session=session) != document.draw_id:
+            return False
+        collection = _collection(GuessGameDocument)
+        if expected_revision is None:
+            await collection.insert_one(document.model_dump(by_alias=True), session=session)
+            return True
+        result = await collection.update_one(
+            {
+                _ID: document.id.model_dump(),
+                "revision": expected_revision,
+            },
+            {
+                "$set": {
+                    "revision": document.revision,
+                    "state_ciphertext": document.state_ciphertext,
+                    "updated_at": document.updated_at,
+                }
+            },
+            session=session,
+        )
+        return result.matched_count == 1
+
+    try:
+        return await _run_transaction(
+            _collection(GuessGameDocument),
+            callback=commit,
+            unsupported_message=(
+                "MongoDB guess-game updates require replica-set transaction support."
+            ),
+        )
+    except DuplicateKeyError:
+        return False
 
 
 async def _apply_positive_receipt_thank_you(

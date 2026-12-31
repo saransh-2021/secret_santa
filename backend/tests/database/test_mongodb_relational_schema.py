@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from backend.constants import (
     DRAWS_TABLE,
     EMAILS_TABLE,
+    GUESS_GAME_TABLE,
     PARTICIPANTS_TABLE,
     RELATIONAL_REGISTRATIONS_TABLE,
     SETTINGS_REVISION_KEY,
@@ -29,6 +30,8 @@ from backend.database.plugins.mongodb.models import (
     EmailDocument,
     EmailDocumentId,
     EnvironmentDocument,
+    GuessGameDocument,
+    GuessGameDocumentId,
     ParticipantDocument,
     ParticipantDocumentId,
     RelationalRegistrationDocument,
@@ -143,9 +146,18 @@ def _target_documents() -> dict[str, Document]:
         sent_at=NOW,
         updated_at=NOW,
     )
+    guess_game = GuessGameDocument(
+        id=GuessGameDocumentId(environment=AppEnv.TEST.value, draw_id=DRAW_ID),
+        environment=AppEnv.TEST.value,
+        draw_id=DRAW_ID,
+        revision=1,
+        state_ciphertext="encrypted-game-state",
+        updated_at=NOW,
+    )
     return {
         SETTINGS_TABLE: environment,
         DRAWS_TABLE: draw,
+        GUESS_GAME_TABLE: guess_game,
         PARTICIPANTS_TABLE: participant,
         THANK_YOU_TABLE: thank_you,
         RELATIONAL_REGISTRATIONS_TABLE: registration,
@@ -167,6 +179,10 @@ async def test_target_documents_preserve_compound_ids_and_binary_values() -> Non
         assert isinstance(raw["pairing_for_organizer"], bytes)
         assert isinstance(raw["sealed_pin"], bytes)
         assert isinstance(raw["commitment_salt"], bytes)
+        guess_game = documents[GUESS_GAME_TABLE]
+        assert isinstance(guess_game, GuessGameDocument)
+        assert guess_game.id == GuessGameDocumentId(environment=AppEnv.TEST.value, draw_id=DRAW_ID)
+        assert guess_game.revision == 1
         thank_you_raw = documents[THANK_YOU_TABLE].model_dump(by_alias=True)
         assert isinstance(thank_you_raw["message_ciphertext"], bytes)
         assert isinstance(thank_you_raw["image_1_ciphertext"], bytes)

@@ -57,6 +57,7 @@ from backend.models.domain import (
     CheckInRequest,
     DrawManifest,
     EncryptedEntry,
+    EncryptedGameRecord,
     EncryptedThankYouRecord,
     EnvironmentSettings,
     ParticipantInput,
@@ -77,6 +78,7 @@ class DemoCommittedStore(CommittedManifestStore):
         self._manifest: DrawManifest | None = None
         self._campaign_rows: dict[tuple[str, EmailCampaignKind, str], dict[str, object]] = {}
         self._thank_you_records: dict[tuple[str, str], EncryptedThankYouRecord] = {}
+        self._guess_game_records: dict[str, EncryptedGameRecord] = {}
         self._registrations: list[ParticipantInput] = []
         self._registration_timestamps: dict[str, str] = {}
         self._registration_open: bool | None = None
@@ -240,6 +242,31 @@ class DemoCommittedStore(CommittedManifestStore):
         async with self._lock:
             record = self._thank_you_records.get((draw_id, recipient_giver_id))
             return record.model_copy(deep=True) if record is not None else None
+
+    async def read_guess_game(self, draw_id: str) -> EncryptedGameRecord | None:
+        """Return an independent guessing-game record for the active demo draw."""
+        async with self._lock:
+            if self._manifest is None or self._manifest.draw_id != draw_id:
+                return None
+            record = self._guess_game_records.get(draw_id)
+            return record.model_copy(deep=True) if record is not None else None
+
+    async def write_guess_game(
+        self, record: EncryptedGameRecord, *, expected_revision: int | None
+    ) -> bool:
+        """Insert or compare-and-swap one active demo guessing-game record."""
+        async with self._lock:
+            if self._manifest is None or self._manifest.draw_id != record.draw_id:
+                return False
+            current = self._guess_game_records.get(record.draw_id)
+            if expected_revision is None:
+                if current is not None:
+                    return False
+            elif current is None or current.revision != expected_revision:
+                return False
+            self._guess_game_records[record.draw_id] = record.model_copy(deep=True)
+        self._notify_change(DatabaseChangeDomain.GUESS_GAME)
+        return True
 
     async def record_campaign_result(
         self,

@@ -19,6 +19,7 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import ConfigurationError, DuplicateKeyError, OperationFailure, PyMongoError
 
 from backend.constants import (
+    GUESS_GAME_TABLE,
     MONGO_CHANGE_STREAM_MAX_AWAIT_MS,
     MONGO_CHANGE_STREAM_RECONNECT_SECONDS,
     MONGO_CHANGE_STREAM_UNSUPPORTED_CODES,
@@ -67,6 +68,8 @@ from backend.database.plugins.mongodb.models import (
     EmailDocument,
     EmailDocumentId,
     EnvironmentDocument,
+    GuessGameDocument,
+    GuessGameDocumentId,
     ParticipantDocument,
     ParticipantDocumentId,
     RecoveryRequestDocument,
@@ -91,6 +94,7 @@ from backend.models.domain import (
     CampaignDelivery,
     DrawManifest,
     EncryptedEntry,
+    EncryptedGameRecord,
     EncryptedThankYouRecord,
     EnvironmentSettings,
     ParticipantInput,
@@ -387,6 +391,43 @@ class MongoCommittedStore(CommittedManifestStore):
         async with _storage_errors():
             row = await operations.read_thank_you_record(draw_id, recipient_giver_id)
         return assemble_thank_you_record(row) if row is not None else None
+
+    async def read_guess_game(self, draw_id: str) -> EncryptedGameRecord | None:
+        """Read encrypted game state only when the draw is still active."""
+        async with _storage_errors():
+            if await operations.read_active_draw_id() != draw_id:
+                return None
+            row = await operations.read_guess_game_record(self._environment, draw_id)
+        if row is None:
+            return None
+        return EncryptedGameRecord(
+            draw_id=str(row["draw_id"]),
+            revision=int(row["revision"]),
+            state_ciphertext=str(row["state_ciphertext"]),
+        )
+
+    async def write_guess_game(
+        self, record: EncryptedGameRecord, *, expected_revision: int | None
+    ) -> bool:
+        """Insert or compare-and-swap one active draw's encrypted game state."""
+        document = GuessGameDocument(
+            id=GuessGameDocumentId(
+                environment=self._environment,
+                draw_id=record.draw_id,
+            ),
+            environment=self._environment,
+            draw_id=record.draw_id,
+            revision=record.revision,
+            state_ciphertext=record.state_ciphertext,
+            updated_at=utc_now_milliseconds(),
+        )
+        async with _storage_errors():
+            written = await operations.write_guess_game_record(
+                document, expected_revision=expected_revision
+            )
+        if written:
+            self._notify_change(DatabaseChangeDomain.GUESS_GAME)
+        return written
 
     async def record_campaign_result(
         self,
@@ -1015,6 +1056,8 @@ def _collection_change_domain(collection_name: object) -> DatabaseChangeDomain:
         return DatabaseChangeDomain.REGISTRATIONS
     if collection_name == SETTINGS_TABLE:
         return DatabaseChangeDomain.SETTINGS
+    if collection_name == GUESS_GAME_TABLE:
+        return DatabaseChangeDomain.GUESS_GAME
     if collection_name in {RECOVERY_QUEUE_TABLE, RECOVERY_WORKER_TABLE}:
         return DatabaseChangeDomain.QUEUE
     return DatabaseChangeDomain.MANIFEST

@@ -39,6 +39,7 @@ from backend.models.domain import (
     CheckInRequest,
     DrawManifest,
     EncryptedEntry,
+    EncryptedGameRecord,
     EncryptedThankYouRecord,
     ParticipantInput,
     ThankYouSubmissionResult,
@@ -438,6 +439,16 @@ class RelationalManifestRepository(ManifestRepository):
         """Read the active draw's encrypted aggregate for private server-side use."""
         current = await self._required_manifest()
         return await self._store.read_thank_you(current.draw_id, recipient_giver_id)
+
+    async def fetch_guess_game(self, draw_id: str) -> EncryptedGameRecord | None:
+        """Read one encrypted guessing-game record from the committed store."""
+        return await self._store.read_guess_game(draw_id)
+
+    async def save_guess_game(
+        self, record: EncryptedGameRecord, *, expected_revision: int | None
+    ) -> bool:
+        """Insert or compare-and-swap one committed guessing-game record."""
+        return await self._store.write_guess_game(record, expected_revision=expected_revision)
 
     async def mark_fallback_sent(self, giver_ids: Sequence[str], sent_at_iso: str) -> DrawManifest:
         """Persist fallback status directly and return the resulting verified draw."""

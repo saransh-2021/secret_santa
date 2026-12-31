@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import case, delete, func, select, update
+from sqlalchemy import Text, case, cast, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -24,6 +25,7 @@ from backend.database.plugins.postgres.models import (
     DrawRecord,
     EmailRecord,
     EnvironmentRecord,
+    GuessGameRecord,
     ParticipantRecord,
     RecoveryRequestRecord,
     RecoveryWorkerRecord,
@@ -105,6 +107,91 @@ async def read_active_draw_id(conn: AsyncConnection) -> str | None:
     """Return the active draw id from the active_draw_id setting row."""
     value = await read_setting_value(conn, "active_draw_id")
     return str(value) if value else None
+
+
+def _active_draw_matches(draw_id: str) -> ColumnElement[bool]:
+    """Return a cross-dialect predicate for the serialized active-draw JSON value."""
+    return cast(EnvironmentRecord.value, Text) == json.dumps(draw_id)
+
+
+async def lock_active_draw(conn: AsyncConnection, draw_id: str) -> bool:
+    """Lock the active-draw row when it still names the requested draw."""
+    result = await conn.execute(
+        update(EnvironmentRecord)
+        .where(
+            EnvironmentRecord.key == "active_draw_id",
+            _active_draw_matches(draw_id),
+        )
+        .values(updated_at=EnvironmentRecord.updated_at)
+        .returning(EnvironmentRecord.key)
+    )
+    return result.scalar_one_or_none() is not None
+
+
+async def read_guess_game_record(
+    conn: AsyncConnection, environment: str, draw_id: str
+) -> dict[str, Any] | None:
+    """Read one guessing-game row only while its draw is active."""
+    active_draw_exists = (
+        select(EnvironmentRecord.key)
+        .where(
+            EnvironmentRecord.key == "active_draw_id",
+            _active_draw_matches(draw_id),
+        )
+        .exists()
+    )
+    result = await conn.execute(
+        select(GuessGameRecord.__table__).where(
+            GuessGameRecord.environment == environment,
+            GuessGameRecord.draw_id == draw_id,
+            active_draw_exists,
+        )
+    )
+    row = result.mappings().one_or_none()
+    return dict(row) if row is not None else None
+
+
+async def write_guess_game_record(
+    conn: AsyncConnection,
+    *,
+    environment: str,
+    draw_id: str,
+    revision: int,
+    state_ciphertext: str,
+    updated_at: datetime,
+    expected_revision: int | None,
+) -> bool:
+    """Insert or compare-and-swap one environment's guessing-game row."""
+    if expected_revision is None:
+        statement = (
+            _insert(conn, GuessGameRecord)
+            .values(
+                environment=environment,
+                draw_id=draw_id,
+                revision=revision,
+                state_ciphertext=state_ciphertext,
+                updated_at=updated_at,
+            )
+            .on_conflict_do_nothing(
+                index_elements=[GuessGameRecord.environment, GuessGameRecord.draw_id]
+            )
+        )
+    else:
+        statement = (
+            update(GuessGameRecord)
+            .where(
+                GuessGameRecord.environment == environment,
+                GuessGameRecord.draw_id == draw_id,
+                GuessGameRecord.revision == expected_revision,
+            )
+            .values(
+                revision=revision,
+                state_ciphertext=state_ciphertext,
+                updated_at=updated_at,
+            )
+        )
+    result = await conn.execute(statement.returning(GuessGameRecord.draw_id))
+    return result.scalar_one_or_none() is not None
 
 
 async def ensure_environment_rows(conn: AsyncConnection, rows: Sequence[dict[str, Any]]) -> None:

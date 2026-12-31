@@ -76,6 +76,7 @@ from backend.models.domain import (
     CampaignDelivery,
     DrawManifest,
     EncryptedEntry,
+    EncryptedGameRecord,
     EncryptedThankYouRecord,
     EnvironmentSettings,
     ParticipantInput,
@@ -407,6 +408,42 @@ class PostgresCommittedStore(CommittedManifestStore):
         async with _transaction(self._engine, _storage_errors) as conn:
             row = await operations.read_thank_you_record(conn, draw_id, recipient_giver_id)
         return assemble_thank_you_record(row) if row is not None else None
+
+    async def read_guess_game(self, draw_id: str) -> EncryptedGameRecord | None:
+        """Read one encrypted game record only for the active draw."""
+        async with _transaction(self._engine, _storage_errors) as conn:
+            row = await operations.read_guess_game_record(conn, self._environment, draw_id)
+        if row is None:
+            return None
+        return EncryptedGameRecord(
+            draw_id=str(row["draw_id"]),
+            revision=int(row["revision"]),
+            state_ciphertext=str(row["state_ciphertext"]),
+        )
+
+    async def write_guess_game(
+        self, record: EncryptedGameRecord, *, expected_revision: int | None
+    ) -> bool:
+        """Insert or compare-and-swap one active draw's encrypted game record."""
+        async with _transaction(self._engine, _storage_errors) as conn:
+            if not await operations.lock_active_draw(conn, record.draw_id):
+                return False
+            written = await operations.write_guess_game_record(
+                conn,
+                environment=self._environment,
+                draw_id=record.draw_id,
+                revision=record.revision,
+                state_ciphertext=record.state_ciphertext,
+                updated_at=utc_now_milliseconds(),
+                expected_revision=expected_revision,
+            )
+            if written:
+                await operations.notify_change(
+                    conn, self._channel, DatabaseChangeDomain.GUESS_GAME.value
+                )
+        if written:
+            self._notify_change(DatabaseChangeDomain.GUESS_GAME)
+        return written
 
     async def record_campaign_result(
         self,

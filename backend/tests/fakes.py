@@ -66,6 +66,7 @@ from backend.models.domain import (
     DrawManifest,
     EncryptedBlob,
     EncryptedEntry,
+    EncryptedGameRecord,
     EncryptedThankYouRecord,
     EnvironmentSettings,
     ParticipantInput,
@@ -437,6 +438,7 @@ class InMemoryCommittedStore(CommittedManifestStore):
         self.settings_writes = 0
         self.positive_receipt_write_count = 0
         self.thank_you_records: dict[str, EncryptedThankYouRecord] = {}
+        self.guess_game_records: dict[str, EncryptedGameRecord] = {}
         self.thank_you_queue_intents: set[str] = set()
         self.thank_you_queue_scopes: dict[str, str] = {}
         self._row_lock = asyncio.Lock()
@@ -622,6 +624,31 @@ class InMemoryCommittedStore(CommittedManifestStore):
             return None
         record = self.thank_you_records.get(recipient_giver_id)
         return record.model_copy(deep=True) if record is not None else None
+
+    async def read_guess_game(self, draw_id: str) -> EncryptedGameRecord | None:
+        """Return an independent guessing-game record for the active draw."""
+        async with self._row_lock:
+            if self.active_draw_id != draw_id:
+                return None
+            record = self.guess_game_records.get(draw_id)
+            return record.model_copy(deep=True) if record is not None else None
+
+    async def write_guess_game(
+        self, record: EncryptedGameRecord, *, expected_revision: int | None
+    ) -> bool:
+        """Insert or compare-and-swap an active draw's guessing-game record."""
+        async with self._row_lock:
+            if self.active_draw_id != record.draw_id:
+                return False
+            current = self.guess_game_records.get(record.draw_id)
+            if expected_revision is None:
+                if current is not None:
+                    return False
+            elif current is None or current.revision != expected_revision:
+                return False
+            self.guess_game_records[record.draw_id] = record.model_copy(deep=True)
+        self._notify_change(DatabaseChangeDomain.GUESS_GAME)
+        return True
 
     async def record_campaign_result(
         self,

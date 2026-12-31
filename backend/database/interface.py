@@ -28,6 +28,7 @@ from backend.models.domain import (
     CampaignDelivery,
     DrawManifest,
     EncryptedEntry,
+    EncryptedGameRecord,
     EncryptedThankYouRecord,
     EnvironmentSettings,
     ParticipantInput,
@@ -195,6 +196,16 @@ class CommittedManifestStore(_ChangeBroadcasterMixin, abc.ABC):
         self, draw_id: str, recipient_giver_id: str
     ) -> EncryptedThankYouRecord | None:
         """Read one encrypted aggregate for private server-side processing."""
+
+    @abc.abstractmethod
+    async def read_guess_game(self, draw_id: str) -> EncryptedGameRecord | None:
+        """Read the encrypted guessing-game state only for the active draw."""
+
+    @abc.abstractmethod
+    async def write_guess_game(
+        self, record: EncryptedGameRecord, *, expected_revision: int | None
+    ) -> bool:
+        """Insert or compare-and-swap one active draw's guessing-game state."""
 
     @abc.abstractmethod
     async def record_campaign_result(
@@ -410,6 +421,16 @@ class ManifestRepository(abc.ABC):
     @abc.abstractmethod
     async def fetch_thank_you(self, recipient_giver_id: str) -> EncryptedThankYouRecord | None:
         """Return one encrypted aggregate for private worker or authorized Santa access."""
+
+    @abc.abstractmethod
+    async def fetch_guess_game(self, draw_id: str) -> EncryptedGameRecord | None:
+        """Return the encrypted guessing-game state for the requested active draw."""
+
+    @abc.abstractmethod
+    async def save_guess_game(
+        self, record: EncryptedGameRecord, *, expected_revision: int | None
+    ) -> bool:
+        """Insert or compare-and-swap one active draw's guessing-game state."""
 
     async def record_check_in_status(
         self,

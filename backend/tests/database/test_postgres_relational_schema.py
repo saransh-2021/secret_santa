@@ -1,4 +1,4 @@
-"""Contract tests for the five readable PostgreSQL tables."""
+"""Contract tests for readable PostgreSQL tables."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from sqlalchemy.engine import Connection
 from backend.constants import (
     DRAWS_TABLE,
     EMAILS_TABLE,
+    GUESS_GAME_TABLE,
     PARTICIPANTS_TABLE,
     RELATIONAL_REGISTRATIONS_TABLE,
     SETTINGS_TABLE,
@@ -23,6 +24,7 @@ from backend.database.plugins.postgres.models import (
     DrawRecord,
     EmailRecord,
     EnvironmentRecord,
+    GuessGameRecord,
     ParticipantRecord,
     RelationalRegistrationRecord,
     ThankYouRecord,
@@ -32,6 +34,7 @@ from backend.tests.database.conftest import TEST_POSTGRES_URL_ENV, _live_postgre
 TARGET_MODELS = {
     SETTINGS_TABLE: EnvironmentRecord,
     DRAWS_TABLE: DrawRecord,
+    GUESS_GAME_TABLE: GuessGameRecord,
     PARTICIPANTS_TABLE: ParticipantRecord,
     THANK_YOU_TABLE: ThankYouRecord,
     RELATIONAL_REGISTRATIONS_TABLE: RelationalRegistrationRecord,
@@ -120,6 +123,7 @@ def test_target_schema_primary_keys_and_unique_rules_match_the_plan() -> None:
     expected_keys = {
         SETTINGS_TABLE: ("key",),
         DRAWS_TABLE: ("draw_id",),
+        GUESS_GAME_TABLE: ("environment", "draw_id"),
         PARTICIPANTS_TABLE: ("draw_id", "giver_id"),
         THANK_YOU_TABLE: ("draw_id", "recipient_giver_id"),
         RELATIONAL_REGISTRATIONS_TABLE: ("giver_id",),
@@ -128,7 +132,7 @@ def test_target_schema_primary_keys_and_unique_rules_match_the_plan() -> None:
     assert {name: _primary_key(model) for name, model in TARGET_MODELS.items()} == expected_keys
     assert _unique_sets(ParticipantRecord) == {("draw_id", "email")}
     assert _unique_sets(RelationalRegistrationRecord) == {("email",)}
-    for model in (EnvironmentRecord, DrawRecord, ThankYouRecord, EmailRecord):
+    for model in (EnvironmentRecord, DrawRecord, GuessGameRecord, ThankYouRecord, EmailRecord):
         assert _unique_sets(model) == set()
 
 
@@ -136,6 +140,7 @@ def test_target_schema_has_planned_foreign_keys_and_indexes() -> None:
     """Rows point only to draws and participants; deployment mode is not stored."""
     assert _foreign_keys(EnvironmentRecord) == set()
     assert _foreign_keys(DrawRecord) == set()
+    assert _foreign_keys(GuessGameRecord) == {(("draw_id",), DRAWS_TABLE)}
     assert _foreign_keys(ParticipantRecord) == {(("draw_id",), DRAWS_TABLE)}
     assert _foreign_keys(RelationalRegistrationRecord) == set()
     assert _foreign_keys(ThankYouRecord) == {
@@ -164,6 +169,13 @@ def test_target_schema_has_exact_fields_and_storage_types() -> None:
             "initial_manifest_hash",
             "details",
             "proof",
+        ),
+        GUESS_GAME_TABLE: (
+            "environment",
+            "draw_id",
+            "revision",
+            "state_ciphertext",
+            "updated_at",
         ),
         PARTICIPANTS_TABLE: (
             "draw_id",
@@ -241,6 +253,7 @@ def test_target_schema_has_exact_fields_and_storage_types() -> None:
 
 def test_target_schema_checks_domain_enums_and_numeric_bounds() -> None:
     """Postgres rejects invalid enum values and out-of-range runtime settings."""
+    assert "revision>=1" in _checks(GuessGameRecord)
     assert "reveal_count>=0" in _checks(ParticipantRecord)
     assert any("PENDING" in check and "REVEALED" in check for check in _checks(ParticipantRecord))
     assert any("pin" in check and "dispatch" in check for check in _checks(EmailRecord))
@@ -256,6 +269,7 @@ def test_target_schema_preserves_nullable_legacy_fields_only_where_planned() -> 
     nullable: dict[str, set[str]] = {
         SETTINGS_TABLE: set(),
         DRAWS_TABLE: {"initial_manifest_hash"},
+        GUESS_GAME_TABLE: set(),
         PARTICIPANTS_TABLE: {
             "sealed_pin",
             "first_revealed_at",

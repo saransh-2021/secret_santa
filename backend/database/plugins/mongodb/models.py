@@ -20,6 +20,7 @@ from backend.constants import (
     EMAIL_KIND_VALUES,
     EMAIL_STATE_VALUES,
     EMAILS_TABLE,
+    GUESS_GAME_TABLE,
     PARTICIPANT_STATUS_VALUES,
     PARTICIPANTS_TABLE,
     RECOVERY_QUEUE_TABLE,
@@ -53,6 +54,15 @@ class ThankYouDocumentId(BaseModel):
 
     draw_id: str
     recipient_giver_id: str
+
+
+class GuessGameDocumentId(BaseModel):
+    """MongoDB compound primary key for one environment's draw game."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    environment: str
+    draw_id: str
 
 
 class EmailDocumentId(BaseModel):
@@ -173,6 +183,30 @@ class ThankYouDocument(Document):
         name = THANK_YOU_TABLE
 
 
+class GuessGameDocument(Document):
+    """One encrypted guessing-game state for one draw in one environment."""
+
+    id: GuessGameDocumentId  # type: ignore[assignment]
+    environment: str
+    draw_id: str
+    revision: int = Field(ge=1)
+    state_ciphertext: str
+    updated_at: datetime
+
+    @model_validator(mode="after")
+    def validate_compound_id(self) -> Self:
+        """Require the compound _id to match the readable game key."""
+        expected = GuessGameDocumentId(environment=self.environment, draw_id=self.draw_id)
+        if self.id != expected:
+            raise ValueError("Guess-game compound _id does not match its readable key.")
+        return self
+
+    class Settings:
+        """Beanie collection settings; the compound _id uniquely indexes each game."""
+
+        name = GUESS_GAME_TABLE
+
+
 class RelationalRegistrationDocument(Document):
     """One pre-draw signup with encrypted contact details."""
 
@@ -285,6 +319,7 @@ DOCUMENT_MODELS: list[type[Document]] = [
     DrawDocument,
     ParticipantDocument,
     ThankYouDocument,
+    GuessGameDocument,
     RelationalRegistrationDocument,
     EmailDocument,
     RecoveryRequestDocument,

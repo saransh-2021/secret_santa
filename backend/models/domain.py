@@ -200,6 +200,14 @@ class EncryptedThankYouRecord(BaseModel, frozen=True):
     created_at: str
 
 
+class EncryptedGameRecord(BaseModel, frozen=True):
+    """Encrypted guessing-game state and its optimistic concurrency revision."""
+
+    draw_id: str
+    revision: int = Field(ge=1)
+    state_ciphertext: str
+
+
 DispatchRequest = CheckInRequest
 
 

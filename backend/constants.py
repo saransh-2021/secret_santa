@@ -247,6 +247,7 @@ class DatabaseChangeDomain(StrEnum):
     REGISTRATIONS = "registrations"
     SETTINGS = "settings"
     QUEUE = "queue"
+    GUESS_GAME = "guess_game"
 
 
 class OrganizerTabKey(StrEnum):
@@ -629,6 +630,7 @@ DRAWS_TABLE = "draws"
 PARTICIPANTS_TABLE = "participants"
 RELATIONAL_REGISTRATIONS_TABLE = "registrations"
 EMAILS_TABLE = "emails"
+GUESS_GAME_TABLE = "guess_games"
 DRAW_ID_MAX_LENGTH = 64
 MIN_WEBHOOK_SECRET_LENGTH = 16
 DEFAULT_SMTP_PORT = 587
@@ -789,6 +791,7 @@ WATCHED_MONGO_COLLECTIONS: tuple[str, ...] = (
     PARTICIPANTS_TABLE,
     RELATIONAL_REGISTRATIONS_TABLE,
     EMAILS_TABLE,
+    GUESS_GAME_TABLE,
     SETTINGS_TABLE,
     RECOVERY_QUEUE_TABLE,
     RECOVERY_WORKER_TABLE,

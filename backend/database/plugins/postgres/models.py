@@ -28,6 +28,7 @@ from backend.constants import (
     EMAIL_KIND_VALUES,
     EMAIL_STATE_VALUES,
     EMAILS_TABLE,
+    GUESS_GAME_TABLE,
     PARTICIPANT_STATUS_VALUES,
     PARTICIPANTS_TABLE,
     RECOVERY_QUEUE_TABLE,
@@ -65,6 +66,21 @@ class DrawRecord(Base):
     initial_manifest_hash: Mapped[str | None] = mapped_column(CHAR(SHA256_HEX_LENGTH))
     details: Mapped[dict[str, object]] = mapped_column(JSON)
     proof: Mapped[dict[str, object]] = mapped_column(JSON)
+
+
+class GuessGameRecord(Base):
+    """One environment's encrypted guessing-game state for a draw."""
+
+    __tablename__ = GUESS_GAME_TABLE
+    __table_args__ = (CheckConstraint("revision >= 1", name="ck_guess_games_revision_positive"),)
+
+    environment: Mapped[str] = mapped_column(String, primary_key=True)
+    draw_id: Mapped[str] = mapped_column(
+        String(DRAW_ID_MAX_LENGTH), ForeignKey(f"{DRAWS_TABLE}.draw_id"), primary_key=True
+    )
+    revision: Mapped[int] = mapped_column(Integer)
+    state_ciphertext: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class ParticipantRecord(Base):
