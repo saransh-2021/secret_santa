@@ -1396,10 +1396,18 @@ async def test_health_and_index_security_headers_and_zero_spoilers(tmp_path: Pat
         base_url="http://testserver",
         headers=API_HEADERS,
     ) as client:
+
+        def assert_object_url_csp(response: httpx.Response) -> None:
+            assert HEADER_CSP in response.headers
+            csp = response.headers[HEADER_CSP]
+            assert "default-src 'self';" in csp
+            assert "img-src 'self' data: blob:;" in csp
+            assert "frame-ancestors 'none';" in csp
+
         health_resp = await client.get("/health")
         assert health_resp.status_code == 200
         assert health_resp.json()["status"] == "ok"
-        assert HEADER_CSP in health_resp.headers
+        assert_object_url_csp(health_resp)
         assert health_resp.headers[HEADER_X_CONTENT_TYPE_OPTIONS] == "nosniff"
         assert health_resp.headers[HEADER_X_FRAME_OPTIONS] == "DENY"
         assert health_resp.headers[HEADER_REFERRER_POLICY] == "no-referrer"
@@ -1407,6 +1415,7 @@ async def test_health_and_index_security_headers_and_zero_spoilers(tmp_path: Pat
 
         index_resp = await client.get("/api/")
         assert index_resp.status_code == 200
+        assert_object_url_csp(index_resp)
         names = [p["name"] for p in index_resp.json()["participants"]]
         assert names == ["johndoe", "janedoe", "alexroe"]
         assert "johndoe@example.com" not in index_resp.text

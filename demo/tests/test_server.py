@@ -67,6 +67,7 @@ def test_demo_server_serves_real_portal_and_controls(tmp_path: Path) -> None:
         assert client.get("/unknown-page").status_code == HTTPStatus.NOT_FOUND
         for header, value in SECURITY_RESPONSE_HEADERS.items():
             assert public.headers[header] == value
+        assert "img-src 'self' data: blob:;" in public.headers["Content-Security-Policy"]
         assert KULHAD_URL not in public.headers["Content-Security-Policy"]
 
         controls = client.get("/__demo", follow_redirects=False)
