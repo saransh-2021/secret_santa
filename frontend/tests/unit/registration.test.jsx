@@ -7,6 +7,7 @@ import { Registration } from '../../src/features/registration/registration'
 import {
   parseStoredAddress,
   parseStoredPhone,
+  registrationFormModes,
 } from '../../src/features/registration/registration-fields'
 
 function postalResponse(location) {
@@ -21,6 +22,11 @@ afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+})
+
+test('registration form modes are frozen and explicit', () => {
+  expect(registrationFormModes).toEqual({ create: 'create', unlock: 'unlock', edit: 'edit' })
+  expect(Object.isFrozen(registrationFormModes)).toBe(true)
 })
 
 test('registration combines phone and address fields with address autofill priority', async () => {

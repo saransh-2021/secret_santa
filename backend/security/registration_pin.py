@@ -20,7 +20,19 @@ from backend.security.crypto import derive_aes_key, generate_base62_pin
 
 _DUMMY_SALT = b"\x00" * KDF_SALT_BYTES
 _DUMMY_DIGEST = b"\x00" * AES_KEY_BYTES
-_DUMMY_SECRET = "0" * MIN_BASE62_PIN_LENGTH
+_DUMMY_SECRET = BASE62_ALPHABET[0] * MIN_BASE62_PIN_LENGTH
+
+
+def _normalize_pin(pin: str) -> str:
+    """Normalize user-supplied PIN text before validation or verification."""
+    return pin.strip()
+
+
+def _is_valid_base62_pin(pin: str) -> bool:
+    """Return whether a normalized PIN meets the registration PIN contract."""
+    return len(pin) >= MIN_BASE62_PIN_LENGTH and all(
+        character in BASE62_ALPHABET for character in pin
+    )
 
 
 def generate_registration_pin(
@@ -34,11 +46,12 @@ def generate_registration_pin(
 
 def hash_registration_pin(pin: str, *, iterations: int = PBKDF2_ITERATIONS) -> bytes:
     """Hash a valid registration PIN into a salted fixed-size verifier."""
-    cleaned = pin.strip()
-    if len(cleaned) < MIN_BASE62_PIN_LENGTH or any(
-        character not in BASE62_ALPHABET for character in cleaned
-    ):
-        msg = "Registration PIN must contain only at least six Base62 characters."
+    cleaned = _normalize_pin(pin)
+    if not _is_valid_base62_pin(cleaned):
+        msg = (
+            "Registration PIN must contain only at least "
+            f"{MIN_BASE62_PIN_LENGTH} Base62 characters."
+        )
         raise ValueError(msg)
 
     salt = os.urandom(KDF_SALT_BYTES)
@@ -53,7 +66,7 @@ def verify_registration_pin(
     iterations: int = PBKDF2_ITERATIONS,
 ) -> bool:
     """Verify a registration PIN while preserving constant work for invalid verifiers."""
-    cleaned = pin.strip()
+    cleaned = _normalize_pin(pin)
     secret = cleaned or _DUMMY_SECRET
 
     if verifier is None or len(verifier) != REGISTRATION_PIN_VERIFIER_BYTES:

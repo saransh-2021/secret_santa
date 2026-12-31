@@ -17,6 +17,7 @@ from backend.constants import (
     RecoveryState,
 )
 from backend.database.exceptions import ManifestImmutabilityError
+from backend.database.interface import StoredRegistrationAuth
 from backend.models.domain import (
     CampaignDelivery,
     CheckInRequest,
@@ -26,9 +27,52 @@ from backend.models.domain import (
     EncryptedThankYouImage,
     EncryptedThankYouRecord,
     EnvironmentSettings,
+    ParticipantInput,
     ProofReport,
     canonical_storage_datetime,
 )
+
+
+def registration_write_participants(
+    participants: Sequence[ParticipantInput | StoredRegistrationAuth],
+) -> list[ParticipantInput]:
+    """Return the domain participants from provider write inputs."""
+    return [
+        item.participant if isinstance(item, StoredRegistrationAuth) else item
+        for item in participants
+    ]
+
+
+def normalize_registration_write_rows(
+    participants: Sequence[ParticipantInput | StoredRegistrationAuth],
+    *,
+    existing_registered_at: Mapping[str, datetime],
+    existing_pin_verifiers: Mapping[str, bytes | None],
+    now: datetime,
+    clear_pin_verifiers: bool,
+) -> list[StoredRegistrationAuth]:
+    """Normalize provider signup inputs while preserving existing auth state."""
+    canonical_now = canonical_storage_datetime(now)
+    normalized: list[StoredRegistrationAuth] = []
+    for item in participants:
+        if isinstance(item, StoredRegistrationAuth):
+            participant = item.participant
+            registered_at = canonical_storage_datetime(item.registered_at)
+            pin_verifier = item.pin_verifier
+        else:
+            participant = item
+            registered_at = canonical_storage_datetime(
+                existing_registered_at.get(participant.giver_id, canonical_now)
+            )
+            pin_verifier = existing_pin_verifiers.get(participant.giver_id)
+        normalized.append(
+            StoredRegistrationAuth(
+                participant=participant,
+                pin_verifier=None if clear_pin_verifiers else pin_verifier,
+                registered_at=registered_at,
+            )
+        )
+    return normalized
 
 
 def _as_datetime(value: object) -> datetime:

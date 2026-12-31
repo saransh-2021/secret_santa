@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import random
 from unittest.mock import Mock
 
@@ -94,3 +95,16 @@ def test_verify_registration_pin_performs_dummy_derivation_for_invalid_verifier(
 
     assert verify_registration_pin(PIN, verifier, iterations=FAST_ITERATIONS) is False
     derive.assert_called_once()
+
+
+@pytest.mark.parametrize("verifier", [None, b"bad"])
+def test_verify_registration_pin_uses_constant_time_comparison_for_invalid_verifier(
+    monkeypatch: pytest.MonkeyPatch,
+    verifier: bytes | None,
+) -> None:
+    """Malformed verifier input still reaches constant-time digest comparison."""
+    compare = Mock(wraps=hmac.compare_digest)
+    monkeypatch.setattr(hmac, "compare_digest", compare)
+
+    assert verify_registration_pin(PIN, verifier, iterations=FAST_ITERATIONS) is False
+    compare.assert_called_once()

@@ -850,7 +850,7 @@ async def enqueue_email_request(document: EmailDocument) -> bool:
 
 
 async def ready_email_requests(
-    draw_id: str, now: Any, *, retry_failed: bool
+    draw_id: str, now: datetime, *, retry_failed: bool
 ) -> list[EmailDocument]:
     """Return one bounded batch of normalized campaign rows, oldest first."""
     states = [RecoveryState.PENDING.value]
@@ -878,8 +878,8 @@ async def claim_email_request(
     giver_id: str,
     kind: str,
     claim: str,
-    now: Any,
-    lease_until: Any,
+    now: datetime,
+    lease_until: datetime,
     retry_failed: bool,
 ) -> bool:
     """Atomically lease one normalized campaign row."""
@@ -911,7 +911,7 @@ async def finish_email_request(claim: str, values: dict[str, Any]) -> bool:
     return result.matched_count == 1
 
 
-async def review_email_requests(draw_id: str, now: Any) -> list[EmailDocument]:
+async def review_email_requests(draw_id: str, now: datetime) -> list[EmailDocument]:
     """Return unexpired campaign rows whose lease outcome needs review."""
     cursor = _collection(EmailDocument).find(
         {
@@ -939,8 +939,8 @@ async def claim_review_email_request(
     giver_id: str,
     kind: str,
     claim: str,
-    now: Any,
-    lease_until: Any,
+    now: datetime,
+    lease_until: datetime,
 ) -> bool:
     """Reserve one uncertain campaign row for an organizer decision."""
     raw = await _collection(EmailDocument).find_one_and_update(
@@ -971,7 +971,7 @@ async def claim_review_email_request(
     return raw is not None
 
 
-async def campaign_retry_timestamp(draw_id: str, kind: str) -> Any | None:
+async def campaign_retry_timestamp(draw_id: str, kind: str) -> datetime | None:
     """Return the newest campaign update timestamp."""
     cursor = _collection(EmailDocument).find({"draw_id": draw_id, "kind": kind})
     updates = [raw["updated_at"] async for raw in cursor]
@@ -989,7 +989,7 @@ async def campaign_targets_since(draw_id: str, kind: str, started_at: datetime) 
     return tuple(targets)
 
 
-async def campaign_progress_documents(draw_id: str, now: Any) -> list[EmailDocument]:
+async def campaign_progress_documents(draw_id: str, now: datetime) -> list[EmailDocument]:
     """Return current queue state and retained campaign history for one draw."""
     cursor = _collection(EmailDocument).find(
         {
@@ -1004,7 +1004,7 @@ async def campaign_progress_documents(draw_id: str, now: Any) -> list[EmailDocum
     return [EmailDocument.model_validate(raw) async for raw in cursor]
 
 
-async def has_active_campaign(draw_id: str, kind: str, now: Any) -> bool:
+async def has_active_campaign(draw_id: str, kind: str, now: datetime) -> bool:
     """Return whether one campaign has pending or active leased rows."""
     cursor = _collection(EmailDocument).find({"draw_id": draw_id, "kind": kind})
     async for raw in cursor:
@@ -1022,7 +1022,7 @@ async def has_active_campaign(draw_id: str, kind: str, now: Any) -> bool:
     return False
 
 
-async def failed_campaign_targets(draw_id: str, kind: str, now: Any) -> tuple[str, ...]:
+async def failed_campaign_targets(draw_id: str, kind: str, now: datetime) -> tuple[str, ...]:
     """Return confirmed failed campaign IDs in stable order."""
     cursor = _collection(EmailDocument).find({"draw_id": draw_id, "kind": kind})
     targets: list[str] = []
@@ -1039,9 +1039,9 @@ async def retry_email_requests(
     draw_id: str,
     kind: str,
     giver_ids: Sequence[str],
-    retry_at: Any,
-    now: Any,
-    expires_at: Any,
+    retry_at: datetime,
+    now: datetime,
+    expires_at: datetime | None,
 ) -> int:
     """Requeue unchanged confirmed-failure campaign rows only."""
     matched = 0

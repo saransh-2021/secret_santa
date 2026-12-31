@@ -2,12 +2,28 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { actions } from '../../src/features/organizer/routes'
-import { Setup } from '../../src/features/organizer/setup'
+import {
+  registrationRowActions,
+  registrationRowModes,
+  Setup,
+} from '../../src/features/organizer/setup'
 
 const firstHandle = ['jane', 'doe'].join('')
 const secondHandle = ['john', 'doe'].join('')
 const updatedHandle = ['alex', 'roe'].join('')
 const activeDrawId = 'ss-20261225-abcdef'
+
+test('organizer registration row constants are frozen and explicit', () => {
+  expect(registrationRowModes).toEqual({ idle: 'idle', rename: 'rename', remove: 'remove' })
+  expect(registrationRowActions).toEqual({
+    rename: 'rename',
+    delete: 'delete',
+    open: 'open',
+    close: 'close',
+  })
+  expect(Object.isFrozen(registrationRowModes)).toBe(true)
+  expect(Object.isFrozen(registrationRowActions)).toBe(true)
+})
 
 function setupData(overrides = {}) {
   return {
@@ -59,7 +75,7 @@ test.each([true, false])(
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1))
     expect(submit.mock.calls[0][0]).toBe(actions.registrationEntry)
     expect(Object.fromEntries(submit.mock.calls[0][1].entries())).toEqual({
-      action: 'rename',
+      action: registrationRowActions.rename,
       giver_id: 'p_002',
       expected_name: secondHandle,
       name: updatedHandle,
@@ -75,7 +91,7 @@ test.each([true, false])(
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(2))
     expect(submit.mock.calls[1][0]).toBe(actions.registrationEntry)
     expect(Object.fromEntries(submit.mock.calls[1][1].entries())).toEqual({
-      action: 'delete',
+      action: registrationRowActions.delete,
       giver_id: 'p_001',
       expected_name: firstHandle,
     })
@@ -108,7 +124,7 @@ test('active draw locks rows and requires explicit registration reopen confirmat
   await waitFor(() => expect(submit).toHaveBeenCalledTimes(1))
   expect(submit.mock.calls[0][0]).toBe(actions.toggle)
   expect(Object.fromEntries(submit.mock.calls[0][1].entries())).toEqual({
-    action: 'open',
+    action: registrationRowActions.open,
     force_reopen: 'true',
   })
 })
@@ -128,7 +144,7 @@ test('pre-draw registration opens immediately without force confirmation', async
   await waitFor(() => expect(submit).toHaveBeenCalledTimes(1))
   expect(submit.mock.calls[0][0]).toBe(actions.toggle)
   expect(Object.fromEntries(submit.mock.calls[0][1].entries())).toEqual({
-    action: 'open',
+    action: registrationRowActions.open,
   })
   expect(screen.queryByLabelText('Confirm reopening registration')).toBeNull()
 })

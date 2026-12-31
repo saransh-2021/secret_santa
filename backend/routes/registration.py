@@ -98,6 +98,15 @@ def build_registration_router(
             exc_info=(ManifestStorageError, safe_exc, exc.__traceback__),
         )
 
+    async def verify_dummy_registration_pin() -> None:
+        """Run the same PBKDF2 work as an unknown registration verifier."""
+        await asyncio.to_thread(
+            verify_registration_pin,
+            "",
+            None,
+            iterations=pbkdf2_iterations,
+        )
+
     async def authenticate_registration(
         request: Request,
         *,
@@ -120,26 +129,40 @@ def build_registration_router(
             if cleaned_email:
                 email_limiter.record_failure(email_key)
 
-        if len(pin) > MAX_CREDENTIAL_INPUT_LENGTH:
+        cleaned_pin = pin.strip()
+        if (
+            not cleaned_email
+            or not cleaned_pin
+            or len(raw_email) > MAX_CREDENTIAL_INPUT_LENGTH
+            or len(pin) > MAX_CREDENTIAL_INPUT_LENGTH
+        ):
             record_failure()
-            await asyncio.to_thread(
-                verify_registration_pin,
-                "",
-                None,
-                iterations=pbkdf2_iterations,
-            )
+            await verify_dummy_registration_pin()
             return failure(HTTPStatus.UNAUTHORIZED, _INVALID_REGISTRATION_AUTH_MESSAGE)
 
         try:
             auth_row = await repository.fetch_registration_for_edit(cleaned_email)
-            manifest = await repository.fetch_manifest()
         except RegistrationClosedError as exc:
+            await verify_dummy_registration_pin()
             return failure(HTTPStatus.FORBIDDEN, str(exc))
         except ManifestStorageError as exc:
+            await verify_dummy_registration_pin()
             log_storage_failure("Registration authentication storage read failed", exc)
             return registration_unavailable()
 
-        pin_verifier = auth_row.pin_verifier if auth_row is not None else None
+        if auth_row is None:
+            record_failure()
+            await verify_dummy_registration_pin()
+            return failure(HTTPStatus.UNAUTHORIZED, _INVALID_REGISTRATION_AUTH_MESSAGE)
+
+        try:
+            manifest = await repository.fetch_manifest()
+        except ManifestStorageError as exc:
+            await verify_dummy_registration_pin()
+            log_storage_failure("Registration authentication storage read failed", exc)
+            return registration_unavailable()
+
+        pin_verifier = auth_row.pin_verifier
         verified = await asyncio.to_thread(
             verify_registration_pin,
             pin,

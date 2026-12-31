@@ -1,6 +1,12 @@
 import { DEFAULT_PHONE_COUNTRY, PHONE_COUNTRY_CODES } from './phone-country-codes'
 import { isSixDigitPinCode } from './postal-code'
 
+export const registrationFormModes = Object.freeze({
+  create: 'create',
+  unlock: 'unlock',
+  edit: 'edit',
+})
+
 export function serializeRegistrationRequestBody(form, phoneCountry) {
   const body = new FormData()
   for (const field of ['name', 'email', 'phone', 'interests', 'please_avoid']) {

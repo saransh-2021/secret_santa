@@ -58,7 +58,10 @@ from backend.database.mutations import (
     apply_reveal_mutation,
     validate_update_preserves_immutability,
 )
-from backend.database.relational import canonical_settings_write
+from backend.database.relational import (
+    canonical_settings_write,
+    normalize_registration_write_rows,
+)
 from backend.database.repository import RelationalManifestRepository
 from backend.email import EmailPlugin, PartialDeliveryError
 from backend.models.domain import (
@@ -768,28 +771,24 @@ class InMemoryCommittedStore(CommittedManifestStore):
             stored_participants: list[ParticipantInput] = []
             stored_timestamps: dict[str, str] = {}
             stored_verifiers: dict[str, bytes | None] = {}
-            for item in participants:
-                if isinstance(item, StoredRegistrationAuth):
-                    participant = item.participant
-                    registered_at = canonical_storage_datetime(item.registered_at)
-                    pin_verifier = None if clear_pin_verifiers else item.pin_verifier
-                else:
-                    participant = item
-                    existing_timestamp = self.registration_timestamps.get(item.giver_id)
-                    registered_at = canonical_storage_datetime(
-                        datetime.fromisoformat(existing_timestamp)
-                        if existing_timestamp is not None
-                        else now
-                    )
-                    pin_verifier = (
-                        None
-                        if clear_pin_verifiers
-                        else self.registration_pin_verifiers.get(item.giver_id)
-                    )
+            existing_registered_at = {
+                giver_id: datetime.fromisoformat(timestamp)
+                for giver_id, timestamp in self.registration_timestamps.items()
+            }
+            for normalized_row in normalize_registration_write_rows(
+                participants,
+                existing_registered_at=existing_registered_at,
+                existing_pin_verifiers=self.registration_pin_verifiers,
+                now=now,
+                clear_pin_verifiers=clear_pin_verifiers,
+            ):
+                participant = normalized_row.participant
                 stored_participants.append(participant.model_copy(deep=True))
-                stored_timestamps[participant.giver_id] = registered_at.isoformat()
+                stored_timestamps[participant.giver_id] = normalized_row.registered_at.isoformat()
                 stored_verifiers[participant.giver_id] = (
-                    bytes(pin_verifier) if pin_verifier is not None else None
+                    bytes(normalized_row.pin_verifier)
+                    if normalized_row.pin_verifier is not None
+                    else None
                 )
             self.registrations = stored_participants
             self.registration_timestamps = stored_timestamps

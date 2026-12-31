@@ -5,6 +5,19 @@ import { StatusPill } from '../../shared/ui/status-pill'
 import { actions, exportsByKind } from './routes'
 import { useUpdateHighlight } from './update-highlight'
 
+export const registrationRowModes = Object.freeze({
+  idle: 'idle',
+  rename: 'rename',
+  remove: 'remove',
+})
+
+export const registrationRowActions = Object.freeze({
+  rename: 'rename',
+  delete: 'delete',
+  open: 'open',
+  close: 'close',
+})
+
 export const RegistrationRow = memo(function RegistrationRow({
   number,
   giverId = null,
@@ -14,7 +27,7 @@ export const RegistrationRow = memo(function RegistrationRow({
   submit,
 }) {
   const highlightRef = useUpdateHighlight(`${number}:${name}`)
-  const [mode, setMode] = useState('idle')
+  const [mode, setMode] = useState(registrationRowModes.idle)
   const [draftName, setDraftName] = useState(name)
 
   if (!editable || !giverId) {
@@ -26,7 +39,7 @@ export const RegistrationRow = memo(function RegistrationRow({
     )
   }
 
-  if (mode === 'rename') {
+  if (mode === registrationRowModes.rename) {
     return (
       <li ref={highlightRef} className="flex items-center gap-2.5 py-2">
         <span className="w-6 shrink-0 text-xs text-(--organizer-muted)">{number}.</span>
@@ -35,12 +48,12 @@ export const RegistrationRow = memo(function RegistrationRow({
           onSubmit={(event) => {
             event.preventDefault()
             const form = new FormData()
-            form.set('action', 'rename')
+            form.set('action', registrationRowActions.rename)
             form.set('giver_id', giverId)
             form.set('expected_name', name)
             form.set('name', draftName)
             submit(actions.registrationEntry, form)
-            setMode('idle')
+            setMode(registrationRowModes.idle)
           }}
         >
           <input
@@ -62,7 +75,7 @@ export const RegistrationRow = memo(function RegistrationRow({
             type="button"
             className="secondary min-h-8 px-2 py-1 text-xs"
             aria-label={`Cancel rename for ${name}`}
-            onClick={() => setMode('idle')}
+            onClick={() => setMode(registrationRowModes.idle)}
           >
             Cancel
           </button>
@@ -71,7 +84,7 @@ export const RegistrationRow = memo(function RegistrationRow({
     )
   }
 
-  if (mode === 'remove') {
+  if (mode === registrationRowModes.remove) {
     return (
       <li ref={highlightRef} className="flex items-center gap-2.5 py-2">
         <span className="w-6 shrink-0 text-xs text-(--organizer-muted)">{number}.</span>
@@ -84,10 +97,10 @@ export const RegistrationRow = memo(function RegistrationRow({
             aria-label={`Confirm remove ${name}`}
             onClick={() => {
               const form = new FormData()
-              form.set('action', 'delete')
+              form.set('action', registrationRowActions.delete)
               form.set('giver_id', giverId)
               form.set('expected_name', name)
-              setMode('idle')
+              setMode(registrationRowModes.idle)
               submit(actions.registrationEntry, form)
             }}
           >
@@ -97,7 +110,7 @@ export const RegistrationRow = memo(function RegistrationRow({
             type="button"
             className="secondary min-h-8 px-2 py-1 text-xs"
             aria-label={`Cancel remove ${name}`}
-            onClick={() => setMode('idle')}
+            onClick={() => setMode(registrationRowModes.idle)}
           >
             Cancel
           </button>
@@ -118,7 +131,7 @@ export const RegistrationRow = memo(function RegistrationRow({
           aria-label={`Rename ${name}`}
           onClick={() => {
             setDraftName(name)
-            setMode('rename')
+            setMode(registrationRowModes.rename)
           }}
         >
           Rename
@@ -128,7 +141,7 @@ export const RegistrationRow = memo(function RegistrationRow({
           className="secondary min-h-8 px-2 py-1 text-xs"
           disabled={busy}
           aria-label={`Remove ${name}`}
-          onClick={() => setMode('remove')}
+          onClick={() => setMode(registrationRowModes.remove)}
         >
           Remove
         </button>
@@ -222,12 +235,12 @@ export function Setup({ data, download, submit, busy }) {
                 onClick={() => {
                   if (data.registration_open) {
                     const form = new FormData()
-                    form.set('action', 'close')
+                    form.set('action', registrationRowActions.close)
                     setConfirmingReopen(false)
                     submit(actions.toggle, form)
                   } else if (!data.draw_id) {
                     const form = new FormData()
-                    form.set('action', 'open')
+                    form.set('action', registrationRowActions.open)
                     submit(actions.toggle, form)
                   } else {
                     setConfirmingReopen(true)
@@ -264,7 +277,7 @@ export function Setup({ data, download, submit, busy }) {
                   disabled={busy}
                   onClick={() => {
                     const form = new FormData()
-                    form.set('action', 'open')
+                    form.set('action', registrationRowActions.open)
                     form.set('force_reopen', 'true')
                     setConfirmingReopen(false)
                     submit(actions.toggle, form)

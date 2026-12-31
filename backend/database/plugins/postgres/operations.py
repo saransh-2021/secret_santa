@@ -633,7 +633,7 @@ async def active_campaign_exists(
     draw_id: str,
     giver_ids: Sequence[str],
     kind: str,
-    now: Any,
+    now: datetime,
 ) -> bool:
     """Return whether a requested campaign has a pending or active leased row."""
     result = await conn.scalar(
@@ -657,8 +657,8 @@ async def enqueue_campaign_request(
     draw_id: str,
     giver_id: str,
     kind: str,
-    now: Any,
-    expires_at: Any,
+    now: datetime,
+    expires_at: datetime | None,
     arrival_date_label: str,
     include_revealed: bool,
 ) -> bool:
@@ -702,7 +702,7 @@ async def enqueue_campaign_request(
 async def ready_campaign_requests(
     conn: AsyncConnection,
     draw_id: str,
-    now: Any,
+    now: datetime,
     *,
     retry_failed: bool,
 ) -> list[Any]:
@@ -736,8 +736,8 @@ async def claim_campaign_request(
     giver_id: str,
     kind: str,
     claim: str,
-    now: Any,
-    lease_until: Any,
+    now: datetime,
+    lease_until: datetime,
     retry_failed: bool,
 ) -> bool:
     """Atomically lease one still-ready campaign row."""
@@ -778,7 +778,7 @@ async def finish_campaign_request(
     return result.scalar_one_or_none() is not None
 
 
-async def review_campaign_requests(conn: AsyncConnection, draw_id: str, now: Any) -> list[Any]:
+async def review_campaign_requests(conn: AsyncConnection, draw_id: str, now: datetime) -> list[Any]:
     """Return unexpired campaign rows whose lease outcome needs review."""
     result = await conn.execute(
         select(
@@ -805,8 +805,8 @@ async def claim_review_campaign_request(
     giver_id: str,
     kind: str,
     claim: str,
-    now: Any,
-    lease_until: Any,
+    now: datetime,
+    lease_until: datetime,
 ) -> bool:
     """Reserve one review campaign row with a new organizer claim."""
     result = await conn.execute(
@@ -856,7 +856,9 @@ async def finish_review_recovery_request(
     return result.scalar_one_or_none() is not None
 
 
-async def campaign_retry_timestamp(conn: AsyncConnection, draw_id: str, kind: str) -> Any | None:
+async def campaign_retry_timestamp(
+    conn: AsyncConnection, draw_id: str, kind: str
+) -> datetime | None:
     """Return the newest update timestamp for one campaign kind."""
     return await conn.scalar(
         select(func.max(_CAMPAIGNS.updated_at)).where(
@@ -881,7 +883,9 @@ async def campaign_targets_since(
     return tuple(str(value) for value in result.scalars())
 
 
-async def has_active_campaign(conn: AsyncConnection, draw_id: str, kind: str, now: Any) -> bool:
+async def has_active_campaign(
+    conn: AsyncConnection, draw_id: str, kind: str, now: datetime
+) -> bool:
     """Return whether one campaign has pending or active leased rows."""
     value = await conn.scalar(
         select(_CAMPAIGNS.giver_id)
@@ -897,7 +901,7 @@ async def has_active_campaign(conn: AsyncConnection, draw_id: str, kind: str, no
     return value is not None
 
 
-async def campaign_progress_rows(conn: AsyncConnection, draw_id: str, now: Any) -> list[Any]:
+async def campaign_progress_rows(conn: AsyncConnection, draw_id: str, now: datetime) -> list[Any]:
     """Return grouped campaign states, counts, and latest option snapshots."""
     effective_state = case(
         (
@@ -927,7 +931,7 @@ async def campaign_progress_rows(conn: AsyncConnection, draw_id: str, now: Any) 
 
 
 async def failed_campaign_targets(
-    conn: AsyncConnection, draw_id: str, kind: str, now: Any
+    conn: AsyncConnection, draw_id: str, kind: str, now: datetime
 ) -> list[str]:
     """Return confirmed failed campaign recipient IDs in stable order."""
     result = await conn.execute(
@@ -949,9 +953,9 @@ async def retry_campaign_requests(
     draw_id: str,
     kind: str,
     giver_ids: Sequence[str],
-    retry_at: Any,
-    now: Any,
-    expires_at: Any,
+    retry_at: datetime,
+    now: datetime,
+    expires_at: datetime | None,
 ) -> int:
     """Requeue unchanged confirmed-failure campaign rows only."""
     result = await conn.execute(

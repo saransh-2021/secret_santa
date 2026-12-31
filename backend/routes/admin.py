@@ -223,8 +223,12 @@ def authorize_draw_override(session: object, action: AdminPrivilegeAction) -> Re
     if not isinstance(action, AdminPrivilegeAction):
         raise TypeError("action must be an AdminPrivilegeAction")
     raw_role = getattr(session, "role", None)
-    role = str(raw_role).strip().lower() if raw_role is not None else "superadmin"
-    if role not in DRAW_OVERRIDE_ROLES:
+    if raw_role is None:
+        return None
+    role_value = getattr(raw_role, "value", raw_role)
+    if not isinstance(role_value, str):
+        role_value = str(role_value)
+    if role_value.strip().lower() not in DRAW_OVERRIDE_ROLES:
         return failure(
             HTTPStatus.FORBIDDEN,
             "Only an admin or superadmin may override an active draw.",
@@ -1113,9 +1117,11 @@ def build_admin_routers(
         """Open or close participant registration."""
         if rejected := await _check_submission(request, submission_id):
             return rejected
-        if action not in RegistrationAction:
+        try:
+            selected_action = RegistrationAction(action.strip().lower())
+        except ValueError:
             return failure(HTTPStatus.BAD_REQUEST, "Choose open or close registration.")
-        want_open = action.strip().lower() == RegistrationAction.OPEN
+        want_open = selected_action == RegistrationAction.OPEN
         force_flag = _form_flag(force_reopen)
         if (
             want_open

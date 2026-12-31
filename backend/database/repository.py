@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 
 from backend.constants import (
@@ -55,6 +55,60 @@ from backend.services.excel_io import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _remap_registration_auth_rows(
+    participants: Sequence[ParticipantInput],
+    auth_rows: Sequence[StoredRegistrationAuth],
+    old_to_new: Mapping[str, str],
+    *,
+    created: StoredRegistrationAuth | None = None,
+) -> list[StoredRegistrationAuth]:
+    """Carry private auth state across participant ID reindexing."""
+    auth_by_old = {row.participant.giver_id: row for row in auth_rows}
+    new_to_old = {new_id: old_id for old_id, new_id in old_to_new.items()}
+    created_by_id = {created.participant.giver_id: created} if created is not None else {}
+    return [
+        created_by_id[participant.giver_id]
+        if participant.giver_id in created_by_id
+        else StoredRegistrationAuth(
+            participant=participant,
+            pin_verifier=auth_by_old[new_to_old[participant.giver_id]].pin_verifier,
+            registered_at=auth_by_old[new_to_old[participant.giver_id]].registered_at,
+        )
+        for participant in participants
+    ]
+
+
+def _registration_pin_expired_by_draw(
+    row: StoredRegistrationAuth, manifest: DrawManifest | None
+) -> bool:
+    """Return whether a signup predates an active draw and therefore has no usable PIN."""
+    return manifest is not None and canonical_storage_datetime(
+        row.registered_at
+    ) <= canonical_storage_datetime(datetime.fromisoformat(manifest.created_at))
+
+
+def _validate_registration_curation(
+    auth_rows: Sequence[StoredRegistrationAuth],
+    is_open: bool | None,
+    manifest: DrawManifest | None,
+    *,
+    giver_id: str,
+    expected_name: str,
+) -> bool:
+    """Validate an organizer curation target and return its effective open state."""
+    effective_open = is_open if is_open is not None else (manifest is None and not auth_rows)
+    if manifest is not None and not effective_open:
+        raise ManifestOverwriteError(
+            "Reopen registration explicitly before editing signups while a draw is active."
+        )
+    target = next((row for row in auth_rows if row.participant.giver_id == giver_id), None)
+    if target is None:
+        raise RegistrationNotFoundError("Participant registration was not found.")
+    if target.participant.name != expected_name.strip():
+        raise ManifestOverwriteError("The signup roster changed. Refresh and try again.")
+    return effective_open
 
 
 class RelationalManifestRepository(ManifestRepository):
@@ -158,23 +212,20 @@ class RelationalManifestRepository(ManifestRepository):
                 interests=interests,
                 please_avoid=please_avoid,
             )
-            new_to_old = {new_id: old_id for old_id, new_id in old_to_new.items()}
-            auth_by_old = {row.participant.giver_id: row for row in auth_rows}
             now = canonical_storage_datetime(datetime.now(UTC))
-            next_rows = [
-                StoredRegistrationAuth(
-                    participant=participant,
+            created = next(
+                participant for participant in updated if participant.giver_id == created_giver_id
+            )
+            next_rows = _remap_registration_auth_rows(
+                updated,
+                auth_rows,
+                old_to_new,
+                created=StoredRegistrationAuth(
+                    participant=created,
                     pin_verifier=pin_verifier,
                     registered_at=now,
-                )
-                if participant.giver_id == created_giver_id
-                else StoredRegistrationAuth(
-                    participant=participant,
-                    pin_verifier=auth_by_old[new_to_old[participant.giver_id]].pin_verifier,
-                    registered_at=auth_by_old[new_to_old[participant.giver_id]].registered_at,
-                )
-                for participant in updated
-            ]
+                ),
+            )
             await self._store.write_registrations(
                 next_rows,
                 registration_open=True,
@@ -194,9 +245,7 @@ class RelationalManifestRepository(ManifestRepository):
         matched = next((row for row in auth_rows if row.participant.email.lower() == cleaned), None)
         if matched is None:
             return None
-        if manifest is not None and canonical_storage_datetime(
-            matched.registered_at
-        ) <= canonical_storage_datetime(datetime.fromisoformat(manifest.created_at)):
+        if _registration_pin_expired_by_draw(matched, manifest):
             return StoredRegistrationAuth(
                 participant=matched.participant,
                 pin_verifier=None,
@@ -231,11 +280,8 @@ class RelationalManifestRepository(ManifestRepository):
             )
             if matched is None:
                 raise RegistrationNotFoundError("Participant registration was not found.")
-            registration_predates_draw = manifest is not None and canonical_storage_datetime(
-                matched.registered_at
-            ) <= canonical_storage_datetime(datetime.fromisoformat(manifest.created_at))
             if (
-                registration_predates_draw
+                _registration_pin_expired_by_draw(matched, manifest)
                 or matched.pin_verifier is None
                 or not hmac.compare_digest(matched.pin_verifier, expected_pin_verifier)
             ):
@@ -250,16 +296,7 @@ class RelationalManifestRepository(ManifestRepository):
                 interests=interests,
                 please_avoid=please_avoid,
             )
-            new_to_old = {new_id: old_id for old_id, new_id in old_to_new.items()}
-            auth_by_old = {row.participant.giver_id: row for row in auth_rows}
-            next_rows = [
-                StoredRegistrationAuth(
-                    participant=participant,
-                    pin_verifier=auth_by_old[new_to_old[participant.giver_id]].pin_verifier,
-                    registered_at=auth_by_old[new_to_old[participant.giver_id]].registered_at,
-                )
-                for participant in updated
-            ]
+            next_rows = _remap_registration_auth_rows(updated, auth_rows, old_to_new)
             await self._store.write_registrations(
                 next_rows,
                 registration_open=True,
@@ -275,33 +312,19 @@ class RelationalManifestRepository(ManifestRepository):
             environment = await self._store.read_environment_settings()
             auth_rows, is_open = await self._store.read_registration_auth_rows()
             manifest = await self._verified_manifest()
-            effective_open = (
-                is_open if is_open is not None else (manifest is None and not auth_rows)
+            effective_open = _validate_registration_curation(
+                auth_rows,
+                is_open,
+                manifest,
+                giver_id=giver_id,
+                expected_name=expected_name,
             )
-            if manifest is not None and not effective_open:
-                raise ManifestOverwriteError(
-                    "Reopen registration explicitly before editing signups while a draw is active."
-                )
-            target = next((row for row in auth_rows if row.participant.giver_id == giver_id), None)
-            if target is None:
-                raise RegistrationNotFoundError("Participant registration was not found.")
-            if target.participant.name != expected_name.strip():
-                raise ManifestOverwriteError("The signup roster changed. Refresh and try again.")
             updated, old_to_new, changed = validate_and_rename_registration(
                 [row.participant for row in auth_rows],
                 target_giver_id=giver_id,
                 name=name,
             )
-            new_to_old = {new_id: old_id for old_id, new_id in old_to_new.items()}
-            auth_by_old = {row.participant.giver_id: row for row in auth_rows}
-            next_rows = [
-                StoredRegistrationAuth(
-                    participant=participant,
-                    pin_verifier=auth_by_old[new_to_old[participant.giver_id]].pin_verifier,
-                    registered_at=auth_by_old[new_to_old[participant.giver_id]].registered_at,
-                )
-                for participant in updated
-            ]
+            next_rows = _remap_registration_auth_rows(updated, auth_rows, old_to_new)
             await self._store.write_registrations(
                 next_rows,
                 registration_open=effective_open,
@@ -317,32 +340,18 @@ class RelationalManifestRepository(ManifestRepository):
             environment = await self._store.read_environment_settings()
             auth_rows, is_open = await self._store.read_registration_auth_rows()
             manifest = await self._verified_manifest()
-            effective_open = (
-                is_open if is_open is not None else (manifest is None and not auth_rows)
+            effective_open = _validate_registration_curation(
+                auth_rows,
+                is_open,
+                manifest,
+                giver_id=giver_id,
+                expected_name=expected_name,
             )
-            if manifest is not None and not effective_open:
-                raise ManifestOverwriteError(
-                    "Reopen registration explicitly before editing signups while a draw is active."
-                )
-            target = next((row for row in auth_rows if row.participant.giver_id == giver_id), None)
-            if target is None:
-                raise RegistrationNotFoundError("Participant registration was not found.")
-            if target.participant.name != expected_name.strip():
-                raise ManifestOverwriteError("The signup roster changed. Refresh and try again.")
             updated, old_to_new, changed = remove_and_reindex_registration(
                 [row.participant for row in auth_rows],
                 target_giver_id=giver_id,
             )
-            new_to_old = {new_id: old_id for old_id, new_id in old_to_new.items()}
-            auth_by_old = {row.participant.giver_id: row for row in auth_rows}
-            next_rows = [
-                StoredRegistrationAuth(
-                    participant=participant,
-                    pin_verifier=auth_by_old[new_to_old[participant.giver_id]].pin_verifier,
-                    registered_at=auth_by_old[new_to_old[participant.giver_id]].registered_at,
-                )
-                for participant in updated
-            ]
+            next_rows = _remap_registration_auth_rows(updated, auth_rows, old_to_new)
             await self._store.write_registrations(
                 next_rows,
                 registration_open=effective_open,

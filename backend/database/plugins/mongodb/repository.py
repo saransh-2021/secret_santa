@@ -82,8 +82,10 @@ from backend.database.relational import (
     assemble_settings,
     assemble_thank_you_record,
     draw_row,
+    normalize_registration_write_rows,
     participant_row,
     prepare_settings_write,
+    registration_write_participants,
     require_open_blob,
     settings_rows,
     thank_you_row,
@@ -489,10 +491,7 @@ class MongoCommittedStore(CommittedManifestStore):
         clear_pin_verifiers: bool = False,
     ) -> None:
         """Replace relational signup documents and persist the open flag."""
-        plain_participants = [
-            item.participant if isinstance(item, StoredRegistrationAuth) else item
-            for item in participants
-        ]
+        plain_participants = registration_write_participants(participants)
         blobs = await asyncio.gather(
             *(
                 asyncio.to_thread(
@@ -510,20 +509,16 @@ class MongoCommittedStore(CommittedManifestStore):
             existing = await operations.read_relational_registrations()
             existing_registered_at = {str(row["_id"]): row["registered_at"] for row in existing}
             existing_pin_verifier = {str(row["_id"]): row["pin_verifier"] for row in existing}
+            normalized = normalize_registration_write_rows(
+                participants,
+                existing_registered_at=existing_registered_at,
+                existing_pin_verifiers=existing_pin_verifier,
+                now=now,
+                clear_pin_verifiers=clear_pin_verifiers,
+            )
             registration_documents = []
-            for item, participant, blob in zip(
-                participants, plain_participants, blobs, strict=True
-            ):
-                if isinstance(item, StoredRegistrationAuth):
-                    registered_at = canonical_storage_datetime(item.registered_at)
-                    pin_verifier = None if clear_pin_verifiers else item.pin_verifier
-                else:
-                    registered_at = canonical_storage_datetime(
-                        existing_registered_at.get(item.giver_id, now)
-                    )
-                    pin_verifier = (
-                        None if clear_pin_verifiers else existing_pin_verifier.get(item.giver_id)
-                    )
+            for normalized_row, blob in zip(normalized, blobs, strict=True):
+                participant = normalized_row.participant
                 registration_documents.append(
                     RelationalRegistrationDocument(
                         id=participant.giver_id,
@@ -532,8 +527,8 @@ class MongoCommittedStore(CommittedManifestStore):
                         sealed_contact=bytes.fromhex(
                             blob.salt_hex + blob.nonce_hex + blob.ciphertext_hex
                         ),
-                        pin_verifier=pin_verifier,
-                        registered_at=registered_at,
+                        pin_verifier=normalized_row.pin_verifier,
+                        registered_at=normalized_row.registered_at,
                     )
                 )
             current_documents = await operations.read_environment_settings()

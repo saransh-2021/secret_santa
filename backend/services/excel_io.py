@@ -542,9 +542,12 @@ def _ensure_unique_registration_identity(
     *,
     name: str,
     email: str | None,
+    exclude_giver_id: str | None = None,
 ) -> None:
     canonical_name = _canonical_participant_name(name)
     for participant in existing:
+        if participant.giver_id == exclude_giver_id:
+            continue
         if _canonical_participant_name(participant.name) == canonical_name:
             msg = f"A participant with duplicate {COL_NAME} '{name}' is already registered."
             raise ExcelValidationError(msg)
@@ -593,7 +596,11 @@ def validate_and_append_registration_with_map(
         interests=interests,
         please_avoid=please_avoid,
     )
-    _ensure_unique_registration_identity(existing, name=normalized.name, email=normalized.email)
+    _ensure_unique_registration_identity(
+        existing,
+        name=normalized.name,
+        email=normalized.email,
+    )
 
     records = _sourced_participants(existing)
     records.append(_SourcedParticipantFields(None, normalized))
@@ -645,13 +652,11 @@ def validate_and_update_registration(
         interests=interests,
         please_avoid=please_avoid,
     )
-    other_participants = [
-        participant for participant in existing if participant.giver_id != target_giver_id
-    ]
     _ensure_unique_registration_identity(
-        other_participants,
+        existing,
         name=normalized.name,
         email=normalized.email,
+        exclude_giver_id=target_giver_id,
     )
 
     records = _sourced_participants(existing)
@@ -677,13 +682,11 @@ def validate_and_rename_registration(
         msg = f"Missing required field '{COL_NAME}'."
         raise ExcelValidationError(msg)
 
-    other_participants = [
-        participant for participant in existing if participant.giver_id != target_giver_id
-    ]
     _ensure_unique_registration_identity(
-        other_participants,
+        existing,
         name=cleaned_name,
         email=None,
+        exclude_giver_id=target_giver_id,
     )
     target_fields = _NormalizedParticipantFields(
         name=cleaned_name,

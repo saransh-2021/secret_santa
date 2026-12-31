@@ -9,6 +9,7 @@ import {
   mergePostalAddress,
   parseStoredAddress,
   parseStoredPhone,
+  registrationFormModes,
   serializeRegistrationEditRequestBody,
   serializeRegistrationRequestBody,
   updateAddressFieldState,
@@ -16,6 +17,7 @@ import {
 
 export {
   mergePostalAddress,
+  registrationFormModes,
   serializeRegistrationRequestBody,
   updateAddressFieldState,
 } from './registration-fields'
@@ -42,11 +44,188 @@ function SelectControl({ children, className = '' }) {
   )
 }
 
+function RegistrationAddressFields({ address, postalLookupStatus, updateAddressField }) {
+  return (
+    <fieldset className="address-field">
+      <legend>Delivery address</legend>
+      <label>
+        Street address
+        <textarea
+          required
+          autoComplete="street-address"
+          className="street-address-input"
+          name="address_line"
+          placeholder="House / building, street, landmark"
+          rows={3}
+          value={address.line}
+          onChange={(event) => updateAddressField('line', event.target.value)}
+        />
+      </label>
+      <div className="address-detail-row">
+        <label>
+          District
+          <input
+            required
+            autoComplete="address-level2"
+            name="district"
+            placeholder="Bengaluru Urban"
+            value={address.district}
+            onChange={(event) => updateAddressField('district', event.target.value, 'manual')}
+          />
+        </label>
+        <label>
+          State
+          <input
+            required
+            autoComplete="address-level1"
+            name="state"
+            placeholder="Karnataka"
+            value={address.state}
+            onChange={(event) => updateAddressField('state', event.target.value, 'manual')}
+          />
+        </label>
+        <label>
+          Country
+          <SelectControl>
+            <select
+              required
+              autoComplete="country-name"
+              name="country"
+              value={address.country}
+              onChange={(event) => updateAddressField('country', event.target.value, 'manual')}
+            >
+              {PHONE_COUNTRY_CODES.map(({ country }) => (
+                <option key={country} value={country}>
+                  {country}
+                </option>
+              ))}
+            </select>
+          </SelectControl>
+        </label>
+        <label>
+          Pincode
+          <input
+            required
+            autoComplete="postal-code"
+            inputMode="numeric"
+            maxLength={6}
+            name="pincode"
+            pattern="[0-9]{6}"
+            placeholder="560001"
+            value={address.pincode}
+            onChange={(event) => updateAddressField('pincode', event.target.value)}
+          />
+        </label>
+      </div>
+      {postalLookupStatus && <p className="field-hint">{postalLookupStatus}</p>}
+    </fieldset>
+  )
+}
+
+function RegistrationPhoneField({ editing, phoneCountry, selectPhoneCountry, unlockedSession }) {
+  return (
+    <fieldset className="phone-number-field">
+      <legend>Phone number</legend>
+      <div className="phone-number-control">
+        <SelectControl className="phone-country-control">
+          <select
+            required
+            aria-label="Country code"
+            autoComplete="tel-country-code"
+            name="country_code"
+            value={phoneCountry.country}
+            onChange={(event) => selectPhoneCountry(event.target.value)}
+          >
+            {PHONE_COUNTRY_CODES.map(({ country, code }) => (
+              <option key={country} value={country}>
+                {country} ({code})
+              </option>
+            ))}
+          </select>
+        </SelectControl>
+        <input
+          required
+          aria-label="Phone number"
+          autoComplete="tel-national"
+          defaultValue={editing ? unlockedSession?.localPhone : ''}
+          inputMode="tel"
+          minLength={6}
+          maxLength={20}
+          name="phone"
+          placeholder="98765 43210"
+          type="tel"
+        />
+      </div>
+    </fieldset>
+  )
+}
+
+function RegistrationFields({
+  address,
+  editing,
+  phoneCountry,
+  postalLookupStatus,
+  selectPhoneCountry,
+  unlockedSession,
+  updateAddressField,
+}) {
+  return (
+    <>
+      <label>
+        Full name
+        <input
+          required
+          name="name"
+          placeholder="John Doe"
+          defaultValue={editing ? unlockedSession?.name : ''}
+        />
+      </label>
+      <label>
+        Email
+        <input
+          required
+          type="email"
+          name="email"
+          placeholder="john@example.com"
+          defaultValue={editing ? unlockedSession?.email : ''}
+        />
+      </label>
+      <RegistrationAddressFields
+        address={address}
+        postalLookupStatus={postalLookupStatus}
+        updateAddressField={updateAddressField}
+      />
+      <RegistrationPhoneField
+        editing={editing}
+        phoneCountry={phoneCountry}
+        selectPhoneCountry={selectPhoneCountry}
+        unlockedSession={unlockedSession}
+      />
+      <label>
+        Interests (optional)
+        <input
+          name="interests"
+          placeholder="Books, travel, cooking"
+          defaultValue={editing ? unlockedSession?.interests : ''}
+        />
+      </label>
+      <label>
+        Please avoid (optional)
+        <input
+          name="please_avoid"
+          placeholder="Perfume, food allergies"
+          defaultValue={editing ? unlockedSession?.pleaseAvoid : ''}
+        />
+      </label>
+    </>
+  )
+}
+
 export function Registration({ page, onRegistered }) {
   const api = useApi()
   const { busy, clearError, error, run } = useTask()
   const [result, setResult] = useState()
-  const [mode, setMode] = useState('create')
+  const [mode, setMode] = useState(registrationFormModes.create)
   const [unlockedSession, setUnlockedSession] = useState()
   const [copied, setCopied] = useState(false)
   const [phoneCountry, setPhoneCountry] = useState(DEFAULT_PHONE_COUNTRY)
@@ -134,13 +313,13 @@ export function Registration({ page, onRegistered }) {
     setPhoneCountry(DEFAULT_PHONE_COUNTRY)
     setPostalLookupStatus('')
     setUnlockedSession(undefined)
-    setMode('create')
+    setMode(registrationFormModes.create)
   }
 
   function submitRegistration(event) {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
-    const editing = mode === 'edit'
+    const editing = mode === registrationFormModes.edit
     if (editing && !unlockedSession) return
     const body = editing
       ? serializeRegistrationEditRequestBody(
@@ -182,7 +361,7 @@ export function Registration({ page, onRegistered }) {
         interests: registration.interests ?? '',
         pleaseAvoid: registration.please_avoid ?? '',
       })
-      setMode('edit')
+      setMode(registrationFormModes.edit)
     })
   }
 
@@ -234,7 +413,7 @@ export function Registration({ page, onRegistered }) {
     </p>
   ) : null
 
-  if (mode === 'unlock') {
+  if (mode === registrationFormModes.unlock) {
     return (
       <>
         {drawWarning}
@@ -263,7 +442,7 @@ export function Registration({ page, onRegistered }) {
     )
   }
 
-  const editing = mode === 'edit'
+  const editing = mode === registrationFormModes.edit
   return (
     <>
       {drawWarning}
@@ -281,153 +460,21 @@ export function Registration({ page, onRegistered }) {
             className="link"
             onClick={() => {
               clearError()
-              setMode('unlock')
+              setMode(registrationFormModes.unlock)
             }}
           >
             Edit existing registration
           </button>
         )}
-        <label>
-          Full name
-          <input
-            required
-            name="name"
-            placeholder="John Doe"
-            defaultValue={editing ? unlockedSession?.name : ''}
-          />
-        </label>
-        <label>
-          Email
-          <input
-            required
-            type="email"
-            name="email"
-            placeholder="john@example.com"
-            defaultValue={editing ? unlockedSession?.email : ''}
-          />
-        </label>
-        <fieldset className="address-field">
-          <legend>Delivery address</legend>
-          <label>
-            Street address
-            <textarea
-              required
-              autoComplete="street-address"
-              className="street-address-input"
-              name="address_line"
-              placeholder="House / building, street, landmark"
-              rows={3}
-              value={address.line}
-              onChange={(event) => updateAddressField('line', event.target.value)}
-            />
-          </label>
-          <div className="address-detail-row">
-            <label>
-              District
-              <input
-                required
-                autoComplete="address-level2"
-                name="district"
-                placeholder="Bengaluru Urban"
-                value={address.district}
-                onChange={(event) => updateAddressField('district', event.target.value, 'manual')}
-              />
-            </label>
-            <label>
-              State
-              <input
-                required
-                autoComplete="address-level1"
-                name="state"
-                placeholder="Karnataka"
-                value={address.state}
-                onChange={(event) => updateAddressField('state', event.target.value, 'manual')}
-              />
-            </label>
-            <label>
-              Country
-              <SelectControl>
-                <select
-                  required
-                  autoComplete="country-name"
-                  name="country"
-                  value={address.country}
-                  onChange={(event) => updateAddressField('country', event.target.value, 'manual')}
-                >
-                  {PHONE_COUNTRY_CODES.map(({ country }) => (
-                    <option key={country} value={country}>
-                      {country}
-                    </option>
-                  ))}
-                </select>
-              </SelectControl>
-            </label>
-            <label>
-              Pincode
-              <input
-                required
-                autoComplete="postal-code"
-                inputMode="numeric"
-                maxLength={6}
-                name="pincode"
-                pattern="[0-9]{6}"
-                placeholder="560001"
-                value={address.pincode}
-                onChange={(event) => updateAddressField('pincode', event.target.value)}
-              />
-            </label>
-          </div>
-          {postalLookupStatus && <p className="field-hint">{postalLookupStatus}</p>}
-        </fieldset>
-        <fieldset className="phone-number-field">
-          <legend>Phone number</legend>
-          <div className="phone-number-control">
-            <SelectControl className="phone-country-control">
-              <select
-                required
-                aria-label="Country code"
-                autoComplete="tel-country-code"
-                name="country_code"
-                value={phoneCountry.country}
-                onChange={(event) => selectPhoneCountry(event.target.value)}
-              >
-                {PHONE_COUNTRY_CODES.map(({ country, code }) => (
-                  <option key={country} value={country}>
-                    {country} ({code})
-                  </option>
-                ))}
-              </select>
-            </SelectControl>
-            <input
-              required
-              aria-label="Phone number"
-              autoComplete="tel-national"
-              defaultValue={editing ? unlockedSession?.localPhone : ''}
-              inputMode="tel"
-              minLength={6}
-              maxLength={20}
-              name="phone"
-              placeholder="98765 43210"
-              type="tel"
-            />
-          </div>
-        </fieldset>
-        <label>
-          Interests (optional)
-          <input
-            name="interests"
-            placeholder="Books, travel, cooking"
-            defaultValue={editing ? unlockedSession?.interests : ''}
-          />
-        </label>
-        <label>
-          Please avoid (optional)
-          <input
-            name="please_avoid"
-            placeholder="Perfume, food allergies"
-            defaultValue={editing ? unlockedSession?.pleaseAvoid : ''}
-          />
-        </label>
+        <RegistrationFields
+          address={address}
+          editing={editing}
+          phoneCountry={phoneCountry}
+          postalLookupStatus={postalLookupStatus}
+          selectPhoneCountry={selectPhoneCountry}
+          unlockedSession={unlockedSession}
+          updateAddressField={updateAddressField}
+        />
         {error && <p role="alert">{error.message}</p>}
         <button disabled={busy}>
           {editing ? (busy ? 'Saving...' : 'Save changes') : busy ? 'Registering...' : 'Register'}
