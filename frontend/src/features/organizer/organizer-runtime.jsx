@@ -1,7 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { Gift, LogOut, ShieldCheck } from 'lucide-react'
+import { LogOut, ShieldCheck } from 'lucide-react'
 import { Snowfall } from '../../app/snowfall'
 import { ApiError, UNAUTHORIZED } from '../../shared/api/client'
+import { BrandMark } from '../../shared/ui/brand-mark'
 import { prefetchOn } from '../../shared/ui/prefetch'
 import { SecretInput } from '../../shared/ui/secret-input'
 import { Activity } from './activity'
@@ -251,7 +252,7 @@ export function OrganizerWorkspace({
     <main className="organizer min-h-dvh px-3 py-6 sm:px-6 sm:py-9">
       <Snowfall />
       <header className="mx-auto mb-5 flex w-full max-w-6xl items-center gap-3.5 px-1 text-cream sm:px-2">
-        <Gift className="size-7 shrink-0 text-gold sm:size-8" aria-hidden="true" />
+        <BrandMark compact className="shrink-0" />
         <div className="min-w-0">
           <h1 className="text-3xl text-inherit sm:text-4xl">{title}</h1>
           <p className="text-xs tracking-wide text-[#f3dfc1]/80 sm:text-sm">

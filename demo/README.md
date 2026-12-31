@@ -36,8 +36,7 @@ Build the portal once, then run the module entry point from the repository root.
 
 ```console
 npm --prefix frontend ci
-npm --prefix frontend run build
-npm --prefix frontend run routes
+npm --prefix frontend run build:portal
 python -m demo
 ```
 

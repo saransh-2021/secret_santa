@@ -11,9 +11,9 @@ export function serializeRoutesPayload() {
 }
 
 export function writeRoutesFile(outputPath) {
-  const parentDirectory = path.dirname(outputPath)
-  mkdirSync(parentDirectory, { recursive: true })
-  writeFileSync(outputPath, serializeRoutesPayload(), 'utf8')
+  const filePath = outputPath instanceof URL ? fileURLToPath(outputPath) : outputPath
+  mkdirSync(path.dirname(filePath), { recursive: true })
+  writeFileSync(filePath, serializeRoutesPayload(), 'utf8')
 }
 
 const entryPointPath = fileURLToPath(import.meta.url)
@@ -23,7 +23,7 @@ const isMainEntry =
 if (isMainEntry) {
   const outputPath =
     process.argv[2] === undefined
-      ? fileURLToPath(new URL('../dist/routes.json', import.meta.url))
+      ? new URL('../dist/routes.json', import.meta.url)
       : path.resolve(process.cwd(), process.argv[2])
   writeRoutesFile(outputPath)
 }

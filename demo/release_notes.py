@@ -4,40 +4,37 @@ from __future__ import annotations
 
 import argparse
 import re
-import tomllib
 from pathlib import Path
 from urllib.parse import quote
 
-from demo.packaging import standalone_release_assets
+from demo.release.metadata import load_release_metadata
 from demo.support import KULHAD_RELEASE_LINK
 
 _DOWNLOADS_START = "<!-- secret-santa-downloads:start -->"
 _DOWNLOADS_END = "<!-- secret-santa-downloads:end -->"
+_REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 
 
-def _wheel_asset_name() -> str:
-    """Return the universal wheel filename built from the project metadata."""
-    pyproject_path = Path(__file__).resolve().parents[1] / "pyproject.toml"
-    project = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))["project"]
-    distribution = re.sub(r"[-.]+", "_", project["name"])
-    version = project["version"]
-    return f"{distribution}-{version}-py3-none-any.whl"
+def _validate_repository(repository: str) -> None:
+    valid_shape = _REPOSITORY_PATTERN.fullmatch(repository)
+    has_dot_segment = any(segment in {".", ".."} for segment in repository.split("/"))
+    if not valid_shape or has_dot_segment:
+        raise ValueError("Repository must use the owner/name format.")
 
 
 def download_section(repository: str, tag: str) -> str:
     """Build one portable Markdown download section for a release tag."""
-    repository_parts = repository.split("/", maxsplit=1)
-    if len(repository_parts) != 2 or not all(repository_parts):
-        raise ValueError("Repository must use the owner/name format.")
+    _validate_repository(repository)
     if not tag.strip():
         raise ValueError("Release tag cannot be empty.")
     encoded_tag = quote(tag, safe="")
     release_url = f"https://github.com/{repository}/releases/download/{encoded_tag}"
-    wheel_name = _wheel_asset_name()
+    metadata = load_release_metadata()
     asset_links = "\n".join(
         f"- [{system}]({release_url}/{asset_name})"
-        for system, asset_name in standalone_release_assets()
+        for system, asset_name in metadata.release_assets()
     )
+    wheel_name = metadata.wheel_filename
     wheel_url = f"{release_url}/{wheel_name}"
     return (
         f"{_DOWNLOADS_START}\n"
@@ -45,16 +42,22 @@ def download_section(repository: str, tag: str) -> str:
         "Choose the executable for your operating system. This is a self-contained showcase of "
         "the production experience with fictional in-memory data.\n\n"
         f"{asset_links}\n"
-        f"- [Python wheel (Windows Smart App Control fallback)]({wheel_url})\n\n"
+        f"- [Python wheel (`uv` / Windows Smart App Control fallback)]({wheel_url})\n\n"
         f"[View every release asset](https://github.com/{repository}/releases/tag/{encoded_tag})\n\n"
+        "### Run from the Python wheel (`uv`)\n\n"
+        "With Python and `uv` installed, launch in one command:\n\n"
+        "```powershell\n"
+        f'uvx --from "{wheel_url}" {metadata.script_name}\n'
+        "```\n\n"
         "### Windows Smart App Control\n\n"
-        "Smart App Control can block unsigned executables and `uvx` generated launchers. "
-        "Run the wheel through Python directly without disabling the protection:\n\n"
+        "Windows Smart App Control can block unsigned `.exe` downloads and `uvx` generated "
+        "launchers. Do not turn off Smart App Control — run the wheel directly through Python "
+        "with this second `uv` command instead:\n\n"
         "```powershell\n"
         f'uv run --no-project --isolated --with "{wheel_url}" python -m demo\n'
         "```\n\n"
-        "The launcher prints the demo URL. Keep the terminal open, and press `Ctrl+C` "
-        "to stop the demo.\n\n"
+        "The launcher prints the local demo URL and opens your browser. Keep the terminal open, "
+        "and press `Ctrl+C` to stop the demo.\n\n"
         f"{KULHAD_RELEASE_LINK}\n"
         f"{_DOWNLOADS_END}"
     )
@@ -63,6 +66,10 @@ def download_section(repository: str, tag: str) -> str:
 def merge_download_section(body: str, repository: str, tag: str) -> str:
     """Append or replace the marked download links without duplicating them."""
     section = download_section(repository, tag)
+    start_count = body.count(_DOWNLOADS_START)
+    end_count = body.count(_DOWNLOADS_END)
+    if start_count > 1 or end_count > 1:
+        raise ValueError("Release body contains duplicate download markers.")
     start = body.find(_DOWNLOADS_START)
     end = body.find(_DOWNLOADS_END)
     if start == -1 and end == -1:

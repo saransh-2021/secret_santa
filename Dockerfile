@@ -4,7 +4,7 @@ COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
-RUN node ./scripts/write-routes.js /build/routes.json
+RUN node ./scripts/write-route-manifest.mjs /build/routes.json
 
 FROM python:3.13.14-slim-bookworm AS python-build
 WORKDIR /build

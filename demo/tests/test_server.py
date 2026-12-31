@@ -11,7 +11,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.constants import SECURITY_RESPONSE_HEADERS
-from demo.server import _CONTROL_TEMPLATE_TEXT, create_demo_app
+from demo.portal import _CONTROL_TEMPLATE_TEXT
+from demo.server import create_demo_app
 from demo.session import DemoSession, SessionPayload
 from demo.support import KULHAD_FLOATING_LINK, KULHAD_NEW_TAB_ATTRIBUTES, KULHAD_URL
 from demo.tests.helpers import write_portal

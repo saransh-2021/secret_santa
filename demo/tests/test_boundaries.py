@@ -14,7 +14,7 @@ from demo.support import KULHAD_LABEL, KULHAD_NEW_TAB_ATTRIBUTES, KULHAD_URL
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEMO_ROOT = PROJECT_ROOT / "demo"
-BASE_COMMIT = "f3a0a6dfd7297242528be4ede9456a1bd83079ff"
+BASE_COMMIT = "fcd5a2fe9e7500d5d9c414ce5254ccc891f64a82"
 REFACTOR_BRANCH = "version4"
 PROTECTED_PRODUCTION_PATHS = (
     "backend",
@@ -37,7 +37,6 @@ NEVER_TOUCH_REFACTOR_PATHS = (
 )
 APPROVED_REFACTOR_PATHS = frozenset(
     {
-        ".github/workflows/demo-release.yml",
         "Dockerfile",
         "backend/api/organizer.py",
         "backend/services/campaigns.py",
@@ -52,9 +51,7 @@ APPROVED_REFACTOR_PATHS = frozenset(
         "backend/tests/test_mailer.py",
         "backend/tests/test_matcher_and_proof.py",
         "backend/tests/test_settings.py",
-        "frontend/eslint.config.js",
-        "frontend/package.json",
-        "frontend/scripts/write-routes.js",
+        "frontend/scripts/write-route-manifest.mjs",
         "frontend/src/features/organizer/organizer-runtime.jsx",
         "frontend/src/features/organizer/organizer.jsx",
         "frontend/src/features/organizer/use-organizer.js",
@@ -331,6 +328,7 @@ def test_demo_documentation_replaces_legacy_walkthrough_without_losing_preview()
     }
     assert "0.%20Unwrap%20Animation%20Demo.gif" in root_readme
     assert "0.%20Unwrap%20Animation%20Demo.gif" in demo_readme
+    assert "./frontend/src/assets/brand/secret-santa.svg" in root_readme
     assert "WALKTHROUGH.md" not in root_readme
     assert f'<a href="{KULHAD_URL}" {KULHAD_NEW_TAB_ATTRIBUTES}>' in root_readme
     assert "Try locally" in root_readme

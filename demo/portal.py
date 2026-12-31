@@ -11,6 +11,13 @@ from typing import TYPE_CHECKING, cast
 from urllib.parse import quote
 
 from backend.container import PageRoutes, spa_route_entries
+from demo.constants import (
+    BRAND_LOGO_VITE_MODULE,
+    DEMO_INBOX_PATH,
+    DEMO_RESET_PATH,
+    DEMO_SAMPLE_PATH,
+    DEMO_SESSION_API_PATH,
+)
 from demo.scenarios import list_scenarios
 from demo.support import KULHAD_FLOATING_LINK
 
@@ -20,6 +27,7 @@ if TYPE_CHECKING:
 _BUILD_MANIFEST = Path(".vite") / "manifest.json"
 _ORGANIZER_MODULE = "src/features/organizer/organizer.jsx"
 _SAFE_BUNDLE_FILE = re.compile(r"assets/[A-Za-z0-9._-]+\.js")
+_SAFE_LOGO_FILE = re.compile(r"assets/[A-Za-z0-9._-]+\.svg")
 _CONTROL_TEMPLATE = Path(__file__).with_name("web") / "control.html"
 _CONTROL_TEMPLATE_TEXT = _CONTROL_TEMPLATE.read_text(encoding="utf-8")
 _COPY_ICON_HTML = (
@@ -46,6 +54,7 @@ class PortalAssets:
     organizer_shell: str
     public_routes: frozenset[str]
     organizer_routes: frozenset[str]
+    logo_url: str | None = None
 
 
 def is_complete_portal(root: Path) -> bool:
@@ -94,18 +103,57 @@ def _read_routes(root: Path) -> PageRoutes:
     return {"public": cast(list[str], public), "organizer": cast(list[str], organizer)}
 
 
-def _organizer_preload(root: Path) -> str:
+def _manifest_asset_path(
+    root: Path,
+    manifest: dict[str, object],
+    *,
+    module_key: str,
+    pattern: re.Pattern[str],
+    description: str,
+) -> str:
+    """Return one safe, existing asset path from a Vite manifest entry."""
+    module = manifest.get(module_key)
+    asset: object = module.get("file") if isinstance(module, dict) else None
+    if not isinstance(asset, str) or not pattern.fullmatch(asset):
+        raise ValueError(f"The {description} path is not a plain asset file.")
+    candidate = root / asset
+    if candidate.is_symlink():
+        raise ValueError(f"The {description} asset must not be a symlink.")
+    if not candidate.is_file():
+        raise ValueError(f"The {description} asset is missing from the portal build.")
+    if not candidate.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"The {description} asset path escapes the portal build.")
+    return asset
+
+
+def _organizer_preload(root: Path, manifest: dict[str, object]) -> str:
     """Return the production organizer module preload tag."""
-    manifest = _read_object(root / _BUILD_MANIFEST)
-    module = manifest.get(_ORGANIZER_MODULE)
-    bundle: object = module.get("file") if isinstance(module, dict) else None
-    if not isinstance(bundle, str) or not _SAFE_BUNDLE_FILE.fullmatch(bundle):
-        raise ValueError("The organizer bundle path is not a plain asset file.")
+    bundle = _manifest_asset_path(
+        root,
+        manifest,
+        module_key=_ORGANIZER_MODULE,
+        pattern=_SAFE_BUNDLE_FILE,
+        description="organizer bundle",
+    )
     return f'<link rel="modulepreload" href="/{bundle}">'
 
 
-def inject_kulhad_button(page: str, *, extra_head: str = "") -> str:
-    """Inject a passive support link and optional tags into a demo HTML shell."""
+def _logo_url(root: Path, manifest: dict[str, object]) -> str | None:
+    """Return the validated built SVG logo path when present in the Vite manifest."""
+    if BRAND_LOGO_VITE_MODULE not in manifest:
+        return None
+    asset = _manifest_asset_path(
+        root,
+        manifest,
+        module_key=BRAND_LOGO_VITE_MODULE,
+        pattern=_SAFE_LOGO_FILE,
+        description="brand logo",
+    )
+    return f"/{asset}"
+
+
+def inject_demo_shell_extras(page: str, *, extra_head: str = "") -> str:
+    """Inject optional head tags and the passive support link into a demo shell."""
     with_head = page
     if extra_head:
         with_head = page.replace("</head>", f"    {extra_head}\n  </head>", 1)
@@ -117,13 +165,28 @@ def render_control_page(session: DemoSession, payload: SessionPayload) -> str:
     page = _CONTROL_TEMPLATE_TEXT
     for marker, value in _control_replacements(session, payload).items():
         page = page.replace(marker, value)
-    return inject_kulhad_button(page)
+    favicon = (
+        f'<link rel="icon" type="image/svg+xml" '
+        f'href="{html.escape(session.portal.logo_url, quote=True)}">'
+        if session.portal.logo_url
+        else ""
+    )
+    return inject_demo_shell_extras(page, extra_head=favicon)
+
+
+def _render_brand_mark(session: DemoSession) -> str:
+    """Render the control-room header emblem from the built portal asset when present."""
+    if session.portal.logo_url is None:
+        return '<span class="brand-mark" aria-hidden="true">SS</span>'
+    escaped = html.escape(session.portal.logo_url, quote=True)
+    return f'<img class="brand-mark-logo" src="{escaped}" alt="">'
 
 
 def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict[str, str]:
     """Build escaped replacement values for every control-page template slot."""
     organizer = payload["organizer"]
     return {
+        "__BRAND_MARK__": _render_brand_mark(session),
         "__SCENARIO_TITLE__": html.escape(session.scenario.title),
         "__SCENARIO_GROUP__": html.escape(session.scenario.group),
         "__SCENARIO_SUMMARY__": html.escape(session.scenario.summary),
@@ -131,6 +194,8 @@ def _control_replacements(session: DemoSession, payload: SessionPayload) -> dict
         "__SCENARIO_ACTION_LABEL__": html.escape(session.scenario.action.label),
         "__SCENARIO_ACTION_PATH__": html.escape(payload["scenario_action_path"], quote=True),
         "__SCENARIO_OPTIONS__": _render_scenario_options(session),
+        "__DEMO_RESET_PATH__": html.escape(DEMO_RESET_PATH, quote=True),
+        "__DEMO_SESSION_API_PATH__": html.escape(DEMO_SESSION_API_PATH, quote=True),
         "__PARTICIPANT_PORTAL_ACTION__": _render_secondary_action(
             payload,
             destination="/",
@@ -223,10 +288,10 @@ def _render_secondary_action(
 
 def _render_demo_inbox_action(payload: SessionPayload) -> str:
     """Render the inbox shortcut with its live count when not already primary."""
-    if payload["scenario_action_path"] == "/__demo/inbox":
+    if payload["scenario_action_path"] == DEMO_INBOX_PATH:
         return ""
     return (
-        '<a id="demo-inbox-action" class="action" href="/__demo/inbox" '
+        f'<a id="demo-inbox-action" class="action" href="{DEMO_INBOX_PATH}" '
         'target="_blank" rel="noopener noreferrer"><span class="action-label">Demo inbox '
         f'<span id="email-count">({payload["email_count"]})</span></span></a>'
     )
@@ -236,7 +301,7 @@ def _render_sample_download(session: DemoSession) -> str:
     """Render the production workbook download only for scenarios that request it."""
     if not session.scenario.sample_workbook:
         return ""
-    return '<a class="action" href="/__demo/sample.xlsx" download>Download sample workbook</a>'
+    return f'<a class="action" href="{DEMO_SAMPLE_PATH}" download>Download sample workbook</a>'
 
 
 def _render_card(card: DemoHelperCard) -> str:
@@ -252,15 +317,17 @@ def load_portal_assets(root: Path, *, admin_root: str) -> PortalAssets:
         raise ValueError("The portal root is incomplete.")
     routes = _read_routes(root)
     spa_route_entries(routes, admin_root)
+    manifest = _read_object(root / _BUILD_MANIFEST)
     page = (root / "index.html").read_text(encoding="utf-8")
     organizer_tags = (
         f'<meta name="organizer-root" content="{quote(admin_root, safe="")}">\n'
-        f"    {_organizer_preload(root)}"
+        f"    {_organizer_preload(root, manifest)}"
     )
     return PortalAssets(
         root=root,
-        public_shell=inject_kulhad_button(page),
-        organizer_shell=inject_kulhad_button(page, extra_head=organizer_tags),
+        public_shell=inject_demo_shell_extras(page),
+        organizer_shell=inject_demo_shell_extras(page, extra_head=organizer_tags),
         public_routes=frozenset(routes["public"]),
         organizer_routes=frozenset(admin_root + suffix for suffix in routes["organizer"]),
+        logo_url=_logo_url(root, manifest),
     )

@@ -18,6 +18,7 @@ from backend.constants import (
     EmailCampaignKind,
     EmailDeliveryMode,
 )
+from demo.constants import DEMO_SESSION_API_PATH
 from demo.scenarios import ScenarioCatalog, get_scenario, register_scenario, unregister_scenario
 from demo.scenarios.contract import ScenarioAction, ScenarioSpec, SeedContext
 from demo.server import create_demo_app
@@ -25,7 +26,7 @@ from demo.session import DemoHelperCard, SessionHooks
 from demo.tests.helpers import write_portal
 
 
-def _write_portal(root: Path) -> None:
+def _write_portal(root: Path, *, include_brand_logo: bool = False) -> None:
     """Write the minimal complete portal used by control tests."""
     write_portal(
         root,
@@ -46,6 +47,7 @@ def _write_portal(root: Path) -> None:
             "/pairings",
             "/pairing-editor",
         ),
+        include_brand_logo=include_brand_logo,
     )
 
 
@@ -55,10 +57,11 @@ def _demo_app(
     *,
     scenario_id: str = "ready-to-unwrap",
     scenario_catalog: ScenarioCatalog = ScenarioCatalog.DEVELOPER,
+    include_brand_logo: bool = False,
 ) -> FastAPI:
     """Build a control-test app with optional hooks and a selected scenario."""
     portal = tmp_path / "dist"
-    _write_portal(portal)
+    _write_portal(portal, include_brand_logo=include_brand_logo)
     return create_demo_app(
         portal_root=portal,
         port=54321,
@@ -128,6 +131,32 @@ def test_developer_catalog_allows_hidden_scenario_reset(tmp_path: Path) -> None:
         assert client.get("/__demo/api/session").json()["scenario"]["id"] == (
             "queue-pending-worker-pass"
         )
+
+
+def test_controls_render_and_serve_built_brand_logo(tmp_path: Path) -> None:
+    """The control page uses and serves the validated built brand SVG."""
+    app = _demo_app(tmp_path, include_brand_logo=True)
+
+    with TestClient(app, base_url="http://127.0.0.1:54321") as client:
+        page = client.get("/__demo")
+        asset = client.get("/assets/secret-santa-a1.svg")
+
+    assert page.status_code == HTTPStatus.OK
+    assert '<img class="brand-mark-logo" src="/assets/secret-santa-a1.svg" alt="">' in page.text
+    assert '<link rel="icon" type="image/svg+xml" href="/assets/secret-santa-a1.svg">' in page.text
+    assert asset.status_code == HTTPStatus.OK
+
+
+def test_controls_render_brand_fallback_without_logo(tmp_path: Path) -> None:
+    """The control page keeps its text mark and omits a favicon without a logo."""
+    app = _demo_app(tmp_path)
+
+    with TestClient(app, base_url="http://127.0.0.1:54321") as client:
+        page = client.get("/__demo")
+
+    assert page.status_code == HTTPStatus.OK
+    assert '<span class="brand-mark" aria-hidden="true">SS</span>' in page.text
+    assert '<link rel="icon"' not in page.text
 
 
 def test_controls_render_grouped_scenarios_and_hook_card(tmp_path: Path) -> None:
@@ -597,10 +626,12 @@ def test_control_html_polls_live_session_every_1000_ms() -> None:
     control_html = (Path(__file__).resolve().parents[1] / "web" / "control.html").read_text(
         encoding="utf-8"
     )
+    assert "fetch('__DEMO_SESSION_API_PATH__'" in control_html
 
-    assert "fetch('/__demo/api/session'" in control_html
-    assert "setInterval(async () => {" in control_html
-    assert "}, 1000);" in control_html
+    rendered_html = control_html.replace("__DEMO_SESSION_API_PATH__", DEMO_SESSION_API_PATH)
+    assert f"fetch('{DEMO_SESSION_API_PATH}'" in rendered_html
+    assert "setInterval(async () => {" in rendered_html
+    assert "}, 1000);" in rendered_html
 
 
 def test_reset_rejects_bad_origin_csrf_and_failed_preparation(tmp_path: Path) -> None:

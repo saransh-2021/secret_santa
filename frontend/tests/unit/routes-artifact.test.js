@@ -9,7 +9,7 @@ import { expect, test } from 'vitest'
 
 import { paths } from '../../src/app/router.js'
 import { pages } from '../../src/features/organizer/routes.js'
-import { serializeRoutesPayload, writeRoutesFile } from '../../scripts/write-routes.js'
+import { serializeRoutesPayload, writeRoutesFile } from '../../scripts/write-route-manifest.mjs'
 
 const frontendRoot = fileURLToPath(new URL('../..', import.meta.url))
 const distRoutesPath = path.join(frontendRoot, 'dist', 'routes.json')
@@ -49,7 +49,7 @@ test('writes exact UTF-8 bytes and an explicit CLI path never writes dist/routes
     if (error.code !== 'ENOENT') throw error
   }
 
-  execFileSync(execPath, ['scripts/write-routes.js', customCliFile], {
+  execFileSync(execPath, ['scripts/write-route-manifest.mjs', customCliFile], {
     cwd: frontendRoot,
   })
 

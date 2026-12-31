@@ -274,7 +274,7 @@ The portal exposes one participant action, **Resend check-in email**. The partic
 **Apps Script queue consumer**
 
 1. Keep `GOOGLE_SCRIPT_SECRET` on the portal. In Apps Script project settings, add `CONSUMER_SECRET` with the same value and `PORTAL_BASE_URL` with the portal origin.
-2. Paste [Code.gs](Code.gs) into the project and run `installEmailQueueTrigger` once. Approve its `UrlFetchApp`, trigger and `MailApp` permissions. No Apps Script Web App deployment is required.
+2. Paste [Code.gs](../Code.gs) into the project and run `installEmailQueueTrigger` once. Approve its `UrlFetchApp`, trigger and `MailApp` permissions. No Apps Script Web App deployment is required.
 3. The one-minute trigger calls the authenticated claim and finish endpoints. It renders nothing itself: the backend re-checks current state, renders each message and returns a signed settlement receipt.
 
 **Local SMTP or Outlook consumer**
@@ -352,11 +352,11 @@ Nginx serves the React portal and proxies browser API requests, organizer downlo
 
 ### Rehearse locally with Docker
 
-Run from the Version 3 repository with a test-only `.env` and synthetic data. Keep relay and Outlook delivery disabled. Docker needs BuildKit; Compose requires Docker Compose v2.24 or newer.
+Run from the repository root with a test-only `.env` and synthetic data. Keep relay and Outlook delivery disabled. Docker needs BuildKit; Compose requires Docker Compose v2.24 or newer.
 
 ```powershell
-docker build --tag secret-santa:v3 .
-docker run --rm --stop-timeout 60 --env-file .env -e PORT=8090 -p 127.0.0.1:8090:8090 secret-santa:v3
+docker build --tag secret-santa:local .
+docker run --rm --stop-timeout 60 --env-file .env -e PORT=8090 -p 127.0.0.1:8090:8090 secret-santa:local
 ```
 
 From a second terminal, check `curl.exe --fail http://127.0.0.1:8090/health`. Nginx listens on the published port; the single Uvicorn worker is reachable only inside the container. Open `http://127.0.0.1:8090/` for the React portal. Unknown URLs return `404` rather than the React shell.
@@ -380,9 +380,9 @@ The `postgres` and `mongodb` services have no published ports and are reachable 
 
 Back up and restore the selected primary store as one consistent database. Restore into an isolated copy with the matching encryption and draw settings before restarting the app. Live deployments need their own persistent primary store.
 
-### 2.1 Select the Version 3 test revision
+### 2.1 Select the test revision
 
-Use the reviewed Version 3 commit on the upgrade branch for the Render test service. Do not change the production branch or service for this rehearsal. Use a separate test store and signing settings, disable delivery, and keep `.env`, participant files, and drafts out of Git and the image.
+Use the reviewed commit on the release or test branch for the Render test service. Do not change the production branch or service for this rehearsal. Use a separate test store and signing settings, disable delivery, and keep `.env`, participant files, and drafts out of Git and the image.
 
 ---
 
@@ -390,8 +390,8 @@ Use the reviewed Version 3 commit on the upgrade branch for the Render test serv
 
 1. Sign in to [Render Dashboard](https://dashboard.render.com/) -> **New +** -> **Web Service**. Create a separate test service manually. The checked-in `render.yaml` sets `APP_ENV=live`, so do not import it for this rehearsal.
 2. Connect your private GitHub repository:
-   - **Branch**: `version3-techstack-upgrade`. Render can deploy only commits published to GitHub.
-   - **Root Directory**: leave it blank if the Version 3 `Dockerfile` is at the repository root.
+   - **Branch**: the release or test branch containing the reviewed commit. Render can deploy only commits published to GitHub.
+   - **Root Directory**: leave it blank if the Dockerfile is at the repository root.
    - **Runtime**: `Docker`, with `./Dockerfile` and no Docker command override.
    - **Health Check Path**: `/health`
    - **Auto-Deploy**: Off. Configure test-only environment variables before deploying the reviewed commit.

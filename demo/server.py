@@ -20,7 +20,14 @@ from backend.constants import (
     SECURITY_RESPONSE_HEADERS,
 )
 from backend.services.excel_io import generate_sample_template_bytes
-from demo.portal import _CONTROL_TEMPLATE_TEXT as _CONTROL_TEMPLATE_TEXT
+from demo.constants import (
+    DEMO_PATH_PREFIX,
+    DEMO_RESET_PATH,
+    DEMO_SAMPLE_PATH,
+    DEMO_SCENARIOS_API_PATH,
+    DEMO_SESSION_API_PATH,
+    LOOPBACK_HOST,
+)
 from demo.portal import render_control_page
 from demo.scenarios import DEFAULT_SCENARIO, ScenarioCatalog, list_scenarios
 from demo.session import (
@@ -32,9 +39,7 @@ from demo.session import (
 from demo.session_controller import SessionController
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-_DEMO_PATH_PREFIX = "/__demo"
 _ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable"
-_DEMO_SAMPLE_ROUTE = "/__demo/sample.xlsx"
 _MAX_SCENARIO_ID_LENGTH = 100
 _DEMO_SECURITY_RESPONSE_HEADERS = SECURITY_RESPONSE_HEADERS
 
@@ -113,8 +118,8 @@ def create_demo_app(
         """Protect demo controls and serve portal shells from the active session."""
         current = controller.current
         path = request.url.path
-        if path == _DEMO_PATH_PREFIX or path.startswith(_DEMO_PATH_PREFIX + "/"):
-            if request.url.hostname != "127.0.0.1":
+        if path == DEMO_PATH_PREFIX or path.startswith(DEMO_PATH_PREFIX + "/"):
+            if request.url.hostname != LOOPBACK_HOST:
                 return JSONResponse(
                     {"detail": "Demo controls require the loopback host."},
                     status_code=HTTPStatus.FORBIDDEN,
@@ -145,24 +150,24 @@ def create_demo_app(
             response.headers[HEADER_CACHE_CONTROL] = _ASSET_CACHE_CONTROL
         return response
 
-    @app.get(_DEMO_PATH_PREFIX, response_class=HTMLResponse, include_in_schema=False)
+    @app.get(DEMO_PATH_PREFIX, response_class=HTMLResponse, include_in_schema=False)
     async def demo_controls() -> HTMLResponse:
         """Render the active scenario, passes, organizer helper and reset controls."""
         return HTMLResponse(await _control_page(controller.current))
 
-    @app.get("/__demo/api/session", include_in_schema=False)
+    @app.get(DEMO_SESSION_API_PATH, include_in_schema=False)
     async def demo_helper_payload() -> Response:
         """Return participant passes and organizer sign-in material without pairings."""
         return JSONResponse(await controller.current.helper_payload())
 
-    @app.get("/__demo/api/scenarios", include_in_schema=False)
+    @app.get(DEMO_SCENARIOS_API_PATH, include_in_schema=False)
     async def demo_scenario_catalog() -> Response:
         """Return starting points available in this process catalog."""
         return JSONResponse(
             [scenario.to_payload() for scenario in list_scenarios(scenario_catalog)]
         )
 
-    @app.get(_DEMO_SAMPLE_ROUTE, include_in_schema=False)
+    @app.get(DEMO_SAMPLE_PATH, include_in_schema=False)
     async def sample_workbook() -> Response:
         """Download the same fictional participant workbook used by organizer setup."""
         content = await asyncio.to_thread(generate_sample_template_bytes)
@@ -172,7 +177,7 @@ def create_demo_app(
             headers={"Content-Disposition": 'attachment; filename="sample_participants.xlsx"'},
         )
 
-    @app.post("/__demo/reset", include_in_schema=False)
+    @app.post(DEMO_RESET_PATH, include_in_schema=False)
     async def reset_demo(
         csrf_token: str = Form(default=""),
         scenario_id: str = Form(default=""),
@@ -205,11 +210,11 @@ def create_demo_app(
             )
         app.state.demo_session = replacement
         return JSONResponse(
-            {"destination": _DEMO_PATH_PREFIX, "scenario": replacement.scenario.to_payload()}
+            {"destination": DEMO_PATH_PREFIX, "scenario": replacement.scenario.to_payload()}
         )
 
     app.mount("/assets", StaticFiles(directory=initial.portal.root / "assets"), name="assets")
-    app.mount("/__demo", _SessionAppProxy(controller, "hook_app"), name="demo-hooks")
+    app.mount(DEMO_PATH_PREFIX, _SessionAppProxy(controller, "hook_app"), name="demo-hooks")
     app.mount("/", _SessionAppProxy(controller, "backend_app"), name="production-backend")
     return app
 
