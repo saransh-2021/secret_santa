@@ -573,6 +573,7 @@ async def test_campaign_targets_since_uses_existing_queue_timestamps(
 ) -> None:
     """Recovery queries return exact targets enqueued after the supplied claim boundary."""
     manifest = sample_manifest()
+    await plugin.manifests.initialize_manifest(manifest)
     cutoff = datetime.now(UTC) - timedelta(seconds=1)
     await plugin.recovery_queue.enqueue_campaign(
         manifest,
@@ -646,6 +647,7 @@ async def test_storage_plugin_preserves_uncertain_pin_review(
     if hasattr(repository_module, "utc_now_milliseconds"):
         monkeypatch.setattr(repository_module, "utc_now_milliseconds", lambda: clock)
     manifest = sample_manifest()
+    await plugin.manifests.initialize_manifest(manifest)
     assert await queue.enqueue(manifest, "p_001", RecoveryKind.PIN)
     job = (await queue.pending(manifest, retry_failed=False))[0]
     claim = await queue.claim(job, retry_failed=False)
@@ -810,6 +812,7 @@ async def test_campaign_queue_conflict_priority_claim_and_retry(plugin: Database
     """Campaign intent rows stay bounded, atomic, retry-safe and recovery-first."""
     queue = plugin.recovery_queue
     manifest = sample_manifest()
+    await plugin.manifests.initialize_manifest(manifest)
     kind = EmailCampaignKind.REMINDERS
     with pytest.raises(ValueError, match="active draw"):
         await queue.enqueue_campaign(
