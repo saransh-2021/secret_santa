@@ -279,6 +279,9 @@ def test_removed_cli_commands_and_flags_absent_from_active_code_and_compose() ->
         "--outlook-send",
         "--smtp-send",
         "--draft-only",
+        "--invites-dir",
+        "--force-reinitialize",
+        "load_pins_from_invite_dir",
     )
     active_sources = [CLI_FILE, PROJECT_ROOT / "compose.yaml"]
     active_sources.extend(

@@ -30,6 +30,16 @@ from backend.services.progress import announce, report
 from backend.settings import AppSettings
 
 EmailPluginBuilder = Callable[[EmailPluginName, AppSettings], EmailPlugin]
+ConfirmPrompt = Callable[[str], bool]
+
+
+def confirm_repeat_campaign(prompt: str) -> bool:
+    """Prompt on standard input and accept only y or yes (default No)."""
+    try:
+        answer = input(prompt)
+    except (EOFError, OSError):
+        return False
+    return answer.strip().lower() in {"y", "yes"}
 
 
 class OutlookDispatcher(Protocol):

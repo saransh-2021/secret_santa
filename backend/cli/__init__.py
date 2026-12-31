@@ -16,11 +16,13 @@ from backend.cli.context import (
 )
 from backend.cli.delivery import (
     CliUsageError,
+    ConfirmPrompt,
     DirectDeliveryCounts,
     EmailPluginBuilder,
     OutlookDispatcher,
     ResolvedCliDelivery,
     announce_consumer_readiness,
+    confirm_repeat_campaign,
     consumer_readiness_hint,
     deliver_campaign_batch,
     resolve_init_draw_delivery,
@@ -38,6 +40,7 @@ from backend.cli.worker import run_worker
 
 __all__ = [
     "CliUsageError",
+    "ConfirmPrompt",
     "DatabaseBuilder",
     "DirectDeliveryCounts",
     "EmailPluginBuilder",
@@ -48,6 +51,7 @@ __all__ = [
     "ResolvedCliDelivery",
     "announce_consumer_readiness",
     "build_parser",
+    "confirm_repeat_campaign",
     "consumer_readiness_hint",
     "deliver_campaign_batch",
     "managed_database",

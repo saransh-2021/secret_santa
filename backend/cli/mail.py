@@ -15,17 +15,18 @@ from backend.cli.context import (
 )
 from backend.cli.delivery import (
     CliUsageError,
+    ConfirmPrompt,
     EmailPluginBuilder,
     OutlookDispatcher,
     ResolvedCliDelivery,
     announce_consumer_readiness,
+    confirm_repeat_campaign,
     deliver_campaign_batch,
     resolve_mail_delivery,
 )
 from backend.constants import (
     ARRIVAL_CAMPAIGN_KINDS,
     CAMPAIGN_DRAFT_DIRS,
-    INVITE_DIR,
     PBKDF2_ITERATIONS,
     RECEIPT_KINDS,
     RETRY_DRAFTS_DIR,
@@ -33,16 +34,18 @@ from backend.constants import (
     CliMailTransport,
     EmailCampaignKind,
 )
-from backend.database import DatabasePlugin, ManifestRepository
+from backend.database import CampaignConflictError, DatabasePlugin, ManifestRepository
 from backend.email import EmailPlugin, OutlookAppFactory
 from backend.models.domain import DrawManifest, UnrevealedExportRow
 from backend.services.campaigns import (
     CampaignBatch,
     build_campaign_batch,
     build_retry_batch,
+    campaign_queue_targets,
     enforce_receipt_campaign_gate,
     enqueue_campaign_for_manifest,
     retry_queued_campaign,
+    select_campaign_targets,
     validate_unrevealed_rows_for_manifest,
 )
 from backend.services.excel_io import read_unrevealed_excel
@@ -74,7 +77,6 @@ def validate_mail_options(
     include_revealed: bool = False,
     force: bool = False,
     unrevealed_excel_path: Path | None = None,
-    invites_dir: Path | None = None,
     output_dir: Path | None = None,
 ) -> None:
     """Raise when campaign, retry, path, or delivery options are incompatible."""
@@ -88,12 +90,6 @@ def validate_mail_options(
         kind not in {EmailCampaignKind.REMINDERS, EmailCampaignKind.UNREVEALED_FALLBACK} or retry
     ):
         raise CliUsageError("--unrevealed-file is not valid for this campaign.")
-    if invites_dir is not None and (
-        kind not in {EmailCampaignKind.INVITES, EmailCampaignKind.REMINDERS}
-        or delivery.is_queue
-        or retry
-    ):
-        raise CliUsageError("--invites-dir is not valid for this campaign.")
     if output_dir is not None and delivery.is_queue:
         raise CliUsageError("--output-dir cannot be combined with queue delivery.")
 
@@ -118,6 +114,7 @@ async def _run_queued_mail(
     include_revealed: bool,
     force: bool,
     imported_rows: Sequence[UnrevealedExportRow] | None,
+    confirm_repeat: ConfirmPrompt,
     database: DatabasePlugin | None,
     repository: ManifestRepository | None,
     database_builder: DatabaseBuilder | None,
@@ -140,7 +137,44 @@ async def _run_queued_mail(
                 force_early=force,
             )
         else:
+            if kind in RECEIPT_KINDS:
+                enforce_receipt_campaign_gate(
+                    manifest,
+                    percent=settings.receipt_min_dispatched_percent,
+                    force=force,
+                )
+            if await active_db.recovery_queue.has_active_campaign(manifest, kind):
+                raise CampaignConflictError("Campaign delivery is already pending.")
             candidate_ids, ordered_ids = _resolve_unrevealed_targets(imported_rows, manifest)
+            selection = select_campaign_targets(
+                manifest,
+                kind=kind,
+                include_revealed=include_revealed,
+                candidate_giver_ids=candidate_ids,
+                ordered_giver_ids=ordered_ids,
+            )
+            queue_targets = campaign_queue_targets(manifest, kind, selection.giver_ids)
+            already_ran = (
+                kind in manifest.deliveries
+                or (await active_db.recovery_queue.campaign_retry_at(manifest, kind)) is not None
+            )
+            if already_ran and queue_targets:
+                confirmed = await asyncio.to_thread(
+                    confirm_repeat,
+                    f"Campaign '{kind.value}' already ran for draw '{manifest.draw_id}'. "
+                    f"Queue all {len(queue_targets)} eligible recipients again? [y/N]: ",
+                )
+                if not confirmed:
+                    announce(
+                        f"Stopped without re-running '{kind.value}'. "
+                        "Append --retry to target only failed recipients."
+                    )
+                    return MailRunResult(
+                        draw_id=manifest.draw_id,
+                        kind=kind,
+                        action=CliMailAction.QUEUE,
+                        via=None,
+                    )
             queued = await enqueue_campaign_for_manifest(
                 manifest=manifest,
                 queue=active_db.recovery_queue,
@@ -173,7 +207,6 @@ async def _build_direct_mail_batch(
     arrival_date: str | None,
     include_revealed: bool,
     imported_rows: Sequence[UnrevealedExportRow] | None,
-    invites_dir: Path | None,
     pbkdf2_iterations: int,
 ) -> CampaignBatch | None:
     if retry:
@@ -184,20 +217,12 @@ async def _build_direct_mail_batch(
             pbkdf2_iterations=pbkdf2_iterations,
         )
     candidate_ids, ordered_ids = _resolve_unrevealed_targets(imported_rows, manifest)
-    resolved_invites_dir = (
-        invites_dir
-        if invites_dir is not None
-        else (
-            INVITE_DIR if kind in {EmailCampaignKind.INVITES, EmailCampaignKind.REMINDERS} else None
-        )
-    )
     return await build_campaign_batch(
         manifest=manifest,
         kind=kind,
         settings=settings,
         arrival_date_label=arrival_date,
         include_revealed=include_revealed,
-        invites_dir=resolved_invites_dir,
         candidate_giver_ids=candidate_ids,
         ordered_giver_ids=ordered_ids,
         pbkdf2_iterations=pbkdf2_iterations,
@@ -214,7 +239,7 @@ async def _run_direct_mail(
     include_revealed: bool,
     force: bool,
     imported_rows: Sequence[UnrevealedExportRow] | None,
-    invites_dir: Path | None,
+    confirm_repeat: ConfirmPrompt,
     output_dir: Path | None,
     pbkdf2_iterations: int,
     database: DatabasePlugin | None,
@@ -232,7 +257,10 @@ async def _run_direct_mail(
         database=database,
         database_builder=database_builder,
     ) as active_repository:
-        manifest = await require_manifest(active_repository, refresh=retry)
+        manifest = await require_manifest(
+            active_repository,
+            refresh=retry or delivery.action == CliMailAction.SEND,
+        )
         if kind in RECEIPT_KINDS:
             enforce_receipt_campaign_gate(
                 manifest,
@@ -252,7 +280,6 @@ async def _run_direct_mail(
             arrival_date=arrival_date,
             include_revealed=include_revealed,
             imported_rows=imported_rows,
-            invites_dir=invites_dir,
             pbkdf2_iterations=pbkdf2_iterations,
         )
         if batch is None:
@@ -263,6 +290,35 @@ async def _run_direct_mail(
                 action=effective_action,
                 via=delivery.via,
             )
+        if (
+            not retry
+            and delivery.action == CliMailAction.SEND
+            and batch.named_emails
+            and (
+                kind in manifest.deliveries
+                or (
+                    database is not None
+                    and (await database.recovery_queue.campaign_retry_at(manifest, kind))
+                    is not None
+                )
+            )
+        ):
+            confirmed = await asyncio.to_thread(
+                confirm_repeat,
+                f"Campaign '{kind.value}' already ran for draw '{manifest.draw_id}'. "
+                f"Send to all {len(batch.named_emails)} eligible recipients again? [y/N]: ",
+            )
+            if not confirmed:
+                announce(
+                    f"Stopped without re-running '{kind.value}'. "
+                    "Append --retry to target only failed recipients."
+                )
+                return MailRunResult(
+                    draw_id=manifest.draw_id,
+                    kind=kind,
+                    action=effective_action,
+                    via=delivery.via,
+                )
         counts = await deliver_campaign_batch(
             batch,
             draw_id=manifest.draw_id,
@@ -303,8 +359,8 @@ async def run_mail(
     include_revealed: bool = False,
     force: bool = False,
     unrevealed_excel_path: Path | None = None,
-    invites_dir: Path | None = None,
     output_dir: Path | None = None,
+    confirm_repeat: ConfirmPrompt | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     database: DatabasePlugin | None = None,
     repository: ManifestRepository | None = None,
@@ -324,9 +380,9 @@ async def run_mail(
         include_revealed=include_revealed,
         force=force,
         unrevealed_excel_path=unrevealed_excel_path,
-        invites_dir=invites_dir,
         output_dir=output_dir,
     )
+    confirm_fn = confirm_repeat if confirm_repeat is not None else confirm_repeat_campaign
     imported_rows = (
         await asyncio.to_thread(read_unrevealed_excel, unrevealed_excel_path)
         if unrevealed_excel_path is not None
@@ -342,6 +398,7 @@ async def run_mail(
             include_revealed=include_revealed,
             force=force,
             imported_rows=imported_rows,
+            confirm_repeat=confirm_fn,
             database=database,
             repository=repository,
             database_builder=database_builder,
@@ -355,7 +412,7 @@ async def run_mail(
         include_revealed=include_revealed,
         force=force,
         imported_rows=imported_rows,
-        invites_dir=invites_dir,
+        confirm_repeat=confirm_fn,
         output_dir=output_dir,
         pbkdf2_iterations=pbkdf2_iterations,
         database=database,

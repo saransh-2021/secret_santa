@@ -156,6 +156,7 @@ async def run_init_draw(
     settings: AppSettings,
     output_dir: Path | None = None,
     sheet_name: str | None = None,
+    force: bool = False,
     force_reinitialize: bool = False,
     action: CliInitDrawAction | None = None,
     via: CliMailTransport | None = None,
@@ -169,6 +170,7 @@ async def run_init_draw(
     outlook_dispatcher: OutlookDispatcher | None = None,
 ) -> InitDrawResult:
     """Create a verified draw, apply invitation delivery, and return resulting counts."""
+    effective_force = force or force_reinitialize
     delivery = resolve_init_draw_delivery(action=action, via=via, settings=settings)
     participants = await asyncio.to_thread(
         read_participants_excel,
@@ -185,7 +187,7 @@ async def run_init_draw(
         return await _queue_initial_invites(
             bundle=bundle,
             settings=settings,
-            force_reinitialize=force_reinitialize,
+            force_reinitialize=effective_force,
             database=database,
             repository=repository,
             database_builder=database_builder,
@@ -199,7 +201,7 @@ async def run_init_draw(
         ) as active_repository:
             manifest = await active_repository.initialize_manifest(
                 bundle.manifest,
-                force_reinitialize=force_reinitialize,
+                force_reinitialize=effective_force,
             )
         return InitDrawResult(
             draw_id=manifest.draw_id,
@@ -211,7 +213,7 @@ async def run_init_draw(
         settings=settings,
         delivery=delivery,
         output_dir=output_dir,
-        force_reinitialize=force_reinitialize,
+        force_reinitialize=effective_force,
         pbkdf2_iterations=pbkdf2_iterations,
         database=database,
         repository=repository,

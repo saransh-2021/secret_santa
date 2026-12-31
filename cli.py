@@ -19,8 +19,10 @@ from backend.cli.admin import run_set_check_in as _run_set_check_in
 from backend.cli.context import DatabaseBuilder, NoActiveDrawError
 from backend.cli.delivery import (
     CliUsageError,
+    ConfirmPrompt,
     EmailPluginBuilder,
     OutlookDispatcher,
+    confirm_repeat_campaign,
     resolve_init_draw_delivery,
 )
 from backend.cli.draw import InitDrawResult, run_generate_template, validate_init_draw_options
@@ -79,6 +81,7 @@ async def run_init_draw(
     settings: AppSettings,
     output_dir: Path | None = None,
     sheet_name: str | None = None,
+    force: bool = False,
     force_reinitialize: bool = False,
     action: CliInitDrawAction | None = None,
     via: CliMailTransport | None = None,
@@ -92,13 +95,14 @@ async def run_init_draw(
     outlook_dispatcher: OutlookDispatcher | None = None,
 ) -> InitDrawResult:
     """Initialize a draw through root dependency hooks and return delivery counts."""
+    effective_force = force or force_reinitialize
     iterations = PBKDF2_ITERATIONS if pbkdf2_iterations is None else pbkdf2_iterations
     return await _run_init_draw(
         excel_path=excel_path,
         settings=settings,
         output_dir=output_dir,
         sheet_name=sheet_name,
-        force_reinitialize=force_reinitialize,
+        force=effective_force,
         action=action,
         via=via,
         pbkdf2_iterations=iterations,
@@ -123,8 +127,8 @@ async def run_mail(
     include_revealed: bool = False,
     force: bool = False,
     unrevealed_excel_path: Path | None = None,
-    invites_dir: Path | None = None,
     output_dir: Path | None = None,
+    confirm_repeat: ConfirmPrompt | None = None,
     pbkdf2_iterations: int | None = None,
     database: DatabasePlugin | None = None,
     repository: ManifestRepository | None = None,
@@ -146,8 +150,8 @@ async def run_mail(
         include_revealed=include_revealed,
         force=force,
         unrevealed_excel_path=unrevealed_excel_path,
-        invites_dir=invites_dir,
         output_dir=output_dir,
+        confirm_repeat=confirm_repeat,
         pbkdf2_iterations=iterations,
         database=database,
         repository=repository,
@@ -295,17 +299,21 @@ def _dispatch(args: argparse.Namespace, settings: AppSettings) -> int:
         via = CliMailTransport(args.via) if args.via else None
         delivery = resolve_init_draw_delivery(action=action, via=via, settings=settings)
         validate_init_draw_options(delivery=delivery, output_dir=args.output_dir)
-        asyncio.run(
-            run_init_draw(
-                excel_path=args.excel,
-                settings=settings,
-                output_dir=args.output_dir,
-                sheet_name=args.sheet,
-                force_reinitialize=bool(args.force_reinitialize),
-                action=action,
-                via=via,
+        try:
+            asyncio.run(
+                run_init_draw(
+                    excel_path=args.excel,
+                    settings=settings,
+                    output_dir=args.output_dir,
+                    sheet_name=args.sheet,
+                    force=bool(args.force),
+                    action=action,
+                    via=via,
+                )
             )
-        )
+        except ManifestOverwriteError:
+            announce("Active draw already exists. Pass --force to replace it intentionally.")
+            return 1
         return 0
     if args.command == OrganizerCommand.MAIL:
         asyncio.run(
@@ -319,8 +327,8 @@ def _dispatch(args: argparse.Namespace, settings: AppSettings) -> int:
                 include_revealed=bool(args.include_revealed),
                 force=bool(args.force),
                 unrevealed_excel_path=args.unrevealed_file,
-                invites_dir=args.invites_dir,
                 output_dir=args.output_dir,
+                confirm_repeat=confirm_repeat_campaign,
             )
         )
         return 0

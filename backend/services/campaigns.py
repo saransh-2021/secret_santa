@@ -6,7 +6,6 @@ import asyncio
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import cast
 
 from backend.constants import (
@@ -39,7 +38,6 @@ from backend.services.mailer import (
     PreparedEmail,
     draft_filename,
     ensure_mail_allowed,
-    load_pins_from_invite_dir,
     prepare_check_in_email,
     prepare_direct_reveal_email,
     prepare_event_thank_you_email,
@@ -432,16 +430,11 @@ def _resolve_pins_sync(
     manifest: DrawManifest,
     *,
     master_key: str,
-    invites_dir: Path | None,
     pbkdf2_iterations: int,
     entries: Sequence[EncryptedEntry],
 ) -> dict[str, str]:
     """Blocking version of the PIN lookup, meant to run on a worker thread."""
-    pins_by_giver_id = (
-        load_pins_from_invite_dir(invites_dir)
-        if any(entry.pin_encrypted_blob is None for entry in entries)
-        else {}
-    )
+    pins_by_giver_id: dict[str, str] = {}
     for entry in track("Preparing PINs", entries):
         if entry.pin_encrypted_blob is not None:
             pins_by_giver_id[entry.giver_id] = decrypt_participant_pin(
@@ -458,17 +451,15 @@ async def resolve_manifest_pins(
     manifest: DrawManifest,
     *,
     master_key: str,
-    invites_dir: Path | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
     entries: Sequence[EncryptedEntry] | None = None,
 ) -> dict[str, str]:
-    """Resolve participant PINs from optional local invite .emls and encrypted PIN vault blobs."""
+    """Resolve participant PINs from encrypted PIN vault blobs."""
     target_entries = entries if entries is not None else manifest.entries
     return await asyncio.to_thread(
         _resolve_pins_sync,
         manifest,
         master_key=master_key,
-        invites_dir=invites_dir,
         pbkdf2_iterations=pbkdf2_iterations,
         entries=target_entries,
     )
@@ -554,7 +545,6 @@ async def build_campaign_batch(
     arrival_date_label: str | None = None,
     include_revealed: bool = False,
     pins_override: Mapping[str, str] | None = None,
-    invites_dir: Path | None = None,
     candidate_giver_ids: set[str] | None = None,
     ordered_giver_ids: Sequence[str] | None = None,
     pbkdf2_iterations: int = PBKDF2_ITERATIONS,
@@ -634,7 +624,6 @@ async def build_campaign_batch(
             else await resolve_manifest_pins(
                 selected_manifest,
                 master_key=master_key,
-                invites_dir=invites_dir,
                 pbkdf2_iterations=pbkdf2_iterations,
             )
         )
@@ -670,7 +659,6 @@ async def build_campaign_batch(
             else await resolve_manifest_pins(
                 manifest,
                 master_key=master_key,
-                invites_dir=invites_dir,
                 pbkdf2_iterations=pbkdf2_iterations,
                 entries=to_remind,
             )

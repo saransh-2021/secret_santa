@@ -152,7 +152,7 @@ Choose the action and optional transport for the invite workflow (works with MFA
   ```
   `--action queue` cannot be combined with `--via`. The active queue consumer determines the transport; use one consumer at a time.
 
-*(Safety Lock: Re-running `init-draw` against an already-populated database is blocked by default so an active draw can never be overwritten accidentally. Pass `--force-reinitialize` only when intentionally replacing a draw.)*
+*(Safety Lock: Re-running `init-draw` against an already-populated database is blocked by default so an active draw can never be overwritten accidentally. Pass `--force` only when intentionally replacing a draw.)*
 
 ---
 
@@ -182,6 +182,8 @@ In TEST, email links default to `http://127.0.0.1:8000`, which has no pages; set
 ### 1.5 Send Reminders, Check-Ins, Queue Campaigns, or Direct Matches
 
 Use `python cli.py mail --kind <kind> --action <draft|send|queue> [--via <local|outlook|smtp>]` for organizer mail campaigns. The `queue` action needs no `--via`; the active consumer determines transport.
+
+The idempotent duplicate-campaign safeguard protects the active draw from accidental re-delivery. Re-running `python cli.py mail --kind <kind> --action queue` or `python cli.py mail --kind <kind> --action send --via <outlook|smtp>` after that campaign has already run prompts `[y/N]`, with **No** as the default. Declining or running non-interactively stops without re-sending and reminds the organizer to append `--retry` to target only failed recipients.
 
 1. **Reveal / Ordering Reminders** *(the first invitation/PIN email is already created by `init-draw`)*:
    ```powershell
@@ -223,7 +225,7 @@ Use `python cli.py mail --kind <kind> --action <draft|send|queue> [--via <local|
 
 Campaign commands show stage names, real item counts and elapsed time on stderr. During long operations, the interactive display updates every second and shows the time since the last progress update. A moving timer alone does not confirm delivery. Redirected logs use periodic updates instead of terminal redraws.
 
-Each nonempty CLI campaign writes to `<output-dir>/<draw-id>/<campaign>_<UTC timestamp>_<unique suffix>/`. Use only the printed run folder. Older files stay untouched. For legacy draws without an encrypted PIN vault, point `--invites-dir` directly at that draw's invite files.
+Each nonempty CLI campaign writes to `<output-dir>/<draw-id>/<campaign>_<UTC timestamp>_<unique suffix>/`. Use only the printed run folder. Older files stay untouched.
 
 #### Retrying a partial campaign
 

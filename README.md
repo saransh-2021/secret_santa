@@ -516,6 +516,8 @@ python cli.py mail --kind receipt_request --retry --action send --via outlook
 
 `--action queue` schedules or enqueues campaign and retry rows directly in the database queue with zero local decryption. Apps Script, the Docker `email-worker`, or `python cli.py worker --via {smtp,outlook}` can then consume them. `--action draft` creates local `.eml` files; add `--via outlook` for Classic Outlook drafts. `--action send --via {outlook,smtp}` sends immediately through Classic Outlook or TLS SMTP.
 
+The idempotent duplicate-campaign safeguard protects the active draw from accidental re-delivery. Re-running `python cli.py mail --kind <kind> --action queue` or `python cli.py mail --kind <kind> --action send --via <outlook|smtp>` after that campaign has already run prompts `[y/N]`, with **No** as the default. Declining or running non-interactively stops without re-sending and reminds the organizer to append `--retry` to target only failed recipients.
+
 Receipt links use `RECEIPT_EMAIL_MAX_AGE_SECONDS` (default seven days). The first receipt request or reminder is gated until `RECEIPT_MIN_DISPATCHED_PERCENT` of participants have confirmed dispatch (default 30% in this branch). Use `--force` or the organizer's **Send early anyway** option only for an explicitly approved early send.
 
 For offline confirmations, click a Dispatched or Received pill in **Activity**, or use **Actions > Manual check-in status**. The organizer can choose **Yes**, **No**, or **Unanswered** without sending a participant email. The same command is available locally:

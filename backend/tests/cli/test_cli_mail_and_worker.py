@@ -312,6 +312,19 @@ def test_removed_legacy_commands_are_rejected(command: str) -> None:
         build_parser().parse_args([command])
 
 
+def test_mail_parser_rejects_removed_invites_dir_option() -> None:
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["mail", "--kind", "invites", "--invites-dir", "drafts/invites"])
+
+
+def test_init_draw_parser_uses_force_and_rejects_legacy_force_reinitialize() -> None:
+    args = build_parser().parse_args(["init-draw", "--excel", "team.xlsx", "--force"])
+
+    assert args.force is True
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["init-draw", "--excel", "team.xlsx", "--force-reinitialize"])
+
+
 @pytest.mark.asyncio
 async def test_init_draw_queue_creates_verified_draw_and_all_invites(
     tmp_path: Path,
@@ -346,6 +359,36 @@ async def test_init_draw_none_creates_no_files_and_no_queue_rows(tmp_path: Path)
     assert result.queued_count == 0
     assert _eml_files(tmp_path) == []
     assert await database.recovery_queue.ready_jobs(manifest, retry_failed=False) == []
+
+
+@pytest.mark.asyncio
+async def test_init_draw_main_requires_force_to_replace_active_draw(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    database = InMemoryDatabasePlugin()
+    settings = _settings()
+    excel_path = _write_participants_workbook(tmp_path / "participants-force.xlsx")
+    _patch_cli_runtime(monkeypatch, settings, database)
+    arguments = [
+        "init-draw",
+        "--excel",
+        str(excel_path),
+        "--action",
+        CliInitDrawAction.NONE.value,
+    ]
+
+    assert await _call_main(arguments) == 0
+    original = await _require_manifest(database)
+    assert await _call_main(arguments) == 1
+    unchanged = await _require_manifest(database)
+    assert unchanged.draw_id == original.draw_id
+    assert "--force" in capsys.readouterr().out
+
+    assert await _call_main([*arguments, "--force"]) == 0
+    replacement = await _require_manifest(database)
+    assert replacement.draw_id != original.draw_id
 
 
 @pytest.mark.parametrize(
@@ -768,34 +811,6 @@ async def test_mail_retry_direct_targets_only_failed_campaign_delivery(
             [
                 "mail",
                 "--kind",
-                "dispatch_request",
-                "--action",
-                "draft",
-                "--invites-dir",
-                "drafts/invites",
-            ],
-            [
-                "mail",
-                "--kind",
-                "invites",
-                "--action",
-                "queue",
-                "--invites-dir",
-                "drafts/invites",
-            ],
-            [
-                "mail",
-                "--kind",
-                "invites",
-                "--action",
-                "queue",
-                "--retry",
-                "--invites-dir",
-                "drafts/invites",
-            ],
-            [
-                "mail",
-                "--kind",
                 "invites",
                 "--action",
                 "queue",
@@ -901,6 +916,245 @@ class _FailSecondSendPlugin(InMemoryEmailPlugin):
         if len(self.sent_batches) == 2:
             raise EmailTransportError("Simulated transient provider error.")
         return len(batch)
+
+
+async def _settle_first_invite_queue(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> tuple[InMemoryDatabasePlugin, DrawManifest]:
+    database = InMemoryDatabasePlugin()
+    settings = _settings()
+    await _initialize(tmp_path, database, settings=settings)
+    _patch_cli_runtime(monkeypatch, settings, database)
+
+    def reject_prompt(_prompt: str) -> str:
+        raise AssertionError("The first campaign must not prompt for confirmation.")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr("builtins.input", reject_prompt)
+        assert (
+            await _call_main(
+                [
+                    "mail",
+                    "--kind",
+                    EmailCampaignKind.INVITES.value,
+                    "--action",
+                    CliMailAction.QUEUE.value,
+                ]
+            )
+            == 0
+        )
+    manifest = await _require_manifest(database)
+    jobs = await database.recovery_queue.ready_jobs(manifest, retry_failed=False)
+    assert len(jobs) == PARTICIPANT_COUNT
+    assert "Queued 4 'invites' emails." in capsys.readouterr().out
+
+    email = _FailSecondSendPlugin()
+    assert (
+        await run_worker(
+            settings,
+            via=EmailWorkerPlugin.SMTP,
+            email_plugin=email,
+            pbkdf2_iterations=ITERATIONS,
+            database=database,
+        )
+        == 1
+    )
+    worker_output = capsys.readouterr().out
+    assert "sent=3, failed=1" in worker_output
+    assert len(email.sent_batches) == PARTICIPANT_COUNT
+    assert await database.recovery_queue.ready_jobs(manifest, retry_failed=False) == []
+    capsys.readouterr()
+    return database, manifest
+
+
+@pytest.mark.parametrize("answer", sorted(("", "n")))
+@pytest.mark.asyncio
+async def test_mail_queue_repeat_defaults_to_no_without_requeue(
+    answer: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    database, manifest = await _settle_first_invite_queue(tmp_path, monkeypatch, capsys)
+    prompts: list[str] = []
+
+    def respond(prompt: str) -> str:
+        prompts.append(prompt)
+        return answer
+
+    monkeypatch.setattr("builtins.input", respond)
+
+    assert (
+        await _call_main(
+            [
+                "mail",
+                "--kind",
+                EmailCampaignKind.INVITES.value,
+                "--action",
+                CliMailAction.QUEUE.value,
+            ]
+        )
+        == 0
+    )
+    assert len(prompts) == 1
+    assert "'invites'" in prompts[0]
+    assert "[y/N]" in prompts[0]
+    assert await database.recovery_queue.ready_jobs(manifest, retry_failed=False) == []
+    assert "--retry" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+async def test_mail_queue_repeat_defaults_to_no_when_stdin_is_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    database, manifest = await _settle_first_invite_queue(tmp_path, monkeypatch, capsys)
+
+    assert (
+        await _call_main(
+            [
+                "mail",
+                "--kind",
+                EmailCampaignKind.INVITES.value,
+                "--action",
+                CliMailAction.QUEUE.value,
+            ]
+        )
+        == 0
+    )
+    assert await database.recovery_queue.ready_jobs(manifest, retry_failed=False) == []
+    assert "--retry" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("answer", sorted(("y", "yes")))
+@pytest.mark.asyncio
+async def test_mail_queue_repeat_yes_requeues_all_eligible_recipients(
+    answer: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    database, manifest = await _settle_first_invite_queue(tmp_path, monkeypatch, capsys)
+    prompts: list[str] = []
+
+    def respond(prompt: str) -> str:
+        prompts.append(prompt)
+        return answer
+
+    monkeypatch.setattr("builtins.input", respond)
+
+    assert (
+        await _call_main(
+            [
+                "mail",
+                "--kind",
+                EmailCampaignKind.INVITES.value,
+                "--action",
+                CliMailAction.QUEUE.value,
+            ]
+        )
+        == 0
+    )
+    assert len(prompts) == 1
+    jobs = await database.recovery_queue.ready_jobs(manifest, retry_failed=False)
+    assert len(jobs) == PARTICIPANT_COUNT
+    assert "'invites'" in prompts[0]
+    assert "[y/N]" in prompts[0]
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("answer", sorted(("n", "y")))
+@pytest.mark.asyncio
+async def test_mail_send_repeat_requires_confirmation_for_new_direct_delivery(
+    answer: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    database = InMemoryDatabasePlugin()
+    settings = _settings()
+    await _initialize(tmp_path, database, settings=settings)
+    email = InMemoryEmailPlugin()
+    output_dir = tmp_path / "repeat-send"
+    _patch_cli_runtime(monkeypatch, settings, database, email)
+    arguments = [
+        "mail",
+        "--kind",
+        EmailCampaignKind.INVITES.value,
+        "--action",
+        CliMailAction.SEND.value,
+        "--via",
+        CliMailTransport.SMTP.value,
+        "--output-dir",
+        str(output_dir),
+    ]
+
+    def reject_prompt(_prompt: str) -> str:
+        raise AssertionError("The first direct send must not prompt for confirmation.")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr("builtins.input", reject_prompt)
+        assert await _call_main(arguments) == 0
+    original_files = _eml_files(output_dir)
+    assert len(original_files) == PARTICIPANT_COUNT
+    assert len(email.sent_batches) == 1
+    assert len(email.sent_batches[0]) == PARTICIPANT_COUNT
+    capsys.readouterr()
+    prompts: list[str] = []
+
+    def respond(prompt: str) -> str:
+        prompts.append(prompt)
+        return answer
+
+    monkeypatch.setattr("builtins.input", respond)
+
+    assert await _call_main(arguments) == 0
+    assert len(prompts) == 1
+    assert "'invites'" in prompts[0]
+    assert "[y/N]" in prompts[0]
+    if answer == "n":
+        assert len(email.sent_batches) == 1
+        assert _eml_files(output_dir) == original_files
+        assert "--retry" in capsys.readouterr().out
+    else:
+        assert len(email.sent_batches) == 2
+        assert all(len(batch) == PARTICIPANT_COUNT for batch in email.sent_batches)
+
+
+@pytest.mark.asyncio
+async def test_mail_draft_repeat_never_prompts_and_drafts_each_time(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = InMemoryDatabasePlugin()
+    settings = _settings()
+    await _initialize(tmp_path, database, settings=settings)
+    _patch_cli_runtime(monkeypatch, settings, database)
+
+    def reject_prompt(_prompt: str) -> str:
+        raise AssertionError("Draft delivery must not prompt for confirmation.")
+
+    monkeypatch.setattr("builtins.input", reject_prompt)
+    output_dirs = (tmp_path / "repeat-draft-first", tmp_path / "repeat-draft-second")
+    for output_dir in output_dirs:
+        assert (
+            await _call_main(
+                [
+                    "mail",
+                    "--kind",
+                    EmailCampaignKind.INVITES.value,
+                    "--action",
+                    CliMailAction.DRAFT.value,
+                    "--output-dir",
+                    str(output_dir),
+                ]
+            )
+            == 0
+        )
+        assert len(_eml_files(output_dir)) == PARTICIPANT_COUNT
 
 
 async def _live_round_trip(

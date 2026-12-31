@@ -86,9 +86,9 @@ def _add_init_draw_parser(commands: argparse._SubParsersAction[argparse.Argument
         help="Destination for generated .eml drafts; not valid with queue or none.",
     )
     parser.add_argument(
-        "--force-reinitialize",
+        "--force",
         action="store_true",
-        help="Replace an existing draw after its overwrite guard allows it.",
+        help="Replace an existing active draw intentionally.",
     )
     parser.add_argument(
         "--action",
@@ -154,12 +154,6 @@ def _add_mail_parser(commands: argparse._SubParsersAction[argparse.ArgumentParse
         type=Path,
         default=None,
         help="Export workbook restricting a new reminders or unrevealed_fallback campaign.",
-    )
-    parser.add_argument(
-        "--invites-dir",
-        type=Path,
-        default=None,
-        help="Directory of saved invite drafts used as the PIN source for invites/reminders.",
     )
     parser.add_argument(
         "--output-dir",

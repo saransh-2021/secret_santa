@@ -714,28 +714,6 @@ def prepare_dispatch_email(
     )
 
 
-def load_pins_from_invite_dir(invites_dir: Path | None) -> dict[str, str]:
-    """Load previously generated PINs by giver_id from local invite .eml files."""
-    if invites_dir is None or not invites_dir.exists():
-        return {}
-    pins_by_giver_id: dict[str, str] = {}
-    ending = f"_{DRAFT_STEMS[EmailCampaignKind.INVITES]}.eml"
-    for eml_path in sorted(invites_dir.glob(f"*{ending}")):
-        match = re.search(r"_(p_\d{3})$", eml_path.name.removesuffix(ending))
-        if not match:
-            continue
-        giver_id = match.group(1)
-        parsed = BytesParser(policy=policy.default).parsebytes(eml_path.read_bytes())
-        plain_part = parsed.get_body(preferencelist=("plain",))
-        if plain_part is None:
-            continue
-        content = str(plain_part.get_content())
-        pin_match = re.search(r"Your Private PIN:\s*([A-Za-z0-9]+)", content)
-        if pin_match:
-            pins_by_giver_id[giver_id] = pin_match.group(1).strip()
-    return pins_by_giver_id
-
-
 def _write_eml_batch_sync(
     named_emails: Sequence[tuple[str, PreparedEmail]],
     output_dir: Path,

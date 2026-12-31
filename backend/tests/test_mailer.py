@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import secrets
 import threading
@@ -80,6 +81,13 @@ from backend.tests.fakes import (
     sample_manifest,
 )
 from cli import run_init_draw, run_mail
+
+
+def test_load_pins_from_invite_dir_removed_from_mailer_and_campaigns() -> None:
+    """Legacy invite PIN loading is absent from mail and campaign APIs."""
+    assert not hasattr(mailer, "load_pins_from_invite_dir")
+    assert "invites_dir" not in inspect.signature(build_campaign_batch).parameters
+    assert "invites_dir" not in inspect.signature(run_mail).parameters
 
 
 @pytest.mark.parametrize(
@@ -1466,7 +1474,6 @@ async def test_cli_send_reminders_targets_pending_and_keeps_status_pending(
     rem_result = await run_mail(
         kind=EmailCampaignKind.REMINDERS,
         output_dir=reminder_dir,
-        invites_dir=invite_dir,
         settings=settings,
         pbkdf2_iterations=1_000,
         repository=driver.fresh_repository(),
@@ -1665,7 +1672,6 @@ async def test_cli_send_dispatch_reminders_skips_yes_and_reminds_no_or_unanswere
     res = await run_mail(
         kind=EmailCampaignKind.DISPATCH_REMINDERS,
         output_dir=disp_rem_dir,
-        invites_dir=None,
         arrival_date="19th Dec",
         settings=settings,
         repository=driver.fresh_repository(),
