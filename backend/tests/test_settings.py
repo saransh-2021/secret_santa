@@ -27,6 +27,10 @@ from backend.constants import (
     HTTP_WRITE_TIMEOUT,
     KDF_SALT_BYTES,
     PBKDF2_ITERATIONS,
+    ROUTE_GUESS_GAME_GUESS,
+    ROUTE_GUESS_GAME_HINT,
+    ROUTE_GUESS_GAME_JOIN,
+    ROUTE_GUESS_GAME_STATE,
     ROUTE_RECOVER_PIN,
     UNIFORM_PAYLOAD_BYTES,
     AppEnv,
@@ -370,7 +374,18 @@ def test_admin_secret_path_rejects_reserved_or_weak_paths(
 ) -> None:
     """Reject obvious or colliding admin paths such as /admin, /login, /, or /reveal."""
     monkeypatch.chdir(tmp_path)
-    for bad_path in ("/", "/admin", "/login", "/reveal", "/health", "no_leading_slash"):
+    for bad_path in (
+        "/",
+        "/admin",
+        "/login",
+        "/reveal",
+        "/health",
+        ROUTE_GUESS_GAME_JOIN,
+        ROUTE_GUESS_GAME_STATE,
+        ROUTE_GUESS_GAME_GUESS,
+        ROUTE_GUESS_GAME_HINT,
+        "no_leading_slash",
+    ):
         with pytest.raises(ValidationError):
             AppSettings(admin_secret_path=bad_path)
 

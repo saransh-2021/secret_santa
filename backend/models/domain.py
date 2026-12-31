@@ -20,6 +20,8 @@ from backend.constants import (
     DEFAULT_EVENT_CURRENCY,
     DEFAULT_EVENT_NAME,
     DEFAULT_EVENT_TIMEZONE,
+    DEFAULT_GUESS_GAME_CHANCES,
+    DEFAULT_GUESS_GAME_GROUP_SIZE,
     DEFAULT_PIN_RECOVERY_MINUTES,
     DEFAULT_RECEIPT_EMAIL_MAX_AGE_SECONDS,
     DEFAULT_RECEIPT_MIN_DISPATCHED_PERCENT,
@@ -206,6 +208,56 @@ class EncryptedGameRecord(BaseModel, frozen=True):
     draw_id: str
     revision: int = Field(ge=1)
     state_ciphertext: str
+
+
+class GuessAttempt(BaseModel, frozen=True):
+    """One commitment-bound participant guess."""
+
+    guessed_giver_id: str
+    guessed_commitment: str
+    correct: bool
+
+    def __init__(self, guessed_giver_id: str, guessed_commitment: str, correct: bool) -> None:
+        """Allow concise positional construction in pure rules and tests."""
+        super().__init__(
+            guessed_giver_id=guessed_giver_id,
+            guessed_commitment=guessed_commitment,
+            correct=correct,
+        )
+
+
+class GameHint(BaseModel, frozen=True):
+    """One commitment-bound Santa hint."""
+
+    text: str
+    santa_commitment: str
+
+    def __init__(self, text: str, santa_commitment: str) -> None:
+        """Allow concise positional construction in pure rules and tests."""
+        super().__init__(text=text, santa_commitment=santa_commitment)
+
+
+class GameTurn(BaseModel, frozen=True):
+    """Mutable-through-copy turn state for one participant."""
+
+    player_giver_id: str
+    group: int
+    chances: int
+    skipped: bool = False
+    guesses: tuple[GuessAttempt, ...] = ()
+    hints: tuple[GameHint, ...] = ()
+    shown_santa_giver_id: str | None = None
+    shown_santa_commitment: str | None = None
+
+
+class GuessGameState(BaseModel, frozen=True):
+    """Encrypted guessing-game aggregate persisted for one draw."""
+
+    is_open: bool = False
+    group_size: int = DEFAULT_GUESS_GAME_GROUP_SIZE
+    chances: int = DEFAULT_GUESS_GAME_CHANCES
+    group: int = 0
+    turns: tuple[GameTurn, ...] = ()
 
 
 DispatchRequest = CheckInRequest

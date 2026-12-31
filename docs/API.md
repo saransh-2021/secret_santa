@@ -15,6 +15,10 @@ Page data includes `event` with saved title, budget, `dispatch_date_label`, `arr
 | `/` | GET | registration and draw state; participants: list of giver_id and name |
 | `/register` | GET or POST name, email, address, phone, interests, please_avoid | availability and confirmation; preview is GET only |
 | `/reveal` | POST giver_id, pin | authorized recipient, repeat state, independent dispatch and receipt visibility/answers from recorded requests; no drafts |
+| `/guess-game/join` | POST giver_id, pin | `{token, game}` for a draw-bound, commitment-checked 12-hour participant session; works while closed and never records a reveal |
+| `/guess-game/state` | POST token | the exact privacy-filtered participant `game` view |
+| `/guess-game/guess` | POST token, guessed_giver_id | save one valid guess and return the committed participant `game` view |
+| `/guess-game/hint` | POST token, text | save one normalized 1-200 character hint and return the committed participant `game` view |
 | `/dispatch-status` | POST giver_id, pin, dispatched=yes/no | saved answer; changing Yes to No requires PIN |
 | `/dispatch-confirm` | GET or POST dispatch_token; optional confirm=1 or resend=1 | preview, explicit dispatch choice or renewal; never answer on renewal |
 | `/receipt-confirm` | GET or POST receipt_token; optional confirm=1 or resend=1 | preview, explicit receipt choice or renewal; never answer on renewal |
@@ -25,6 +29,8 @@ Page data includes `event` with saved title, budget, `dispatch_date_label`, `arr
 | `/forgot-pin`, `/resend-dispatch`, `/resend-receipt` | GET or POST email | neutral durable queue acceptance, even when every consumer is offline; legacy purpose-specific paths remain compatible |
 | `/resend-check-in` | GET or POST email | server creates one `/check-in-confirm#...` link for the current unresolved stage set and no mail when all applicable stages are complete |
 | `/recover-pin` | GET or POST token | explicitly redeem once from persistent queue state |
+
+Guessing-game tokens are signed separately from check-in links and are invalid after 12 hours, a draw change, or a viewer commitment change. `join` returns `game` with exact keys `is_open`, `shown_santa`, `player`, `santa`, and `board`. Closed games keep only `shown_santa`; player, Santa and board details stay private. A bad or expired token returns 401, a rule conflict returns 409, invalid hint input returns 422, and unavailable game storage returns 503 without internal details.
 
 New check-in email URLs contain a token in the URL fragment but no Yes/No value, purpose, Santa mapping, note or image. Capture and remove the fragment before rendering and send it only in the POST body. Opening a link is side-effect free. The backend reads current persisted state and decides which stages are open. Receipt renders before dispatch, and either, both or neither stage may be actionable independently.
 

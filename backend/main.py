@@ -30,6 +30,7 @@ from backend.security.mfa import AdminAuthenticator
 from backend.security.rate_limit import SlidingWindowRateLimiter
 from backend.services.automation import AutomationSchedulerService
 from backend.services.environment_settings import refresh_runtime_settings
+from backend.services.guess_game import GuessGameService
 from backend.services.keep_alive import SelfPingKeepAliveService
 from backend.services.organizer_live import OrganizerLiveHub
 from backend.settings import AppSettings, get_settings
@@ -78,6 +79,11 @@ def create_app(
     active_automation = automation_service or AutomationSchedulerService(
         active_settings,
         database=active_database,
+        pbkdf2_iterations=pbkdf2_iterations,
+    )
+    guess_game = GuessGameService(
+        active_settings,
+        repository=active_database.manifests,
         pbkdf2_iterations=pbkdf2_iterations,
     )
 
@@ -151,6 +157,7 @@ def create_app(
         repository=active_database.manifests,
         recovery_queue=active_database.recovery_queue,
         email=email,
+        guess_game=guess_game,
         pbkdf2_iterations=pbkdf2_iterations,
         automation_wake=active_automation.wake,
     )
@@ -167,6 +174,7 @@ def create_app(
         sse_heartbeat_seconds=sse_heartbeat_seconds,
         automation_wake=active_automation.wake,
     )
+    app.state.guess_game_service = guess_game
     app.include_router(probes)
     app.include_router(email_consumer, prefix=API_PREFIX)
     app.include_router(public_api, prefix=API_PREFIX, dependencies=[Depends(browser_api)])

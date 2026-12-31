@@ -29,6 +29,10 @@ from backend.constants import (
     API_PREFIX,
     HEADER_ORGANIZER_SYNC,
     ORGANIZER_SYNC_BACKGROUND_VALUE,
+    ROUTE_GUESS_GAME_GUESS,
+    ROUTE_GUESS_GAME_HINT,
+    ROUTE_GUESS_GAME_JOIN,
+    ROUTE_GUESS_GAME_STATE,
     DispatchAnswer,
     EmailCampaignKind,
 )
@@ -531,6 +535,51 @@ async def test_exact_json_response_contracts(
         assert set(board_payload["event"]) == EVENT_KEYS
         assert board_payload["pairs"]
         assert all(set(pair) == PAIR_KEYS for pair in board_payload["pairs"])
+    await repo.close()
+
+
+async def test_guess_game_route_contract(tmp_path: Path) -> None:
+    """The four participant game writes expose one stable response contract."""
+    settings, repo, bundle = await _build_admin_env(tmp_path)
+    app = create_app(settings=settings, database=_database(repo), pbkdf2_iterations=1_000)
+    handlers = {
+        (method.upper(), path)
+        for path, operations in app.openapi()["paths"].items()
+        for method in operations
+    }
+    routes = (
+        ROUTE_GUESS_GAME_JOIN,
+        ROUTE_GUESS_GAME_STATE,
+        ROUTE_GUESS_GAME_GUESS,
+        ROUTE_GUESS_GAME_HINT,
+    )
+    assert all((HTTPMethod.POST.value, API_PREFIX + route) in handlers for route in routes)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=HEADERS
+    ) as client:
+        joined = await client.post(
+            API_PREFIX + ROUTE_GUESS_GAME_JOIN,
+            data={
+                "giver_id": "p_001",
+                "pin": bundle.pins_by_giver_id["p_001"],
+            },
+        )
+        assert joined.status_code == HTTPStatus.OK
+        assert set(joined.json()) == {"token", "game"}
+        assert set(joined.json()["game"]) == {
+            "is_open",
+            "shown_santa",
+            "player",
+            "santa",
+            "board",
+        }
+        state = await client.post(
+            API_PREFIX + ROUTE_GUESS_GAME_STATE,
+            data={"token": joined.json()["token"]},
+        )
+        assert state.status_code == HTTPStatus.OK
+        assert state.json() == joined.json()["game"]
     await repo.close()
 
 

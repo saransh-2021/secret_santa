@@ -50,6 +50,7 @@ from backend.models.domain import (
 )
 from backend.routes.check_in_email import build_check_in_update_router
 from backend.routes.dispatch_email import build_check_in_email_router
+from backend.routes.guess_game import build_guess_game_router
 from backend.routes.pin_recovery import build_pin_recovery_router
 from backend.security.crypto import (
     CryptoDecryptionError,
@@ -62,7 +63,9 @@ from backend.security.participant import authenticate_pin_match
 from backend.security.thank_you import decrypt_thank_you_content
 from backend.services.automation import automation_timeline, registration_closes_label
 from backend.services.excel_io import ExcelValidationError
+from backend.services.guess_game import GuessGameService
 from backend.services.postal_code import PostalCodeLookupError, lookup_india_postal_code
+from backend.services.recipient_match import match_recipient_entry
 from backend.services.recovery import RecoveryMailer
 from backend.settings import AppSettings
 
@@ -128,6 +131,7 @@ def build_public_api_router(
     repository: ManifestRepository,
     recovery_queue: RecoveryQueueRepository,
     email: EmailPlugin | None,
+    guess_game: GuessGameService,
     pbkdf2_iterations: int,
     automation_wake: Callable[[], None] | None = None,
 ) -> APIRouter:
@@ -156,6 +160,14 @@ def build_public_api_router(
             pbkdf2_iterations=pbkdf2_iterations,
         )
     )
+    router.include_router(
+        build_guess_game_router(
+            settings=settings,
+            repository=repository,
+            service=guess_game,
+            pbkdf2_iterations=pbkdf2_iterations,
+        )
+    )
 
     def _image_id(*, draw_id: str, santa_giver_id: str, recipient_giver_id: str, index: int) -> str:
         """Create an opaque, draw-bound image identifier without exposing participant ids."""
@@ -176,14 +188,7 @@ def build_public_api_router(
         if authenticated is None:
             return None
         santa, recipient = authenticated
-        recipient_entry = next(
-            (
-                entry
-                for entry in manifest.entries
-                if entry.giver_email == recipient.email and entry.giver_name == recipient.name
-            ),
-            None,
-        )
+        recipient_entry = match_recipient_entry(manifest, recipient)
         if recipient_entry is None:
             return None
         record = await repository.fetch_thank_you(recipient_entry.giver_id)

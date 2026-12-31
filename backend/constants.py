@@ -45,6 +45,15 @@ class CheckInPurpose(StrEnum):
     RECEIPT = "receipt"
 
 
+class GuessTurnStatus(StrEnum):
+    """Derived progress state for one guessing-game turn."""
+
+    ACTIVE = "active"
+    SOLVED = "solved"
+    MISSED = "missed"
+    SKIPPED = "skipped"
+
+
 class AutomationMilestone(StrEnum):
     """Ordered lifecycle milestones scheduled by the organizer."""
 
@@ -617,6 +626,15 @@ MAX_CLIENT_IP_LENGTH = 64
 DEFAULT_RATE_LIMIT_MAX_KEYS = 4096
 MAX_PAIRINGS_CACHE_ENTRIES = 4
 MAX_DOWNLOAD_SLUG_LENGTH = 48
+DEFAULT_GUESS_GAME_GROUP_SIZE = 3
+GUESS_GAME_MAX_GROUP_DIVISOR = 3
+DEFAULT_GUESS_GAME_CHANCES = 3
+GUESS_GAME_MAX_CHANCES = 10
+GUESS_GAME_HINT_MAX_LENGTH = 200
+GUESS_GAME_TOKEN_MAX_AGE_SECONDS = 12 * 60 * 60
+GUESS_GAME_STATE_CACHE_SECONDS = 2.0
+GUESS_GAME_CAS_RETRIES = 5
+GUESS_GAME_STATE_AAD = b"secret-santa-guess-game-state-v1"
 
 # Registration-contact settings
 REGISTRATION_CONTACT_AAD = b"secret-santa-registration-contact-v1"
@@ -678,6 +696,10 @@ ROUTE_RECEIPT_EMAIL = "/receipt-confirm"
 ROUTE_CHECK_IN_EMAIL = "/check-in-confirm"
 ROUTE_THANK_YOU_VIEW = "/thank-you-view"
 ROUTE_THANK_YOU_IMAGE = "/thank-you-image/{image_id}"
+ROUTE_GUESS_GAME_JOIN = "/guess-game/join"
+ROUTE_GUESS_GAME_STATE = "/guess-game/state"
+ROUTE_GUESS_GAME_GUESS = "/guess-game/guess"
+ROUTE_GUESS_GAME_HINT = "/guess-game/hint"
 ROUTE_FORGOT_PIN = "/forgot-pin"
 ROUTE_RESEND_CHECK_IN = "/resend-check-in"
 ROUTE_RESEND_DISPATCH = "/resend-dispatch"
@@ -727,6 +749,10 @@ FORBIDDEN_ADMIN_PATHS: frozenset[str] = frozenset(
         ROUTE_RECEIPT_EMAIL,
         ROUTE_CHECK_IN_EMAIL,
         ROUTE_THANK_YOU_VIEW,
+        ROUTE_GUESS_GAME_JOIN,
+        ROUTE_GUESS_GAME_STATE,
+        ROUTE_GUESS_GAME_GUESS,
+        ROUTE_GUESS_GAME_HINT,
         ROUTE_FORGOT_PIN,
         ROUTE_RESEND_CHECK_IN,
         ROUTE_RESEND_DISPATCH,
@@ -757,6 +783,7 @@ MONGO_CHANGE_STREAM_UNSUPPORTED_CODES: frozenset[int] = frozenset({40573, 136, 3
 MAX_PENDING_ADMIN_FORMS = 64
 ADMIN_SESSION_SIGNER_SALT = "secret-santa-admin-session-v1"
 ADMIN_CLAIM_PREFIX = "admin"
+GUESS_GAME_TOKEN_SIGNER_SALT = "secret-santa-guess-game-token-v1"  # noqa: S105
 DISPATCH_SIGNER_SALT = "secret-santa-dispatch-signer-v1"
 DISPATCH_CLAIM_MAX_AGE_SECONDS = 3600
 DISPATCH_CLAIM_PREFIX = "dispatch"
