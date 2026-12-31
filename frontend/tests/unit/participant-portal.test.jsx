@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, test, vi } from 'vitest'
 import { ApiProvider } from '../../src/app/providers'
 import { actions, routes } from '../../src/app/router'
-import { Participant } from '../../src/features/participant/portal'
+import { Participant, shouldSkipUnwrap } from '../../src/features/participant/portal'
 import { ApiError } from '../../src/shared/api/client'
 
 const request = { arrival_date_label: 'Dec 24' }
@@ -118,4 +118,55 @@ test('failed reveal can retry and hiding resets the revealed match and credentia
 
   await waitFor(() => expect(screen.getByRole('combobox', { name: 'Your name' }).value).toBe(''))
   expect(screen.getByLabelText('Private PIN').value).toBe('')
+})
+
+test.each([
+  [{ reveal_count: 1, dispatch_visible: true }, false],
+  [
+    {
+      reveal_count: 3,
+      dispatch_visible: false,
+      dispatched: null,
+      receipt_visible: false,
+      received: null,
+      thank_you_available: false,
+    },
+    false,
+  ],
+  [{ reveal_count: 2, dispatch_visible: true }, true],
+])('shouldSkipUnwrap returns %s for %j', (match, expected) => {
+  expect(shouldSkipUnwrap(match)).toBe(expected)
+})
+
+test('participant portal omits inactive follow-up sections', async () => {
+  const match = {
+    event: {},
+    recipient: { name: 'Recipient', address: 'Delivery address' },
+    receipt_visible: false,
+    receipt_request: request,
+    received: null,
+    dispatch_visible: false,
+    dispatch_request: request,
+    dispatched: null,
+    thank_you_available: false,
+    reveal_count: 1,
+    draw_id: 'draw-1',
+    commitment_prefix: 'commitment',
+  }
+  render(
+    provider(
+      vi.fn().mockResolvedValue(match),
+      <Participant
+        page={{ draw_ready: true, participants: [{ giver_id: 'p_001', name: 'Test Member' }] }}
+        navigate={vi.fn()}
+      />,
+    ),
+  )
+
+  revealForm()
+  await screen.findByRole('button', { name: 'Unwrap your gift' })
+  expect(screen.queryByRole('heading', { name: 'Gift receipt check-in' })).toBeNull()
+  expect(screen.queryByRole('heading', { name: 'Gift dispatch check-in' })).toBeNull()
+  expect(screen.queryByText(/Thank-you from/)).toBeNull()
+  expect(document.querySelector('.check-in-stack')).toBeNull()
 })

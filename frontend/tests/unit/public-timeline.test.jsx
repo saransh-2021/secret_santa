@@ -1,9 +1,19 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor } from '@testing-library/react'
-import { describe, expect, test, vi } from 'vitest'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { App } from '../../src/app/App'
 import { ApiProvider } from '../../src/app/providers'
 import { routes } from '../../src/app/router'
+
+afterEach(cleanup)
+
+const exchangeStages = [
+  { stage: 'registration', label: 'Registration', state: 'completed' },
+  { stage: 'matching', label: 'Match & Unwrap', state: 'completed' },
+  { stage: 'dispatch', label: 'Send Gift', state: 'current' },
+  { stage: 'delivery', label: 'Receive Gift', state: 'upcoming' },
+  { stage: 'reveal_day', label: 'Reveal Day', state: 'upcoming' },
+]
 
 const portal = {
   event: {
@@ -21,6 +31,7 @@ const portal = {
   event_timezone: 'Asia/Kolkata',
   registration_closes_at_utc: '2027-12-10T12:30:00Z',
   registration_closes_label: 'Dec 10th at 18:00 Asia/Kolkata',
+  exchange_stages: exchangeStages,
   timeline: [
     {
       milestone: 'draw_at',
@@ -59,5 +70,59 @@ describe('public event timeline', () => {
     expect(screen.getByText('Completed')).toBeTruthy()
     expect(screen.getByText('Active')).toBeTruthy()
     expect(screen.getByText('Upcoming')).toBeTruthy()
+  })
+
+  test.each([routes.home, routes.register])(
+    'shows exchange stages without an optional automation timeline on %s',
+    async (path) => {
+      const { container } = render(
+        <ApiProvider.Provider
+          value={{ read: vi.fn().mockResolvedValue({ ...portal, timeline: [] }) }}
+        >
+          <App path={path} revision={0} navigate={vi.fn()} />
+        </ApiProvider.Provider>,
+      )
+
+      const rail = await screen.findByLabelText('Exchange stages')
+      const items = Array.from(rail.querySelectorAll('.exchange-stage-item'))
+      expect(Array.from(items, (item) => item.textContent)).toEqual([
+        'Registration',
+        'Match & Unwrap',
+        'Send Gift',
+        'Receive Gift',
+        'Reveal Day',
+      ])
+      expect(Array.from(items, (item) => item.dataset.state)).toEqual([
+        'completed',
+        'completed',
+        'current',
+        'upcoming',
+        'upcoming',
+      ])
+      expect(items[2].getAttribute('aria-current')).toBe('step')
+      expect(items[2].querySelector('.exchange-stage-dot-current')).toBeTruthy()
+      expect(container.querySelector('.public-timeline')).toBeNull()
+    },
+  )
+
+  test('shows link exchange stages on a signed check-in route', async () => {
+    const submit = vi.fn().mockResolvedValue({
+      event: portal.event,
+      exchange_stages: exchangeStages,
+      message: null,
+      purposes: [],
+    })
+    render(
+      <ApiProvider.Provider value={{ submit }}>
+        <App path={routes.checkInEmail} token="combined-token" revision={0} navigate={vi.fn()} />
+      </ApiProvider.Provider>,
+    )
+
+    const rail = await screen.findByLabelText('Exchange stages')
+    expect(rail.querySelectorAll('.exchange-stage-item')).toHaveLength(5)
+    expect(submit).toHaveBeenCalledWith(
+      routes.checkInEmail,
+      new URLSearchParams({ check_in_token: 'combined-token' }),
+    )
   })
 })

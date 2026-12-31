@@ -1,11 +1,23 @@
 import { useState } from 'react'
 import { ArrowRight, LockKeyhole } from 'lucide-react'
 import { useApi, useTask } from '../../app/providers'
-import { actions, checkIns, routes, visibleCheckInPurposes } from '../../app/router'
+import { actions, checkIns, routes } from '../../app/router'
 import { prefetchOn } from '../../shared/ui/prefetch'
 import { SecretInput } from '../../shared/ui/secret-input'
 import { CheckIn } from '../dispatch/check-in'
 import { Gift } from './gift'
+import { SantaThankYou } from './santa-thank-you'
+
+export function shouldSkipUnwrap(match) {
+  if (!match || !(match.reveal_count > 1)) return false
+  return Boolean(
+    match.dispatch_visible ||
+    (match.dispatched !== null && match.dispatched !== undefined) ||
+    match.receipt_visible ||
+    (match.received !== null && match.received !== undefined) ||
+    match.thank_you_available,
+  )
+}
 
 export function buildRevealCredentials(giverId, pin) {
   return new URLSearchParams({ giver_id: String(giverId), pin: String(pin) })
@@ -23,31 +35,63 @@ export function Participant({ page, navigate }) {
   const [result, setResult] = useState()
   if (result) {
     const { match } = result
-    const purposes = visibleCheckInPurposes(match)
+    const hasThankYou = Boolean(match.thank_you_available)
+    const showReceipt = Boolean(match.receipt_visible && match.receipt_request)
+    const replaceDispatchWithThankYou = match.dispatched === true && hasThankYou && result.opened
+    const showDispatch =
+      Boolean(match.dispatch_visible && match.dispatch_request) && !replaceDispatchWithThankYou
+    const showThankYou = hasThankYou && result.opened
     function updateStatus(purpose, confirmed) {
       setResult((current) => applyCheckInResult(current, purpose, confirmed))
     }
     return (
       <>
-        <div className="check-in-stack">
-          {purposes.map((purpose) => (
-            <CheckIn
-              key={purpose}
-              match={match}
-              credentials={result.credentials}
-              purpose={purpose}
-              onUpdated={updateStatus}
-            />
-          ))}
+        <Gift
+          key={match.draw_id}
+          recipient={match.recipient}
+          initiallyOpen={result.opened}
+          onOpened={() =>
+            setResult((current) => (current ? { ...current, opened: true } : current))
+          }
+        />
+        {(showReceipt || showDispatch || showThankYou) && (
+          <div className="check-in-stack">
+            {showReceipt && (
+              <CheckIn
+                key="receipt"
+                match={match}
+                credentials={result.credentials}
+                purpose="receipt"
+                onUpdated={updateStatus}
+              />
+            )}
+            {showDispatch && (
+              <CheckIn
+                key="dispatch"
+                match={match}
+                credentials={result.credentials}
+                purpose="dispatch"
+                onUpdated={updateStatus}
+              />
+            )}
+            {showThankYou && (
+              <SantaThankYou
+                available={hasThankYou}
+                opened={result.opened}
+                credentials={result.credentials}
+              />
+            )}
+          </div>
+        )}
+        <div className="participant-meta">
+          <small>
+            Draw {match.draw_id} · Commitment {match.commitment_prefix} · Unwrapped{' '}
+            {match.reveal_count}x
+          </small>
+          <button className="link" onClick={() => setResult(undefined)}>
+            Hide match
+          </button>
         </div>
-        <Gift recipient={match.recipient} />
-        <small>
-          Draw {match.draw_id} · Commitment {match.commitment_prefix} · Unwrapped{' '}
-          {match.reveal_count}x
-        </small>
-        <button className="link" onClick={() => setResult(undefined)}>
-          Hide match
-        </button>
       </>
     )
   }
@@ -72,9 +116,14 @@ export function Participant({ page, navigate }) {
           event.preventDefault()
           const form = new FormData(event.currentTarget)
           const credentials = buildRevealCredentials(form.get('giver_id'), form.get('pin'))
-          void run(async () =>
-            setResult({ match: await api.submit(actions.reveal, credentials), credentials }),
-          )
+          void run(async () => {
+            const revealedMatch = await api.submit(actions.reveal, credentials)
+            setResult({
+              match: revealedMatch,
+              credentials,
+              opened: shouldSkipUnwrap(revealedMatch),
+            })
+          })
         }}
       >
         <h2>Your secret match</h2>

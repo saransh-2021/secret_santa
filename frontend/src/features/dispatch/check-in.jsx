@@ -54,41 +54,55 @@ export function CheckIn({ match, credentials, purpose = 'dispatch', onUpdated })
       : answer === false
         ? ['rose', config.negativeStatus]
         : ['warm', config.pendingStatus]
+  const roleSubtitle =
+    purpose === 'receipt' ? 'For the gift coming to you' : 'For the gift you are sending'
   const title = pendingAnswer ? config.confirmPositive : config.confirmNegative
   return (
     <>
-      <section aria-busy={busy || undefined} className={`check-in ${purpose}-section`}>
+      <section
+        aria-busy={busy || undefined}
+        className={`check-in ${purpose}-section ${answer === true ? 'check-in-confirmed' : ''}`.trim()}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-base">{config.heading}</h3>
+          {answer === true ? (
+            <h3>{config.heading}</h3>
+          ) : (
+            <div>
+              <h3 className="text-base">{config.heading}</h3>
+              <p className="check-in-role">{roleSubtitle}</p>
+            </div>
+          )}
           <StatusPill tone={tone}>{label}</StatusPill>
         </div>
-        {request.arrival_date_label && (
-          <p className="text-sm text-(--muted)">
-            {config.dateLabel}:{' '}
-            <strong className="text-(--ink)">{request.arrival_date_label}</strong>
-          </p>
-        )}
         {answer !== true && (
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              className="dispatch-yes min-h-10 text-sm"
-              disabled={busy}
-              aria-pressed={answer === true}
-              onClick={() => choose('yes')}
-            >
-              <Check className="size-4" />
-              {config.positiveButton}
-            </button>
-            <button
-              className="dispatch-no min-h-10 text-sm"
-              disabled={busy}
-              aria-pressed={answer === false}
-              onClick={() => choose('no')}
-            >
-              <Clock className="size-4" />
-              Not yet
-            </button>
-          </div>
+          <>
+            {request.arrival_date_label && (
+              <p className="text-sm text-(--muted)">
+                {config.dateLabel}:{' '}
+                <strong className="text-(--ink)">{request.arrival_date_label}</strong>
+              </p>
+            )}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                className="dispatch-yes min-h-10 text-sm"
+                disabled={busy}
+                aria-pressed={answer === true}
+                onClick={() => choose('yes')}
+              >
+                <Check className="size-4" />
+                {config.positiveButton}
+              </button>
+              <button
+                className="dispatch-no min-h-10 text-sm"
+                disabled={busy}
+                aria-pressed={answer === false}
+                onClick={() => choose('no')}
+              >
+                <Clock className="size-4" />
+                Not yet
+              </button>
+            </div>
+          </>
         )}
         {error && <p role="alert">{error.message}</p>}
       </section>

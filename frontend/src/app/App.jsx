@@ -5,6 +5,7 @@ import { Participant } from '../features/participant/portal'
 import { Registration } from '../features/registration/registration'
 import { Recovery } from '../features/recovery/recovery'
 import { formatUtcActivity } from '../shared/time'
+import { ExchangeStageRail } from '../shared/ui/exchange-stage-rail'
 import { prefetchOn } from '../shared/ui/prefetch'
 import { StatusPill } from '../shared/ui/status-pill'
 import { useApi } from './providers'
@@ -97,6 +98,7 @@ export function App({ path, token, revision, navigate }) {
     }
   }, [api, checkIn, isPortal, linkKey, path, revision, token])
   const event = portal?.event ?? link?.event
+  const exchangeStages = portal?.exchange_stages ?? link?.exchange_stages
   const primeHome = () => {
     const loaded = portalRef.current
     if (!loaded || portalDirtyRef.current || (loaded.draw_ready && !loaded.participants.length))
@@ -167,6 +169,7 @@ export function App({ path, token, revision, navigate }) {
             </li>
           </ul>
         )}
+        <ExchangeStageRail stages={exchangeStages} className="mb-7" />
         {portal?.registration_closes_label && (
           <p className="public-registration-cutoff">
             Registration closes {portal.registration_closes_label}

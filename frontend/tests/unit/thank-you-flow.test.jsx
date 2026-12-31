@@ -255,17 +255,18 @@ test('dispatch positive waits for a small confirmation dialog', async () => {
   expect(submit.mock.calls[0][1].get('check_in_purpose')).toBe('dispatch')
 })
 
-test('participant portal renders completed receipt and dispatch without caught-up messaging', async () => {
+test('participant portal renders completed dispatch compactly without a thank-you', async () => {
   const match = {
     event: {},
     recipient: { name: 'Recipient', address: 'Address' },
-    receipt_visible: true,
+    receipt_visible: false,
     receipt_request: request,
-    received: true,
+    received: null,
     dispatch_visible: true,
     dispatch_request: request,
     dispatched: true,
-    reveal_count: 1,
+    thank_you_available: false,
+    reveal_count: 2,
     draw_id: 'draw',
     commitment_prefix: 'abc',
   }
@@ -283,10 +284,103 @@ test('participant portal renders completed receipt and dispatch without caught-u
   fireEvent.change(screen.getByLabelText('Private PIN'), { target: { value: 'secret-pin' } })
   fireEvent.click(screen.getByRole('button', { name: 'Reveal my match' }))
 
-  const receipt = await screen.findByRole('heading', { name: 'Gift receipt check-in' })
-  const dispatch = screen.getByRole('heading', { name: 'Gift dispatch check-in' })
-  expect(receipt.compareDocumentPosition(dispatch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(screen.queryByText(/all caught up/i)).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Received!' })).toBeNull()
+  const dispatch = await screen.findByRole('heading', { name: 'Gift dispatch check-in' })
+  expect(within(dispatch.closest('section')).getByText('Dispatched', { exact: true })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Dispatched!' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Not yet' })).toBeNull()
+  expect(screen.queryByText(/Target arrival/)).toBeNull()
+  expect(screen.queryByText(/all caught up/i)).toBeNull()
+})
+
+test('opened thank-you replaces dispatch while receipt remains independent', async () => {
+  const match = {
+    event: {},
+    recipient: { name: 'Recipient', address: 'Address' },
+    receipt_visible: true,
+    receipt_request: request,
+    received: null,
+    dispatch_visible: true,
+    dispatch_request: request,
+    dispatched: true,
+    thank_you_available: true,
+    reveal_count: 2,
+    draw_id: 'draw',
+    commitment_prefix: 'abc',
+  }
+  vi.stubGlobal('URL', {
+    ...URL,
+    createObjectURL: vi.fn().mockReturnValue('blob:thank-you-photo'),
+    revokeObjectURL: vi.fn(),
+  })
+  const submit = vi
+    .fn()
+    .mockResolvedValueOnce(match)
+    .mockResolvedValueOnce({
+      recipient_name: 'Recipient',
+      message: 'Loved it!',
+      image_ids: ['thank-you-photo'],
+    })
+  const blob = vi.fn().mockResolvedValue(new Blob(['photo'], { type: 'image/jpeg' }))
+  render(
+    provider(
+      { submit, blob },
+      <Participant
+        page={{ draw_ready: true, participants: [{ giver_id: 'p_001', name: 'johndoe' }] }}
+        navigate={vi.fn()}
+      />,
+    ),
+  )
+  fireEvent.change(screen.getByLabelText('Your name'), { target: { value: 'p_001' } })
+  fireEvent.change(screen.getByLabelText('Private PIN'), { target: { value: 'secret-pin' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Reveal my match' }))
+
+  const receipt = await screen.findByRole('heading', { name: 'Gift receipt check-in' })
+  expect(receipt).toBeTruthy()
+  expect(screen.queryByRole('heading', { name: 'Gift dispatch check-in' })).toBeNull()
+  await screen.findByRole('heading', { name: 'Thank-you from Recipient' })
+  expect(screen.getByText('Loved it!')).toBeTruthy()
+  await screen.findByRole('img')
+})
+
+test('first reveal keeps the thank-you and recipient hidden until unwrap completes', async () => {
+  const match = {
+    event: {},
+    recipient: { name: 'Recipient', address: 'Address' },
+    receipt_visible: false,
+    receipt_request: null,
+    received: null,
+    dispatch_visible: true,
+    dispatch_request: request,
+    dispatched: true,
+    thank_you_available: true,
+    reveal_count: 1,
+    draw_id: 'draw',
+    commitment_prefix: 'abc',
+  }
+  const submit = vi
+    .fn()
+    .mockResolvedValueOnce(match)
+    .mockResolvedValueOnce({ recipient_name: 'Recipient', message: 'Loved it!', image_ids: [] })
+  render(
+    provider(
+      { submit, blob: vi.fn() },
+      <Participant
+        page={{ draw_ready: true, participants: [{ giver_id: 'p_001', name: 'johndoe' }] }}
+        navigate={vi.fn()}
+      />,
+    ),
+  )
+  fireEvent.change(screen.getByLabelText('Your name'), { target: { value: 'p_001' } })
+  fireEvent.change(screen.getByLabelText('Private PIN'), { target: { value: 'secret-pin' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Reveal my match' }))
+
+  const unwrap = await screen.findByRole('button', { name: 'Unwrap your gift' })
+  expect(screen.queryByText('Recipient', { exact: true })).toBeNull()
+  expect(screen.queryByText(/Thank-you from/)).toBeNull()
+  fireEvent.click(unwrap)
+  expect(screen.queryByText('Recipient', { exact: true })).toBeNull()
+  expect(screen.queryByText(/Thank-you from/)).toBeNull()
+
+  await screen.findByRole('heading', { name: 'Recipient' })
+  await screen.findByRole('heading', { name: 'Thank-you from Recipient' })
 })
