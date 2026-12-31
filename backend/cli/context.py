@@ -1,6 +1,6 @@
 """Async ownership boundaries for organizer CLI storage access."""
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 
 from backend.database import DatabasePlugin, ManifestRepository, build_database
@@ -8,18 +8,22 @@ from backend.models.domain import DrawManifest
 from backend.services.environment_settings import refresh_runtime_settings
 from backend.settings import AppSettings
 
+DatabaseBuilder = Callable[[AppSettings], DatabasePlugin]
+
 
 @asynccontextmanager
 async def managed_database(
     settings: AppSettings,
     database: DatabasePlugin | None = None,
+    *,
+    database_builder: DatabaseBuilder | None = None,
 ) -> AsyncGenerator[DatabasePlugin, None]:
     """Yield one caller-owned or configured database and close only the latter."""
     if database is not None:
         yield database
         return
 
-    built = build_database(settings)
+    built = (database_builder or build_database)(settings)
     await built.connect()
     try:
         await refresh_runtime_settings(settings, built)
@@ -34,13 +38,18 @@ async def managed_repository(
     repository: ManifestRepository | None = None,
     *,
     database: DatabasePlugin | None = None,
+    database_builder: DatabaseBuilder | None = None,
 ) -> AsyncGenerator[ManifestRepository, None]:
     """Yield a supplied repository or the manifest repository of one managed database."""
     if repository is not None:
         yield repository
         return
 
-    async with managed_database(settings, database) as active_db:
+    async with managed_database(
+        settings,
+        database,
+        database_builder=database_builder,
+    ) as active_db:
         yield active_db.manifests
 
 

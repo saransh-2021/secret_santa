@@ -1,4 +1,4 @@
-"""TDD tests for crimson/cream HTML email drafting and CLI init-draw / send-unrevealed workflows."""
+"""Tests for HTML email drafting and unified organizer CLI mail workflows."""
 
 from __future__ import annotations
 
@@ -26,19 +26,23 @@ from backend.constants import (
     BRAND_CREAM,
     BRAND_CRIMSON,
     BRAND_FOREST,
+    CAMPAIGN_DRAFT_DIRS,
     DISPATCH_BUTTON_TEXT,
     EXPECTED_INPUT_HEADERS,
+    RECEIPT_KINDS,
+    RETRY_DRAFTS_DIR,
     ROUTE_CHECK_IN_EMAIL,
     ROUTE_DISPATCH_EMAIL,
     ROUTE_RECEIPT_EMAIL,
     AppEnv,
     CheckInPurpose,
-    DispatchCampaign,
+    CliInitDrawAction,
+    CliMailAction,
+    CliMailTransport,
     EmailCampaignKind,
     OrganizerCommand,
     OutlookMode,
     ParticipantStatus,
-    ReceiptCampaign,
 )
 from backend.database.repository import RelationalManifestRepository
 from backend.email import EmailTransportError, PartialDeliveryError
@@ -75,13 +79,7 @@ from backend.tests.fakes import (
     InMemoryEmailPlugin,
     sample_manifest,
 )
-from cli import (
-    run_init_draw,
-    run_send_dispatch_reminders,
-    run_send_receipt_reminders,
-    run_send_reminders,
-    run_send_unrevealed,
-)
+from cli import run_init_draw, run_mail
 
 
 @pytest.mark.parametrize(
@@ -166,14 +164,27 @@ def test_confirmed_receipt_delivery_unlocks_later_reminders() -> None:
     assert enforce_receipt_campaign_gate(opened, percent=100) == len(opened.entries)
 
 
-def test_receipt_cli_parser_exposes_force_and_both_campaigns() -> None:
-    """Both receipt campaign commands accept the explicit early-send override."""
-    parser = cli._build_parser()
-    for campaign in ReceiptCampaign:
-        args = parser.parse_args([campaign.value, "--force", "--draft-only"])
-        assert args.command == campaign.value
-        assert args.force is True
-        assert args.draft_only is True
+@pytest.mark.parametrize("kind", sorted(RECEIPT_KINDS))
+def test_receipt_cli_parser_exposes_force_and_both_campaigns(
+    kind: EmailCampaignKind,
+) -> None:
+    """Both receipt campaigns accept the explicit early-send override."""
+    parser = cli.build_parser()
+    args = parser.parse_args(
+        [
+            OrganizerCommand.MAIL,
+            "--kind",
+            kind.value,
+            "--force",
+            "--action",
+            CliMailAction.DRAFT.value,
+        ]
+    )
+
+    assert args.command == OrganizerCommand.MAIL
+    assert args.kind == kind
+    assert args.force is True
+    assert args.action == CliMailAction.DRAFT
 
 
 def test_purpose_mail_renderer_preserves_dispatch_output(
@@ -374,7 +385,7 @@ async def _dispatch_draw(
         excel_path=_write_team_excel(tmp_path / "team.xlsx"),
         output_dir=tmp_path / "invites",
         settings=settings,
-        draft_only=True,
+        action=CliInitDrawAction.DRAFT,
         pbkdf2_iterations=1_000,
         repository=repo,
     )
@@ -386,20 +397,21 @@ async def _dispatch_draw(
 
 
 @pytest.mark.parametrize(
-    ("command", "kind", "folder"),
+    ("kind", "folder"),
     [
-        (DispatchCampaign.REQUEST, EmailCampaignKind.DISPATCH_REQUEST, "dispatch_requests"),
-        (DispatchCampaign.REMINDERS, EmailCampaignKind.DISPATCH_REMINDERS, "dispatch_reminders"),
+        (EmailCampaignKind.DISPATCH_REQUEST, "dispatch_requests"),
+        (EmailCampaignKind.DISPATCH_REMINDERS, "dispatch_reminders"),
     ],
 )
 async def test_dispatch_cli_and_zip_keep_the_same_names(
-    tmp_path: Path, command: DispatchCampaign, kind: EmailCampaignKind, folder: str
+    tmp_path: Path, kind: EmailCampaignKind, folder: str
 ) -> None:
     """The CLI folder and the zip file name both use the same campaign name."""
     settings, _, manifest = await _dispatch_draw(tmp_path)
-    args = cli._build_parser().parse_args([command])
+    args = cli.build_parser().parse_args([OrganizerCommand.MAIL, "--kind", kind.value])
     batch = await build_campaign_batch(manifest=manifest, kind=kind, settings=settings)
-    assert args.output_dir == Path("drafts") / folder
+    assert args.output_dir is None
+    assert Path("drafts") / folder == CAMPAIGN_DRAFT_DIRS[kind]
     assert batch.zip_filename == f"{folder}_{manifest.draw_id}.zip"
 
 
@@ -446,21 +458,21 @@ async def test_receipt_cli_gate_force_override_and_draft_visibility(tmp_path: Pa
     output = tmp_path / "receipt-drafts"
 
     with pytest.raises(ReceiptCampaignGateError, match="2 dispatched gifts"):
-        await run_send_receipt_reminders(
+        await run_mail(
+            kind=EmailCampaignKind.RECEIPT_REQUEST,
             output_dir=output,
             settings=settings,
-            campaign=ReceiptCampaign.REQUEST,
             repository=repo,
-            draft_only=True,
+            action=CliMailAction.DRAFT,
         )
 
-    result = await run_send_receipt_reminders(
+    result = await run_mail(
+        kind=EmailCampaignKind.RECEIPT_REQUEST,
         output_dir=output,
         settings=settings,
-        campaign=ReceiptCampaign.REQUEST,
         force=True,
         repository=repo,
-        draft_only=True,
+        action=CliMailAction.DRAFT,
     )
     assert result.drafted_count == len(manifest.entries)
     assert list(output.rglob("*_receipt_request.eml"))
@@ -486,8 +498,12 @@ async def test_dispatch_and_recovery_render_outside_event_loop(
         return message
 
     monkeypatch.setattr(mailer, "_render_prepared_email", render)
-    result = await run_send_dispatch_reminders(
-        output_dir=tmp_path / "dispatch", settings=settings, draft_only=True, repository=repo
+    result = await run_mail(
+        kind=EmailCampaignKind.DISPATCH_REMINDERS,
+        output_dir=tmp_path / "dispatch",
+        settings=settings,
+        action=CliMailAction.DRAFT,
+        repository=repo,
     )
     recovery = RecoveryMailer(settings, None, email=InMemoryEmailPlugin())
     entry = manifest.entries[0]
@@ -500,44 +516,46 @@ async def test_dispatch_and_recovery_render_outside_event_loop(
 @pytest.mark.parametrize(
     "argv",
     [
-        [OrganizerCommand.INIT_DRAW, "--excel", "team.xlsx", "--smtp-send"],
-        [OrganizerCommand.SEND_REMINDERS, "--smtp-send"],
-        [DispatchCampaign.REQUEST, "--smtp-send"],
-        [DispatchCampaign.REMINDERS, "--smtp-send"],
-        [OrganizerCommand.SEND_UNREVEALED, "--unrevealed-file", "pending.xlsx", "--smtp-send"],
         [
-            OrganizerCommand.RETRY_CAMPAIGN,
-            "--kind",
-            EmailCampaignKind.INVITES,
-            "--smtp-send",
+            OrganizerCommand.INIT_DRAW,
+            "--excel",
+            "team.xlsx",
+            "--action",
+            CliInitDrawAction.SEND.value,
+            "--via",
+            CliMailTransport.SMTP.value,
+        ],
+        *[
+            [
+                OrganizerCommand.MAIL,
+                "--kind",
+                kind.value,
+                "--action",
+                CliMailAction.SEND.value,
+                "--via",
+                CliMailTransport.SMTP.value,
+            ]
+            for kind in EmailCampaignKind
         ],
     ],
 )
-def test_organizer_commands_expose_mutually_exclusive_smtp_send(argv: list[str]) -> None:
-    """Every organizer campaign command selects SMTP independently from other modes."""
-    parsed = cli._build_parser().parse_args(argv)
-    assert parsed.smtp_send is True
-    assert parsed.outlook_send is False
-    with pytest.raises(SystemExit):
-        cli._build_parser().parse_args([*argv, "--outlook-send"])
+def test_organizer_commands_expose_explicit_smtp_send(argv: list[str]) -> None:
+    """Draw initialization and every campaign select SMTP through one action syntax."""
+    parsed = cli.build_parser().parse_args(argv)
+
+    assert parsed.action == CliMailAction.SEND
+    assert parsed.via == CliMailTransport.SMTP
 
 
-def test_retry_campaign_defaults_to_configured_outlook_only(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Retry omission selects Outlook only when OUTLOOK_MODE is explicitly send."""
-    args = cli._build_parser().parse_args(
-        [OrganizerCommand.RETRY_CAMPAIGN, "--kind", EmailCampaignKind.INVITES]
+def test_retry_campaign_preserves_unified_default_delivery() -> None:
+    """Retry leaves action and transport omitted so settings select them consistently."""
+    args = cli.build_parser().parse_args(
+        [OrganizerCommand.MAIL, "--kind", EmailCampaignKind.INVITES.value, "--retry"]
     )
-    retry = AsyncMock(return_value=0)
-    monkeypatch.setattr(cli, "_retry_campaign", retry)
-    assert cli._run_command(args, AppSettings(outlook_mode=OutlookMode.SEND)) == 0
-    assert retry.await_args is not None
-    assert retry.await_args.kwargs == {"smtp_send": False}
 
-    retry.reset_mock()
-    assert cli._run_command(args, AppSettings(outlook_mode=OutlookMode.NONE)) == 1
-    retry.assert_not_awaited()
+    assert args.retry is True
+    assert args.action is None
+    assert args.via is None
 
 
 @pytest.mark.parametrize("kind", list(EmailCampaignKind))
@@ -658,12 +676,13 @@ async def test_dispatch_campaign_writes_drafts_then_sends_via_smtp(
     email = InMemoryEmailPlugin()
     monkeypatch.setattr(cli, "build_email_plugin", lambda *_args, **_kwargs: email)
 
-    result = await run_send_dispatch_reminders(
+    result = await run_mail(
+        kind=EmailCampaignKind.DISPATCH_REQUEST,
         output_dir=tmp_path / "smtp-dispatch",
         settings=settings,
         repository=repo,
-        campaign=DispatchCampaign.REQUEST,
-        smtp_send=True,
+        action=CliMailAction.SEND,
+        via=CliMailTransport.SMTP,
     )
 
     assert result.smtp_count == len(manifest.entries) - 1
@@ -688,16 +707,24 @@ async def test_cli_send_campaign_supports_new_manual_campaigns(
 ) -> None:
     """Reveal Day and grouped thank-you mails retain draft-only CLI sending."""
     settings, repo, _ = await _dispatch_draw(tmp_path)
-    args = cli._build_parser().parse_args(
-        ["send-campaign", "--kind", kind, "--draft-only", "--output-dir", str(tmp_path / kind)]
+    args = cli.build_parser().parse_args(
+        [
+            OrganizerCommand.MAIL,
+            "--kind",
+            kind.value,
+            "--action",
+            CliMailAction.DRAFT.value,
+            "--output-dir",
+            str(tmp_path / kind.value),
+        ]
     )
     assert args.kind == kind
 
-    result = await cli.run_send_campaign(
+    result = await run_mail(
         output_dir=args.output_dir,
         kind=kind,
         settings=settings,
-        draft_only=True,
+        action=CliMailAction.DRAFT,
         repository=repo,
     )
 
@@ -706,14 +733,33 @@ async def test_cli_send_campaign_supports_new_manual_campaigns(
 
 
 def test_organizer_commands_preserve_existing_defaults() -> None:
-    """Organizer commands keep their default folders and account name."""
-    parser = cli._build_parser()
-    draw = parser.parse_args(["init-draw", "--excel", "sample.xlsx"])
-    reminder = parser.parse_args(["send-reminders"])
-    fallback = parser.parse_args(["send-unrevealed", "--unrevealed-file", "pending.xlsx"])
-    assert draw.output_dir == reminder.invites_dir == Path("drafts/invites")
-    assert reminder.output_dir == Path("drafts/reminders")
-    assert fallback.output_dir == Path("drafts/unrevealed")
+    """Unified commands keep campaign folders and account defaults."""
+    parser = cli.build_parser()
+    draw = parser.parse_args([OrganizerCommand.INIT_DRAW, "--excel", "sample.xlsx"])
+    reminder = parser.parse_args(
+        [OrganizerCommand.MAIL, "--kind", EmailCampaignKind.REMINDERS.value]
+    )
+    fallback = parser.parse_args(
+        [
+            OrganizerCommand.MAIL,
+            "--kind",
+            EmailCampaignKind.UNREVEALED_FALLBACK.value,
+            "--unrevealed-file",
+            "pending.xlsx",
+        ]
+    )
+    retry = parser.parse_args(
+        [OrganizerCommand.MAIL, "--kind", EmailCampaignKind.INVITES.value, "--retry"]
+    )
+
+    assert draw.output_dir is None
+    assert reminder.output_dir is None
+    assert fallback.output_dir is None
+    assert retry.output_dir is None
+    assert Path("drafts/invites") == CAMPAIGN_DRAFT_DIRS[EmailCampaignKind.INVITES]
+    assert Path("drafts/reminders") == CAMPAIGN_DRAFT_DIRS[EmailCampaignKind.REMINDERS]
+    assert Path("drafts/unrevealed") == CAMPAIGN_DRAFT_DIRS[EmailCampaignKind.UNREVEALED_FALLBACK]
+    assert Path("drafts/retries") == RETRY_DRAFTS_DIR
     assert parser.parse_args(["generate-template"]).out == Path("drafts/sample_participants.xlsx")
     assert parser.parse_args(["setup-mfa"]).account == "organizer"
 
@@ -731,7 +777,15 @@ async def test_initial_dispatch_cli_skips_confirmed_participants(
     outlook = AsyncMock(return_value=0)
     monkeypatch.setattr(cli, "dispatch_messages_via_outlook", outlook)
     target = tmp_path / "requests"
-    arguments = ["send-dispatch-request", "--output-dir", str(target)]
+    arguments = [
+        OrganizerCommand.MAIL,
+        "--kind",
+        EmailCampaignKind.DISPATCH_REQUEST.value,
+        "--output-dir",
+        str(target),
+        "--action",
+        CliMailAction.DRAFT.value,
+    ]
     assert await asyncio.to_thread(cli.main, arguments) == 0
     outlook.assert_not_awaited()
     files = list(target.rglob("*_dispatch_request.eml"))
@@ -751,7 +805,10 @@ async def test_initial_dispatch_cli_skips_confirmed_participants(
         assert "Reminder" not in html
         assert "Your Private PIN" not in html
         assert "Open Secret Santa Portal" in html
-    assert await asyncio.to_thread(cli.main, [*arguments, "--outlook-drafts"]) == 0
+    assert (
+        await asyncio.to_thread(cli.main, [*arguments, "--via", CliMailTransport.OUTLOOK.value])
+        == 0
+    )
     assert len({path.parent for path in target.rglob("*.eml")}) == 2
     assert set(first_run.glob("*.eml")) == set(files)
     outlook.assert_awaited_once()
@@ -770,12 +827,13 @@ async def test_partial_smtp_campaign_retries_only_failures(
     partial_email = InMemoryEmailPlugin(failed_indexes=[1])
     monkeypatch.setattr(cli, "build_email_plugin", lambda *_args, **_kwargs: partial_email)
     with pytest.raises(PartialDeliveryError):
-        await run_send_dispatch_reminders(
+        await run_mail(
+            kind=EmailCampaignKind.DISPATCH_REQUEST,
             output_dir=tmp_path / "smtp-partial",
             settings=settings,
             repository=repo,
-            campaign=DispatchCampaign.REQUEST,
-            smtp_send=True,
+            action=CliMailAction.SEND,
+            via=CliMailTransport.SMTP,
         )
     saved = await repo.refresh_if_clean()
     assert saved is not None
@@ -790,10 +848,14 @@ async def test_partial_smtp_campaign_retries_only_failures(
     result = await asyncio.to_thread(
         cli.main,
         [
-            "retry-campaign",
+            OrganizerCommand.MAIL,
             "--kind",
-            EmailCampaignKind.DISPATCH_REQUEST,
-            "--smtp-send",
+            EmailCampaignKind.DISPATCH_REQUEST.value,
+            "--retry",
+            "--action",
+            CliMailAction.SEND.value,
+            "--via",
+            CliMailTransport.SMTP.value,
             "--output-dir",
             str(tmp_path / "smtp-retry"),
         ],
@@ -815,13 +877,14 @@ async def test_partial_outlook_campaign_retries_only_failures(
     items[1].Send.side_effect = OSError("mail unavailable")
     outlook.CreateItem.side_effect = items
     with pytest.raises(RuntimeError, match="failed=1"):
-        await run_send_dispatch_reminders(
+        await run_mail(
+            kind=EmailCampaignKind.DISPATCH_REQUEST,
             output_dir=tmp_path / "drafts",
             settings=settings,
             repository=repo,
-            campaign=DispatchCampaign.REQUEST,
-            arrival_date_label="Dec 21st",
-            outlook_mode=OutlookMode.SEND,
+            arrival_date="Dec 21st",
+            action=CliMailAction.SEND,
+            via=CliMailTransport.OUTLOOK,
             outlook_app_factory=lambda: outlook,
         )
     saved = await repo.refresh_if_clean()
@@ -839,10 +902,14 @@ async def test_partial_outlook_campaign_retries_only_failures(
     )
     monkeypatch.setattr(cli, "dispatch_messages_via_outlook", send)
     args = [
-        "retry-campaign",
+        OrganizerCommand.MAIL,
         "--kind",
-        "dispatch_request",
-        "--outlook-send",
+        EmailCampaignKind.DISPATCH_REQUEST.value,
+        "--retry",
+        "--action",
+        CliMailAction.SEND.value,
+        "--via",
+        CliMailTransport.OUTLOOK.value,
         "--output-dir",
         str(tmp_path / "retry"),
     ]
@@ -873,12 +940,14 @@ async def test_dispatch_outlook_send_records_only_confirmed_targets(
 
     async def deliver() -> None:
         """Send the dispatch campaign through the faked Outlook sender."""
-        await run_send_dispatch_reminders(
+        await run_mail(
+            kind=EmailCampaignKind.DISPATCH_REMINDERS,
             output_dir=tmp_path / "dispatch",
             settings=settings,
             repository=repo,
-            outlook_mode=OutlookMode.SEND,
-            arrival_date_label="Dec 21st",
+            action=CliMailAction.SEND,
+            via=CliMailTransport.OUTLOOK,
+            arrival_date="Dec 21st",
         )
 
     with pytest.raises(RuntimeError, match="delivery count"):
@@ -911,15 +980,15 @@ async def test_dispatch_outlook_send_records_only_confirmed_targets(
 async def test_dispatch_reminders_only_include_no_and_unanswered(tmp_path: Path) -> None:
     """Reminders skip givers who already dispatched and cover the rest."""
     settings, repo, manifest = await _dispatch_draw(tmp_path)
-    result = await run_send_dispatch_reminders(
+    result = await run_mail(
+        kind=EmailCampaignKind.DISPATCH_REMINDERS,
         output_dir=tmp_path / "dispatch",
         settings=settings,
-        draft_only=True,
-        invites_dir=tmp_path / "invites",
+        action=CliMailAction.DRAFT,
         repository=repo,
     )
     assert result.drafted_count == 3
-    assert result.skipped_dispatched_count == 1
+    assert result.skipped_count == 1
     files = sorted((tmp_path / "dispatch").rglob("*.eml"))
     assert len(files) == 3
     assert not any("p_001" in path.name for path in files)
@@ -1097,7 +1166,8 @@ async def test_seed_blocks_sending_before_the_draw_is_saved(tmp_path: Path) -> N
             excel_path=excel_path,
             output_dir=tmp_path / "sent",
             settings=settings,
-            outlook_mode=OutlookMode.SEND,
+            action=CliInitDrawAction.SEND,
+            via=CliMailTransport.OUTLOOK,
             pbkdf2_iterations=1_000,
             repository=repo,
         )
@@ -1114,11 +1184,11 @@ async def test_seed_blocks_sending_before_the_draw_is_saved(tmp_path: Path) -> N
     assert drafts.outlook_count == 0
 
 
-async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
+async def test_cli_init_draw_and_targeted_fallback_end_to_end(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Verify init-draw, overwrite guard, and targeted send-unrevealed (.eml drafts only)."""
+    """Verify init-draw, overwrite protection, and targeted local fallback drafts."""
     excel_path = _write_team_excel(tmp_path / "team.xlsx")
     invite_dir = tmp_path / "drafts_invites"
     fallback_dir = tmp_path / "drafts_unrevealed"
@@ -1186,11 +1256,12 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
     unrevealed_xlsx = tmp_path / "unrevealed_export.xlsx"
     unrevealed_xlsx.write_bytes(export_unrevealed_excel_bytes(manifest_mid))
 
-    # Race condition simulation: p_002 reveals and flushes right BEFORE send-unrevealed runs
+    # Race condition simulation: p_002 reveals and flushes before fallback mail runs
     await web_repo.record_reveal("p_002", "2026-12-12T10:05:00+00:00")
     await web_repo.flush()
 
-    fallback_result = await run_send_unrevealed(
+    fallback_result = await run_mail(
+        kind=EmailCampaignKind.UNREVEALED_FALLBACK,
         unrevealed_excel_path=unrevealed_xlsx,
         output_dir=fallback_dir,
         settings=settings,
@@ -1199,6 +1270,9 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
     )
 
     # Only p_003 and p_004 remain unrevealed, so exactly 2 direct reveal .eml drafts are written
+    assert fallback_result.kind == EmailCampaignKind.UNREVEALED_FALLBACK
+    assert fallback_result.action == CliMailAction.DRAFT
+    assert fallback_result.via == CliMailTransport.LOCAL
     assert fallback_result.drafted_count == 2
     fallback_emls = sorted(fallback_dir.rglob("*.eml"))
     assert len(fallback_emls) == 2
@@ -1212,12 +1286,13 @@ async def test_cli_init_draw_and_targeted_send_unrevealed_end_to_end(
     assert status_by_id["p_003"] == ParticipantStatus.PENDING
     assert status_by_id["p_004"] == ParticipantStatus.PENDING
     await fresh_repo.mark_fallback_sent(["p_003"], "2026-12-12T11:00:00+00:00")
-    reminders = await cli.run_send_reminders(
+    reminders = await run_mail(
+        kind=EmailCampaignKind.REMINDERS,
         output_dir=tmp_path / "pending",
         settings=settings,
         repository=fresh_repo,
         pbkdf2_iterations=1_000,
-        draft_only=True,
+        action=CliMailAction.DRAFT,
     )
     assert reminders.drafted_count == 1
 
@@ -1269,12 +1344,13 @@ async def test_eml_double_click_plus_desktop_outlook_drafts_and_send_modes(
         test_safe_recipient_override="my-outlook-test@example.com",
     )
 
-    # 1) --outlook-drafts mode: writes .eml files (X-Unsent: 1) AND saves 4 items in Outlook Drafts
+    # Draft locally and through Outlook, without sending.
     res_drafts = await run_init_draw(
         excel_path=excel_path,
         output_dir=invite_dir,
         settings=settings,
-        outlook_mode=OutlookMode.DRAFTS,
+        action=CliInitDrawAction.DRAFT,
+        via=CliMailTransport.OUTLOOK,
         pbkdf2_iterations=1_000,
         repository=driver.fresh_repository(),
         outlook_app_factory=FakeOutlookApp,
@@ -1289,14 +1365,15 @@ async def test_eml_double_click_plus_desktop_outlook_drafts_and_send_modes(
         BRAND_CRIMSON in item.HTMLBody and BRAND_CREAM in item.HTMLBody for item in created_items
     )
 
-    # 2) --outlook-send mode: writes .eml files AND calls .Send() on all 4 items via Outlook
+    # Send all four items through Outlook after reinitializing the draw.
     created_items.clear()
     res_send = await run_init_draw(
         excel_path=excel_path,
         output_dir=tmp_path / "outlook_send_invites",
         settings=settings,
         force_reinitialize=True,
-        outlook_mode=OutlookMode.SEND,
+        action=CliInitDrawAction.SEND,
+        via=CliMailTransport.OUTLOOK,
         pbkdf2_iterations=1_000,
         repository=driver.fresh_repository(),
         outlook_app_factory=FakeOutlookApp,
@@ -1359,7 +1436,7 @@ def test_reminder_email_individualistic_content_and_xss_autoescaping() -> None:
 async def test_cli_send_reminders_targets_pending_and_keeps_status_pending(
     tmp_path: Path,
 ) -> None:
-    """Verify send-reminders drafts reminders for PENDING users without changing status."""
+    """Verify reminder mail drafts for pending users without changing status."""
     excel_path = _write_team_excel(tmp_path / "team_rem.xlsx")
     invite_dir = tmp_path / "invites"
     reminder_dir = tmp_path / "reminders"
@@ -1385,8 +1462,9 @@ async def test_cli_send_reminders_targets_pending_and_keeps_status_pending(
     await web_repo.record_reveal("p_001", "2026-12-13T09:00:00+00:00")
     await web_repo.flush()
 
-    # Run send-reminders (without needing an Excel file, or with optional unrevealed_excel_path)
-    rem_result = await run_send_reminders(
+    # Run reminders without a separate Excel file.
+    rem_result = await run_mail(
+        kind=EmailCampaignKind.REMINDERS,
         output_dir=reminder_dir,
         invites_dir=invite_dir,
         settings=settings,
@@ -1396,7 +1474,9 @@ async def test_cli_send_reminders_targets_pending_and_keeps_status_pending(
 
     # 3 participants are still PENDING, 1 is REVEALED (skipped)
     assert rem_result.drafted_count == 3
-    assert rem_result.skipped_revealed_count == 1
+    assert rem_result.skipped_count == 1
+    assert rem_result.action == CliMailAction.DRAFT
+    assert rem_result.via == CliMailTransport.LOCAL
     rem_files = sorted(reminder_dir.rglob("*_reminder.eml"))
     assert len(rem_files) == 3
 
@@ -1546,7 +1626,7 @@ async def test_eml_zip_builder_and_google_apps_script_https_relay() -> None:
 async def test_cli_send_dispatch_reminders_skips_yes_and_reminds_no_or_unanswered(
     tmp_path: Path,
 ) -> None:
-    """Verify send-dispatch-reminders only emails participants where dispatched is not True."""
+    """Verify dispatch reminders only email participants where dispatched is not true."""
     excel_path = _write_team_excel(tmp_path / "team_disp.xlsx")
     invite_dir = tmp_path / "invites_disp"
     disp_rem_dir = tmp_path / "dispatch_reminders"
@@ -1582,16 +1662,19 @@ async def test_cli_send_dispatch_reminders_skips_yes_and_reminds_no_or_unanswere
     )
     await web_repo.flush()
 
-    res = await run_send_dispatch_reminders(
+    res = await run_mail(
+        kind=EmailCampaignKind.DISPATCH_REMINDERS,
         output_dir=disp_rem_dir,
-        invites_dir=None,  # Verify automatic fallback to encrypted PIN vault!
-        arrival_date_label="19th Dec",
+        invites_dir=None,
+        arrival_date="19th Dec",
         settings=settings,
         repository=driver.fresh_repository(),
         pbkdf2_iterations=1_000,
     )
-    assert res.skipped_dispatched_count == 1
+    assert res.skipped_count == 1
     assert res.drafted_count == 3
+    assert res.action == CliMailAction.DRAFT
+    assert res.via == CliMailTransport.LOCAL
 
     eml_files = sorted(disp_rem_dir.rglob("*_dispatch_reminder.eml"))
     assert len(eml_files) == 3
@@ -1682,7 +1765,8 @@ async def test_prepared_email_shared_campaign_commitment_guard_and_cli_repo_clea
     )
 
     with pytest.raises(RuntimeError, match="No active DrawManifest"):
-        await run_send_reminders(
+        await run_mail(
+            kind=EmailCampaignKind.REMINDERS,
             output_dir=tmp_path / "rem_empty",
             settings=settings,
             repository=None,

@@ -286,10 +286,10 @@ async def test_dispatch_and_receipt_tokens_are_not_interchangeable(tmp_path: Pat
         assert receipt_on_dispatch.status_code == HTTPStatus.FORBIDDEN
 
 
-async def test_combined_update_link_previews_both_stages_and_confirms_one(
+async def test_combined_update_link_previews_both_purposes_and_confirms_one(
     tmp_path: Path,
 ) -> None:
-    """A combined fragment preview is read-only and requires an explicit stage and answer."""
+    """A combined fragment preview is read-only and requires one purpose and answer."""
     settings, repo, bundle, _ = await _setup_draw(tmp_path)
     entry = bundle.manifest.entries[0]
     await repo.mark_dispatch_requested(
@@ -859,7 +859,7 @@ async def test_outlook_requests_survive_restart_and_redeem_once(
                 assert unknown.text == result.text
     relay.assert_not_awaited()
     outlook.assert_not_awaited()
-    command = [OrganizerCommand.PROCESS_EMAIL_REQUESTS, "--outlook-send"]
+    command = [OrganizerCommand.WORKER, "--via", EmailWorkerPlugin.OUTLOOK.value]
     assert await asyncio.to_thread(cli.main, command) == 0
     assert await asyncio.to_thread(cli.main, command) == 0
     assert outlook.await_count == 3
@@ -908,14 +908,20 @@ async def test_outlook_watch_failure_needs_explicit_retry(
     outlook.return_value = 0
     if com_failure:
         outlook.side_effect = EmailTransportError("Outlook send failed.")
-    command = [OrganizerCommand.PROCESS_EMAIL_REQUESTS, "--outlook-send"]
+    command = [OrganizerCommand.WORKER, "--via", EmailWorkerPlugin.OUTLOOK.value]
     with pytest.raises(SystemExit):
-        cli.main([OrganizerCommand.WATCH_EMAIL_REQUESTS])
+        cli.main([OrganizerCommand.WORKER])
     with patch.object(cli, "asyncio", wraps=asyncio) as event_loop:
         event_loop.sleep = AsyncMock(side_effect=KeyboardInterrupt)
         assert (
             await asyncio.to_thread(
-                cli.main, [OrganizerCommand.WATCH_EMAIL_REQUESTS, "--outlook-send"]
+                cli.main,
+                [
+                    OrganizerCommand.WORKER,
+                    "--via",
+                    EmailWorkerPlugin.OUTLOOK.value,
+                    "--watch",
+                ],
             )
             == 130
         )

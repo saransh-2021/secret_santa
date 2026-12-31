@@ -23,6 +23,7 @@ from backend.constants import (
     EXPECTED_INPUT_HEADERS,
     AppEnv,
     DatabasePluginName,
+    EmailCampaignKind,
     ParticipantStatus,
 )
 from backend.main import create_app, get_asgi_app
@@ -38,7 +39,7 @@ from backend.tests import (
     web_sources,
 )
 from backend.tests.fakes import MEMORY_DATABASE_URL, InMemoryDatabasePlugin, InMemoryDriver
-from cli import run_init_draw, run_send_unrevealed
+from cli import run_init_draw, run_mail
 
 
 def test_render_yaml_env_example_and_pinned_requirements_packaging() -> None:
@@ -152,8 +153,10 @@ def test_compose_uses_shared_image_and_private_optional_data_services() -> None:
         "python",
         "-m",
         "cli",
-        "watch-email-requests",
-        "--smtp-send",
+        "worker",
+        "--via",
+        "smtp",
+        "--watch",
     ]
     assert worker["cap_drop"] == ["ALL"]
     assert worker["security_opt"] == ["no-new-privileges:true"]
@@ -519,9 +522,10 @@ async def test_full_12_participant_lifecycle_e2e(tmp_path: Path) -> None:
         unrevealed_xlsx = tmp_path / "unrevealed_5.xlsx"
         unrevealed_xlsx.write_bytes(dl_resp.content)
 
-    # Organizer runs send-unrevealed locally on the downloaded .xlsx (drafting .emls only)
+    # Organizer runs the unrevealed fallback locally on the downloaded .xlsx
     fallback_dir = tmp_path / "fallbacks"
-    fb_res = await run_send_unrevealed(
+    fb_res = await run_mail(
+        kind=EmailCampaignKind.UNREVEALED_FALLBACK,
         unrevealed_excel_path=unrevealed_xlsx,
         output_dir=fallback_dir,
         settings=settings,

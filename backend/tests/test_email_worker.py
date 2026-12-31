@@ -325,21 +325,16 @@ async def test_worker_marks_direct_reveal_sent_after_delivery(tmp_path: Path) ->
     assert all(entry.status == ParticipantStatus.PENDING for entry in stored.entries[1:])
 
 
-@pytest.mark.parametrize(
-    ("command", "flag"),
-    [
-        (OrganizerCommand.PROCESS_EMAIL_REQUESTS, "--smtp-send"),
-        (OrganizerCommand.PROCESS_EMAIL_REQUESTS, "--outlook-send"),
-        (OrganizerCommand.WATCH_EMAIL_REQUESTS, "--smtp-send"),
-        (OrganizerCommand.WATCH_EMAIL_REQUESTS, "--outlook-send"),
-    ],
-)
-def test_worker_cli_accepts_one_transport(command: OrganizerCommand, flag: str) -> None:
-    """Process and watch commands choose exactly one supported local transport."""
-    parsed = cli._build_parser().parse_args([command, flag])
-    assert (parsed.smtp_send, parsed.outlook_send) in {(True, False), (False, True)}
+@pytest.mark.parametrize("via", [EmailWorkerPlugin.SMTP, EmailWorkerPlugin.OUTLOOK])
+def test_worker_cli_accepts_one_transport(via: EmailWorkerPlugin) -> None:
+    """The worker command requires exactly one supported transport."""
+    parser = cli.build_parser()
+    parsed = parser.parse_args([OrganizerCommand.WORKER, "--via", via.value])
+
+    assert parsed.command == OrganizerCommand.WORKER
+    assert parsed.via == via
     with pytest.raises(SystemExit):
-        cli._build_parser().parse_args([command, "--smtp-send", "--outlook-send"])
+        parser.parse_args([OrganizerCommand.WORKER])
 
 
 async def test_cli_worker_checks_in_without_draw_and_checks_out(
@@ -350,18 +345,14 @@ async def test_cli_worker_checks_in_without_draw_and_checks_out(
     database = InMemoryDatabasePlugin()
     row = EnvironmentSettings.from_app_settings(settings)
     await database.environment_settings.write_environment_settings(row)
-    monkeypatch.setattr(cli, "build_database", lambda _settings: database)
-    monkeypatch.setattr(
-        cli,
-        "build_email_plugin",
-        lambda *_args, **_kwargs: InMemoryEmailPlugin(),
-    )
 
-    result = await cli._run_email_requests(
+    result = await cli.run_worker(
         settings,
+        via=EmailWorkerPlugin.SMTP,
         watch=False,
         retry_failed=False,
-        worker_plugin=EmailWorkerPlugin.SMTP,
+        database=database,
+        email_plugin=InMemoryEmailPlugin(),
     )
 
     assert result == 0
@@ -380,21 +371,17 @@ async def test_watch_worker_uses_live_poll_and_checks_out_on_interrupt(
     await database.environment_settings.write_environment_settings(
         EnvironmentSettings.from_app_settings(settings)
     )
-    monkeypatch.setattr(cli, "build_database", lambda _settings: database)
-    monkeypatch.setattr(
-        cli,
-        "build_email_plugin",
-        lambda *_args, **_kwargs: InMemoryEmailPlugin(),
-    )
     sleep = AsyncMock(side_effect=KeyboardInterrupt)
     monkeypatch.setattr(asyncio, "sleep", sleep)
 
     with pytest.raises(KeyboardInterrupt):
-        await cli._run_email_requests(
+        await cli.run_worker(
             settings,
+            via=EmailWorkerPlugin.OUTLOOK,
             watch=True,
             retry_failed=False,
-            worker_plugin=EmailWorkerPlugin.SMTP,
+            database=database,
+            email_plugin=InMemoryEmailPlugin(),
         )
 
     sleep.assert_awaited_once_with(17)

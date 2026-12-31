@@ -1,9 +1,11 @@
 """Resolve and execute organizer CLI email delivery choices."""
 
 import asyncio
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Protocol
 from uuid import uuid4
 
 from backend.constants import (
@@ -18,6 +20,7 @@ from backend.email import EmailPlugin, OutlookAppFactory, PartialDeliveryError
 from backend.email.registry import build_email_plugin, resolve_portal_email_state
 from backend.services.campaigns import CampaignBatch
 from backend.services.mailer import (
+    PreparedEmail,
     dispatch_messages_via_outlook,
     ensure_mail_allowed,
     safe_filename_slug,
@@ -25,6 +28,21 @@ from backend.services.mailer import (
 )
 from backend.services.progress import announce, report
 from backend.settings import AppSettings
+
+EmailPluginBuilder = Callable[[EmailPluginName, AppSettings], EmailPlugin]
+
+
+class OutlookDispatcher(Protocol):
+    """Dispatch prepared messages through a configured Outlook application."""
+
+    async def __call__(
+        self,
+        messages: Sequence[PreparedEmail],
+        *,
+        settings: AppSettings,
+        mode: OutlookMode,
+        app_factory: OutlookAppFactory | None = None,
+    ) -> int: ...
 
 
 class CliUsageError(ValueError):
@@ -158,6 +176,8 @@ async def deliver_campaign_batch(
     delivery: ResolvedCliDelivery,
     outlook_app_factory: OutlookAppFactory | None = None,
     email_plugin: EmailPlugin | None = None,
+    email_plugin_builder: EmailPluginBuilder | None = None,
+    outlook_dispatcher: OutlookDispatcher | None = None,
 ) -> DirectDeliveryCounts:
     """Write audit drafts, then optionally send and record the campaign outcome."""
     if not batch.named_emails:
@@ -176,7 +196,10 @@ async def deliver_campaign_batch(
     smtp_count = 0
     if delivery.smtp_send:
         report("Connecting to SMTP")
-        plugin = email_plugin or build_email_plugin(EmailPluginName.SMTP, settings)
+        plugin = email_plugin or (email_plugin_builder or build_email_plugin)(
+            EmailPluginName.SMTP,
+            settings,
+        )
         try:
             smtp_count = await plugin.send_messages(
                 [prepared for _, prepared in batch.named_emails]
@@ -188,7 +211,7 @@ async def deliver_campaign_batch(
     elif delivery.outlook_mode != OutlookMode.NONE:
         report("Connecting to Outlook")
         try:
-            outlook_count = await dispatch_messages_via_outlook(
+            outlook_count = await (outlook_dispatcher or dispatch_messages_via_outlook)(
                 [prepared for _, prepared in batch.named_emails],
                 settings=settings,
                 mode=delivery.outlook_mode,

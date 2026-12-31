@@ -326,23 +326,17 @@ ARRIVAL_CAMPAIGN_KINDS = frozenset(
 
 
 class OrganizerCommand(StrEnum):
-    """Non-dispatch organizer commands used by the parser and entry point."""
+    """Organizer commands used by the parser and entry point."""
 
     INIT_DRAW = "init-draw"
-    SEND_REMINDERS = "send-reminders"
-    SEND_UNREVEALED = "send-unrevealed"
-    SEND_CAMPAIGN = "send-campaign"
-    SETUP_MFA = "setup-mfa"
-    GENERATE_TEMPLATE = "generate-template"
-    PROCESS_EMAIL_REQUESTS = "process-email-requests"
-    RETRY_CAMPAIGN = "retry-campaign"
-    SET_CHECK_IN = "set-check-in"
-    PAIRINGS = "pairings"
-    WATCH_EMAIL_REQUESTS = "watch-email-requests"
-    CHECK_ENV = "check-env"
-    SETTINGS = "settings"
     MAIL = "mail"
     WORKER = "worker"
+    PAIRINGS = "pairings"
+    SET_CHECK_IN = "set-check-in"
+    SETTINGS = "settings"
+    CHECK_ENV = "check-env"
+    SETUP_MFA = "setup-mfa"
+    GENERATE_TEMPLATE = "generate-template"
 
 
 class CliMailAction(StrEnum):
@@ -406,39 +400,9 @@ CAMPAIGN_DRAFT_DIRS: dict[EmailCampaignKind, Path] = {
 }
 
 
-class DispatchCampaign(StrEnum):
-    """Organizer commands for initial requests and pending-only follow-ups."""
-
-    REQUEST = "send-dispatch-request"
-    REMINDERS = "send-dispatch-reminders"
-
-    @property
-    def kind(self) -> EmailCampaignKind:
-        """Return the corresponding shared web and CLI campaign."""
-        if self == DispatchCampaign.REQUEST:
-            return EmailCampaignKind.DISPATCH_REQUEST
-        return EmailCampaignKind.DISPATCH_REMINDERS
-
-
 DISPATCH_KINDS: frozenset[EmailCampaignKind] = frozenset(
     {EmailCampaignKind.DISPATCH_REQUEST, EmailCampaignKind.DISPATCH_REMINDERS}
 )
-
-
-class ReceiptCampaign(StrEnum):
-    """Organizer commands for gift-receipt requests and pending-only follow-ups."""
-
-    REQUEST = "send-receipt-request"
-    REMINDERS = "send-receipt-reminders"
-
-    @property
-    def kind(self) -> EmailCampaignKind:
-        """Return the corresponding shared web and CLI receipt campaign."""
-        if self == ReceiptCampaign.REQUEST:
-            return EmailCampaignKind.RECEIPT_REQUEST
-        return EmailCampaignKind.RECEIPT_REMINDERS
-
-
 RECEIPT_KINDS: frozenset[EmailCampaignKind] = frozenset(
     {EmailCampaignKind.RECEIPT_REQUEST, EmailCampaignKind.RECEIPT_REMINDERS}
 )

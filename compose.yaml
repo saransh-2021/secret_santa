@@ -19,7 +19,7 @@ services:
   email-worker:
     image: secret-santa:v3
     profiles: [email-worker]
-    command: [python, -m, cli, watch-email-requests, --smtp-send]
+    command: [python, -m, cli, worker, --via, smtp, --watch]
     env_file:
       - path: .env
         required: false

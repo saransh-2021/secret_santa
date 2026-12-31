@@ -29,9 +29,7 @@ from backend.constants import (
     UNRECEIVED_EXPORT_HEADERS,
     UNRECEIVED_SHEET_NAME,
     CheckInPurpose,
-    DispatchCampaign,
     EmailCampaignKind,
-    ReceiptCampaign,
     RecoveryKind,
 )
 from backend.models.domain import CheckInRequest, DispatchRequest
@@ -61,8 +59,6 @@ def test_dispatch_check_in_spec_preserves_existing_values() -> None:
         "export_headers": UNDISPATCHED_EXPORT_HEADERS,
         "export_sheet_name": UNDISPATCHED_SHEET_NAME,
     }
-    assert DispatchCampaign.REQUEST.kind is spec.request_campaign_kind
-    assert DispatchCampaign.REMINDERS.kind is spec.reminder_campaign_kind
     assert (
         frozenset({EmailCampaignKind.DISPATCH_REQUEST, EmailCampaignKind.DISPATCH_REMINDERS})
         == DISPATCH_KINDS
@@ -96,8 +92,6 @@ def test_receipt_check_in_spec_has_separate_storage_and_security_values() -> Non
         "export_headers": UNRECEIVED_EXPORT_HEADERS,
         "export_sheet_name": UNRECEIVED_SHEET_NAME,
     }
-    assert ReceiptCampaign.REQUEST.kind is spec.request_campaign_kind
-    assert ReceiptCampaign.REMINDERS.kind is spec.reminder_campaign_kind
     assert (
         frozenset({EmailCampaignKind.RECEIPT_REQUEST, EmailCampaignKind.RECEIPT_REMINDERS})
         == RECEIPT_KINDS
